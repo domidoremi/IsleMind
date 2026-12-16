@@ -1,4 +1,4 @@
-import { registerBrowserLeaveGuard } from './browserLeaveGuards'
+import { registerBrowserLeaveGuard, type StageBrowserApproval } from './browserLeaveGuards'
 import { installNavigationApiBrowserHistory } from './navigationApiBrowserHistory'
 
 type Routes = NonNullable<ReturnType<Parameters<typeof installNavigationApiBrowserHistory>[1]>>
@@ -127,6 +127,86 @@ it.each([false, true])('keeps the background draft when Back returns to a differ
   expect(view.expoPop).toHaveBeenCalledTimes(1)
   expect(background).not.toHaveBeenCalled()
   expect(view.replay.mock.calls).toEqual(topDirty ? [[reader]] : [])
+})
+
+it.each(['approve', 'cancel'] as const)('checks a live registered guard after its draft becomes dirty (%s)', async decision => {
+  const view = setup()
+  const home = view.currentKey
+  const editor = view.write('push', 'home', 'editor')
+  let blocked = false
+  const response = deferredApproval()
+  const onCommitted = jest.fn()
+  const leave = jest.fn(async (allow: () => void, stage?: StageBrowserApproval) => {
+    if (!await response.promise) return
+    stage?.(() => true, onCommitted)
+    allow()
+  })
+  cleanup.push(registerBrowserLeaveGuard('editor', leave, () => blocked))
+
+  expect(view.goTo(home)).toBe(true)
+  expect(view.goTo(editor)).toBe(true)
+  expect(leave).not.toHaveBeenCalled()
+  expect(view.replay).not.toHaveBeenCalled()
+  expect(view.expoPop).toHaveBeenCalledTimes(2)
+
+  blocked = true
+  expect(view.goTo(home)).toBe(false)
+  expect(view.currentKey).toBe(editor)
+  expect(leave).toHaveBeenCalledTimes(1)
+  response.resolve(decision === 'approve')
+  await jest.advanceTimersByTimeAsync(30)
+
+  expect(view.currentKey).toBe(decision === 'approve' ? home : editor)
+  expect(view.replay.mock.calls).toEqual(decision === 'approve' ? [[home]] : [])
+  expect(view.expoPop).toHaveBeenCalledTimes(decision === 'approve' ? 3 : 2)
+  expect(onCommitted).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0)
+})
+
+it('invalidates approval when another live registered guard becomes dirty while confirmation is pending', async () => {
+  const view = setup()
+  const home = view.currentKey
+  view.write('push', 'home', 'settings')
+  const editor = view.write('push', 'home', 'settings', 'editor')
+  let backgroundBlocked = false
+  const onBackgroundCommitted = jest.fn()
+  const background = jest.fn(async (allow: () => void, stage?: StageBrowserApproval) => {
+    stage?.(() => true, onBackgroundCommitted)
+    allow()
+  })
+  cleanup.push(registerBrowserLeaveGuard('settings', background, () => backgroundBlocked))
+  const response = deferredApproval()
+  const onTopCommitted = jest.fn()
+  const top = jest.fn(async (allow: () => void, stage?: StageBrowserApproval) => {
+    if (!await response.promise) return
+    stage?.(() => true, onTopCommitted)
+    allow()
+  })
+  cleanup.push(registerBrowserLeaveGuard('editor', top))
+
+  expect(view.goTo(home)).toBe(false)
+  expect(view.currentKey).toBe(editor)
+  expect(top).toHaveBeenCalledTimes(1)
+  expect(background).not.toHaveBeenCalled()
+  backgroundBlocked = true
+  response.resolve(true)
+  await jest.advanceTimersByTimeAsync(30)
+
+  expect(view.currentKey).toBe(editor)
+  expect(view.replay).not.toHaveBeenCalled()
+  expect(view.expoPop).not.toHaveBeenCalled()
+  expect(background).not.toHaveBeenCalled()
+  expect(onTopCommitted).not.toHaveBeenCalled()
+  expect(onBackgroundCommitted).not.toHaveBeenCalled()
+
+  expect(view.goTo(home)).toBe(false)
+  await jest.advanceTimersByTimeAsync(30)
+  expect(view.currentKey).toBe(home)
+  expect(view.replay.mock.calls).toEqual([[home]])
+  expect(view.expoPop).toHaveBeenCalledTimes(1)
+  expect(top).toHaveBeenCalledTimes(2)
+  expect(background).toHaveBeenCalledTimes(1)
+  expect(onTopCommitted).toHaveBeenCalledTimes(1)
+  expect(onBackgroundCommitted).toHaveBeenCalledTimes(1)
 })
 
 it('does not claim to guard a traversal that the browser will not let the app cancel', () => {

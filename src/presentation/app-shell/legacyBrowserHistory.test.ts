@@ -1,4 +1,4 @@
-import { registerBrowserLeaveGuard } from './browserLeaveGuards'
+import { registerBrowserLeaveGuard, type StageBrowserApproval } from './browserLeaveGuards'
 import { installLegacyBrowserHistory } from './legacyBrowserHistory'
 
 type Routes = NonNullable<ReturnType<Parameters<typeof installLegacyBrowserHistory>[1]>>
@@ -137,6 +137,88 @@ it('restores before asking, cancels a multi-step back, and replays the exact app
   expect(view.expoPop).toHaveBeenCalledTimes(2)
   expect(onCommitted).toHaveBeenCalledTimes(1)
   expect(confirmationPaths).toEqual([reader, reader])
+})
+
+it.each(['approve', 'cancel'] as const)('checks a live registered guard after its draft becomes dirty (%s)', async decision => {
+  const view = setup()
+  view.push(editor, 'editor', 'library', 'editor')
+  let blocked = false
+  const response = deferred<boolean>()
+  const onCommitted = jest.fn()
+  const leave = jest.fn(async (allow: () => void, stage?: StageBrowserApproval) => {
+    if (!await response.promise) return
+    stage?.(() => true, onCommitted)
+    allow()
+  })
+  cleanup.push(registerBrowserLeaveGuard('editor', leave, () => blocked))
+
+  view.history.go(-1)
+  await jest.advanceTimersByTimeAsync(30)
+  expect(view.path).toBe(library)
+  expect(leave).not.toHaveBeenCalled()
+  view.history.go(1)
+  await jest.advanceTimersByTimeAsync(30)
+  expect(view.path).toBe(editor)
+  expect(leave).not.toHaveBeenCalled()
+  expect(view.expoPop).toHaveBeenCalledTimes(2)
+
+  blocked = true
+  view.history.go(-1)
+  await jest.advanceTimersByTimeAsync(30)
+  expect(view.path).toBe(editor)
+  expect(leave).toHaveBeenCalledTimes(1)
+  response.resolve(decision === 'approve')
+  await jest.advanceTimersByTimeAsync(50)
+
+  expect(view.path).toBe(decision === 'approve' ? library : editor)
+  expect(view.expoPop).toHaveBeenCalledTimes(decision === 'approve' ? 3 : 2)
+  expect(onCommitted).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0)
+})
+
+it('invalidates approval when another live registered guard becomes dirty while confirmation is pending', async () => {
+  const view = setup()
+  view.push(editor, 'editor', 'library', 'editor')
+  view.push(reader, 'reader', 'library', 'editor', 'reader')
+  let backgroundBlocked = false
+  const onBackgroundCommitted = jest.fn()
+  const background = jest.fn(async (allow: () => void, stage?: StageBrowserApproval) => {
+    stage?.(() => true, onBackgroundCommitted)
+    allow()
+  })
+  cleanup.push(registerBrowserLeaveGuard('editor', background, () => backgroundBlocked))
+  const response = deferred<boolean>()
+  const onTopCommitted = jest.fn()
+  const top = jest.fn(async (allow: () => void, stage?: StageBrowserApproval) => {
+    if (!await response.promise) return
+    stage?.(() => true, onTopCommitted)
+    allow()
+  })
+  cleanup.push(registerBrowserLeaveGuard('reader', top))
+
+  view.history.go(-2)
+  await jest.advanceTimersByTimeAsync(30)
+  expect(view.path).toBe(reader)
+  expect(top).toHaveBeenCalledTimes(1)
+  expect(background).not.toHaveBeenCalled()
+  backgroundBlocked = true
+  response.resolve(true)
+  await jest.advanceTimersByTimeAsync(100)
+
+  expect(view.path).toBe(reader)
+  expect(view.history.go.mock.calls).toEqual([[-2], [2]])
+  expect(view.expoPop).not.toHaveBeenCalled()
+  expect(background).not.toHaveBeenCalled()
+  expect(onTopCommitted).not.toHaveBeenCalled()
+  expect(onBackgroundCommitted).not.toHaveBeenCalled()
+
+  view.history.go(-2)
+  await jest.advanceTimersByTimeAsync(100)
+  expect(view.path).toBe(library)
+  expect(view.expoPop).toHaveBeenCalledTimes(1)
+  expect(top).toHaveBeenCalledTimes(2)
+  expect(background).toHaveBeenCalledTimes(1)
+  expect(onTopCommitted).toHaveBeenCalledTimes(1)
+  expect(onBackgroundCommitted).toHaveBeenCalledTimes(1)
 })
 
 it('finishes restoring a second Back after confirmation is declined', async () => {

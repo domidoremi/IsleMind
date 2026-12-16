@@ -2,13 +2,13 @@ export type BrowserRouteTree = { routes: readonly { key?: string; state?: Browse
 export type ReadBrowserRoutes = () => BrowserRouteTree | undefined
 export type StageBrowserApproval = (isCurrent: () => boolean, onCommitted?: () => void) => void
 export type BrowserLeave = (allow: () => void, stageApproval?: StageBrowserApproval) => Promise<void>
-type Guard = { route: string; leave: BrowserLeave }
+type Guard = { route: string; leave: BrowserLeave; readBlocked?: () => boolean }
 type Approval = { guards: readonly Guard[]; validators: (() => boolean)[]; notifyCommitted(): void }
 
 const guards = new Set<Guard>()
 
-export function registerBrowserLeaveGuard(route: string, leave: BrowserLeave) {
-  const guard = { route, leave }
+export function registerBrowserLeaveGuard(route: string, leave: BrowserLeave, readBlocked?: () => boolean) {
+  const guard = { route, leave, readBlocked }
   guards.add(guard)
   return () => { guards.delete(guard) }
 }
@@ -24,7 +24,7 @@ export function routeKeys(state: BrowserRouteTree | undefined, keys = new Set<st
 export function removedBrowserLeaveGuards(state: BrowserRouteTree | undefined, retained: ReadonlySet<string> | undefined) {
   if (!guards.size) return []
   const live = state && routeKeys(state)
-  return [...guards].filter(guard => (!live || live.has(guard.route)) && !retained?.has(guard.route)).reverse()
+  return [...guards].filter(guard => (!live || live.has(guard.route)) && !retained?.has(guard.route) && (guard.readBlocked?.() ?? true)).reverse()
 }
 
 export async function approveBrowserLeave(affected: readonly Guard[], isPending: () => boolean): Promise<Approval | undefined> {

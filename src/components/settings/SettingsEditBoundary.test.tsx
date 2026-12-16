@@ -292,6 +292,62 @@ function browserFixture(deferReplay = false) {
   } }
 }
 
+it('protects the first live input on browser unload before rendering and releases clean drafts', async () => {
+  const browser = browserFixture()
+  const screen = await render(<SettingsEditBoundary><Form live /></SettingsEditBoundary>)
+  try {
+    const cleanUnload = new Event('beforeunload', { cancelable: true })
+    browser.browser.dispatchEvent(cleanUnload)
+    expect(cleanUnload.defaultPrevented).toBe(false)
+    await act(async () => {
+      screen.getByTestId('draft').props.onChangeText('first browser input')
+      const unload = new Event('beforeunload', { cancelable: true })
+      browser.browser.dispatchEvent(unload)
+      expect(unload.defaultPrevented).toBe(true)
+    })
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(screen.getByTestId('draft')).toHaveProp('value', 'first browser input')
+    await act(async () => {
+      screen.getByTestId('draft').props.onChangeText('')
+      const unload = new Event('beforeunload', { cancelable: true })
+      browser.browser.dispatchEvent(unload)
+      expect(unload.defaultPrevented).toBe(false)
+    })
+    await screen.unmount()
+    const afterUnmount = new Event('beforeunload', { cancelable: true })
+    browser.browser.dispatchEvent(afterUnmount)
+    expect(afterUnmount.defaultPrevented).toBe(false)
+  } finally { await screen.unmount(); browser.restore() }
+})
+
+it.each([false, true])('reviews the first live input before browser traversal before rendering (approved: %s)', async approved => {
+  const browser = browserFixture()
+  let resolve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(accept => { resolve = accept }))
+  const screen = await render(<SettingsEditBoundary><Form live /></SettingsEditBoundary>)
+  try {
+    const back = browser.traverse('previous-entry')
+    await act(async () => {
+      screen.getByTestId('draft').props.onChangeText('first browser input')
+      browser.navigation.dispatchEvent(back)
+    })
+    expect(back.defaultPrevented).toBe(true)
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(browser.navigation.traverseTo).not.toHaveBeenCalled()
+    await act(async () => { resolve(approved) })
+    expect(browser.navigation.traverseTo).toHaveBeenCalledTimes(approved ? 1 : 0)
+    if (approved) expect(browser.replayed[0].defaultPrevented).toBe(false)
+    else {
+      mockConfirm.mockResolvedValueOnce(true)
+      await act(async () => { browser.navigation.dispatchEvent(browser.traverse('previous-entry')) })
+      expect(mockConfirm).toHaveBeenCalledTimes(2)
+      expect(browser.navigation.traverseTo).toHaveBeenCalledTimes(1)
+      expect(browser.replayed[0].defaultPrevented).toBe(false)
+    }
+    expect(screen.getByTestId('draft')).toHaveProp('value', 'first browser input')
+  } finally { await screen.unmount(); browser.restore() }
+})
+
 it('returns to the retained editor entry without prompting while still guarding traversal past it', async () => {
   const browser = browserFixture()
   const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)

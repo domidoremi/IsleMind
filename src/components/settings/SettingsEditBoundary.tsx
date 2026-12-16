@@ -35,9 +35,9 @@ function useSettingsConfirmation() {
 }
 
 /** Browser history can reset the Expo root without calling a screen's removal guard. */
-export function useSettingsBrowserLeave(blocked: boolean, leave: (action: () => void, stageApproval?: StageBrowserApproval) => Promise<void>) {
+export function useSettingsBrowserLeave(blocked: boolean, leave: (action: () => void, stageApproval?: StageBrowserApproval) => Promise<void>, readBlocked?: () => boolean) {
   useAppUpdateBlocker(blocked, 'settings-edit')
-  useBrowserLeaveGuard(blocked, leave)
+  useBrowserLeaveGuard(blocked, leave, readBlocked)
 }
 
 export function SettingsEditBoundary({ children }: { children: ReactNode }) {
@@ -91,7 +91,7 @@ export function SettingsEditBoundary({ children }: { children: ReactNode }) {
       if (!event.defaultPrevented) guardPendingAndroidEdit(event.data.action, event.preventDefault)
     })
   }, [navigation])
-  useSettingsBrowserLeave(blocked, leave)
+  useSettingsBrowserLeave(blocked, leave, () => [...editors.current.values()].some(item => isEditorDirty(item) || item.busy))
   return <EditorContext.Provider value={{ register, leave }}><NavigationLeaveBoundary leave={leave}>{children}</NavigationLeaveBoundary></EditorContext.Provider>
 }
 

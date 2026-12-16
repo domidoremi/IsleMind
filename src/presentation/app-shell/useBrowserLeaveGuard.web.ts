@@ -16,18 +16,24 @@ export function useBrowserHistoryRoutes(readRoutes: ReadBrowserRoutes) {
 }
 
 /** Guard browser traversal without owning or serializing the editor's draft. */
-export function useBrowserLeaveGuard(blocked: boolean, leave: BrowserLeave) {
+export function useBrowserLeaveGuard(blocked: boolean, leave: BrowserLeave, readBlocked?: () => boolean) {
   const route = useRoute()
-  const latest = useRef(leave)
-  latest.current = leave
+  const latest = useRef({ blocked, leave, readBlocked })
+  latest.current = { blocked, leave, readBlocked }
+  const registered = blocked || !!readBlocked
   useLayoutEffect(() => {
-    if (!blocked || Platform.OS !== 'web' || typeof window === 'undefined') return
-    const preventUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
-    const unregister = registerBrowserLeaveGuard(route.key, (action, stage) => latest.current(action, stage))
+    if (!registered || Platform.OS !== 'web' || typeof window === 'undefined') return
+    const isBlocked = () => latest.current.readBlocked?.() ?? latest.current.blocked
+    const preventUnload = (event: BeforeUnloadEvent) => {
+      if (!isBlocked()) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    const unregister = registerBrowserLeaveGuard(route.key, (action, stage) => latest.current.leave(action, stage), isBlocked)
     window.addEventListener('beforeunload', preventUnload)
     return () => {
       unregister()
       window.removeEventListener('beforeunload', preventUnload)
     }
-  }, [blocked, route.key])
+  }, [registered, route.key])
 }
