@@ -86,6 +86,15 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }))
 
+beforeAll(async () => {
+  // Load the real lazy screen modules before timing the routed interactions.
+  await Promise.all([
+    import('@/components/settings/ConversationContextWorkspace'),
+    import('@/components/settings/UsageStatisticsScreen'),
+    import('@/components/settings/UsageExecutionDetailScreen'),
+  ])
+})
+
 function openSqlite() {
   const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
   const native = new DatabaseSync(':memory:')
