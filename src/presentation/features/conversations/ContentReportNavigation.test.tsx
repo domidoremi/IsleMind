@@ -1,19 +1,38 @@
-import { useMemo, useState } from 'react'
-import { BackHandler, Platform, Text, TextInput, View } from 'react-native'
-import { router, Stack } from 'expo-router'
+import type { ReactNode } from 'react'
+import { BackHandler, Platform, Text, View } from 'react-native'
+import { router, Stack, useNavigation } from 'expo-router'
 import { act, fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
-import { useContentReportLeave } from './useContentReportLeave'
+import type { ContentReporting } from '@/modules/conversations'
+import { ContentReportScreen } from './ContentReportScreen'
 
 const mockConfirm = jest.fn<Promise<boolean>, [{ signal?: AbortSignal }]>()
 const mockClose = jest.fn()
+let nativeBack!: () => void
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => ({ confirm: mockConfirm }) }))
+jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
+  const colors = require('@/theme/colors').getColors('light', 'minimal')
+  return { colors, design: colors.design, canonicalThemeId: 'minimal', mode: 'light' }
+} }))
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: { children: ReactNode }) => children }))
+jest.mock('@/modules/conversations', () => jest.requireActual('@/modules/conversations/application/contentReport'))
+jest.mock('@/components/ui/isle', () => {
+  const { Pressable, TextInput } = require('react-native')
+  return {
+    useIsleDialog: () => ({ confirm: mockConfirm }), IslePressable: Pressable, IsleInput: TextInput,
+    IsleButton: ({ label, ...props }: { label: string }) => <Pressable accessibilityRole="button" accessibilityLabel={label} {...props} />,
+  }
+})
+const reporting: ContentReporting = {
+  configuration: { endpoint: 'https://reports.example.com/v1/reports', operator: 'Synthetic operator', privacyPolicyUrl: 'https://reports.example.com/privacy' },
+  prepare: () => { throw new Error('Unexpected report preparation') },
+  submit: async () => { throw new Error('Unexpected report submission') },
+}
 
 function ReportProbe() {
-  const [note, setNote] = useState('')
-  const snapshot = useMemo(() => ({ note }), [note])
-  useContentReportLeave(!!note, snapshot, () => setNote(''), mockClose)
-  return <TextInput accessibilityLabel="Report note" value={note} onChangeText={setNote} />
+  const navigation = useNavigation()
+  nativeBack = () => navigation.goBack()
+  return <ContentReportScreen source="Synthetic answer" reporting={reporting} onClose={mockClose} />
 }
 
 const routes = {
@@ -40,17 +59,19 @@ it('protects an Android direct-link report draft and closes through its source a
   const view = await renderRouter(routes, { initialUrl: '/report' })
   expect(router.canGoBack()).toBe(false)
   expect(back()).toBe(false)
-  await fireEvent.changeText(view.getByLabelText('Report note'), 'Keep this report note')
-  await act(async () => { expect(back()).toBe(true) })
+  await act(async () => {
+    view.getByLabelText('contentReport.note').props.onChangeText('Keep this report note')
+    expect(back()).toBe(true)
+  })
   expect(mockConfirm).toHaveBeenCalledTimes(1)
   expect(mockClose).not.toHaveBeenCalled()
-  expect(view.getByLabelText('Report note')).toHaveProp('value', 'Keep this report note')
+  expect(view.getByLabelText('contentReport.note')).toHaveProp('value', 'Keep this report note')
   mockConfirm.mockResolvedValueOnce(true)
   await act(async () => { expect(back()).toBe(true) })
   await waitFor(() => expect(view.getByText('Source answer')).toBeVisible())
   expect(mockClose).toHaveBeenCalledTimes(1)
   expect(mockConfirm).toHaveBeenCalledTimes(2)
-  expect(view.queryByLabelText('Report note')).toBeNull()
+  expect(view.queryByLabelText('contentReport.note')).toBeNull()
   await view.unmount()
   expect(listeners.size).toBe(0)
 })
@@ -59,10 +80,12 @@ it('keeps stacked report drafts under the ordinary navigation guard', async () =
   jest.replaceProperty(Platform, 'OS', 'android')
   const view = await renderRouter(routes, { initialUrl: '/' })
   await act(async () => router.push('/report'))
-  await fireEvent.changeText(view.getByLabelText('Report note'), 'Keep this stacked note')
-  await act(async () => router.back())
+  await act(async () => {
+    view.getByLabelText('contentReport.note').props.onChangeText('Keep this stacked note')
+    nativeBack()
+  })
   expect(mockConfirm).toHaveBeenCalledTimes(1)
-  expect(view.getByLabelText('Report note')).toHaveProp('value', 'Keep this stacked note')
+  expect(view.getByLabelText('contentReport.note')).toHaveProp('value', 'Keep this stacked note')
   mockConfirm.mockResolvedValueOnce(true)
   await act(async () => router.back())
   await waitFor(() => expect(view.getByText('Home')).toBeVisible())

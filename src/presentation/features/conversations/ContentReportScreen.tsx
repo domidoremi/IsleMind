@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AppState, KeyboardAvoidingView, Linking, Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
@@ -16,6 +16,14 @@ import { useContentReportLeave } from './useContentReportLeave'
 import { CONTENT_REPORT_EXCERPT_LIMIT, CONTENT_REPORT_NOTE_LIMIT, CONTENT_REPORT_REASONS, ContentReportError,
   contentReportExcerpt, type ContentReport, type ContentReportReason, type ContentReporting } from '@/modules/conversations'
 
+type ReportState = {
+  excerpt: string
+  note: string
+  reason: ContentReportReason
+  report: Readonly<ContentReport> | null
+  status: 'editing' | 'review' | 'sending' | 'received'
+}
+
 /** source is a single visible terminal answer; undefined = loading, null = unavailable. */
 export function ContentReportScreen({ source, reporting, onClose, loadFailed = false, onRetry }: {
   source: string | null | undefined
@@ -29,11 +37,9 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
   const { width, fontScale } = useWorkspaceViewport()
   const compact = width / fontScale < 430
   const typography = colors.design!.semantic.typography
-  const [excerpt, setExcerpt] = useState('')
-  const [note, setNote] = useState('')
-  const [reason, setReason] = useState<ContentReportReason>('other')
-  const [report, setReport] = useState<Readonly<ContentReport> | null>(null)
-  const [status, setStatus] = useState<'editing' | 'review' | 'sending' | 'received'>('editing')
+  const [state, setState] = useState<ReportState>({ excerpt: '', note: '', reason: 'other', report: null, status: 'editing' })
+  const latest = useRef(state)
+  const { excerpt, note, reason, report, status } = state
   const [error, setError] = useState<string | null>(null)
   const [attempted, setAttempted] = useState(false)
   const [details, setDetails] = useState(false)
@@ -48,19 +54,31 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
   const captionStyle = { ...typography.caption, color: colors.textSecondary }
   const headingStyle = { ...typography.title, color: colors.text }
   const readingChrome = useReadingChrome(status)
-  const snapshot = useMemo(() => ({ excerpt, note, reason, report, status }), [excerpt, note, reason, report, status])
-  const dirty = status !== 'received' && (excerpt !== baseline.current || note !== '' || reason !== 'other' || report !== null)
-  const leave = useContentReportLeave(dirty, snapshot, () => {
+  function update(patch: Partial<ReportState>) {
+    const previous = latest.current
+    const next = { ...previous, ...patch }
+    if (next.excerpt === previous.excerpt && next.note === previous.note && next.reason === previous.reason
+      && next.report === previous.report && next.status === previous.status) return
+    // Input and navigation events may arrive before React commits either update.
+    latest.current = next
+    setState(next)
+  }
+  const readLeaveState = () => {
+    const snapshot = latest.current
+    return { snapshot, blocked: snapshot.status !== 'received'
+      && (snapshot.excerpt !== baseline.current || snapshot.note !== '' || snapshot.reason !== 'other' || snapshot.report !== null) }
+  }
+  const leave = useContentReportLeave(readLeaveState, () => {
     pending.current?.abort()
     pending.current = null
-    setExcerpt(baseline.current); setNote(''); setReason('other'); setReport(null); setStatus('editing'); setError(null)
+    update({ excerpt: baseline.current, note: '', reason: 'other', report: null, status: 'editing' }); setError(null)
   }, onClose)
 
   useEffect(() => {
     if (!initialized.current && typeof source === 'string') {
       initialized.current = true
       baseline.current = contentReportExcerpt(source)
-      setExcerpt(baseline.current)
+      update({ excerpt: baseline.current })
     }
   }, [source])
   useEffect(() => {
@@ -72,26 +90,28 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
 
   function review() {
     if (pending.current || !configuration || typeof source !== 'string') return
+    const { excerpt, reason, note } = latest.current
     try {
-      setReport(reporting.prepare({ excerpt, reason, note }))
-      setError(null); setAttempted(false); setStatus('review')
+      update({ report: reporting.prepare({ excerpt, reason, note }), status: 'review' })
+      setError(null); setAttempted(false)
     } catch (failure) { setError(failure instanceof ContentReportError ? failure.code : 'failed') }
   }
   async function submit() {
+    const { report, status } = latest.current
     if (pending.current || !report || !configuration || status === 'received') return
     const controller = new AbortController()
     pending.current = controller
-    setError(null); setAttempted(true); setStatus('sending')
+    setError(null); setAttempted(true); update({ status: 'sending' })
     try {
       await reporting.submit(report, controller.signal)
       if (mounted.current && pending.current === controller) {
         // Cancellation cannot retract a received request, but must not announce
         // a late success after the user asked to stop waiting.
-        setStatus(controller.signal.aborted ? 'review' : 'received')
+        update({ status: controller.signal.aborted ? 'review' : 'received' })
         if (controller.signal.aborted) setError('cancelled')
       }
     } catch (failure) {
-      if (mounted.current && pending.current === controller) { setError(failure instanceof ContentReportError ? failure.code : 'failed'); setStatus('review') }
+      if (mounted.current && pending.current === controller) { setError(failure instanceof ContentReportError ? failure.code : 'failed'); update({ status: 'review' }) }
     } finally { if (pending.current === controller) pending.current = null }
   }
   function close() { void leave(onClose) }
@@ -142,19 +162,19 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
         <WorkspaceSurface role="reading" style={{ gap: 12, padding: compact ? 14 : 20 }}>
           <Text style={captionStyle}>{t('contentReport.editNotice', { limit: CONTENT_REPORT_EXCERPT_LIMIT })}</Text>
           <IsleInput label={t('contentReport.excerpt')} accessibilityLabel={t('contentReport.excerpt')} value={excerpt}
-            onChangeText={setExcerpt} multiline maxLength={CONTENT_REPORT_EXCERPT_LIMIT} textAlignVertical="top" inputStyle={{ minHeight: 160 }} />
+            onChangeText={value => update({ excerpt: value })} multiline maxLength={CONTENT_REPORT_EXCERPT_LIMIT} textAlignVertical="top" inputStyle={{ minHeight: 160 }} />
           <Text style={captionStyle}>{t('contentReport.characterCount', { count: excerpt.length, limit: CONTENT_REPORT_EXCERPT_LIMIT })}</Text>
         </WorkspaceSurface>
         <View style={{ gap: 12 }}>
           <Text accessibilityRole="header" style={headingStyle}>{t('contentReport.reason')}</Text>
           <View accessibilityRole="radiogroup" accessibilityLabel={t('contentReport.reason')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {CONTENT_REPORT_REASONS.map(value => <WorkspaceChoice key={value} role="radio" selected={reason === value}
-              label={t(`contentReport.reasons.${value}`)} onPress={() => setReason(value)}
+              label={t(`contentReport.reasons.${value}`)} onPress={() => update({ reason: value })}
               style={{ width: width / fontScale < 360 ? '100%' : '48%' }} />)}
           </View>
         </View>
         <IsleInput label={t('contentReport.note')} accessibilityLabel={t('contentReport.note')} value={note}
-          onChangeText={setNote} multiline maxLength={CONTENT_REPORT_NOTE_LIMIT} textAlignVertical="top" inputStyle={{ minHeight: 96 }} />
+          onChangeText={value => update({ note: value })} multiline maxLength={CONTENT_REPORT_NOTE_LIMIT} textAlignVertical="top" inputStyle={{ minHeight: 96 }} />
         {actionError}
         <IsleButton label={t('contentReport.review')} tone="primary" disabled={!excerpt.trim()} onPress={review} />
       </> : null}
@@ -181,7 +201,7 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
           <IsleButton label={t(attempted && status !== 'sending' ? 'contentReport.retry' : 'contentReport.send')} tone="primary" busy={status === 'sending'}
             disabled={status === 'sending'} onPress={() => void submit()} />
           {status === 'sending' ? <IsleButton label={t('contentReport.stopWaiting')} onPress={() => pending.current?.abort()} />
-            : <IsleButton label={t('common.edit')} onPress={() => { setReport(null); setError(null); setStatus('editing') }} />}
+            : <IsleButton label={t('common.edit')} onPress={() => { update({ report: null, status: 'editing' }); setError(null) }} />}
         </> : null}
       </> : null}
       {status !== 'received' ? <Text style={captionStyle}>{t('contentReport.leaveNotice')}</Text> : null}

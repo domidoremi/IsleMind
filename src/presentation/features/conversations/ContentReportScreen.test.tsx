@@ -77,6 +77,23 @@ it('confirms leaving edits, preserves cancelled drafts and allows an untouched r
   expect(screen.getByLabelText('contentReport.note').props.value).toBe('')
 })
 
+it('rejects a report discard approval when a new input arrives before rendering', async () => {
+  const { reporting, close } = fixture()
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  const screen = await render(<ContentReportScreen source="Answer" reporting={reporting} onClose={close} />)
+  await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'Reviewed note')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  await act(async () => {
+    screen.getByLabelText('contentReport.note').props.onChangeText('Changed before approval')
+    approve(true)
+    await Promise.resolve()
+  })
+  expect(close).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('contentReport.note')).toHaveProp('value', 'Changed before approval')
+  expect(reporting.submit).not.toHaveBeenCalled()
+})
+
 it('does not act on duplicate, stale, or unmounted leave confirmations', async () => {
   const { reporting, close } = fixture()
   let approve!: (accepted: boolean) => void
