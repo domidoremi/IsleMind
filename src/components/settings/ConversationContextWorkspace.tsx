@@ -23,6 +23,8 @@ import { useSettingsDraft, useSettingsLeave } from './SettingsEditBoundary'
 
 type Draft = { inherit: boolean; text: string }
 type Base = Draft & { revision: string }
+type EditorState = { draft: Draft; base?: Base }
+const isEditorDirty = ({ draft, base }: EditorState) => !!base && (draft.inherit !== base.inherit || (!draft.inherit && draft.text !== base.text))
 type Preview = { signature: string; revision: string; globalThreshold: number }
 
 export function ConversationContextWorkspace({
@@ -47,8 +49,9 @@ export function ConversationContextWorkspace({
   const [capacity, setCapacity] = useState<ContextCapacityLoadResult | { kind: 'loading' }>({ kind: 'loading' })
   const [refresh, setRefresh] = useState(0)
   const [refreshCapacity, setRefreshCapacity] = useState(0)
-  const [draft, setDraft] = useState<Draft>({ inherit: true, text: '' })
-  const [base, setBase] = useState<Base>()
+  const [editor, setEditor] = useState<EditorState>({ draft: { inherit: true, text: '' } })
+  const latestEditor = useRef(editor)
+  const { draft, base } = editor
   const [preview, setPreview] = useState<Preview>()
   const [saving, setSaving] = useState(false)
   const saveLock = useRef(false)
@@ -58,7 +61,7 @@ export function ConversationContextWorkspace({
   const effectiveThreshold = currentOverride?.remoteCompactThreshold ?? globalThreshold
   const revision = conversation ? conversationContextPolicyRevision(conversation) : ''
   const signature = JSON.stringify(draft)
-  const dirty = !!base && (draft.inherit !== base.inherit || (!draft.inherit && draft.text !== base.text))
+  const dirty = isEditorDirty(editor)
   const conflict = !!base && revision !== base.revision
   const draftThreshold = draft.inherit ? globalThreshold
     : !dirty && currentOverride ? currentOverride.remoteCompactThreshold : parseThreshold(draft.text)
@@ -67,16 +70,24 @@ export function ConversationContextWorkspace({
   const projected = previewCurrent && draftThreshold !== undefined && capacity.kind === 'ready'
     ? previewContextCompactionThreshold(capacity.view, draftThreshold) : undefined
 
+  function updateEditor(next: EditorState) {
+    latestEditor.current = next
+    setEditor(next)
+  }
+  function editDraft(next: Draft) {
+    updateEditor({ ...latestEditor.current, draft: next })
+    setPreview(undefined)
+    setFeedback(undefined)
+  }
   function resetEditor(source = conversation) {
     if (!source) return
     const override = normalizeConversationContextPolicy(source.contextPolicyOverride)
     const next = { inherit: !override, text: String(thresholdPercent(override?.remoteCompactThreshold ?? globalThreshold)) }
-    setDraft(next)
-    setBase({ ...next, revision: conversationContextPolicyRevision(source) })
+    updateEditor({ draft: next, base: { ...next, revision: conversationContextPolicyRevision(source) } })
     setPreview(undefined)
     setFeedback(undefined)
   }
-  useSettingsDraft(dirty, saving, () => resetEditor(), JSON.stringify([conversationId, base?.revision, draft]))
+  useSettingsDraft(dirty, saving, () => resetEditor(), editor, () => latestEditor.current, () => isEditorDirty(latestEditor.current))
 
   useEffect(() => {
     let active = true
@@ -167,14 +178,13 @@ export function ConversationContextWorkspace({
       <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.contextTrialHint')}</Text>
       <Text style={[typography.label, { color: colors.text }]}>{t('usage.contextThreshold')}</Text>
       <TextInput testID="context-threshold-input" accessibilityLabel={t('usage.contextThreshold')} keyboardType="decimal-pad"
-        value={draft.text} editable={!saving} onChangeText={text => { setDraft({ inherit: false, text }); setPreview(undefined); setFeedback(undefined) }}
+        value={draft.text} editable={!saving} onChangeText={text => editDraft({ inherit: false, text })}
         style={[typography.body, styles.input, { color: colors.text, backgroundColor: colors.ui.semantic.surface.muted, borderColor: colors.ui.semantic.chrome.border }]} />
       <Text style={[typography.body, { color: colors.textSecondary }]}>{t(draft.inherit ? 'usage.contextInherited' : 'usage.contextConversationOverride')}</Text>
       <View style={styles.actions}>
         <IsleButton label={t('usage.contextPreview')} disabled={saving || conflict} onPress={previewDraft} />
-        <IsleButton label={t('usage.contextRestore')} disabled={saving} onPress={() => {
-          setDraft({ inherit: true, text: String(thresholdPercent(globalThreshold)) }); setPreview(undefined); setFeedback(undefined)
-        }} />
+        <IsleButton label={t('usage.contextRestore')} disabled={saving}
+          onPress={() => editDraft({ inherit: true, text: String(thresholdPercent(globalThreshold)) })} />
       </View>
       {conflict ? <View style={{ gap: 10 }}>
         <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.contextConflict')}</Text>
