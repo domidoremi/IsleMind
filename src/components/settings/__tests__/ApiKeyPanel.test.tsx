@@ -62,7 +62,12 @@ jest.mock('@/components/providers/ProviderLocalUsage', () => ({ ProviderLocalUsa
 jest.mock('@/components/ui/isle', () => {
   const actual = jest.requireActual<typeof import('@/components/ui/isle')>('@/components/ui/isle')
   const ActualButton = actual.IsleButton
+  const ActualPressable = actual.IslePressable
   return { ...actual, useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
+    IslePressable: (props: React.ComponentProps<typeof ActualPressable>) => {
+      if (props.accessibilityLabel === 'common.delete' && props.onPress) mockEditorPresses['common.delete'] = props.onPress
+      return <ActualPressable {...props} />
+    },
     IsleButton: (props: React.ComponentProps<typeof ActualButton>) => {
       if ((props.label === 'settingsWorkspace.reset' || props.label === 'settingsWorkspace.reload' || props.label === 'settingsSubsystem.saveChoose' || props.label === 'common.save') && props.onPress) mockEditorPresses[props.label] = props.onPress
       return <ActualButton {...props} />
@@ -1310,6 +1315,141 @@ it.each(['resolve', 'reject'] as const)('keeps a running provider removal locked
   await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
   expect(mockConfirm).toHaveBeenCalledTimes(2)
   expect(mockRemove).toHaveBeenCalledTimes(1)
+})
+
+it.each([false, true])('ignores a retained delete action after a provider switch (return to first: %s)', async returnToFirst => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  useSettingsStore.setState({ providers: [first, second] })
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  let action = screen.getByRole('button', { name: 'common.delete' }).unstable_fiber
+  while (action && action.memoizedProps?.label !== 'common.delete') action = action.return
+  if (!action) throw Error('Delete action not found')
+  const retainedDelete = action.memoizedProps.onPress as () => void
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="advanced" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  mockToast.mockClear()
+  await act(() => { retainedDelete() })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockRemove).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockFlushSettings).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  await waitFor(() => expect(mockFlushSettings).toHaveBeenCalledTimes(1))
+  expect(mockRemove).toHaveBeenCalledWith(returnToFirst ? 'fixture' : 'second', expect.anything())
+})
+
+it.each([false, true])('retires pending delete consent on provider switch without releasing a fresh review (return to first: %s)', async returnToFirst => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  useSettingsStore.setState({ providers: [first, second] })
+  let approveOld!: (accepted: boolean) => void
+  let approveCurrent!: (accepted: boolean) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approveOld = resolve }))
+    .mockReturnValueOnce(new Promise<boolean>(resolve => { approveCurrent = resolve }))
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  const retired = mockConfirm.mock.calls[0][0]
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="advanced" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  expect(retired.signal.aborted).toBe(true)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  expect(screen.getByRole('button', { name: 'common.delete' })).toBeEnabled()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(2))
+  const current = mockConfirm.mock.calls[1][0]
+  mockToast.mockClear()
+  await act(() => approveOld(true))
+  expect(mockRemove).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockFlushSettings).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(current.signal.aborted).toBe(false)
+  expect(screen.getByRole('button', { name: 'common.delete' })).toBeDisabled()
+  await act(() => approveCurrent(true))
+  await waitFor(() => expect(mockFlushSettings).toHaveBeenCalledTimes(1))
+  expect(mockRemove).toHaveBeenCalledWith(returnToFirst ? 'fixture' : 'second', expect.anything())
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerDeleted' }))
+})
+
+it('keeps a new provider delete review started in a layout effect before prior focus cleanup', async () => {
+  const first = fixture()
+  const second = { ...first, id: 'second', name: 'Second connection' }
+  useSettingsStore.setState({ providers: [first, second] })
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
+  function Visit({ provider }: { provider: AIProvider }) {
+    useLayoutEffect(() => {
+      if (provider.id !== second.id) return
+      const remove = mockEditorPresses['common.delete']
+      if (!remove) throw Error('Delete action not captured')
+      remove(mockEditorPressEvent)
+    }, [provider.id])
+    return <ApiKeyPanel provider={provider} expanded hideHeader initialView="advanced" />
+  }
+  const screen = await render(<Visit provider={first} />)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await screen.rerender(<Visit provider={second} />)
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  const review = mockConfirm.mock.calls[0][0]
+  try {
+    expect(review.signal).toBeInstanceOf(AbortSignal)
+    expect(review.signal.aborted).toBe(false)
+  } finally {
+    await act(() => approve(true))
+  }
+  await waitFor(() => expect(mockRemove).toHaveBeenCalledWith('second', {
+    expectedProvider: expect.objectContaining({ id: 'second', name: 'Second connection' }),
+    signal: expect.any(AbortSignal),
+  }))
+  expect(mockFlushProviders).toHaveBeenCalledTimes(1)
+  expect(mockFlushSettings).toHaveBeenCalledTimes(1)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerDeleted' }))
+})
+
+it.each(['removal', 'providers', 'settings', 'settings-failure'] as const)('finishes an admitted delete without stale feedback after a provider revisit during %s', async stage => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  useSettingsStore.setState({ providers: [first, second] })
+  let complete!: () => void
+  mockConfirm.mockResolvedValueOnce(true)
+  if (stage === 'removal') {
+    mockRemove.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve }))
+  } else if (stage === 'providers') {
+    mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve }))
+  } else {
+    mockFlushSettings.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+      complete = stage === 'settings' ? resolve : () => reject(Error('synthetic retired deletion persistence failure'))
+    }))
+  }
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  await waitFor(() => expect(stage === 'removal' ? mockRemove : stage === 'providers' ? mockFlushProviders : mockFlushSettings).toHaveBeenCalledTimes(1))
+  const removalSignal = mockRemove.mock.calls[0][1].signal
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="advanced" />)
+  await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  expect(removalSignal.aborted).toBe(false)
+  expect(screen.getByRole('button', { name: 'common.delete', includeHiddenElements: true })).toBeDisabled()
+  mockToast.mockClear()
+  await act(() => complete())
+  expect(mockRemove).toHaveBeenCalledTimes(1)
+  expect(mockFlushProviders).toHaveBeenCalledTimes(1)
+  expect(mockFlushSettings).toHaveBeenCalledTimes(1)
+  expect(mockToast).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  expect(screen.getByRole('button', { name: 'common.delete' })).toBeEnabled()
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  await waitFor(() => expect(mockFlushSettings).toHaveBeenCalledTimes(2))
+  expect(mockRemove).toHaveBeenCalledTimes(2)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerDeleted' }))
 })
 
 it('binds provider saves and confirmed removal to the shown snapshot and screen signal', async () => {

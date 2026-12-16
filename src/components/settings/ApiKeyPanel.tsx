@@ -415,24 +415,24 @@ export function ApiKeyPanel({
     && JSON.stringify(liveEditorDraft.current.draft) !== baseline.current, [])
   const saveLock = useRef<'saving' | 'clipboard' | 'probing' | null>(null)
   const lifetime = useSettingsLifetime()
-  const removalConfirmation = useRef<AbortController | null>(null)
+  const providerSession = useRef({ id: provider.id })
+  // Returning to the same provider must not revive work from its previous visit.
+  if (providerSession.current.id !== provider.id) providerSession.current = { id: provider.id }
+  const renderedProviderSession = providerSession.current
+  const removalConfirmation = useRef<{ controller: AbortController; visit: typeof renderedProviderSession } | null>(null)
   const removalFocused = useRef(false)
   useFocusEffect(useCallback(() => {
     removalFocused.current = true
     return () => {
       removalFocused.current = false
       const pending = removalConfirmation.current
-      if (!pending) return
+      if (!pending || pending.visit !== renderedProviderSession) return
       removalConfirmation.current = null
-      pending.abort()
+      pending.controller.abort()
       saveLock.current = null
       if (!lifetime.current?.signal.aborted) setTask('idle')
     }
-  }, []))
-  const providerSession = useRef({ id: provider.id })
-  // Returning to the same provider must not revive work from its previous visit.
-  if (providerSession.current.id !== provider.id) providerSession.current = { id: provider.id }
-  const renderedProviderSession = providerSession.current
+  }, [renderedProviderSession]))
   function resetEditor(next = provider) {
     const draft = createProviderEditorDraft(next)
     baseline.current = JSON.stringify(draft)
@@ -1065,10 +1065,12 @@ export function ApiKeyPanel({
 
   async function confirmRemoveProvider() {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || !removalFocused.current || saveLock.current || isBusy || isActivationRunning) return
+    const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
+    if (!isCurrent() || !removalFocused.current || saveLock.current || isBusy || isActivationRunning) return
     const expectedProvider = snapshotProviderConfiguration(provider)
     const confirmation = new AbortController()
-    removalConfirmation.current = confirmation
+    const pendingConfirmation = { controller: confirmation, visit: renderedProviderSession }
+    removalConfirmation.current = pendingConfirmation
     let running = false
     saveLock.current = 'saving'
     setTask('saving')
@@ -1081,19 +1083,19 @@ export function ApiKeyPanel({
       tone: 'danger',
       signal: confirmation.signal,
     }).catch(() => false)
-    if (!confirmed || signal?.aborted || confirmation.signal.aborted || removalConfirmation.current !== confirmation) return
+    if (!confirmed || !isCurrent() || confirmation.signal.aborted || removalConfirmation.current !== pendingConfirmation) return
     // Once admitted, the write owns the lock until persistence settles across focus changes.
     removalConfirmation.current = null
     running = true
     await removeProvider(provider.id, { expectedProvider, signal })
     await useSettingsStore.getState().flushProviderPersistence()
     await flushPersistedSettings()
-    if (signal?.aborted) return
+    if (!isCurrent()) return
     dialog.toast({ title: t('apiKeyPanel.providerDeleted'), message: providerDisplayName, tone: 'mint' })
     } catch (error) {
-      if (!signal?.aborted && !confirmation.signal.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
+      if (isCurrent() && !confirmation.signal.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
     } finally {
-      if (running || removalConfirmation.current === confirmation) {
+      if (running || removalConfirmation.current === pendingConfirmation) {
         removalConfirmation.current = null
         saveLock.current = null
         if (!signal?.aborted) setTask('idle')
