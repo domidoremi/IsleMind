@@ -135,7 +135,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       }
       return controlRun(runId, async (active) => {
         const checkpoint = active.run.lifecycleCheckpoint
-        if (!checkpoint || checkpoint.summaryRecovery || active.exactSummaryRecovery
+        if (active.cancellationRequested || active.run.cancellationRequestedAt !== undefined
+          || !checkpoint || checkpoint.summaryRecovery || active.exactSummaryRecovery
           || checkpoint.steering.length >= 64 || active.run.status === 'awaiting-confirmation'
           || active.run.status === 'running' && active.completingTurn) {
           return err('run_not_active', 'This run cannot accept steering at this boundary.', { retryable: false })

@@ -161,7 +161,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const hasOutput = Boolean(output.trim())
   const canSaveOutput = run?.status === 'succeeded' && run.result !== undefined && hasOutput
   const controlsAvailable = !!run && !legacy && !terminal && !run.parentRunId
-  const canSteer = controlsAvailable && !run?.pendingModelOperation && recovery !== 'reconciliation'
+  const canSteer = controlsAvailable && run?.cancellationRequestedAt === undefined
+    && !run?.pendingModelOperation && recovery !== 'reconciliation'
   const needsConversation = !agentOwned && !!run && ['paused', 'awaiting-confirmation'].includes(run.status)
   const openConversation = run && onOpenConversation ? <IsleButton testID="agent-run-open-chat"
     label={t(needsConversation && run.responseMessageId ? 'taskExperience.continueInConversation' : 'taskExperience.openConversation')}

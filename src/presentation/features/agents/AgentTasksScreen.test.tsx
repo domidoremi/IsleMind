@@ -366,11 +366,15 @@ it('shows the same cancellation progress in task history and run details', async
     }
     await fireEvent.press(view.getByTestId('agent-task-filter-active'))
     expectStatus('agentTasks.status.running', true)
+    await fireEvent.press(view.getByTestId('agent-run-adjust-toggle'))
+    expect(view.getByLabelText('agentTasks.steer')).toBeOnTheScreen()
 
     const stopping = { ...run, cancellationRequestedAt: 0, journalSequence: 3 }
     fx.mocks.listRuns.mockResolvedValue([stopping])
     await act(async () => fx.emit(stopping, { type: 'run.cancellation-requested' }))
     expectStatus('agentTasks.cancelling', false)
+    expect(view.queryByLabelText('agentTasks.steer')).toBeNull()
+    expect(view.queryByRole('button', { name: 'agentTasks.sendSteering' })).toBeNull()
 
     const stopped = { ...stopping, status: 'cancelled' as const, completedAt: 1, journalSequence: 4 }
     fx.mocks.listRuns.mockResolvedValue([stopped])
