@@ -429,7 +429,12 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => handleAndroidLeafBack())
     return () => subscription.remove()
   }, [navigation])
-  useBrowserLeaveGuard(dirty || busy, confirmLeave)
+  useBrowserLeaveGuard(dirty || busy, confirmLeave, () => {
+    const session = currentSession()
+    const current = latestState.current
+    return !!session && current.scope === session.scope
+      && (current.operation !== null || resolveDocumentDraftState(current).dirty)
+  })
 
   function changePreview(next: boolean, focusBody = true) {
     if (next === preview) return

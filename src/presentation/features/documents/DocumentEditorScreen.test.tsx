@@ -978,6 +978,158 @@ it('requires fresh discard consent after the reviewed draft changes', async () =
   await view.unmount()
 })
 
+it.each(['saved', 'new'] as const)('protects the first %s edit from browser unload before rendering and releases a synchronous undo', async kind => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  if (kind === 'new') delete mockRoute.id
+  const { browser, restore } = installTestBrowser()
+  const f = fixture()
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  const unload = () => new Event('beforeunload', { cancelable: true })
+  try {
+    const baseline = view.result.current.draft!.body
+    expect(view.result.current.loading).toBe(false)
+    expect(view.result.current.dirty).toBe(false)
+    const clean = unload()
+    browser.dispatchEvent(clean)
+    expect(clean.defaultPrevented).toBe(false)
+
+    const firstInput = unload()
+    await act(() => {
+      view.result.current.editDraft({ body: 'First input before the dirty render' })
+      expect(view.result.current.dirty).toBe(false)
+      browser.dispatchEvent(firstInput)
+    })
+    expect(firstInput.defaultPrevented).toBe(true)
+    expect(view.result.current.dirty).toBe(true)
+
+    const reverted = unload()
+    await act(() => {
+      view.result.current.editDraft({ body: baseline })
+      expect(view.result.current.dirty).toBe(true)
+      browser.dispatchEvent(reverted)
+    })
+    expect(reverted.defaultPrevented).toBe(false)
+    expect(view.result.current.dirty).toBe(false)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+
+    await act(() => view.result.current.editDraft({ body: 'Dirty when the editor unmounts' }))
+  } finally {
+    await view.unmount()
+    const afterUnmount = unload()
+    browser.dispatchEvent(afterUnmount)
+    restore()
+    expect(afterUnmount.defaultPrevented).toBe(false)
+  }
+})
+
+it.each([
+  ['saved', false], ['saved', true], ['new', false], ['new', true],
+] as const)('protects the first %s edit from browser traversal before rendering when discard is %s', async (kind, discard) => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  if (kind === 'new') delete mockRoute.id
+  const back = () => Object.assign(new Event('navigate', { cancelable: true }), {
+    navigationType: 'traverse', destination: { sameDocument: true, key: 'library-entry' },
+  })
+  const replayed: Event[] = []
+  const committed = deferred<{ key: string }>()
+  const navigation = Object.assign(new EventTarget(), {
+    currentEntry: { key: 'editor-entry' },
+    traverseTo: jest.fn(() => {
+      const event = back()
+      replayed.push(event)
+      navigation.dispatchEvent(event)
+      return { committed: committed.promise, finished: committed.promise }
+    }),
+  })
+  const dispose = installNavigationApiBrowserHistory(navigation as unknown as Navigation, () => ({ routes: [{ key: 'document-editor' }] }))
+  const { browser, restore } = installTestBrowser(navigation)
+  const f = fixture()
+  const confirmed = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirmed.promise)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    const baseline = view.result.current.draft!.body
+    expect(view.result.current.loading).toBe(false)
+    expect(view.result.current.dirty).toBe(false)
+    const clean = back()
+    navigation.dispatchEvent(clean)
+    expect(clean.defaultPrevented).toBe(false)
+    expect(mockConfirm).not.toHaveBeenCalled()
+
+    const firstInput = back()
+    await act(() => {
+      view.result.current.editDraft({ body: 'First input reviewed for discard' })
+      expect(view.result.current.dirty).toBe(false)
+      navigation.dispatchEvent(firstInput)
+    })
+    expect(firstInput.defaultPrevented).toBe(true)
+    expect(view.result.current.dirty).toBe(true)
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'documents.discardTitle' }))
+    expect(navigation.traverseTo).not.toHaveBeenCalled()
+
+    await act(() => confirmed.resolve(discard))
+    expect(view.result.current.draft?.body).toBe('First input reviewed for discard')
+    if (discard) {
+      expect(navigation.traverseTo).toHaveBeenCalledTimes(1)
+      expect(navigation.traverseTo).toHaveBeenCalledWith('library-entry')
+      expect(replayed[0].defaultPrevented).toBe(false)
+      await act(() => committed.resolve({ key: 'library-entry' }))
+    } else {
+      expect(navigation.traverseTo).not.toHaveBeenCalled()
+      const reverted = back()
+      await act(() => {
+        view.result.current.editDraft({ body: baseline })
+        expect(view.result.current.dirty).toBe(true)
+        navigation.dispatchEvent(reverted)
+      })
+      expect(reverted.defaultPrevented).toBe(false)
+      expect(view.result.current.dirty).toBe(false)
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+    }
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+    await act(() => view.result.current.editDraft({ body: 'Dirty when the editor unmounts' }))
+  } finally {
+    await view.unmount()
+    const afterUnmount = back()
+    const unload = new Event('beforeunload', { cancelable: true })
+    navigation.dispatchEvent(afterUnmount)
+    browser.dispatchEvent(unload)
+    dispose()
+    restore()
+    expect(afterUnmount.defaultPrevented).toBe(false)
+    expect(unload.defaultPrevented).toBe(false)
+  }
+})
+
+it('keeps browser unload available while saved-document recovery is still loading without a draft', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const { browser, restore } = installTestBrowser()
+  const f = fixture(), recovery = enableRecovery(f)
+  const loaded = deferred<Awaited<ReturnType<typeof recovery.load>>>()
+  recovery.load.mockReturnValueOnce(loaded.promise)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    expect(view.result.current.loading).toBe(true)
+    expect(view.result.current.draft).toBeNull()
+    const unload = new Event('beforeunload', { cancelable: true })
+    browser.dispatchEvent(unload)
+    expect(unload.defaultPrevented).toBe(false)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(f.get).not.toHaveBeenCalled()
+    await act(() => loaded.resolve({ cursor: new DocumentRecoveryCursor(recovery.key(), 'generation', null), content: null }))
+    expect(view.result.current.loading).toBe(false)
+    expect(view.result.current.dirty).toBe(false)
+    expect(view.result.current.draft?.body).toBe(f.durable().body)
+  } finally {
+    await view.unmount()
+    restore()
+  }
+})
+
 it('protects the exact unsaved draft on same-document browser Back and replays only after discard', async () => {
   jest.replaceProperty(Platform, 'OS', 'web')
   delete mockRoute.id
@@ -1163,24 +1315,30 @@ it('keeps the editor mounted across preview and restores focus only when explici
 
 it('restores a backward web body selection when returning from preview', async () => {
   jest.replaceProperty(Platform, 'OS', 'web')
+  const { restore } = installTestBrowser()
   const request = jest.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(73)
   const { repository } = fixture()
   const editor = await renderHook(() => useDocumentEditorController(repository))
-  const input = {
-    focus: jest.fn(), blur: jest.fn(), scrollTop: 42,
-    selectionStart: 2, selectionEnd: 6, selectionDirection: 'backward', setSelectionRange: jest.fn(),
+  try {
+    const input = {
+      focus: jest.fn(), blur: jest.fn(), scrollTop: 42,
+      selectionStart: 2, selectionEnd: 6, selectionDirection: 'backward', setSelectionRange: jest.fn(),
+    }
+    editor.result.current.bodyInput.current = input as unknown as typeof editor.result.current.bodyInput.current
+
+    await act(async () => editor.result.current.changePreview(true))
+    input.selectionDirection = 'forward'
+    input.scrollTop = 0
+    await act(async () => editor.result.current.changePreview(false))
+    await act(async () => request.mock.lastCall![0](0))
+
+    expect(input.focus).toHaveBeenCalledTimes(1)
+    expect(input.setSelectionRange).toHaveBeenCalledWith(2, 6, 'backward')
+    expect(input.scrollTop).toBe(42)
+  } finally {
+    await editor.unmount()
+    restore()
   }
-  editor.result.current.bodyInput.current = input as unknown as typeof editor.result.current.bodyInput.current
-
-  await act(async () => editor.result.current.changePreview(true))
-  input.selectionDirection = 'forward'
-  input.scrollTop = 0
-  await act(async () => editor.result.current.changePreview(false))
-  await act(async () => request.mock.lastCall![0](0))
-
-  expect(input.focus).toHaveBeenCalledTimes(1)
-  expect(input.setSelectionRange).toHaveBeenCalledWith(2, 6, 'backward')
-  expect(input.scrollTop).toBe(42)
 })
 
 it('restores Android writing focus and the same selection after a pending save unlocks the body', async () => {
