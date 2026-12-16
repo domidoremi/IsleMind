@@ -122,7 +122,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => handleAndroidLeafBack())
     return () => subscription.remove()
   }, [navigation])
-  useBrowserLeaveGuard(blocked, leave)
+  useBrowserLeaveGuard(blocked, leave, hasUnsavedWork)
   async function start() {
     if (!conversationId || !mounted.current) return
     const session = sessionFor(conversationId), input = { conversationId, ...session.draft }
