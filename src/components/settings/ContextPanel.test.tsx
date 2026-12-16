@@ -2642,6 +2642,97 @@ it.each(['file', 'text'] as const)('suppresses a late %s import result after unm
   expect(mockDocuments).toHaveBeenCalledTimes(1)
 })
 
+it.each([
+  { label: 'contextPanel.knowledgeTitle', approved: false },
+  { label: 'contextPanel.body', approved: false },
+  { label: 'contextPanel.knowledgeTitle', approved: true },
+  { label: 'contextPanel.body', approved: true },
+])('reviews the first plain-text draft in $label before same-batch leave (approved: $approved)', async ({ label, approved }) => {
+  mockConfirm.mockResolvedValueOnce(approved)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText('First input')
+    mockRemove({ data: { action: { type: 'GO_BACK' } } })
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockDispatch).toHaveBeenCalledTimes(approved ? 1 : 0)
+  expect(screen.getByLabelText(label)).toHaveProp('value', approved ? '' : 'First input')
+  expect(mockImportPlainText).not.toHaveBeenCalled()
+  if (approved) {
+    mockConfirm.mockClear()
+    await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockDispatch).toHaveBeenCalledTimes(2)
+  }
+})
+
+it.each([
+  { label: 'contextPanel.knowledgeTitle', restored: false },
+  { label: 'contextPanel.body', restored: false },
+  { label: 'contextPanel.knowledgeTitle', restored: true },
+  { label: 'contextPanel.body', restored: true },
+])('rejects stale plain-text draft leave approval after same-batch input in $label (restored: $restored)', async ({ label, restored }) => {
+  let approve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
+  await fireEvent.changeText(screen.getByLabelText(label), 'Reviewed input')
+  await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const field = screen.getByLabelText(label)
+    field.props.onChangeText('Latest input')
+    if (restored) field.props.onChangeText('Reviewed input')
+    approve(true)
+    await Promise.resolve()
+  })
+  expect(mockDispatch).not.toHaveBeenCalled()
+  expect(screen.getByLabelText(label)).toHaveProp('value', restored ? 'Reviewed input' : 'Latest input')
+  expect(mockImportPlainText).not.toHaveBeenCalled()
+  await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockDispatch).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText(label)).toHaveProp('value', '')
+})
+
+it.each(['contextPanel.knowledgeTitle', 'contextPanel.body'])('allows same-batch leave after the plain-text draft in %s returns to empty', async label => {
+  mockConfirm.mockResolvedValue(false)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
+  await fireEvent.changeText(screen.getByLabelText(label), 'Unfinished input')
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText('')
+    mockRemove({ data: { action: { type: 'GO_BACK' } } })
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockDispatch).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText(label)).toHaveProp('value', '')
+})
+
+it('retains a newer plain-text draft entered in the same batch as an earlier import completes', async () => {
+  let finish!: () => void
+  mockImportPlainText.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Earlier draft imported' }) }))
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
+  await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeTitle'), 'Earlier title')
+  await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Earlier text')
+  await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
+  await waitFor(() => expect(mockImportPlainText).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    screen.getByLabelText('contextPanel.knowledgeTitle').props.onChangeText('Latest title')
+    screen.getByLabelText('contextPanel.body').props.onChangeText('Latest text')
+    finish()
+    await Promise.resolve()
+  })
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated' })))
+  expect(mockImportPlainText).toHaveBeenCalledWith('Earlier title', 'Earlier text', undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  expect(screen.getByLabelText('contextPanel.knowledgeTitle')).toHaveProp('value', 'Latest title')
+  expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'Latest text')
+})
+
 it('retains a newer knowledge text draft when an earlier import completes', async () => {
   let finish!: () => void
   mockImportPlainText.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Imported earlier draft' }) }))

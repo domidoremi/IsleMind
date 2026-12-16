@@ -366,9 +366,12 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   const [plainTitle, setPlainTitle] = useState('')
   const [plainText, setPlainText] = useState('')
   const plainDraft = useRef({ title: plainTitle, text: plainText })
-  if (plainDraft.current.title !== plainTitle || plainDraft.current.text !== plainText) {
-    plainDraft.current = { title: plainTitle, text: plainText }
+  function changePlainDraft(next: { title: string; text: string }) {
+    if (plainDraft.current.title !== next.title || plainDraft.current.text !== next.text) plainDraft.current = next
+    setPlainTitle(next.title)
+    setPlainText(next.text)
   }
+  const clearPlainDraft = () => changePlainDraft({ title: '', text: '' })
   const reviewedPlainDraft = plainDraft.current
   const target = useSettingsTarget()
   const [activeContextSection, setActiveContextSection] = useState<'search' | 'rag' | 'credentials' | 'tools' | null>(target === 'tool-declarations' ? 'tools' : null)
@@ -384,7 +387,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   const showContext = section === 'all' || section === 'context'
   const showMemory = section === 'all' || section === 'memory'
   const showKnowledge = section === 'all' || section === 'knowledge'
-  useSettingsDraft(showKnowledge && Boolean(plainTitle || plainText), importing, () => { setPlainTitle(''); setPlainText('') }, JSON.stringify([showKnowledge, plainTitle, plainText]))
+  useSettingsDraft(showKnowledge && Boolean(plainTitle || plainText), importing, clearPlainDraft, plainDraft.current,
+    () => plainDraft.current, () => showKnowledge && Boolean(plainDraft.current.title || plainDraft.current.text))
   const pendingMemories = useMemo(() => memories.filter((memory) => memory.status === 'pending'), [memories])
   const memoryReviewSummary = useMemo(() => buildMemoryReviewSummary(memories), [memories])
   const memoryStatusCounts = useMemo(() => countMemoryStatuses(memories), [memories])
@@ -980,7 +984,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       operation.phase = 'readback'
       setImportCanCancel(false)
       if (kind === 'text' && result.ok && reviewedPlainDraft === plainDraft.current) {
-        setPlainTitle(''); setPlainText('')
+        clearPlainDraft()
       }
       if (result.ok) {
         if (!await refreshAfterAssetWrite(controller.signal)) return
@@ -1613,8 +1617,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       onCancel={importCanCancel ? cancelKnowledgeImport : undefined}
       plainTitle={plainTitle}
       plainText={plainText}
-      onPlainTitleChange={setPlainTitle}
-      onPlainTextChange={setPlainText}
+      onPlainTitleChange={title => changePlainDraft({ ...plainDraft.current, title })}
+      onPlainTextChange={text => changePlainDraft({ ...plainDraft.current, text })}
       onImportFile={() => { if (!importReadbackRequiredRef.current && !rebuildReadbackRequiredRef.current && !selfTestReadbackRequiredRef.current) void mutateAssets(() => runKnowledgeImport('file')) }}
       onImportPlainText={() => { if (!importReadbackRequiredRef.current && !rebuildReadbackRequiredRef.current && !selfTestReadbackRequiredRef.current && reviewedPlainDraft === plainDraft.current) void mutateAssets(() => runKnowledgeImport('text')) }}
     />
