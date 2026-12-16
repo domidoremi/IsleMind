@@ -17,23 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.196",
-  "sourceAndroidVersionCode": 321,
-  "includedThroughCommit": "2e01c201124fac067038eab81d7545bbec392acd",
+  "sourceVersion": "1.1.197",
+  "sourceAndroidVersionCode": 322,
+  "includedThroughCommit": "031142e619798f669d18286effe1d629184f9bdc",
   "lastUpdate": {
     "date": "2026-12-16",
-    "previousVersion": "1.1.195",
-    "previousVersionCommit": "e5d20d48dc9120996647fb768f5d88d9d64c8a62",
-    "previousIncludedThroughCommit": "cbaa7742ca50cda957b63085c3686c5a4b9f9cde",
+    "previousVersion": "1.1.196",
+    "previousVersionCommit": "5d94e1ef4e52e44603163f201117f7212c3eee57",
+    "previousIncludedThroughCommit": "2e01c201124fac067038eab81d7545bbec392acd",
     "verifiedLatestPushes": [
-      "8939c42c57cdc2adfea0c30c89a6a17cbefea8f8",
-      "119581ea0ebd8648d94ef87f74fa18250c43a85f",
-      "d3c8c17adbb28a8b103ec122069b85cb2109f924",
-      "0f5827fd43f9d36bcf8d846dc3c17e1a8c5dbcac",
-      "72966e2f0e000fdebef47bc3166bad3a3a81c62e",
-      "2e01c201124fac067038eab81d7545bbec392acd"
+      "03adff3dcb12f1d286a89e8c6b9816ddb7d75584",
+      "d2cecbc4c60787bb148b38f45c9ec159ade0ab3d",
+      "2f9942d443389cfa4cd2356144d3e58ac7fc2ca1",
+      "84ef4c2c8d4ee433d64ea22adf82a558991b13a8",
+      "876dbde3d78c7377c0a8fa667c4e22bd2b8aaced",
+      "031142e619798f669d18286effe1d629184f9bdc"
     ],
-    "checkpointReason": "工具续答中断时保留已收到的回答，排除分段工具指令。聊天和历史搜索隐藏助手委派指令。任务文档保留可见正文和引用。聊天、任务、SQLite 历史和 Rich 取消回归通过，架构契约及 TypeScript 检查通过。真机、真实模型和 SQLite 文档落盘还没验证。"
+    "checkpointReason": "任务结果仅有最终正文时显示保存入口；任务读取失败时保留补充指令草稿；取消期间拒绝补充、恢复和确认操作；重启后收尾暂停任务的取消，并对恢复写入失败返回可重试错误；修正零时刻取消的活动显示。任务界面、活动显示、运行时资源及真实 SQLite 取消恢复回归、TypeScript 检查通过。真机、真实模型和文档落盘还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
