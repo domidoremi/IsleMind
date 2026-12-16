@@ -48,7 +48,7 @@ export function agentActivityState(trace: ProcessTrace, run: AssistantRun) {
   }
   if (trace.status === 'error' && NOT_EXECUTED_CODES.has(String(trace.metadata?.code ?? ''))) return 'notExecuted'
   if (trace.status !== 'running') return trace.status
-  if (run.status === 'running' && !run.cancellationRequestedAt) return 'running'
+  if (run.status === 'running' && run.cancellationRequestedAt === undefined) return 'running'
   if (run.lifecycleCheckpoint?.effectCertainty === 'uncertain') return 'uncertain'
   return 'incomplete'
 }

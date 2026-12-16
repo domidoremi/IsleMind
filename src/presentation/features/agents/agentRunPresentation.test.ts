@@ -41,6 +41,15 @@ it('marks missing receipts as incomplete or uncertain, never completed', () => {
   expect(agentActivityState(trace, { status: 'cancelled', lifecycleCheckpoint: { effectCertainty: 'uncertain' } } as AssistantRun)).toBe('uncertain')
 })
 
+it.each(['none', 'uncertain'] as const)('shows stopped %s activity when cancellation was requested at time zero', effectCertainty => {
+  const trace = { status: 'running' } as ProcessTrace
+  const active = { status: 'running', lifecycleCheckpoint: { effectCertainty } } as AssistantRun
+  const stopped = effectCertainty === 'uncertain' ? 'uncertain' : 'incomplete'
+  expect(agentActivityState(trace, active)).toBe('running')
+  expect(agentActivityState(trace, { ...active, cancellationRequestedAt: 0 })).toBe(stopped)
+  expect(agentActivityState(trace, { ...active, cancellationRequestedAt: 1 })).toBe(stopped)
+})
+
 it('derives confirmation expiry from the durable request time', () => {
   const pending = { requestedAt: 1_000 } as NonNullable<AssistantRun['pendingModelOperation']>
   expect(agentConfirmationExpiry({ pendingModelOperation: pending } as AssistantRun, 1_000 + 15 * 60_000)).toEqual({ expiresAt: 1_000 + 15 * 60_000, expired: false })
