@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.207` |
-| 源码 Android 版本码 | `332` |
+| 当前源码版本 | `1.1.208` |
+| 源码 Android 版本码 | `333` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 选择模型前会保存未保存的草稿。切换服务商后，旧的保存、模型选择和连接开关操作不会再影响新页面。
-- 读取剪贴板期间继续编辑，会取消旧粘贴结果。重新粘贴会使用当前输入。
+- 接口探测使用当前连接信息与密钥。等待期间继续编辑，旧结果不会覆盖新输入。
+- 切换或关闭服务商编辑器后，旧连接建议失效。手动选择协议也会关闭旧建议。
 - 切换服务商会关闭旧删除确认。返回原服务商后，需要重新确认。
 
-[完整更新说明](docs/release/v1.1.207.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.208.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

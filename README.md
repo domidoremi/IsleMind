@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.207` |
-| Source Android versionCode | `332` |
+| Current source version | `1.1.208` |
+| Source Android versionCode | `333` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Choosing a model saves any pending edits first. Old saves, model choices, and connection toggles no longer affect the editor after you switch providers.
-- Editing while a clipboard read is pending cancels the old paste result. A fresh paste uses the current input.
+- Interface detection uses the current connection settings and credentials. Pending results do not overwrite newer inputs.
+- Switching providers or closing the editor retires old connection suggestions. Choosing a protocol by hand also dismisses the old suggestion.
 - Switching providers closes the old delete confirmation. Returning to that provider requires a new confirmation.
 
-[Full update notes](docs/release/v1.1.207.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.208.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
