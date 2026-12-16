@@ -39,7 +39,8 @@ it('registers unfinished raw color input as a draft and never claims it is saved
   const onChange = jest.fn()
   const view = await render(<IsleThemeProvider><SettingsThemeAccentControl previewOnly draftRef={draftRef} onChange={onChange} /></IsleThemeProvider>)
   await fireEvent.changeText(view.getByTestId('settings-theme-accent-input'), '#abcd')
-  expect(jest.mocked(useSettingsDraft)).toHaveBeenLastCalledWith(true, false, expect.any(Function), '#abcd')
+  expect(jest.mocked(useSettingsDraft)).toHaveBeenLastCalledWith(true, false, expect.any(Function), '#abcd',
+    expect.any(Function), expect.any(Function))
   expect(onChange).not.toHaveBeenCalled()
   await fireEvent.changeText(view.getByTestId('settings-theme-accent-input'), '#abc')
   await fireEvent.press(view.getByTestId('settings-theme-accent-apply'))

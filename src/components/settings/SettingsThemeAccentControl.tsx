@@ -1,5 +1,5 @@
 import { RadioGroup } from 'animal-island-ui-rn'
-import { useEffect, useId, useMemo, useState, type RefObject } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { View, useWindowDimensions, type GestureResponderEvent } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
@@ -46,6 +46,17 @@ export function SettingsThemeAccentControl({ value, draftRef, onChange, onRawDir
   const [draft, setDraft] = useState(() => draftRef.current.text ?? customValue ?? '')
   const [savedCustom, setSavedCustom] = useState(() => customValue ?? draftRef.current.customAccent)
   const [validated, setValidated] = useState(false)
+  const rawSnapshot = useRef({ text: draft })
+  const readRawSnapshot = () => {
+    const text = draftRef.current.text ?? customValue ?? ''
+    if (rawSnapshot.current.text !== text) rawSnapshot.current = { text }
+    return rawSnapshot.current
+  }
+  const readRawDirty = () => {
+    const text = draftRef.current.text
+    const normalizedText = normalizeThemeAccent(text)
+    return text !== undefined && text !== (customValue ?? '') && (!normalizedText || normalizedText !== value)
+  }
 
   useEffect(() => {
     if (customValue) {
@@ -60,16 +71,19 @@ export function SettingsThemeAccentControl({ value, draftRef, onChange, onRawDir
   const normalized = normalizeThemeAccent(draft)
   const applied = Boolean(normalized && normalized === value)
   const invalid = validated && !normalized
-  const rawDirty = draftRef.current.text !== undefined && draft !== (customValue ?? '') && (!normalized || normalized !== value)
+  const rawDirty = readRawDirty()
   useSettingsDraft(rawDirty, disabled, () => {
     draftRef.current.text = undefined
+    readRawSnapshot()
     setDraft(customValue ?? ''); setValidated(false)
-  }, draft)
+  }, draft, readRawSnapshot, readRawDirty)
   useEffect(() => { onRawDirtyChange?.(rawDirty) }, [onRawDirtyChange, rawDirty])
   const preview = useMemo(() => getColors(mode, canonicalThemeId, undefined, normalized ?? value), [mode, canonicalThemeId, normalized, value])
   const setText = (text: string) => {
     if (disabled) return
     draftRef.current.text = text
+    // Preserve each edit even when the text changes back before React renders.
+    readRawSnapshot()
     setDraft(text)
   }
   const apply = () => {
