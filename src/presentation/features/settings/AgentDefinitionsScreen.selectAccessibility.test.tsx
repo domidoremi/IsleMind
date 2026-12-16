@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { Platform } from 'react-native'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { getColors } from '@/theme/colors'
@@ -75,5 +75,64 @@ it.each(cases)('names all four native agent selectors and reports actual chosen 
   expect(screen.getByRole('combobox', { name: mockTranslate('agents.reviewer') })).toHaveAccessibilityValue({ text: mockTranslate('agents.reviewerModes.read_only') })
   expect(management.save).not.toHaveBeenCalled()
   expect(management.newDraft).toHaveBeenCalledTimes(1)
+  await screen.unmount()
+})
+
+it.each(['resolved', 'rejected'] as const)('disables all four native selectors until a pending save is %s', async (outcome) => {
+  mockLanguage = 'en'
+  const mode = 'light'
+  const colors = getColors(mode, 'animal-island-ui')
+  jest.mocked(useAppTheme).mockReturnValue({ colors, design: colors.design!, canonicalThemeId: 'animal-island-ui', mode, isDark: false } as ReturnType<typeof useAppTheme>)
+  let finishSave!: (value: ReturnType<typeof createAgentDefinition>) => void
+  let failSave!: (error: Error) => void
+  const pendingSave = new Promise<ReturnType<typeof createAgentDefinition>>((resolve, reject) => { finishSave = resolve; failSave = reject })
+  const management = {
+    list: jest.fn().mockResolvedValue([]), get: jest.fn().mockResolvedValue(undefined), save: jest.fn().mockReturnValueOnce(pendingSave), remove: jest.fn(), clear: jest.fn(),
+    newDraft: jest.fn((input) => createAgentDefinition({ ...input, id: 'new-agent' })), importDraft: jest.fn(), exportSaved: jest.fn(),
+  }
+  const screen = await render(<IsleThemeProvider><AgentDefinitionsScreen management={management} /></IsleThemeProvider>)
+  await fireEvent.press(screen.getByRole('button', { name: mockTranslate('agents.create') }))
+  await fireEvent.changeText(screen.getByLabelText(mockTranslate('agents.fields.name')), 'Pending save')
+  await fireEvent.changeText(screen.getByLabelText(mockTranslate('agents.fields.instructions')), 'Keep these instructions')
+  await fireEvent.press(screen.getByRole('button', { name: mockTranslate('settingsWorkspace.advanced') }))
+  const fields = [
+    ['agents.fields.providerId', 'Connection A'],
+    ['agents.fields.modelId', 'model-a'],
+    ['agents.actionCapability', mockTranslate('agents.capabilities.text_only')],
+    ['agents.reviewer', mockTranslate('agents.reviewerModes.off')],
+  ] as const
+  for (const [key] of fields) expect(screen.getByRole('combobox', { name: mockTranslate(key) })).toBeEnabled()
+
+  await fireEvent.press(screen.getByRole('button', { name: mockTranslate('common.save') }))
+  await waitFor(() => expect(management.save).toHaveBeenCalledTimes(1))
+  for (const [key, text] of fields) {
+    const selector = screen.getByRole('combobox', { name: mockTranslate(key) })
+    expect(selector).toBeDisabled()
+    await fireEvent.press(selector)
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    expect(selector).toHaveAccessibilityValue({ text })
+  }
+  const expected = {
+    ...createAgentDefinition({ id: 'new-agent', name: 'Pending save', providerId: 'provider-a', modelId: 'model-a' }),
+    instructions: 'Keep these instructions',
+  }
+  expect(management.save).toHaveBeenCalledWith(expected, undefined, expect.any(AbortSignal))
+
+  await act(async () => {
+    if (outcome === 'resolved') finishSave({ ...expected, revision: 2 })
+    else failSave(new Error('Save failed'))
+    await pendingSave.catch(() => undefined)
+  })
+  if (outcome === 'resolved') await fireEvent.press(screen.getByRole('button', { name: mockTranslate('settingsWorkspace.advanced') }))
+  for (const [key, text] of fields) {
+    const selector = screen.getByRole('combobox', { name: mockTranslate(key) })
+    expect(selector).toBeEnabled()
+    expect(selector).toHaveAccessibilityValue({ text })
+  }
+  await fireEvent.press(screen.getByRole('combobox', { name: mockTranslate('agents.fields.providerId') }))
+  await fireEvent.press(screen.getByRole('option', { name: 'Connection B' }))
+  expect(screen.getByRole('combobox', { name: mockTranslate('agents.fields.providerId') })).toHaveAccessibilityValue({ text: 'Connection B' })
+  expect(management.save).toHaveBeenCalledTimes(1)
+  expect(management.save).toHaveBeenCalledWith(expected, undefined, expect.any(AbortSignal))
   await screen.unmount()
 })
