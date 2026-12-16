@@ -4,6 +4,7 @@ import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext, type SettingsTaskNavigation } from './SettingsSection'
 import { McpCatalogConflictError } from '@/modules/integrations/mcpCatalogPolicy'
 import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
+import { useNavigationLeave } from '@/presentation/app-shell/AppNavigationContext'
 const mockUpsert = jest.fn()
 const mockRemove = jest.fn()
 let mockServers: any[] = []
@@ -11,6 +12,10 @@ let mockPresets: any[] = []
 let mockTarget: string | undefined = 'mcp-add'
 let mockEnabled = true
 let mockButtonPresses: Record<string, () => void> = {}
+let mockLeaveDraft: ReturnType<typeof useNavigationLeave>
+const mockDestination = jest.fn()
+const mockDispatch = jest.fn()
+const mockPreventRemove = jest.fn()
 const mockRefreshManifest = jest.fn()
 const mockToast = jest.fn()
 const mockConfirm = jest.fn()
@@ -18,10 +23,10 @@ const mockNotice = jest.fn()
 const mockList = jest.fn(async (_options?: unknown) => mockServers)
 let mockFocused = true
 jest.mock('expo-router', () => ({
-  useNavigation: jest.fn(),
+  useNavigation: () => ({ dispatch: mockDispatch }),
   useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
 }))
-jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
+jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (...args: unknown[]) => mockPreventRemove(...args) }))
 jest.mock('@/bootstrap/mcpCatalog', () => ({ listMcpServers: (...args: unknown[]) => mockList(...args), refreshMcpManifest: (...args: unknown[]) => mockRefreshManifest(...args), upsertMcpServer: (...args: unknown[]) => mockUpsert(...args), removeMcpServer: (...args: unknown[]) => mockRemove(...args) }))
 jest.mock('@/modules/integrations', () => ({ listMcpRemotePresets: () => mockPresets, normalizeMcpServerUrl: ({ url }: { url: string }) => url, McpCatalogConflictError: require('@/modules/integrations/mcpCatalogPolicy').McpCatalogConflictError }))
 jest.mock('@/bootstrap/pluginManifest', () => ({ createPluginManifestFromMcpServer: () => ({ mcp: [], permissions: [], requiredCapabilities: [], review: { state: 'pending' } }), validatePluginManifest: () => ({ ok: true, errors: [], warnings: [] }) }))
@@ -33,7 +38,10 @@ jest.mock('./SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('./SettingsSection', () => ({ ...jest.requireActual('./SettingsSection'), useSettingsTarget: () => mockTarget, SettingsSection: ({ children }: any) => children }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, TextInput } = require('react-native')
-  return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: MockPressable, IsleChip: Text,
+  return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: (props: any) => {
+    if (props.accessibilityLabel) mockButtonPresses[props.accessibilityLabel] = props.onPress
+    return <MockPressable {...props} />
+  }, IsleChip: Text,
     IsleToggle: ({ title, active, onPress, disabled }: any) => <MockPressable disabled={disabled} accessibilityRole="switch" accessibilityLabel={title} accessibilityState={{ checked: active, disabled }} onPress={onPress}><Text>{title}</Text></MockPressable>, IsleListItem: ({ trailing }: any) => trailing ?? null,
     IsleButton: ({ label, ...props }: any) => {
       mockButtonPresses[label] = props.onPress
@@ -81,6 +89,164 @@ it('exposes busy tool approvals as disabled and keeps their captured state until
   expect(screen.getByRole('switch', { name: 'selected' }).props.accessibilityState.checked).toBe(true)
 })
 beforeEach(() => { mockServers = []; mockPresets = []; mockTarget = 'mcp-add'; mockEnabled = true; mockFocused = true; mockButtonPresses = {}; jest.clearAllMocks(); mockToast.mockReset(); mockList.mockReset().mockImplementation(async () => mockServers); mockConfirm.mockReset().mockResolvedValue(false) })
+
+function LiveMcpNavigationProbe() { mockLeaveDraft = useNavigationLeave(); return null }
+type LiveMcpAction = 'cancel' | 'workspace back' | 'global navigation' | 'route removal'
+const liveMcpActions: LiveMcpAction[] = ['cancel', 'workspace back', 'global navigation', 'route removal']
+function requestLiveMcpAction(action: LiveMcpAction) {
+  if (action === 'cancel') mockButtonPresses['settingsWorkspace.cancel']()
+  else if (action === 'workspace back') mockButtonPresses['common.back']()
+  else if (action === 'global navigation') void mockLeaveDraft(mockDestination)
+  else {
+    const [, remove] = mockPreventRemove.mock.calls.at(-1)!
+    remove({ data: { action: { type: 'GO_BACK' } } })
+  }
+}
+async function renderLiveMcpDraft(editing = false) {
+  const original = { ...remoteServer(), status: 'connected', tools: [{ name: 'previous-tool', enabled: true }], approvedToolNames: ['previous-tool'] }
+  mockUpsert.mockImplementation(async value => { mockServers = [value]; return value })
+  if (editing) { mockTarget = undefined; mockServers = [original] }
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /><LiveMcpNavigationProbe /></SettingsEditBoundary>)
+  if (editing) {
+    await fireEvent.press(screen.getByLabelText(original.name))
+    await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+  }
+  return { screen, original }
+}
+
+it.each(liveMcpActions.flatMap(action => [false, true].map(editing => ({ action, editing }))))(
+  'protects the first live MCP draft before same-batch $action (editing: $editing)', async ({ action, editing }) => {
+    const { screen } = await renderLiveMcpDraft(editing)
+    const label = editing ? 'mcp.url' : 'mcp.name'
+    const value = editing ? 'https://latest.invalid/mcp' : 'Latest name'
+    await act(async () => {
+      screen.getByLabelText(label).props.onChangeText(value)
+      requestLiveMcpAction(action)
+      await Promise.resolve()
+    })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(mockDestination).not.toHaveBeenCalled()
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(screen.getByLabelText(label)).toHaveProp('value', value)
+    expect(mockUpsert).not.toHaveBeenCalled()
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => { requestLiveMcpAction(action); await Promise.resolve() })
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(screen.queryByLabelText(label)).toBeNull()
+    expect(mockDestination).toHaveBeenCalledTimes(action === 'global navigation' ? 1 : 0)
+    expect(mockDispatch).toHaveBeenCalledTimes(action === 'route removal' ? 1 : 0)
+    await screen.unmount()
+  },
+)
+
+it.each(liveMcpActions.flatMap(action => [false, true].map(restored => ({ action, restored }))))(
+  'rejects stale live MCP draft $action consent after same-batch input (restored: $restored)', async ({ action, restored }) => {
+    const { screen } = await renderLiveMcpDraft(true)
+    await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://reviewed.invalid/mcp')
+    const approval = deferred<boolean>()
+    mockConfirm.mockReturnValueOnce(approval.promise)
+    await act(async () => { requestLiveMcpAction(action) })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      const field = screen.getByLabelText('mcp.url')
+      field.props.onChangeText('https://newer.invalid/mcp')
+      if (restored) field.props.onChangeText('https://reviewed.invalid/mcp')
+      approval.resolve(true)
+      await approval.promise
+    })
+    expect(mockDestination).not.toHaveBeenCalled()
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('mcp.url')).toHaveProp('value', restored ? 'https://reviewed.invalid/mcp' : 'https://newer.invalid/mcp')
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => { requestLiveMcpAction(action); await Promise.resolve() })
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(screen.queryByLabelText('mcp.url')).toBeNull()
+    await screen.unmount()
+  },
+)
+
+it.each([false, true])('saves the latest live MCP draft fields from one batch (editing: %s)', async editing => {
+  const { screen, original } = await renderLiveMcpDraft(editing)
+  await act(async () => {
+    screen.getByLabelText('mcp.name').props.onChangeText('  Latest MCP  ')
+    screen.getByLabelText('mcp.url').props.onChangeText('https://latest.invalid/mcp')
+    mockButtonPresses['settingsWorkspace.save']()
+    await Promise.resolve()
+  })
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ name: 'Latest MCP', url: 'https://latest.invalid/mcp',
+    status: 'disconnected', tools: [], resources: [], prompts: [], approvedToolNames: [],
+    ...(editing ? { id: original.id, createdAt: original.createdAt } : {}),
+  }), { expectedServer: editing ? original : null, signal: expect.any(AbortSignal) })
+  expect(screen.queryByLabelText('mcp.name')).toBeNull()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: editing ? 'settingsWorkspace.saved' : 'mcp.added' }))
+  await act(async () => { void mockLeaveDraft(mockDestination); await Promise.resolve() })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockDestination).toHaveBeenCalledTimes(1)
+  expect(mockRefreshManifest).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it.each([false, true].flatMap(editing => ['mcp.name', 'mcp.url'].flatMap(label => [false, true].map(restored => ({ editing, label, restored })))))(
+  'keeps a newer live MCP draft after an earlier save (editing: $editing, field: $label, restored: $restored)', async ({ editing, label, restored }) => {
+    const { screen } = await renderLiveMcpDraft(editing)
+    await fireEvent.changeText(screen.getByLabelText('mcp.name'), ' Reviewed MCP ')
+    await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://reviewed.invalid/mcp')
+    const write = deferred<any>()
+    mockUpsert.mockReturnValueOnce(write.promise)
+    await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+    expect(mockUpsert).toHaveBeenCalledTimes(1)
+    const saved = { ...mockUpsert.mock.calls[0][0], updatedAt: 456 }
+    const baseline = label === 'mcp.name' ? ' Reviewed MCP ' : 'https://reviewed.invalid/mcp'
+    const latest = label === 'mcp.name' ? 'Newer MCP' : 'https://newer.invalid/mcp'
+    await act(async () => {
+      const field = screen.getByLabelText(label)
+      field.props.onChangeText(latest)
+      if (restored) field.props.onChangeText(baseline)
+      mockServers = [saved]
+      write.resolve(saved)
+      await write.promise
+    })
+    expect(screen.getByLabelText(label)).toHaveProp('value', restored ? baseline : latest)
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^(settingsWorkspace.saved|mcp.added)$/) }))
+    expect(mockRefreshManifest).not.toHaveBeenCalled()
+    await act(async () => { void mockLeaveDraft(mockDestination); await Promise.resolve() })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(mockDestination).not.toHaveBeenCalled()
+    await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+    expect(mockUpsert).toHaveBeenLastCalledWith(expect.objectContaining({ id: saved.id,
+      name: label === 'mcp.name' && !restored ? 'Newer MCP' : 'Reviewed MCP',
+      url: label === 'mcp.url' && !restored ? 'https://newer.invalid/mcp' : 'https://reviewed.invalid/mcp',
+    }), { expectedServer: saved, signal: expect.any(AbortSignal) })
+    await screen.unmount()
+  },
+)
+
+it.each(['mcp.name', 'mcp.url'])('reviews the first live MCP draft in %s before conflict reload and releases a restored baseline', async label => {
+  const { screen, original } = await renderLiveMcpDraft(true)
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Conflicted MCP')
+  mockUpsert.mockRejectedValueOnce(new McpCatalogConflictError(original.id))
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), original.name)
+  const baseline = screen.getByLabelText(label).props.value
+  const reads = mockList.mock.calls.length
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(label === 'mcp.name' ? 'New input' : 'https://newer.invalid/mcp')
+    mockButtonPresses['settingsWorkspace.reload']()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  mockConfirm.mockClear()
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(baseline)
+    mockButtonPresses['settingsWorkspace.reload']()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockList).toHaveBeenCalledTimes(reads + 1)
+  expect(screen.getByLabelText(label)).toHaveProp('value', baseline)
+  await screen.unmount()
+})
 
 it('replaces a corrected URL warning with the current save failure and then its successful retry', async () => {
   let feedback = EMPTY_APP_TOAST_QUEUE

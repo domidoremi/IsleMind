@@ -35,6 +35,7 @@ import {
 } from '@/components/settings/theme-experiences/McpSettingsExperiences'
 
 const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000
+type McpConfigurationDraft = { name: string; url: string; editingServer: McpServerConfig | null; activeTask: string | null }
 
 function hostFromUrl(value: string): string {
   try {
@@ -56,12 +57,13 @@ export function McpSettingsContent() {
   const enabled = useSettingsStore(state => state.settings.mcpEnabled ?? true)
   const updateSettings = useSettingsStore(state => state.updateSettings)
   const [servers, setServers] = useState<McpServerConfig[]>([])
-  const [name, setName] = useState('')
+  const [draft, setDraft] = useState<McpConfigurationDraft>({ name: '', url: '', editingServer: null, activeTask: null })
+  const { name, url, editingServer, activeTask } = draft
+  const liveDraft = useRef(draft)
   const [saving, setSaving] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [operationError, setOperationError] = useState<string>()
-  const [editingServer, setEditingServer] = useState<McpServerConfig | null>(null)
   const operationLock = useRef(false)
   const saveLock = useRef(false)
   const lifetime = useSettingsLifetime()
@@ -75,15 +77,30 @@ export function McpSettingsContent() {
   const readGeneration = useRef(0)
   const draftServerId = useRef<string | null>(null)
   const { resetScroll } = useContext(SettingsSectionContext)
-  const [url, setUrl] = useState('')
   const [query, setQuery] = useState('')
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null)
   const [pendingServerId, setPendingServerId] = useState<string | null>(null)
-  const [activeTask, setActiveTask] = useState<string | null>(null)
   const [installingPresetId, setInstallingPresetId] = useState<string | null>(null)
-  const discardDraft = () => { draftServerId.current = null; setSelectedServerId(editingServer?.id ?? null); setEditingServer(null); setName(''); setUrl(''); setActiveTask(null) }
+  function replaceDraft(next: McpConfigurationDraft) { liveDraft.current = next; setDraft(next) }
+  function changeDraftField(key: 'name' | 'url', value: string) {
+    if (liveDraft.current[key] !== value) replaceDraft({ ...liveDraft.current, [key]: value })
+  }
+  function openDraft(server: McpServerConfig) {
+    draftServerId.current = server.id
+    setSelectedServerId(null)
+    replaceDraft({ editingServer: server, name: server.name, url: server.url, activeTask: 'mcp-add' })
+  }
+  const readDirty = () => {
+    const current = liveDraft.current
+    return current.editingServer ? current.name !== current.editingServer.name || current.url !== current.editingServer.url : Boolean(current.name || current.url)
+  }
+  const discardDraft = () => {
+    draftServerId.current = null
+    setSelectedServerId(liveDraft.current.editingServer?.id ?? null)
+    replaceDraft({ name: '', url: '', editingServer: null, activeTask: null })
+  }
   useSettingsDraft(false, installingPresetId !== null || pendingServerId !== null, () => undefined)
-  const requestCloseDraft = useSettingsDraft(editingServer ? name !== editingServer.name || url !== editingServer.url : Boolean(name || url), saving, discardDraft, JSON.stringify([editingServer?.id, activeTask, name, url]))
+  const requestCloseDraft = useSettingsDraft(readDirty(), saving, discardDraft, draft, () => liveDraft.current, readDirty)
   const remotePresets = useMemo(() => listMcpRemotePresets(), [])
   const userServers = useMemo(() => servers.filter((server) => server.id !== 'islemind-builtins'), [servers])
   const installedPresetIds = useMemo(() => new Set(remotePresets.flatMap((preset) => (
@@ -124,7 +141,7 @@ export function McpSettingsContent() {
   }
 
   async function reloadConfiguration() {
-    const editingId = editingServer?.id
+    const editingId = liveDraft.current.editingServer?.id
     if (operationLock.current || saveLock.current) return
     await requestCloseDraft(() => {
       const signal = lifetime.current?.signal
@@ -141,14 +158,7 @@ export function McpSettingsContent() {
           setLoadFailed(false)
           setOperationError(undefined)
           const saved = current.find(item => item.id === editingId)
-          if (saved) {
-            setSelectedServerId(null)
-            setEditingServer(saved)
-            draftServerId.current = saved.id
-            setName(saved.name)
-            setUrl(saved.url)
-            setActiveTask('mcp-add')
-          }
+          if (saved) openDraft(saved)
         } catch { if (!signal?.aborted) setLoadFailed(true) }
         finally { operationLock.current = false; if (!signal?.aborted) setPendingServerId(null) }
       })()
@@ -158,8 +168,10 @@ export function McpSettingsContent() {
   async function addServer() {
     const signal = lifetime.current?.signal
     if (signal?.aborted || saveLock.current || operationLock.current) return
+    const reviewed = liveDraft.current
+    const reviewedServer = reviewed.editingServer
     setOperationError(undefined)
-    const endpoint = normalizeMcpServerUrl({ id: '', url })
+    const endpoint = normalizeMcpServerUrl({ id: '', url: reviewed.url })
     if (!endpoint) {
       dialog.toast({ title: t('mcp.urlRequired'), tone: 'amber', replaceKey: configurationFeedbackKey })
       return
@@ -170,7 +182,7 @@ export function McpSettingsContent() {
     try {
     const now = Date.now()
     draftServerId.current ??= `mcp-${now}-${Math.random().toString(36).slice(2, 8)}`
-    const endpointChanged = editingServer && normalizeMcpServerUrl(editingServer) !== endpoint
+    const endpointChanged = reviewedServer && normalizeMcpServerUrl(reviewedServer) !== endpoint
     const server = await upsertMcpServer({
       id: draftServerId.current,
       transport: 'streamable-http',
@@ -182,19 +194,27 @@ export function McpSettingsContent() {
       prompts: [],
       approvedToolNames: [],
       createdAt: now,
-      ...editingServer,
-      name: name.trim() || hostFromUrl(endpoint),
+      ...reviewedServer,
+      name: reviewed.name.trim() || hostFromUrl(endpoint),
       url: endpoint,
       ...(endpointChanged ? { status: 'disconnected' as const, tools: [], resources: [], prompts: [], approvedToolNames: [], manifestCachedAt: undefined, manifestExpiresAt: undefined, lastError: undefined } : {}),
       updatedAt: now,
-    }, { expectedServer: editingServer ?? null, signal })
+    }, { expectedServer: reviewedServer, signal })
     if (signal?.aborted) return
-    discardDraft()
-    setSelectedServerId(server.id)
     setServers(current => [...current.filter(item => item.id !== server.id), server])
     await refresh()
     if (signal?.aborted) return
-    dialog.toast({ title: t(editingServer ? 'settingsWorkspace.saved' : 'mcp.added'), message: endpointChanged ? t('settingsSubsystem.configurationChanged') : server.name, tone: 'mint', replaceKey: configurationFeedbackKey })
+    const current = liveDraft.current
+    if (current !== reviewed) {
+      if (current.editingServer === reviewedServer && current.activeTask === reviewed.activeTask) {
+        draftServerId.current = server.id
+        replaceDraft({ ...current, editingServer: server })
+      }
+      return
+    }
+    discardDraft()
+    setSelectedServerId(server.id)
+    dialog.toast({ title: t(reviewedServer ? 'settingsWorkspace.saved' : 'mcp.added'), message: endpointChanged ? t('settingsSubsystem.configurationChanged') : server.name, tone: 'mint', replaceKey: configurationFeedbackKey })
     } catch (error) {
       if (signal?.aborted) return
       const key = error instanceof McpCatalogConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'
@@ -232,7 +252,7 @@ export function McpSettingsContent() {
       setServers(current => [...current.filter(item => item.id !== server.id), server])
       await refresh()
       if (signal?.aborted) return
-      setActiveTask(null)
+      replaceDraft({ ...liveDraft.current, activeTask: null })
       setSelectedServerId(server.id)
       dialog.toast({ title: t('mcp.presetInstalled'), message: t('settingsSubsystem.savedNotVerified'), tone: 'mint' })
     } catch (error) {
@@ -388,15 +408,15 @@ export function McpSettingsContent() {
     </> : null}
     {selectedServer ? <SettingsTaskWorkspace value={selectedServer.id} onTaskChange={id => setSelectedServerId(id ?? null)} tasks={[{
       id: selectedServer.id, title: selectedServer.name, description: t('mcp.showDetails'), icon: 'mcp-network', content: <>
-        <IsleButton label={t('settingsSubsystem.configuration')} disabled={saving || pendingServerId !== null || installingPresetId !== null} onPress={() => { setEditingServer(selectedServer); draftServerId.current = selectedServer.id; setName(selectedServer.name); setUrl(selectedServer.url); setSelectedServerId(null); setActiveTask('mcp-add') }} />
+        <IsleButton label={t('settingsSubsystem.configuration')} disabled={saving || pendingServerId !== null || installingPresetId !== null} onPress={() => openDraft(selectedServer)} />
         <McpServerDetails key={selectedServer.id} busy={pendingServerId !== null} server={selectedServer} onRefresh={refreshServer} onToggleServer={toggleServer} onToggleTool={toggleTool} onDelete={deleteServer} />
       </>,
-    }]} /> : <SettingsTaskWorkspace value={activeTask} onTaskChange={id => { if (id !== 'mcp-add' && editingServer) discardDraft(); setActiveTask(id ?? null) }} tasks={[
+    }]} /> : <SettingsTaskWorkspace value={activeTask} onTaskChange={id => { if (id !== 'mcp-add' && liveDraft.current.editingServer) discardDraft(); replaceDraft({ ...liveDraft.current, activeTask: id ?? null }) }} tasks={[
       { id: 'mcp-add', title: t(editingServer ? 'settingsSubsystem.configuration' : 'mcp.addServer'), description: t('settingsUx.mcpAddHint'), icon: 'add', content: <SettingsSection id="mcp-add"><WorkspaceSurface role="reading" style={{ gap: 16 }}>
           <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.connectionHint')}</Text>
           <View style={{ gap: 10 }}>
-            <IsleField label={t('mcp.name')} inputProps={{ editable: !saving, value: name, onChangeText: setName, placeholder: 'Local tools' }} />
-            <IsleField label={t('mcp.url')} inputProps={{ editable: !saving, value: url, onChangeText: setUrl, placeholder: 'https://example.com/mcp', keyboardType: 'url', autoCapitalize: 'none', autoCorrect: false }} />
+            <IsleField label={t('mcp.name')} inputProps={{ editable: !saving, value: name, onChangeText: value => changeDraftField('name', value), placeholder: 'Local tools' }} />
+            <IsleField label={t('mcp.url')} inputProps={{ editable: !saving, value: url, onChangeText: value => changeDraftField('url', value), placeholder: 'https://example.com/mcp', keyboardType: 'url', autoCapitalize: 'none', autoCorrect: false }} />
             {editingServer && normalizeMcpServerUrl(editingServer) !== normalizeMcpServerUrl({ id: '', url }) ? <Text accessibilityLiveRegion="polite" style={{ color: colors.ui.tone.warning.foreground }}>{t('capabilityExperience.endpointChanged')}</Text> : null}
             <IsleButton label={t(saving ? 'settingsWorkspace.saving' : 'settingsWorkspace.save')} disabled={saving || pendingServerId !== null || installingPresetId !== null} icon={foreground => <AppIcon name="add" color={foreground} size={16} />} tone="primary" onPress={() => void addServer()} style={actionCompact ? { alignSelf: 'stretch' } : { alignSelf: 'flex-start', minWidth: 0 }} />
             <IsleButton label={t('settingsWorkspace.cancel')} disabled={saving} onPress={() => void requestCloseDraft(() => undefined)} />
