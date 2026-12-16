@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react-native'
+import { act, fireEvent, render } from '@testing-library/react-native'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { getColors } from '@/theme/colors'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
@@ -90,6 +90,78 @@ it('normalizes Enter submission, waits for actual application and prevents redun
   expect(screen.getByRole('button', { name: 'settings.themeAccentApplied', disabled: true })).toBeTruthy()
   await fireEvent(screen.getByTestId('settings-theme-accent-input'), 'submitEditing', {})
   expect(onChange).toHaveBeenCalledTimes(1)
+})
+
+it('submits the first valid input in the same batch without waiting for a render', async () => {
+  const { tree, onChange, draftRef } = setup()
+  const screen = await render(tree())
+  await act(() => {
+    const field = screen.getByTestId('settings-theme-accent-input')
+    field.props.onChangeText(' aBc ')
+    field.props.onSubmitEditing({ nativeEvent: { text: ' aBc ' } })
+  })
+
+  expect(onChange).toHaveBeenCalledTimes(1)
+  expect(onChange).toHaveBeenCalledWith('#AABBCC')
+  expect(draftRef.current.text).toBe('#AABBCC')
+  expect(screen.getByTestId('settings-theme-accent-input')).toHaveProp('value', '#AABBCC')
+  expect(screen.getByTestId('settings-theme-accent-hint')).toHaveTextContent('settings.themeAccentPreviewHint')
+})
+
+it.each(['#1', ''])('does not submit the rendered valid color after same-batch replacement with %j', async text => {
+  const { tree, onChange, draftRef } = setup()
+  const screen = await render(tree())
+  await fireEvent.changeText(screen.getByTestId('settings-theme-accent-input'), '#abc')
+  await act(() => {
+    const field = screen.getByTestId('settings-theme-accent-input')
+    field.props.onChangeText(text)
+    field.props.onSubmitEditing({ nativeEvent: { text } })
+  })
+
+  expect(onChange).not.toHaveBeenCalled()
+  expect(draftRef.current.text).toBe(text)
+  expect(screen.getByTestId('settings-theme-accent-input')).toHaveProp('value', text)
+  expect(screen.getByTestId('settings-theme-accent-input').props['aria-invalid']).toBe(true)
+  expect(screen.getByTestId('settings-theme-accent-hint')).toHaveTextContent('settings.themeAccentInvalid')
+})
+
+it.each([
+  { rendered: '#112233', text: ' aBc ', submitted: '#AABBCC' },
+  { rendered: '#abc', text: ' 123 ', submitted: undefined },
+])('compares the latest input to the applied color when changing $rendered to $text in one batch', async ({ rendered, text, submitted }) => {
+  const { tree, onChange, draftRef } = setup()
+  const screen = await render(tree('#112233'))
+  await fireEvent.changeText(screen.getByTestId('settings-theme-accent-input'), rendered)
+  await act(() => {
+    const field = screen.getByTestId('settings-theme-accent-input')
+    field.props.onChangeText(text)
+    field.props.onSubmitEditing({ nativeEvent: { text } })
+  })
+
+  expect(onChange).toHaveBeenCalledTimes(submitted ? 1 : 0)
+  if (submitted) expect(onChange).toHaveBeenCalledWith(submitted)
+  expect(draftRef.current.text).toBe(submitted ?? text)
+  expect(screen.getByTestId('settings-theme-accent-input')).toHaveProp('value', submitted ?? text)
+  expect(screen.getByTestId('settings-theme-accent-input').props['aria-invalid']).toBeFalsy()
+  expect(screen.getByTestId('settings-theme-accent-hint')).toHaveTextContent(
+    submitted ? 'settings.themeAccentPreviewHint' : 'settings.themeAccentAppliedHint')
+})
+
+it('keeps disabled input and submission callbacks from changing the color', async () => {
+  const draftRef = { current: { text: '#abc' } as ThemeAccentDraft }
+  const onChange = jest.fn()
+  const screen = await render(<IsleThemeProvider>
+    <SettingsThemeAccentControl disabled draftRef={draftRef} onChange={onChange} />
+  </IsleThemeProvider>)
+  await act(() => {
+    const field = screen.getByTestId('settings-theme-accent-input')
+    field.props.onChangeText('#456')
+    field.props.onSubmitEditing({ nativeEvent: { text: '#456' } })
+  })
+
+  expect(onChange).not.toHaveBeenCalled()
+  expect(draftRef.current.text).toBe('#abc')
+  expect(screen.getByTestId('settings-theme-accent-input')).toHaveProp('value', '#abc')
 })
 
 it('never applies an invalid or empty draft', async () => {

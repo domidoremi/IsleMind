@@ -88,9 +88,10 @@ export function SettingsThemeAccentControl({ value, draftRef, onChange, onRawDir
   }
   const apply = () => {
     setValidated(true)
-    if (disabled || !normalized || applied) return
-    setText(normalized)
-    onChange(normalized)
+    const nextAccent = normalizeThemeAccent(readRawSnapshot().text)
+    if (disabled || !nextAccent || nextAccent === value) return
+    setText(nextAccent)
+    onChange(nextAccent)
   }
   const hint = invalid
     ? t('settings.themeAccentInvalid')
