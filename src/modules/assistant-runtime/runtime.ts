@@ -733,6 +733,10 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         releaseControl(input.runId)
         return err('run_not_found', 'The assistant run does not exist.', { retryable: false })
       }
+      if (saved.cancellationRequestedAt !== undefined) {
+        releaseControl(input.runId)
+        return err('run_not_active', 'The assistant run is being cancelled.', { retryable: false })
+      }
       if (saved.parentRunId || saved.engineVersion !== HARNESS_ENGINE_VERSION) {
         releaseControl(input.runId)
         return err('run_not_active', 'Legacy execution is read-only. Start a new run without old approvals.', { retryable: false })
@@ -1253,6 +1257,9 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     try {
       const run = await dependencies.persistence.get(input.runId)
       if (!run) return err('run_not_found', 'The assistant run does not exist.', { retryable: false })
+      if (run.cancellationRequestedAt !== undefined) {
+        return err('run_not_active', 'The assistant run is being cancelled.', { retryable: false })
+      }
       if (input.expectedJournalSequence !== undefined
         && (!Number.isSafeInteger(input.expectedJournalSequence) || input.expectedJournalSequence !== run.journalSequence)) {
         return err('run_not_active', 'The selected pause has changed. Inspect the current run before continuing.', { retryable: false })

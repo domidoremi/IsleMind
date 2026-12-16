@@ -1523,6 +1523,25 @@ it('notification landing reads only; explicit resume calls the facade once', asy
   await view.unmount()
 })
 
+it.each(['paused', 'awaiting-confirmation'] as const)('keeps cancellation retry available without offering to continue a cancelling %s task', async status => {
+  const fx = fixture({ status, ...(status === 'awaiting-confirmation' ? { pendingModelOperation: workspaceEditProposal('stopping') } : {}) })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  try {
+    await view.findByRole('button', { name: status === 'paused' ? 'agentTasks.resume' : 'agentTasks.approve' })
+    await act(async () => fx.emit({ ...fx.run, cancellationRequestedAt: 0, journalSequence: 3 }, { type: 'run.cancellation-requested' }))
+    expect(view.getByText('agentTasks.cancelling')).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: 'agentTasks.resume' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'agentTasks.approve' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'agentTasks.decline' })).toBeNull()
+    const cancel = view.getByRole('button', { name: 'agentTasks.cancel' })
+    expect(cancel).toBeEnabled()
+    await fireEvent.press(cancel)
+    expect(fx.mocks.cancel).toHaveBeenCalledWith('run-1')
+    expect(fx.mocks.resume).not.toHaveBeenCalled()
+    expect(fx.mocks.approve).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('approves the exact rendered identity and refuses approval when parameters cannot be previewed', async () => {
   const pending: NonNullable<AssistantRun['pendingModelOperation']> = { schema: 'islemind.pending-model-operation.v1',
     runId: asAssistantRunId('run-1'), callId: 'call-1', idempotencyKey: 'effect-1', requestedAt: Date.now(), stepIndex: 0, maxSteps: 24,

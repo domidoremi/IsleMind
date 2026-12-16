@@ -1076,6 +1076,58 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { release.resolve(); fx.native.close() }
   })
 
+  it('does not resume a paused run after its cancelled terminal write fails', async () => {
+    const fx = fixture()
+    const entered = deferred()
+    const release = deferred()
+    const settled = deferred()
+    const runId = asAssistantRunId('cancelled-pause-write-fault')
+    let dispatched = 0
+    const gateway = finalGateway(() => { dispatched++ })
+    const runtime = fx.runtime(gateway)
+    const append = fx.persistence.appendAndSave.bind(fx.persistence)
+    let completion: ReturnType<typeof runtime.executeActivity> | undefined
+    try {
+      completion = runtime.executeActivity({ runId, request, context, kind: 'chat', conversationId: request.conversationId,
+        providerId: request.providerId, model: request.model, executor: { async execute() {
+          entered.resolve(); await release.promise; return { outputText: 'discarded' }
+        } } })
+      await entered.promise
+      expect((await runtime.pause(runId)).ok).toBe(true)
+      release.resolve()
+      expect(await completion).toMatchObject({ ok: true, value: { status: 'paused' } })
+      let failCancellation = true
+      fx.persistence.appendAndSave = async (...args) => {
+        if (failCancellation && args[0].type === 'run.cancelled') {
+          failCancellation = false
+          throw new Error('Cancellation persistence failed')
+        }
+        return append(...args)
+      }
+      expect(await runtime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      expect(await fx.persistence.get(runId)).toMatchObject({ status: 'paused', cancellationRequestedAt: expect.any(Number) })
+      const before = await fx.persistence.list(runId)
+      expect(before.filter(entry => entry.type === 'run.cancellation-requested')).toHaveLength(1)
+      expect(before.some(entry => entry.type === 'run.cancelled')).toBe(false)
+      fx.persistence.appendAndSave = append
+
+      const restarted = fx.runtime(gateway)
+      const result = await restarted.resume({ runId, onSettled: () => settled.resolve() })
+      await settled.promise
+      expect(result).toMatchObject({ ok: false, error: { code: 'run_not_active' } })
+      expect(dispatched).toBe(0)
+      const after = await fx.persistence.list(runId)
+      expect(after.some(entry => entry.type === 'run.resumed' || entry.type === 'run.confirmation-resolved')).toBe(false)
+      expect(await restarted.cancel(runId)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+      expect((await fx.persistence.list(runId)).at(-1)?.type).toBe('run.cancelled')
+    } finally {
+      entered.resolve(); release.resolve(); settled.resolve()
+      fx.persistence.appendAndSave = append
+      await completion
+      fx.native.close()
+    }
+  })
+
   it('requires a Tasks-scoped session for an action Agent instead of treating its definition as permission', async () => {
     const fx = fixture()
     let dispatched = 0
@@ -1322,6 +1374,63 @@ describe('Harness lifecycle (real SQLite)', () => {
       expect(effects).toBe(1)
       expect((await restarted.approve({ runId, approved: true, session: resumed, continuationToken: 'token', continuationDigest: 'digest' })).ok).toBe(false)
     } finally { fx.native.close() }
+  })
+
+  it('does not approve a waiting run after its cancelled terminal write fails', async () => {
+    const fx = fixture()
+    const finished = deferred()
+    const runId = asAssistantRunId('cancelled-confirmation-write-fault')
+    let effects = 0; let dispatched = 0
+    const gateway = finalGateway(() => { dispatched++ })
+    const pending: PendingModelOperation = { schema: 'islemind.pending-model-operation.v1', runId, callId: 'call', operationId: 'write', catalogRevision: 'catalog',
+      argumentDigest: 'arguments', idempotencyKey: 'key', continuationToken: 'token', continuationDigest: 'digest', stepIndex: 0, maxSteps: 5,
+      requestedAt: 10, continuationRequest: request, continuationMode: 'native', continuationOutputText: '', continuationState: {} }
+    const operations: AssistantModelOperationSession = { ...session(async () => ({ kind: 'awaiting-confirmation', pending, receipt: { status: 'pending_confirmation' } })),
+      async resume() { effects++; return { kind: 'continue', request: continuationRequest(), receipt: { status: 'succeeded' } } } }
+    const append = fx.persistence.appendAndSave.bind(fx.persistence)
+    let unsubscribe: (() => void) | undefined
+    try {
+      const runtime = fx.runtime(gateway)
+      const waiting = await runtime.executeActivity({ runId, request, context, kind: 'chat', conversationId: request.conversationId,
+        providerId: request.providerId, model: request.model, executor: { async execute(input) {
+          return input.continueProviderTurns!({ request, session: operations, calls: [{ callId: 'call', name: 'write', arguments: {} }], reasoningReplay: [],
+            outputText: '', stream: gateway.stream })
+        } } })
+      expect(waiting).toMatchObject({ ok: true, value: { status: 'awaiting-confirmation' } })
+      let failCancellation = true
+      fx.persistence.appendAndSave = async (...args) => {
+        if (failCancellation && args[0].type === 'run.cancelled') {
+          failCancellation = false
+          throw new Error('Cancellation persistence failed')
+        }
+        return append(...args)
+      }
+      expect(await runtime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      expect(await fx.persistence.get(runId)).toMatchObject({ status: 'awaiting-confirmation', cancellationRequestedAt: expect.any(Number) })
+      const before = await fx.persistence.list(runId)
+      expect(before.filter(entry => entry.type === 'run.cancellation-requested')).toHaveLength(1)
+      expect(before.some(entry => entry.type === 'run.cancelled')).toBe(false)
+      fx.persistence.appendAndSave = append
+
+      const restarted = fx.runtime(gateway)
+      unsubscribe = restarted.subscribe(({ run }) => {
+        if (run.status === 'succeeded' || run.status === 'failed' || run.status === 'cancelled') finished.resolve()
+      })
+      const resumed = { ...operations, evaluateTurn: async () => ({ kind: 'no-operation' as const }) }
+      const result = await restarted.approve({ runId, approved: true, session: resumed, continuationToken: pending.continuationToken, continuationDigest: pending.continuationDigest })
+      if (result.ok) await finished.promise
+      expect(result).toMatchObject({ ok: false, error: { code: 'run_not_active' } })
+      expect(effects).toBe(0)
+      expect(dispatched).toBe(0)
+      const after = await fx.persistence.list(runId)
+      expect(after.some(entry => entry.type === 'run.resumed' || entry.type === 'run.confirmation-resolved')).toBe(false)
+      expect(await restarted.cancel(runId)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+      expect((await fx.persistence.list(runId)).at(-1)?.type).toBe('run.cancelled')
+    } finally {
+      finished.resolve(); unsubscribe?.()
+      fx.persistence.appendAndSave = append
+      fx.native.close()
+    }
   })
 
   it('an approval after the confirmation lifetime never dispatches, including across restart', async () => {

@@ -47,7 +47,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const locked = useRef<symbol | undefined>(undefined); const lifetime = useRef(0)
   useEffect(() => () => { locked.current = undefined }, [])
   const loadedRunId = useRef<string | undefined>(undefined)
-  const pending = run?.id === runId && run.status === 'awaiting-confirmation' ? run.pendingModelOperation : undefined
+  const cancelling = run?.cancellationRequestedAt !== undefined
+  const pending = run?.id === runId && !cancelling && run.status === 'awaiting-confirmation' ? run.pendingModelOperation : undefined
   const fileEdit = pending?.operationId === `builtin:${BUILT_IN_CAPABILITY_SERVER_ID}:edit_file`
   // Refreshes can replace the run object without changing the proposal being reviewed.
   const fileReviewScope = useMemo(() => fileEdit && pending ? { pending, load: loadWorkspaceEditReview } : undefined,
@@ -161,7 +162,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const hasOutput = Boolean(output.trim())
   const canSaveOutput = run?.status === 'succeeded' && run.result !== undefined && hasOutput
   const controlsAvailable = !!run && !legacy && !terminal && !run.parentRunId
-  const canSteer = controlsAvailable && run?.cancellationRequestedAt === undefined
+  const canSteer = controlsAvailable && !cancelling
     && !run?.pendingModelOperation && recovery !== 'reconciliation'
   const needsConversation = !agentOwned && !!run && ['paused', 'awaiting-confirmation'].includes(run.status)
   const openConversation = run && onOpenConversation ? <IsleButton testID="agent-run-open-chat"
@@ -247,8 +248,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
         </AgentNotice> : null}
         {feedbackTarget === 'controls' ? feedbackNotice : null}
         <View style={row}>
-          {run.status === 'running' ? <IsleButton label={t('agentTasks.pause')} disabled={busy} onPress={() => { void command(() => runtime.pause(runId), undefined, 'controls') }} /> : null}
-          {recovery === 'resumable' && agentOwned ? <IsleButton label={t('agentTasks.resume')} disabled={busy || failed}
+          {run.status === 'running' && !cancelling ? <IsleButton label={t('agentTasks.pause')} disabled={busy} onPress={() => { void command(() => runtime.pause(runId), undefined, 'controls') }} /> : null}
+          {recovery === 'resumable' && agentOwned && !cancelling ? <IsleButton label={t('agentTasks.resume')} disabled={busy || failed}
             onPress={() => { void command(() => runtime.resume(runId), undefined, 'controls') }} /> : null}
           <IsleButton label={t('agentTasks.cancel')} disabled={busy} onPress={() => { void command(() => runtime.cancel(runId), undefined, 'controls') }} />
         </View>
