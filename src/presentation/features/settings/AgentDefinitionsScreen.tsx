@@ -26,6 +26,7 @@ import { WorkspaceIntro } from '@/components/ui/WorkspaceIntro'
 const PAGE_SIZE = 20
 const SEARCH_BATCH_SIZE = 50
 type TextField = Exclude<keyof AgentDefinitionForm, 'source' | 'actionCapability' | 'reviewerMode'>
+type AgentDraft = { form?: AgentDefinitionForm; expectedRevision?: number; dirty: boolean }
 
 type AgentPageScope = {
   management: AgentDefinitionManagement
@@ -100,9 +101,9 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const loading = currentItems === undefined
   const readFailed = currentItems === null
   const items = currentItems ?? []
-  const [form, setForm] = useState<AgentDefinitionForm>()
-  const [expectedRevision, setExpectedRevision] = useState<number>()
-  const [dirty, setDirty] = useState(false)
+  const [draft, setDraft] = useState<AgentDraft>({ dirty: false })
+  const { form, expectedRevision, dirty } = draft
+  const draftRevision = useRef(draft)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<string>()
@@ -111,9 +112,6 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const [referenceRefresh, setReferenceRefresh] = useState(0)
   const referencesLoading = Boolean(loadReferences && advancedOpen && referenceState === 'loading')
   const [focusCycle, setFocusCycle] = useState<AgentFocusCycle>()
-  const draftSnapshot = JSON.stringify([form, expectedRevision, dirty])
-  const draftRevision = useRef({ snapshot: draftSnapshot, dirty })
-  if (draftRevision.current.snapshot !== draftSnapshot) draftRevision.current = { snapshot: draftSnapshot, dirty }
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -182,16 +180,23 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       return approved && reviewed === draftRevision.current && !signal.aborted
     } catch { return false }
   }
-  const closeDraft = () => { resetScroll?.(true); setForm(undefined); setDirty(false); setFeedback(undefined) }
-  const requestCloseDraft = useSettingsDraft(dirty, busy, closeDraft, draftSnapshot)
+  function replaceDraft(next: AgentDraft) { draftRevision.current = next; setDraft(next) }
+  function changeForm(change: (current: AgentDefinitionForm) => AgentDefinitionForm) {
+    const current = draftRevision.current
+    if (!current.form) return
+    replaceDraft({ ...current, form: change(current.form), dirty: true })
+    setFeedback(undefined)
+  }
+  const closeDraft = () => { resetScroll?.(true); replaceDraft({ dirty: false }); setFeedback(undefined) }
+  const requestCloseDraft = useSettingsDraft(dirty, busy, closeDraft, draft,
+    () => draftRevision.current, () => draftRevision.current.dirty)
   function openDraft(definition: AgentDefinition, revision?: number) {
-    if (!form) resetScroll?.(false)
+    if (!draftRevision.current.form) resetScroll?.(false)
     setAdvancedOpen(false)
-    setForm(agentDefinitionToForm(definition)); setExpectedRevision(revision); setDirty(revision === undefined)
+    replaceDraft({ form: agentDefinitionToForm(definition), expectedRevision: revision, dirty: revision === undefined })
   }
   const update = (key: TextField, value: string) => {
-    setForm((current) => {
-      if (!current) return current
+    changeForm((current) => {
       const providerChanged = key === 'providerId' && value !== current.providerId
       const nextProvider = providerChanged ? providers.find(provider => provider.id === value) : undefined
       const selectableModels = nextProvider ? getProviderSelectableModels(nextProvider) : []
@@ -200,7 +205,6 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
           : nextProvider ? getProviderPreferredModel(nextProvider) ?? selectableModels[0] ?? '' : '' } : {}),
         ...(key === 'providerId' || key === 'modelId' ? { actionCapability: 'text_only' as const, capabilityRevision: 'unverified' } : {}) }
     })
-    setDirty(true); setFeedback(undefined)
   }
   function field(key: TextField, options: { maxLength?: number; multiline?: boolean; numeric?: boolean; disabled?: boolean } = {}) {
     return <IsleInput key={key} label={t(`agents.fields.${key}`)} accessibilityLabel={t(`agents.fields.${key}`)}
@@ -252,9 +256,13 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       </> : field('modelId', { maxLength: 512 })}
       <Text style={headingStyle}>{t('agents.actionCapability')}</Text>
       <IsleSelect accessibilityLabel={t('agents.actionCapability')} value={form.actionCapability} options={AGENT_ACTION_CAPABILITIES.map((value) => ({ value, label: t(`agents.capabilities.${value}`) }))} disabled={busy}
-        onChange={(value) => { if (!busy) { setForm({ ...form, actionCapability: value as AgentDefinitionForm['actionCapability'] }); setDirty(true) } }} />
+        onChange={(value) => { if (!busy) changeForm(current => ({ ...current, actionCapability: value as AgentDefinitionForm['actionCapability'] })) }} />
       {resolveModelBinding && configuredProvider ? <IsleButton label={t('agents.bindCapabilities')} disabled={busy}
-        onPress={() => { setForm({ ...form, ...resolveModelBinding(configuredProvider, form.modelId) }); setDirty(true) }} /> : null}
+        onPress={() => {
+          const current = draftRevision.current.form
+          const provider = providers.find(item => item.id === current?.providerId)
+          if (current && provider) changeForm(value => ({ ...value, ...resolveModelBinding(provider, value.modelId) }))
+        }} /> : null}
       <Text style={bodyStyle}>{t('agents.capabilityHint')}</Text>
       {form.actionCapability === 'text_only' ? <Text accessibilityLiveRegion="polite" style={bodyStyle}>{t('agents.textOnlyWarning')}</Text> : null}
       <WorkspaceSurface role="support" style={{ gap: 8 }}>
@@ -278,7 +286,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       <SettingsReferenceField label={t('agents.fields.delegateAgentIds')} value={form.delegateAgentIds} catalogReady={referenceState === 'ready'} options={references.agents.filter(agent => agent.value !== form.source.id)} onChange={value => update('delegateAgentIds', value)} disabled={busy} />
       <Text style={headingStyle}>{t('agents.reviewer')}</Text>
       <IsleSelect accessibilityLabel={t('agents.reviewer')} value={form.reviewerMode} options={(['off', 'read_only'] as const).map((value) => ({ value, label: t(`agents.reviewerModes.${value}`) }))} disabled={busy}
-        onChange={(value) => { if (!busy) { setForm({ ...form, reviewerMode: value as AgentDefinitionForm['reviewerMode'], maxReviews: value === 'off' ? '0' : form.maxReviews === '0' ? '1' : form.maxReviews }); setDirty(true) } }} />
+        onChange={(value) => { if (!busy) changeForm(current => ({ ...current, reviewerMode: value as AgentDefinitionForm['reviewerMode'], maxReviews: value === 'off' ? '0' : current.maxReviews === '0' ? '1' : current.maxReviews })) }} />
       {form.reviewerMode === 'read_only' ? <><SettingsReferenceField label={t('agents.fields.reviewerAgentId')} value={form.reviewerAgentId} catalogReady={referenceState === 'ready'} options={references.agents.filter(agent => agent.value !== form.source.id)} multiple={false} onChange={value => update('reviewerAgentId', value)} disabled={busy} />{field('maxReviews', { numeric: true })}</> : null}
       <Text style={headingStyle}>{t('agents.budget')}</Text>
       {(['modelRequests', 'tools', 'tokens', 'activeMinutes', 'amountUsd'] as const).map((key) => field(key, { numeric: true }))}
@@ -291,10 +299,19 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
         <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty || referencesLoading} onPress={() => {
           if (referencesLoading) return
           void operation(async signal => {
+          const reviewed = draftRevision.current
+          const reviewedForm = reviewed.form
+          if (!reviewedForm) return
           let definition: AgentDefinition
-          try { definition = agentDefinitionFromForm(form) } catch { setAdvancedOpen(true); showSaveFeedback('invalid'); return }
-          const saved = await management.save(definition, expectedRevision, signal)
-          if (!signal.aborted) { openDraft(saved, saved.revision); showSaveFeedback('saved'); setRefresh((value) => value + 1) }
+          try { definition = agentDefinitionFromForm(reviewedForm) } catch { setAdvancedOpen(true); showSaveFeedback('invalid'); return }
+          const saved = await management.save(definition, reviewed.expectedRevision, signal)
+          if (signal.aborted) return
+          const current = draftRevision.current
+          if (current === reviewed) { openDraft(saved, saved.revision); showSaveFeedback('saved') }
+          else if (current.form && current.form.source === reviewedForm.source) {
+            replaceDraft({ ...current, form: { ...current.form, source: saved }, expectedRevision: saved.revision })
+          }
+          setRefresh((value) => value + 1)
         }, 'saveFailed', showSaveFeedback) }} />
         <IsleButton label={t(dirty ? 'common.cancel' : 'capabilityExperience.backToList')} disabled={busy} onPress={() => { void requestCloseDraft(() => undefined) }} />
       </View>

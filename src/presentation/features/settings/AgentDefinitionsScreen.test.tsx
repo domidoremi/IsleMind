@@ -10,8 +10,12 @@ import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
 
 const mockOpenDestination = jest.fn()
+let mockLeaveDraft: ReturnType<typeof useNavigationLeave>
+let mockDraftPresses: Record<string, () => void> = {}
+let mockDraftSelections: Record<string, (value: string) => void> = {}
 function GlobalNavigationProbe() {
   const leave = useNavigationLeave()
+  mockLeaveDraft = leave
   return <Pressable testID="global-destination" onPress={() => { void leave(mockOpenDestination) }} />
 }
 
@@ -45,7 +49,26 @@ jest.mock('@/hooks/useTransparencyPreference', () => ({ useTransparencyPreferenc
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
-jest.mock('@/components/ui/isle', () => ({ ...jest.requireActual('@/components/ui/isle'), useIsleDialog: () => ({ confirm: mockConfirm, toast: mockToast }) }))
+jest.mock('@/components/ui/isle', () => {
+  const actual = jest.requireActual('@/components/ui/isle')
+  const ActualButton = actual.IsleButton
+  const ActualPressable = actual.IslePressable
+  const ActualSelect = actual.IsleSelect
+  return { ...actual, useIsleDialog: () => ({ confirm: mockConfirm, toast: mockToast }),
+    IsleButton: (props: any) => {
+      mockDraftPresses[props.label] = props.onPress
+      return <ActualButton {...props} />
+    },
+    IslePressable: (props: any) => {
+      if (props.accessibilityLabel) mockDraftPresses[props.accessibilityLabel] = props.onPress
+      return <ActualPressable {...props} />
+    },
+    IsleSelect: (props: any) => {
+      mockDraftSelections[props.accessibilityLabel] = props.onChange
+      return <ActualSelect {...props} />
+    },
+  }
+})
 
 function fixture() {
   const original = createAgentDefinition({ id: 'agent', name: 'Research', providerId: 'provider', modelId: 'model' })
@@ -59,7 +82,169 @@ function fixture() {
   }
   return { original, management }
 }
-beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockToast.mockReset(); mockConfirm.mockReset().mockResolvedValue(true); mockState.providers = [mockProvider] })
+beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockToast.mockReset(); mockConfirm.mockReset().mockResolvedValue(true); mockState.providers = [mockProvider]; mockDraftPresses = {}; mockDraftSelections = {} })
+
+type LiveDraftAction = 'local close' | 'workspace back' | 'global navigation' | 'route removal'
+const liveDraftActions: LiveDraftAction[] = ['local close', 'workspace back', 'global navigation', 'route removal']
+function requestLiveDraftAction(action: LiveDraftAction) {
+  if (action === 'local close') (mockDraftPresses['common.cancel'] ?? mockDraftPresses['capabilityExperience.backToList'])()
+  else if (action === 'workspace back') mockDraftPresses['common.back']()
+  else if (action === 'global navigation') void mockLeaveDraft(mockOpenDestination)
+  else {
+    const [, remove] = mockPreventRemove.mock.calls.at(-1)!
+    remove({ data: { action: { type: 'GO_BACK' } } })
+  }
+}
+async function renderLiveAgentDraft() {
+  const { original, management } = fixture()
+  const resolveModelBinding = jest.fn((provider: AIProvider, modelId: string) => ({
+    providerId: provider.id, modelId, actionCapability: 'native_tool_calling' as const, capabilityRevision: 'synthetic-binding-revision',
+  }))
+  const view = await render(<AgentDefinitionsScreen management={management} resolveModelBinding={resolveModelBinding} />)
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+  return { view, original, management, resolveModelBinding }
+}
+
+it.each(liveDraftActions)('protects the first live Agent draft before same-batch %s', async action => {
+  const { view, management } = await renderLiveAgentDraft()
+  mockConfirm.mockResolvedValueOnce(false)
+  await act(async () => {
+    view.getByLabelText('agents.fields.name').props.onChangeText('Unsaved name')
+    requestLiveDraftAction(action)
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(view.getByLabelText('agents.fields.name')).toHaveProp('value', 'Unsaved name')
+  expect(mockOpenDestination).not.toHaveBeenCalled()
+  expect(mockDispatch).not.toHaveBeenCalled()
+  expect(management.save).not.toHaveBeenCalled()
+  await act(async () => { requestLiveDraftAction(action); await Promise.resolve() })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(view.queryByLabelText('agents.fields.name')).toBeNull()
+  expect(mockOpenDestination).toHaveBeenCalledTimes(action === 'global navigation' ? 1 : 0)
+  expect(mockDispatch).toHaveBeenCalledTimes(action === 'route removal' ? 1 : 0)
+  await view.unmount()
+})
+
+it.each(liveDraftActions.flatMap(action => [false, true].map(restored => ({ action, restored }))))(
+  'rejects stale live Agent draft $action consent after same-batch input (restored: $restored)', async ({ action, restored }) => {
+    const { view } = await renderLiveAgentDraft()
+    await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Reviewed name')
+    let approve!: (accepted: boolean) => void
+    mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+    await act(async () => { requestLiveDraftAction(action) })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      const field = view.getByLabelText('agents.fields.name')
+      field.props.onChangeText('Newer name')
+      if (restored) field.props.onChangeText('Reviewed name')
+      approve(true)
+      await Promise.resolve()
+    })
+    expect(mockOpenDestination).not.toHaveBeenCalled()
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(view.getByLabelText('agents.fields.name')).toHaveProp('value', restored ? 'Reviewed name' : 'Newer name')
+    await act(async () => { requestLiveDraftAction(action); await Promise.resolve() })
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(view.queryByLabelText('agents.fields.name')).toBeNull()
+    await view.unmount()
+  },
+)
+
+it.each(['provider', 'model', 'action capability', 'reviewer mode', 'capability binding'] as const)(
+  'protects a live Agent draft %s edit before same-batch navigation', async kind => {
+    mockState.providers = [{ ...mockProvider, modelCatalogKnown: true, models: ['model', 'other-model'] },
+      { ...mockProvider, id: 'synthetic-next-provider', name: 'Next provider', modelCatalogKnown: true, models: ['next-model'] }]
+    const { view, management } = await renderLiveAgentDraft()
+    if (kind === 'reviewer mode') await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.advanced' }))
+    mockConfirm.mockResolvedValueOnce(false)
+    await act(async () => {
+      if (kind === 'provider') mockDraftSelections['agents.fields.providerId']('synthetic-next-provider')
+      else if (kind === 'model') mockDraftSelections['agents.fields.modelId']('other-model')
+      else if (kind === 'action capability') mockDraftSelections['agents.actionCapability']('native_tool_calling')
+      else if (kind === 'reviewer mode') mockDraftSelections['agents.reviewer']('read_only')
+      else mockDraftPresses['agents.bindCapabilities']()
+      void mockLeaveDraft(mockOpenDestination)
+      await Promise.resolve()
+    })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(mockOpenDestination).not.toHaveBeenCalled()
+    expect(view.getByLabelText('agents.fields.name')).toHaveProp('value', 'Research')
+    expect(management.save).not.toHaveBeenCalled()
+    await view.unmount()
+  },
+)
+
+it('saves the latest live Agent draft text and selectors from one input batch', async () => {
+  const { original, management } = fixture()
+  management.get.mockResolvedValue({ ...original, reviewerPolicy: { mode: 'read_only', agentId: 'synthetic-reviewer', maxReviews: 1 } })
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+  await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.advanced' }))
+  await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Earlier name')
+  await act(async () => {
+    view.getByLabelText('agents.fields.name').props.onChangeText('  Latest name  ')
+    view.getByLabelText('agents.fields.instructions').props.onChangeText('Latest instructions')
+    mockDraftSelections['agents.actionCapability']('native_tool_calling')
+    mockDraftSelections['agents.reviewer']('off')
+    mockDraftPresses['common.save']()
+    await Promise.resolve()
+  })
+  expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Latest name', instructions: 'Latest instructions',
+    modelBinding: expect.objectContaining({ actionCapability: 'native_tool_calling' }), reviewerPolicy: { mode: 'off', maxReviews: 0 },
+  }), 1, expect.any(AbortSignal))
+  expect(view.getByLabelText('agents.fields.name')).toHaveProp('value', 'Latest name')
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved' }))
+  await act(async () => { void mockLeaveDraft(mockOpenDestination); await Promise.resolve() })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockOpenDestination).toHaveBeenCalledTimes(1)
+  await view.unmount()
+})
+
+it('resolves and saves the latest live Agent draft provider binding in the same batch', async () => {
+  const nextProvider = { ...mockProvider, id: 'synthetic-next-provider', name: 'Next provider', modelCatalogKnown: true, models: ['next-model'] }
+  mockState.providers = [mockProvider, nextProvider]
+  const { view, management, resolveModelBinding } = await renderLiveAgentDraft()
+  await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Earlier name')
+  await act(async () => {
+    mockDraftSelections['agents.fields.providerId'](nextProvider.id)
+    mockDraftPresses['agents.bindCapabilities']()
+    mockDraftPresses['common.save']()
+    await Promise.resolve()
+  })
+  expect(resolveModelBinding).toHaveBeenCalledWith(nextProvider, 'next-model')
+  expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ modelBinding: {
+    providerId: nextProvider.id, modelId: 'next-model', actionCapability: 'native_tool_calling', capabilityRevision: 'synthetic-binding-revision',
+  } }), 1, expect.any(AbortSignal))
+  await view.unmount()
+})
+
+it.each([false, true])('preserves a newer live Agent draft when an earlier save completes (restored: %s)', async restored => {
+  const { view, original, management } = await renderLiveAgentDraft()
+  let finish!: (saved: typeof original) => void
+  management.save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await fireEvent.changeText(view.getByLabelText('agents.fields.name'), ' Reviewed name ')
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  expect(management.save).toHaveBeenCalledTimes(1)
+  const reviewed = management.save.mock.calls[0][0]
+  await act(async () => {
+    const field = view.getByLabelText('agents.fields.name')
+    field.props.onChangeText('Newer name')
+    if (restored) field.props.onChangeText(' Reviewed name ')
+    finish({ ...reviewed, revision: 2 })
+    await Promise.resolve()
+  })
+  expect(view.getByLabelText('agents.fields.name')).toHaveProp('value', restored ? ' Reviewed name ' : 'Newer name')
+  expect(view.queryByText('agents.saved')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved' }))
+  mockConfirm.mockResolvedValueOnce(false)
+  await act(async () => { void mockLeaveDraft(mockOpenDestination); await Promise.resolve() })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockOpenDestination).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  expect(management.save).toHaveBeenLastCalledWith(expect.objectContaining({ name: restored ? 'Reviewed name' : 'Newer name', revision: 2 }), 2, expect.any(AbortSignal))
+  await view.unmount()
+})
 
 it('starts with a selectable discovered group model rather than an internal placeholder ID', async () => {
   mockState.providers = [{ ...mockProvider, models: [], credentialGroups: [
