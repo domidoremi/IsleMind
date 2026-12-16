@@ -432,7 +432,7 @@ export function ApiKeyPanel({
     }
   }, []))
   const providerSession = useRef({ id: provider.id })
-  // Returning to the same provider must not revive clipboard work from its previous visit.
+  // Returning to the same provider must not revive work from its previous visit.
   if (providerSession.current.id !== provider.id) providerSession.current = { id: provider.id }
   const renderedProviderSession = providerSession.current
   function resetEditor(next = provider) {
@@ -522,6 +522,7 @@ export function ApiKeyPanel({
   function assertCurrentDraft(expectedVersion: string, expectedDraft: ProviderEditorDraft = editorDraft): AIProvider {
     const current = useSettingsStore.getState().providers.find(item => item.id === provider.id)
     if (!current || providerEditVersion(current) !== expectedVersion
+      || providerSession.current !== renderedProviderSession
       || liveEditorDraft.current.providerId !== provider.id || liveEditorDraft.current.draft !== expectedDraft) {
       throw new ProviderConfigurationConflictError()
     }
@@ -530,7 +531,8 @@ export function ApiKeyPanel({
 
   async function save(showNotice = true, beforeCloseModelReview?: () => void): Promise<boolean> {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || saveLock.current) return false
+    const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
+    if (!isCurrent() || saveLock.current) return false
     const expectedVersion = serverBaseline.current
     const latest = useSettingsStore.getState().providers.find(item => item.id === provider.id)
     if (!latest || expectedVersion !== providerEditVersion(latest)) {
@@ -579,7 +581,7 @@ export function ApiKeyPanel({
     const hasImportedGroups = draftGroups.some(group => !savedGroupIds.has(group.id))
     if ((pastedGroups.length || hasImportedGroups) && draftGroups.some(group => !group.apiKey?.trim())) {
       keyed = await hydrateProviderKey(provider.id, { signal })
-      if (signal?.aborted) return false
+      if (!isCurrent()) return false
       if (!keyed) throw new Error('Stored provider credentials are unavailable')
       const storedKeys = new Map(keyed.credentialGroups?.map(group => [group.id, group.apiKey?.trim()]))
       const existingIdsByKey = new Map<string, string>()
@@ -630,7 +632,7 @@ export function ApiKeyPanel({
     const targetOrigin = connectionOrigin(applied)
     if (targetOrigin && targetOrigin !== connectionOrigin(latest)) {
       keyed ??= await hydrateProviderKey(provider.id, { signal })
-      if (signal?.aborted) return false
+      if (!isCurrent()) return false
       assertCurrentDraft(expectedVersion, savingDraft)
       if (!keyed) throw new Error('Stored provider credentials are unavailable')
       const keepsPrimary = !!keyed.apiKey.trim() && (keyed.apiKeySource?.kind === 'primary' || !latest.credentialGroups?.length)
@@ -644,7 +646,7 @@ export function ApiKeyPanel({
         title: t('apiKeyPanel.confirmOriginChange'), message: t('apiKeyPanel.confirmOriginChangeMessage', { origin: targetOrigin }),
         confirmLabel: t('common.save'), cancelLabel: t('common.cancel'), tone: 'amber', signal,
       })) return false
-      if (signal?.aborted) return false
+      if (!isCurrent()) return false
     }
     assertCurrentDraft(expectedVersion, savingDraft)
     await updateProvider(provider.id, {
@@ -656,11 +658,12 @@ export function ApiKeyPanel({
       lastModelTestCapabilityChecks: undefined,
     }, { expectedProvider: latest, signal, preserveCredentialHealth: true,
       ...(clearedDeploymentFeedback.length ? { clearDeploymentFeedbackModels: clearedDeploymentFeedback } : {}) })
+    if (!isCurrent()) return false
     // Retrying a failed durable write must not be mistaken for an external edit.
     const committedVersion = providerEditVersion(useSettingsStore.getState().providers.find(item => item.id === provider.id) ?? applied)
     serverBaseline.current = committedVersion
     await useSettingsStore.getState().flushProviderPersistence()
-    if (signal?.aborted) return false
+    if (!isCurrent()) return false
     resetEditor(assertCurrentDraft(committedVersion, savingDraft))
     setModelEditing(false)
     beforeCloseModelReview?.()
@@ -671,7 +674,7 @@ export function ApiKeyPanel({
     }
     return true
     } catch (error) {
-      if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: configurationFeedbackKey })
+      if (isCurrent()) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: configurationFeedbackKey })
       return false
     } finally { saveLock.current = null; if (!signal?.aborted) setTask('idle') }
   }

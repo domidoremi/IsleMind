@@ -1095,6 +1095,50 @@ it('retains live credential input through a late durable Save and allows a fresh
   ]))
 })
 
+it.each([false, true])('ignores an earlier Save handler after a provider switch (return to first: %s)', async returnToFirst => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  const retainedSave = mockEditorPresses['settingsSubsystem.saveChoose']
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="connection" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Current visit name')
+  mockToast.mockClear()
+  await act(() => { retainedSave(mockEditorPressEvent) })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('providerSettings.name')).toHaveProp('value', 'Current visit name')
+  if (returnToFirst) {
+    await act(() => { mockEditorPresses['settingsSubsystem.saveChoose'](mockEditorPressEvent) })
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1]).toMatchObject({ name: 'Current visit name' })
+  }
+})
+
+it('retires pending Save consent when leaving and returning to the same provider', async () => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://retired-save.invalid/v1')
+  await act(() => { mockEditorPresses['settingsSubsystem.saveChoose'](mockEditorPressEvent) })
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="connection" />)
+  await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  mockToast.mockClear()
+  await act(() => { approve(true) })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', 'https://retired-save.invalid/v1')
+  mockConfirm.mockResolvedValueOnce(true)
+  await act(() => { mockEditorPresses['settingsSubsystem.saveChoose'](mockEditorPressEvent) })
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+})
+
 it('places catalog actions before model choices and keeps ordering in Advanced', async () => {
   const screen = await render(<Panel />)
   const buttons = screen.getAllByRole('button')
