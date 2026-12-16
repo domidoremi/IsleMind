@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.197` |
-| Source Android versionCode | `322` |
+| Current source version | `1.1.198` |
+| Source Android versionCode | `323` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,6 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- On Android, leaving a task form or feedback page asks before discarding unsaved drafts.
+- In scene settings and feedback, an earlier leave confirmation no longer discards text entered later.
+- Provider, model and related options are temporarily disabled while saving an agent configuration.
+- If startup checks fail after you confirm a tool action, the confirmation stays available so you can retry.
 - Only final task results containing text show Save as document.
 - If a task cannot be loaded, follow-up drafts stay available. You can send them once loading works again.
 - After you request a stop, follow-up instructions, resume and approval actions stay unavailable. Restarting the app finishes pending cancellations.
@@ -238,7 +242,7 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Portable backup imports reject duplicate skill or MCP server IDs before preview or restore.
 - Cancelled conversation page requests stop before initiating SQLite reads.
 
-[Full source update notes](docs/release/v1.1.197.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.198.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -412,7 +416,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.197-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.198-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
