@@ -1624,6 +1624,93 @@ it('enables the saved connection using its post-save snapshot rather than stale 
   expect(mockProbe).not.toHaveBeenCalled()
 })
 
+it('rejects a pending clipboard result after restoring the name in separate renders and permits a fresh paste', async () => {
+  let complete: (text: string) => void = () => { throw new Error('Clipboard read has not started') }
+  const pending = new Promise<string>(resolve => { complete = resolve })
+  const importedAddress = 'https://stale-clipboard.invalid/v1'
+  const text = JSON.stringify({ baseUrl: importedAddress, apiKey: 'synthetic-stale-clipboard-key' })
+  mockClipboardHasText.mockResolvedValue(true)
+  mockClipboardText.mockReturnValueOnce(pending).mockResolvedValue(text)
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(mockClipboardText).toHaveBeenCalledTimes(1))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Temporary clipboard name')
+  expect(screen.getByLabelText('providerSettings.name')).toHaveProp('value', 'Temporary clipboard name')
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), fixture().name)
+  expect(screen.getByLabelText('providerSettings.name')).toHaveProp('value', fixture().name)
+  mockToast.mockClear()
+  await act(async () => { complete(text); await pending })
+
+  expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', fixture().baseUrl)
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardDetected' }))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', importedAddress))
+  expect(mockClipboardText).toHaveBeenCalledTimes(2)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardDetected' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('rejects a pending clipboard result after same-batch name edits (restored: %s)', async restored => {
+  let complete: (text: string) => void = () => { throw new Error('Clipboard read has not started') }
+  const pending = new Promise<string>(resolve => { complete = resolve })
+  const importedAddress = 'https://same-batch-clipboard.invalid/v1'
+  const text = JSON.stringify({ baseUrl: importedAddress, apiKey: 'synthetic-same-batch-clipboard-key' })
+  mockClipboardHasText.mockResolvedValue(true)
+  mockClipboardText.mockReturnValueOnce(pending).mockResolvedValue(text)
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(mockClipboardText).toHaveBeenCalledTimes(1))
+  const change = screen.getByLabelText('providerSettings.name').props.onChangeText
+  mockToast.mockClear()
+  await act(async () => {
+    change('Current clipboard name')
+    if (restored) change(fixture().name)
+    complete(text)
+    await pending
+  })
+
+  expect(screen.getByLabelText('providerSettings.name')).toHaveProp('value', restored ? fixture().name : 'Current clipboard name')
+  expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', fixture().baseUrl)
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardDetected' }))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', importedAddress))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardDetected' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('merges the live replacement credential when typing and starting a clipboard paste in the same batch', async () => {
+  const latestKey = 'synthetic-live-clipboard-key'
+  const importedAddress = 'https://example.test/clipboard/v1'
+  mockClipboardHasText.mockResolvedValue(true)
+  mockClipboardText.mockResolvedValue(JSON.stringify({ baseUrl: importedAddress, models: ['fixture-model'],
+    credentialGroups: [{ id: 'clipboard-duplicate', label: 'Imported clipboard duplicate', apiKey: latestKey }],
+    credentialSelection: { strategy: 'least-recently-used', preferredGroupId: 'clipboard-duplicate' },
+  }))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: /^providerSettings\.replaceCredential/ }))
+  const change = screen.getByLabelText(/^providerSettings\.replacementCredential/).props.onChangeText
+  // Capture the actual operation rather than a native wrapper that can read later props.
+  let action = screen.getByRole('button', { name: 'settings.pasteClipboard' }).unstable_fiber
+  while (action && action.memoizedProps?.label !== 'settings.pasteClipboard') action = action.return
+  if (!action) throw new Error('Clipboard action not found')
+  const paste = action.memoizedProps.onPress as () => void
+  await act(async () => { change(latestKey); paste() })
+
+  await waitFor(() => expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', importedAddress))
+  expect(screen.getByLabelText(/^providerSettings\.replacementCredential/)).toHaveProp('value', latestKey)
+  expect(screen.queryByText('Imported clipboard duplicate')).toBeNull()
+  expect(screen.getByTestId('provider-credential-preferred-key-a').props.accessibilityState.selected).toBe(true)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardDetected' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+})
+
 it('does not read or apply clipboard contents after a late availability result on an unmounted editor', async () => {
   let available!: (value: boolean) => void
   mockClipboardHasText.mockReturnValueOnce(new Promise<boolean>(resolve => { available = resolve }))

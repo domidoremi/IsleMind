@@ -406,8 +406,6 @@ export function ApiKeyPanel({
   const providerDisplayName = resolveProviderDisplayName(provider, t('providerSettings.customProvider'))
   const selectedPresetLabel = presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : selectedPreset.name
   const draftSnapshot = JSON.stringify(editorDraft)
-  const currentDraftSnapshot = useRef(draftSnapshot)
-  currentDraftSnapshot.current = draftSnapshot
   const baseline = useRef(draftSnapshot)
   const savedEditVersion = useMemo(() => providerEditVersion(provider), [provider])
   const serverBaseline = useRef(savedEditVersion)
@@ -712,7 +710,8 @@ export function ApiKeyPanel({
     await save()
   }
 
-  function applyProviderImportDraftText(text: string, source: 'clipboard' | 'manual'): boolean {
+  function applyProviderImportDraftText(text: string, source: 'clipboard' | 'manual', acceptedDraft: ProviderEditorDraft = liveEditorDraft.current.draft): boolean {
+    const { name, wireProtocol, draftGroups, modelsText, aliasDrafts } = acceptedDraft
     const draft = parseProviderImportDraft(text, { requireConnection: source === 'manual', preferredWireProtocol: wireProtocol })
     if (!draft) return false
     if (draft.baseUrl) {
@@ -739,7 +738,7 @@ export function ApiKeyPanel({
       const importedManual = resolveImportedProviderManualModels(draft.provider, {
         credentialGroups: draftGroups, invalidatedCatalogModels: provider.invalidatedCatalogModels,
       })
-      const existingManual = new Set(currentModels)
+      const existingManual = new Set(parseModels(modelsText))
       nextModelsText = [modelsText, ...importedManual.filter(model => !existingManual.has(model))].filter(Boolean).join('\n')
     }
     const importedSelection = draft.provider.enabledModels
@@ -784,6 +783,7 @@ export function ApiKeyPanel({
     const signal = lifetime.current?.signal
     const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
     if (!isCurrent() || isBusy || saveLock.current) return
+    const clipboardDraft = liveEditorDraft.current.draft
     saveLock.current = 'clipboard'
     setTask('clipboard')
     dialog.toast({
@@ -801,7 +801,7 @@ export function ApiKeyPanel({
       }
       const text = await Clipboard.getStringAsync()
       if (!isCurrent()) return
-      if (currentDraftSnapshot.current !== draftSnapshot) {
+      if (liveEditorDraft.current.draft !== clipboardDraft) {
         dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
         return
       }
@@ -809,7 +809,7 @@ export function ApiKeyPanel({
         dialog.toast({ title: t('providerSettings.clipboardEmpty'), tone: 'amber' })
         return
       }
-      if (!applyProviderImportDraftText(text, 'clipboard')) {
+      if (!applyProviderImportDraftText(text, 'clipboard', clipboardDraft)) {
         dialog.toast({ title: t('providerSettings.clipboardRead'), message: t('providerSettings.clipboardNoConfig'), tone: 'amber' })
       }
     } catch (error) {
