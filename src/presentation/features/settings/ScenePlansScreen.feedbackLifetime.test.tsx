@@ -18,7 +18,7 @@ let mockFocused = true
 jest.mock('expo-router', () => ({
   router: { push: jest.fn(), dismissTo: jest.fn() },
   useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
-  useNavigation: () => ({ dispatch: jest.fn() }),
+  useNavigation: () => ({ dispatch: jest.fn(), addListener: () => () => undefined }),
   useNavigationContainerRef: () => ({ getRootState: () => undefined }),
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: () => undefined }))

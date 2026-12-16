@@ -12,6 +12,7 @@ let mockRemove: (event: { data: { action: unknown } }) => void
 const mockDialog = { confirm: mockConfirm }
 const mockNavigation = { dispatch: mockDispatch }
 const mockTranslate = (key: string) => key
+const mockDraftActions: Record<string, () => void> = {}
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => mockDialog }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
 jest.mock('expo-router', () => ({
@@ -29,8 +30,11 @@ function Form({ busy = false, live = false }: { busy?: boolean; live?: boolean }
     if (snapshot.current.draft !== draft) snapshot.current = { draft }
     setDraft(draft)
   }
-  const replaceDraft = useSettingsDraft(Boolean(draft), busy, () => changeDraft(''), draft, live ? () => snapshot.current : undefined)
+  const replaceDraft = useSettingsDraft(Boolean(draft), busy, () => changeDraft(''), draft,
+    live ? () => snapshot.current : undefined, live ? () => Boolean(snapshot.current.draft) : undefined)
   const leave = useSettingsLeave()
+  mockDraftActions.leave = () => { void leave(mockNavigate) }
+  mockDraftActions.replace = () => { void replaceDraft(mockNavigate) }
   return <><TextInput testID="draft" value={draft} onChangeText={changeDraft} />
     <MockPressable testID="help" onPress={() => setHelp(!help)}><Text>{help ? 'reader' : 'editor'}</Text></MockPressable>
     <MockPressable testID="replace" onPress={() => void replaceDraft(mockNavigate)}><Text>Replace</Text></MockPressable>
@@ -194,6 +198,45 @@ it.each(['leave', 'replace'])('rechecks live input before applying a pending %s 
   mockConfirm.mockResolvedValueOnce(true)
   await fireEvent.press(screen.getByTestId(action))
   expect(mockNavigate).toHaveBeenCalledTimes(1)
+})
+
+it.each(['leave', 'replace'])('asks before %s discards the first live input before rendering', async action => {
+  const screen = await render(<SettingsEditBoundary><Form live /></SettingsEditBoundary>)
+  await act(async () => {
+    screen.getByTestId('draft').props.onChangeText('first input')
+    mockDraftActions[action]()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockNavigate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('draft')).toHaveProp('value', 'first input')
+})
+
+it.each(['leave', 'replace'])('can confirm %s after the first live input before rendering', async action => {
+  mockConfirm.mockResolvedValueOnce(true)
+  const screen = await render(<SettingsEditBoundary><Form live /></SettingsEditBoundary>)
+  await act(async () => {
+    screen.getByTestId('draft').props.onChangeText('first input')
+    mockDraftActions[action]()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockNavigate).toHaveBeenCalledTimes(1)
+  expect(screen.getByTestId('draft')).toHaveProp('value', '')
+})
+
+it.each(['leave', 'replace'])('allows %s when live input is restored to a clean draft before rendering', async action => {
+  const screen = await render(<SettingsEditBoundary><Form live /></SettingsEditBoundary>)
+  await act(async () => {
+    const change = screen.getByTestId('draft').props.onChangeText
+    change('temporary input')
+    change('')
+    mockDraftActions[action]()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockNavigate).toHaveBeenCalledTimes(1)
+  expect(screen.getByTestId('draft')).toHaveProp('value', '')
 })
 
 it.each(['leave', 'replace'])('does not invalidate %s consent just because help is opened', async action => {

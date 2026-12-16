@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react'
 import { act, fireEvent, waitFor } from '@testing-library/react-native'
-import { Text } from 'react-native'
+import { Platform, Text } from 'react-native'
 import { router, Stack } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
+import { routingQueue } from 'expo-router/build/global-state/routingQueue'
+import { store } from 'expo-router/build/global-state/router-store'
+import type { ScenePlan } from '@/core'
 import ScenePlansRoute from '../../../../app/settings/scenes'
 import './ScenePlansScreen'
 import type { ScenePlanForm } from './scenePlanForm'
@@ -16,7 +19,7 @@ const mockRouteUnmounted = jest.fn()
 const mockSavePlan = jest.fn()
 const mockRemovePlan = jest.fn()
 const mockSettingsState = {
-  settings: { scenePlans: [], remoteCompactThreshold: 0.8 },
+  settings: { scenePlans: [] as ScenePlan[], remoteCompactThreshold: 0.8 },
   providers: [], saveScenePlan: mockSavePlan, removeScenePlan: mockRemovePlan,
 }
 const mockChatState = { conversations: [], currentId: null }
@@ -47,9 +50,10 @@ jest.mock('@/utils/lazyLoad', () => ({ createLazyComponent: (load: () => Promise
 jest.mock('@/components/settings/SettingsPageShell', () => ({ SettingsPageShell: ({ children }: { children: ReactNode }) => {
   const React = jest.requireActual<typeof import('react')>('react')
   const { Text } = jest.requireActual<typeof import('react-native')>('react-native')
-  const { useRoute, useLocalSearchParams } = jest.requireActual<typeof import('expo-router')>('expo-router')
+  const { useRoute, useLocalSearchParams, usePathname } = jest.requireActual<typeof import('expo-router')>('expo-router')
   const { SettingsEditBoundary } = jest.requireActual<typeof import('@/components/settings/SettingsEditBoundary')>('@/components/settings/SettingsEditBoundary')
   const route = useRoute()
+  const pathname = usePathname()
   const params = useLocalSearchParams<{ conversationId?: string; action?: string }>()
   React.useEffect(() => {
     mockRouteMounted()
@@ -57,6 +61,7 @@ jest.mock('@/components/settings/SettingsPageShell', () => ({ SettingsPageShell:
   }, [])
   return <SettingsEditBoundary>
     <Text testID="scene-route-key">{route.key}</Text>
+    <Text testID="scene-route-path">{pathname}</Text>
     <Text testID="scene-route-intent">{`${params.conversationId}:${params.action}`}</Text>
     {children}
   </SettingsEditBoundary>
@@ -102,12 +107,14 @@ beforeEach(() => {
   mockRouteUnmounted.mockClear()
   mockSavePlan.mockClear()
   mockRemovePlan.mockClear()
+  mockSettingsState.settings.scenePlans = []
   mockPort = {
     loadCatalog: jest.fn(async () => ({ tools: [], knowledge: [], skills: [], skillVariables: {} })),
     capture: jest.fn(async id => ({ systemPrompt: `Source ${id}` })),
     preview: jest.fn(), apply: jest.fn(),
   }
 })
+afterEach(() => jest.restoreAllMocks())
 
 function deferredConfirmation() {
   let resolve!: (approved: boolean) => void
@@ -122,6 +129,90 @@ async function openCapturedDraft() {
   expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished research')
   return { view, routeKey: view.getByTestId('scene-route-key').props.children }
 }
+
+async function openSavedPlan() {
+  mockSettingsState.settings.scenePlans = [{
+    schema: 'islemind.scene-plan.v1', id: 'saved-scene', name: 'Saved scene', revision: 1,
+    configuration: { systemPrompt: 'Saved scene instructions' },
+  }]
+  const view = await renderRouter(routes, { initialUrl: '/' })
+  await act(() => router.push('/settings/scenes?planId=saved-scene'))
+  await waitFor(() => expect(view.getByTestId('scene-name')).toHaveProp('value', 'Saved scene'))
+  expect(router.canGoBack()).toBe(true)
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockPort.capture).not.toHaveBeenCalled()
+  return view
+}
+
+it('confirms the first live saved-scene input before Android native Back removes the route', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const view = await openSavedPlan()
+  const rejected = deferredConfirmation()
+  mockConfirm.mockReturnValueOnce(rejected.promise)
+
+  await act(async () => {
+    view.getByTestId('scene-name').props.onChangeText('Keep this first scene edit')
+    router.back()
+    // Expo queues imperative actions for an effect; dispatch this native removal before the input renders.
+    routingQueue.run(store.navigationRef)
+    await Promise.resolve()
+  })
+
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(view.getByTestId('scene-route-path')).toHaveTextContent('/settings/scenes')
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Keep this first scene edit')
+  expect(mockRouteUnmounted).not.toHaveBeenCalled()
+  await act(() => rejected.resolve(false))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Keep this first scene edit')
+  expect(view.getByTestId('scene-route-path')).toHaveTextContent('/settings/scenes')
+
+  const accepted = deferredConfirmation()
+  mockConfirm.mockReturnValueOnce(accepted.promise)
+  await act(async () => {
+    router.back()
+    routingQueue.run(store.navigationRef)
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockRouteUnmounted).not.toHaveBeenCalled()
+  await act(() => accepted.resolve(true))
+  await waitFor(() => expect(view.getByText('Home')).toBeOnTheScreen())
+  expect(view.queryByTestId('scene-name')).toBeNull()
+  expect(mockRouteMounted).toHaveBeenCalledTimes(1)
+  expect(mockRouteUnmounted).toHaveBeenCalledTimes(1)
+  expect(router.canGoBack()).toBe(false)
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockSavePlan).not.toHaveBeenCalled()
+  expect(mockPort.apply).not.toHaveBeenCalled()
+  expect(mockSettingsState.settings.scenePlans[0].name).toBe('Saved scene')
+})
+
+it('confirms the first live saved-scene input before cancelling the editor', async () => {
+  const view = await openSavedPlan()
+  const rejected = deferredConfirmation()
+  mockConfirm.mockReturnValueOnce(rejected.promise)
+
+  await act(async () => {
+    view.getByTestId('scene-name').props.onChangeText('Keep this first scene edit')
+    fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+    await Promise.resolve()
+  })
+
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Keep this first scene edit')
+  await act(() => rejected.resolve(false))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Keep this first scene edit')
+
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+  expect(view.queryByTestId('scene-name')).toBeNull()
+  expect(view.getByTestId('scene-route-path')).toHaveTextContent('/settings/scenes')
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockRouteMounted).toHaveBeenCalledTimes(1)
+  expect(mockRouteUnmounted).not.toHaveBeenCalled()
+  expect(mockSavePlan).not.toHaveBeenCalled()
+  expect(mockPort.apply).not.toHaveBeenCalled()
+  expect(mockSettingsState.settings.scenePlans[0].name).toBe('Saved scene')
+})
 
 it('confirms an unsaved capture before replacing it after params change on the same scene route', async () => {
   const { view, routeKey } = await openCapturedDraft()

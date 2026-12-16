@@ -45,6 +45,8 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const [task, setTask] = useState<'edit' | 'apply'>()
   const [form, setForm] = useState<ScenePlanForm>()
   const [base, setBase] = useState<{ signature: string; plan: ScenePlan | null }>()
+  const baseline = useRef(base)
+  function updateBase(value: typeof base) { baseline.current = value; setBase(value) }
   const [selected, setSelected] = useState<ScenePlan>()
   const [target, setTarget] = useState<ScenePlanTarget>(() => conversationId || currentId
     ? { kind: 'conversation', conversationId: conversationId ?? currentId! } : { kind: 'new' })
@@ -107,8 +109,12 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     if (draftSnapshot.current.signature !== signature) draftSnapshot.current = { signature, captureIntent: latestCapture.current }
     setForm(value)
   }
-  function clearDraft() { updateForm(undefined); setBase(undefined); setFeedback(undefined) }
-  const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, draftSnapshot.current, () => draftSnapshot.current)
+  function clearDraft() { updateForm(undefined); updateBase(undefined); setFeedback(undefined) }
+  const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, draftSnapshot.current, () => draftSnapshot.current, () => {
+    const currentBase = baseline.current
+    const currentSignature = draftSnapshot.current.signature
+    return currentSignature !== undefined && !!currentBase && (currentBase.plan === null || currentSignature !== currentBase.signature)
+  })
 
   useEffect(() => {
     let active = true
@@ -123,7 +129,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = plan ?? { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration: {} }
     const next = scenePlanToForm(source, threshold)
-    updateForm(next); setBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
+    updateForm(next); updateBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
     setTask('edit'); setPreview(undefined); setApplied(undefined); setFeedback(undefined)
   }
   async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string,
@@ -155,7 +161,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration }
     const next = scenePlanToForm(source, threshold)
-    updateForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
+    updateForm(next); updateBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
     setTarget({ kind: 'conversation', conversationId: sourceId })
     setSelected(undefined); setPreview(undefined); setApplied(undefined); setPreviewInvalid(false)
   }
@@ -241,7 +247,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton testID="scene-save-as-new" label={t('scenes.saveAsNew')} disabled={busy || plans.length >= SCENE_PLAN_LIMIT}
         onPress={() => {
           const next = { ...form, plan: { ...form.plan, id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, revision: 1 } }
-          updateForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setFeedback(undefined)
+          updateForm(next); updateBase({ signature: JSON.stringify(next), plan: null }); setFeedback(undefined)
         }} />
     </View> : null}
     <ScenePlanEditor form={form} catalog={catalog} catalogFailed={catalogFailed} providers={providers}
