@@ -99,10 +99,16 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const formConflict = !busy && !!form && !!base && scenePlanVersion(plans.find(plan => plan.id === form.plan.id)) !== scenePlanVersion(base.plan)
   const valid = form ? scenePlanFromForm(form, catalog) : undefined
   const stale = previewInvalid || !!preview && scenePlanVersion(plans.find(plan => plan.id === preview.plan.id)) !== scenePlanVersion(preview.plan)
-  function clearDraft() { setForm(undefined); setBase(undefined); setFeedback(undefined) }
   // A new route invalidates old consent before the draft guard can discard anything.
-  const draftSnapshot = useMemo(() => ({ signature, captureIntent }), [signature, captureIntent])
-  const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, draftSnapshot)
+  const draftSnapshot = useRef({ signature, captureIntent })
+  if (draftSnapshot.current.captureIntent !== captureIntent) draftSnapshot.current = { ...draftSnapshot.current, captureIntent }
+  function updateForm(value: ScenePlanForm | undefined) {
+    const signature = JSON.stringify(value)
+    if (draftSnapshot.current.signature !== signature) draftSnapshot.current = { signature, captureIntent: latestCapture.current }
+    setForm(value)
+  }
+  function clearDraft() { updateForm(undefined); setBase(undefined); setFeedback(undefined) }
+  const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, draftSnapshot.current, () => draftSnapshot.current)
 
   useEffect(() => {
     let active = true
@@ -117,7 +123,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = plan ?? { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration: {} }
     const next = scenePlanToForm(source, threshold)
-    setForm(next); setBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
+    updateForm(next); setBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
     setTask('edit'); setPreview(undefined); setApplied(undefined); setFeedback(undefined)
   }
   async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string,
@@ -149,7 +155,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration }
     const next = scenePlanToForm(source, threshold)
-    setForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
+    updateForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
     setTarget({ kind: 'conversation', conversationId: sourceId })
     setSelected(undefined); setPreview(undefined); setApplied(undefined); setPreviewInvalid(false)
   }
@@ -235,12 +241,12 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton testID="scene-save-as-new" label={t('scenes.saveAsNew')} disabled={busy || plans.length >= SCENE_PLAN_LIMIT}
         onPress={() => {
           const next = { ...form, plan: { ...form.plan, id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, revision: 1 } }
-          setForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setFeedback(undefined)
+          updateForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setFeedback(undefined)
         }} />
     </View> : null}
     <ScenePlanEditor form={form} catalog={catalog} catalogFailed={catalogFailed} providers={providers}
       routingPlans={settings.modelRoutingPlans ?? []} disabled={busy} reloadCatalog={() => setCatalogRefresh(value => value + 1)}
-      onChange={value => { if (!inFlight.current) { setForm(value); setFeedback(undefined) } }} />
+      onChange={value => { if (!inFlight.current) { updateForm(value); setFeedback(undefined) } }} />
     {!valid && form.plan.name.trim() ? <Text testID="scene-invalid" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.invalid')}</Text> : null}
     {formConflict && feedback?.key === 'scenes.templateConflict' ? null : notice}
     <View style={styles.actions}>

@@ -81,38 +81,42 @@ export function SettingsEditBoundary({ children }: { children: ReactNode }) {
   return <EditorContext.Provider value={{ register, leave }}><NavigationLeaveBoundary leave={leave}>{children}</NavigationLeaveBoundary></EditorContext.Provider>
 }
 
-/** Supply a stable content/identity snapshot, not a newly allocated object on every render. */
-export function useSettingsDraft(dirty: boolean, busy: boolean, discard: () => void, snapshot?: unknown) {
+/** Supply a stable snapshot; readSnapshot may expose input changes before React renders them. */
+export function useSettingsDraft(dirty: boolean, busy: boolean, discard: () => void, snapshot?: unknown, readSnapshot?: () => unknown) {
   useAppUpdateBlocker(dirty || busy, 'settings-draft')
   const context = useContext(EditorContext)
   const id = useId()
-  const latest = useRef(discard)
-  latest.current = discard
-  const busyRef = useRef(busy)
-  busyRef.current = busy
+  const latest = useRef({ dirty, busy, discard, snapshot, readSnapshot })
+  latest.current = { dirty, busy, discard, snapshot, readSnapshot }
   const revision = useRef({ dirty, busy, snapshot })
-  if (revision.current.dirty !== dirty || revision.current.busy !== busy || !Object.is(revision.current.snapshot, snapshot)) {
-    // A changed-and-restored draft still requires fresh consent.
-    revision.current = { dirty, busy, snapshot }
-  }
+  const readRevision = useCallback(() => {
+    const { dirty, busy, snapshot, readSnapshot } = latest.current
+    const currentSnapshot = readSnapshot ? readSnapshot() : snapshot
+    if (revision.current.dirty !== dirty || revision.current.busy !== busy || !Object.is(revision.current.snapshot, currentSnapshot)) {
+      // A changed-and-restored draft still requires fresh consent.
+      revision.current = { dirty, busy, snapshot: currentSnapshot }
+    }
+    return revision.current
+  }, [])
+  readRevision()
   const dialog = useIsleDialog()
   const { t } = useTranslation()
   const { confirmation, pending } = useSettingsConfirmation()
   const lifetime = useSettingsLifetime()
   // Content revisions remain current through the ref without registering the editor again.
-  useEffect(() => context?.register(id, { dirty, busy, revision: () => revision.current, discard: () => latest.current() }), [context?.register, id, dirty, busy])
+  useEffect(() => context?.register(id, { dirty, busy, revision: readRevision, discard: () => latest.current.discard() }), [context?.register, id, dirty, busy, readRevision])
   return async (action: () => void) => {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || busyRef.current || pending.current) return
+    if (signal?.aborted || latest.current.busy || pending.current) return
     confirmation.current?.abort()
     const controller = new AbortController()
     confirmation.current = controller
-    const reviewed = revision.current
+    const reviewed = readRevision()
     pending.current = true
     try {
       const approved = !reviewed.dirty || await dialog.confirm({ title: t('settingsWorkspace.discardTitle'), message: t('settingsWorkspace.discardMessage'), confirmLabel: t('settingsWorkspace.discard'), cancelLabel: t('settingsWorkspace.keepEditing'), tone: 'danger', signal: controller.signal }).catch(() => false)
-      if (approved && reviewed === revision.current && !signal?.aborted && !controller.signal.aborted && !busyRef.current) {
-        latest.current()
+      if (approved && reviewed === readRevision() && !signal?.aborted && !controller.signal.aborted && !latest.current.busy) {
+        latest.current.discard()
         action()
       }
     } finally { if (confirmation.current === controller) pending.current = false }

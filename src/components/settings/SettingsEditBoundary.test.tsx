@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Platform, Pressable as MockPressable, Text, TextInput } from 'react-native'
 import { act, fireEvent, render } from '@testing-library/react-native'
 import { installNavigationApiBrowserHistory } from '@/presentation/app-shell/navigationApiBrowserHistory'
@@ -21,12 +21,17 @@ jest.mock('expo-router', () => ({
 }))
 jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
-function Form({ busy = false }: { busy?: boolean }) {
+function Form({ busy = false, live = false }: { busy?: boolean; live?: boolean }) {
   const [draft, setDraft] = useState('')
   const [help, setHelp] = useState(false)
-  const replaceDraft = useSettingsDraft(Boolean(draft), busy, () => setDraft(''), draft)
+  const snapshot = useRef({ draft })
+  function changeDraft(draft: string) {
+    if (snapshot.current.draft !== draft) snapshot.current = { draft }
+    setDraft(draft)
+  }
+  const replaceDraft = useSettingsDraft(Boolean(draft), busy, () => changeDraft(''), draft, live ? () => snapshot.current : undefined)
   const leave = useSettingsLeave()
-  return <><TextInput testID="draft" value={draft} onChangeText={setDraft} />
+  return <><TextInput testID="draft" value={draft} onChangeText={changeDraft} />
     <MockPressable testID="help" onPress={() => setHelp(!help)}><Text>{help ? 'reader' : 'editor'}</Text></MockPressable>
     <MockPressable testID="replace" onPress={() => void replaceDraft(mockNavigate)}><Text>Replace</Text></MockPressable>
     <MockPressable testID="leave" onPress={() => void leave(mockNavigate)}><Text>Leave</Text></MockPressable></>
@@ -173,6 +178,24 @@ it.each(['leave', 'replace'])('rejects stale %s consent even when a dirty draft 
   expect(mockNavigate).toHaveBeenCalledTimes(1)
 })
 
+it.each(['leave', 'replace'])('rechecks live input before applying a pending %s approval', async action => {
+  let resolve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolve = settle }))
+  const screen = await render(<SettingsEditBoundary><Form live /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByTestId('draft'), 'reviewed')
+  await fireEvent.press(screen.getByTestId(action))
+  await act(async () => {
+    screen.getByTestId('draft').props.onChangeText('latest input')
+    resolve(true)
+    await Promise.resolve()
+  })
+  expect(mockNavigate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('draft')).toHaveProp('value', 'latest input')
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(screen.getByTestId(action))
+  expect(mockNavigate).toHaveBeenCalledTimes(1)
+})
+
 it.each(['leave', 'replace'])('does not invalidate %s consent just because help is opened', async action => {
   let resolve!: (approved: boolean) => void
   mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolve = settle }))
@@ -278,6 +301,24 @@ it('blocks a delayed replay if the editor changes after consent', async () => {
     await fireEvent.changeText(screen.getByTestId('draft'), 'edited after consent')
     expect(browser.replay('previous-entry').defaultPrevented).toBe(true)
     expect(screen.getByTestId('draft').props.value).toBe('edited after consent')
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+  } finally { await screen.unmount(); browser.restore() }
+})
+
+it('revokes staged browser consent when live input arrives before rendering', async () => {
+  const browser = browserFixture(true)
+  browser.navigation.traverseTo.mockImplementationOnce(() => ({ finished: new Promise<void>(() => {}) }))
+  const screen = await render(<SettingsEditBoundary><Form live /></SettingsEditBoundary>)
+  try {
+    await fireEvent.changeText(screen.getByTestId('draft'), 'reviewed draft')
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => { browser.navigation.dispatchEvent(browser.traverse('previous-entry')) })
+    expect(browser.navigation.traverseTo).toHaveBeenCalledWith('previous-entry')
+    await act(async () => {
+      screen.getByTestId('draft').props.onChangeText('latest input')
+      expect(browser.replay('previous-entry').defaultPrevented).toBe(true)
+    })
+    expect(screen.getByTestId('draft')).toHaveProp('value', 'latest input')
     expect(mockConfirm).toHaveBeenCalledTimes(1)
   } finally { await screen.unmount(); browser.restore() }
 })

@@ -149,6 +149,36 @@ it('confirms an unsaved capture before replacing it after params change on the s
   expect(mockPort.apply).not.toHaveBeenCalled()
 })
 
+it.each(['new input', 'changed and restored', 'same input'] as const)('rechecks %s before accepting a capture replacement', async input => {
+  const { view } = await openCapturedDraft()
+  const approval = deferredConfirmation()
+  mockConfirm.mockReturnValueOnce(approval.promise)
+
+  await act(() => router.setParams({ conversationId: 'B', action: 'capture' }))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    const change = view.getByTestId('scene-name').props.onChangeText
+    if (input !== 'same input') change('Latest unpublished name')
+    if (input !== 'new input') change('Unpublished research')
+    approval.resolve(true)
+    await Promise.resolve()
+  })
+
+  if (input === 'same input') {
+    await waitFor(() => expect(view.getByTestId('capture-source')).toHaveTextContent('Source B'))
+    expect(view.getByTestId('scene-name')).toHaveProp('value', '')
+    expect(mockPort.capture).toHaveBeenCalledTimes(2)
+    expect(mockPort.capture).toHaveBeenNthCalledWith(2, 'B')
+  } else {
+    expect(view.getByTestId('scene-name')).toHaveProp('value', input === 'new input' ? 'Latest unpublished name' : 'Unpublished research')
+    expect(view.getByTestId('capture-source')).toHaveTextContent('Source A')
+    expect(mockPort.capture).toHaveBeenCalledTimes(1)
+    expect(mockPort.capture).not.toHaveBeenCalledWith('B')
+  }
+  expect(mockSavePlan).not.toHaveBeenCalled()
+  expect(mockPort.apply).not.toHaveBeenCalled()
+})
+
 it('keeps the draft when approval refers to superseded params and requests consent for the latest capture', async () => {
   const { view, routeKey } = await openCapturedDraft()
   const supersededApproval = deferredConfirmation()
