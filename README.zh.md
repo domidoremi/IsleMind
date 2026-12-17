@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.221` |
-| 源码 Android 版本码 | `346` |
+| 当前源码版本 | `1.1.222` |
+| 源码 Android 版本码 | `347` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 离开或关闭文档库后，迟到的应用状态事件不再重启日期刷新。
 - 切换或关闭设置页后，过期诊断与日志操作不再启动后续读取和计算。
 - 通知设置中的旧查询不再覆盖最新权限结果，也不会改变当前应显示的按钮。
-- 旧通知操作失败后，不再让后续相同的更新或清除重复执行。
 
-[完整更新说明](docs/release/v1.1.221.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.222.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
