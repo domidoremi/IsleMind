@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useFocusEffect } from 'expo-router'
+import { useFocusEffect, useNavigation } from 'expo-router'
 import { AppState, Platform, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -32,6 +32,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
 }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
+  const navigation = useNavigation()
   const [localOpen, setOpen] = useState(false)
   const open = controlledOpen ?? localOpen
   const [inputs, setInputs] = useState<RevisionInputs>(() => ({ targets: [], instruction: '', sources: new Map(), selected: [] }))
@@ -50,8 +51,9 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const [proposal, setProposal] = useState<{ base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
   const operation = useRef<AbortController | null>(null)
   const sourceRead = useRef<AbortController | null>(null)
-  const sourceVisit = useMemo(() => ({}), [open, draft.origin, port])
-  const activeSourceVisit = useRef<object | null>(null)
+  // Read and Generate actions share the lifetime of the open revision panel.
+  const requestVisit = useMemo(() => ({}), [open, draft.origin, port])
+  const activeRequestVisit = useRef<object | null>(null)
   const accepting = useRef(false)
   const latest = useRef({ draft, saved, port, disabled, open, proposal })
   latest.current = { draft, saved, port, disabled, open, proposal }
@@ -77,9 +79,9 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   }, [])
 
   useLayoutEffect(() => {
-    activeSourceVisit.current = open ? sourceVisit : null
-    return () => { if (activeSourceVisit.current === sourceVisit) activeSourceVisit.current = null }
-  }, [open, sourceVisit])
+    activeRequestVisit.current = open ? requestVisit : null
+    return () => { if (activeRequestVisit.current === requestVisit) activeRequestVisit.current = null }
+  }, [open, requestVisit])
 
   const wasOpen = useRef(false)
   useEffect(() => {
@@ -116,7 +118,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   function invalidate() { cancel(); setProposal(undefined); setError(undefined) }
 
   async function read(citationId: string) {
-    if (activeSourceVisit.current !== sourceVisit || !draft.origin || latest.current.disabled || sourceRead.current || operation.current) return
+    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || !draft.origin || latest.current.disabled || sourceRead.current || operation.current) return
     invalidate()
     updateInputs((current) => {
       const next = new Map(current.sources)
@@ -128,15 +130,15 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     setReading(citationId)
     try {
       const value = await port.readSource(draft.origin, citationId, controller.signal)
-      if (!controller.signal.aborted && sourceRead.current === controller && activeSourceVisit.current === sourceVisit && latest.current.draft.origin === draft.origin) {
+      if (!controller.signal.aborted && sourceRead.current === controller && activeRequestVisit.current === requestVisit && latest.current.draft.origin === draft.origin) {
         updateInputs((current) => ({ ...current, sources: new Map(current.sources).set(citationId, value) }))
       }
     } catch (reason) {
-      if (!controller.signal.aborted && sourceRead.current === controller && activeSourceVisit.current === sourceVisit) setError(reason instanceof DocumentRevisionError ? reason.code : 'sourceUnavailable')
+      if (!controller.signal.aborted && sourceRead.current === controller && activeRequestVisit.current === requestVisit) setError(reason instanceof DocumentRevisionError ? reason.code : 'sourceUnavailable')
     } finally {
       if (sourceRead.current === controller) {
         sourceRead.current = null
-        if (activeSourceVisit.current === sourceVisit) setReading(undefined)
+        if (activeRequestVisit.current === requestVisit) setReading(undefined)
       }
     }
   }
@@ -145,7 +147,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     const current = inputsRef.current
     const selectedTarget = current.selectedTarget
     const target = selectedTarget && current.targets.find((item) => sameDocumentRevisionTarget(item, selectedTarget))
-    if (disabled || operation.current || sourceRead.current || !target || !current.instruction.trim()) return
+    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || latest.current.disabled || operation.current || sourceRead.current || !target || !current.instruction.trim()) return
     const controller = new AbortController()
     operation.current = controller
     const base = { draft, saved }

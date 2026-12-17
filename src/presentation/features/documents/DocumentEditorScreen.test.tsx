@@ -1951,6 +1951,68 @@ it.each(['read failure', 'changed revision'] as const)('does not restore discard
   }
 })
 
+it.each(['source read', 'generation'] as const)('ignores earlier %s revision actions while the editor is covered', async action => {
+  const f = fixture()
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    await openRevision(view)
+    const command = action === 'source read' ? 'documents.revision.readSource' : 'documents.revision.generate'
+    const earlier = retainedPress(view.getByRole('button', { name: command }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    jest.mocked(f.port.propose).mockResolvedValueOnce('Next explicitly requested proposal.')
+    mockEditorFocused = false
+    await view.rerender(element())
+    expect(view.getByTestId('document-revision-proposed')).toHaveTextContent('Proposed body')
+    await act(() => earlier())
+    expect({
+      reads: jest.mocked(f.port.readSource).mock.calls.length,
+      generations: jest.mocked(f.port.propose).mock.calls.length,
+      proposal: view.queryByTestId('document-revision-proposed')?.props.children ?? null,
+    }).toEqual({ reads: 0, generations: 1, proposal: 'Proposed body' })
+    mockEditorFocused = true
+    await view.rerender(element())
+    expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', revisionInstruction)
+    await fireEvent.press(view.getByRole('button', { name: command }))
+    if (action === 'source read') {
+      expect(f.port.readSource).toHaveBeenCalledTimes(1)
+      expect(view.getByTestId('document-revision-source-cite')).toHaveTextContent(f.source.text)
+      expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+    } else {
+      expect(f.port.propose).toHaveBeenCalledTimes(2)
+      expect(view.getByTestId('document-revision-proposed')).toHaveTextContent('Next explicitly requested proposal.')
+    }
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['closed', 'reopened', 'unmounted'] as const)('rejects a generation press from a %s revision visit', async state => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  let mounted = true
+  try {
+    await openRevision(view)
+    const generate = retainedPress(view.getByRole('button', { name: 'documents.revision.generate' }))
+    if (state === 'unmounted') { await view.unmount(); mounted = false }
+    else {
+      await fireEvent.press(view.getByTestId('document-context-close'))
+      if (state === 'reopened') await openRevision(view)
+    }
+    await act(() => generate())
+    expect(f.port.propose).not.toHaveBeenCalled()
+    if (mounted) {
+      if (state === 'closed') await openRevision(view)
+      expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+      expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', revisionInstruction)
+      await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+      expect(f.port.propose).toHaveBeenCalledTimes(1)
+      expect(view.getByTestId('document-revision-proposed')).toHaveTextContent('Proposed body')
+      expect(f.save).not.toHaveBeenCalled()
+    }
+  } finally { if (mounted) await view.unmount() }
+})
+
 it.each(['closed', 'reopened', 'unmounted'] as const)('rejects a source-read press from a %s revision visit', async state => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
