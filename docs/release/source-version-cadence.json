@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.236",
-  "sourceAndroidVersionCode": 361,
-  "includedThroughCommit": "7b0e414dca14e3f20b18faa6ead853d302734e43",
+  "sourceVersion": "1.1.237",
+  "sourceAndroidVersionCode": 362,
+  "includedThroughCommit": "6721fbc8f7757c75c29f81743262b9774b76bf00",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.235",
-    "previousVersionCommit": "51d201082bd0946a6e98a8eac8095b5ed8c9d1ba",
-    "previousIncludedThroughCommit": "ee47453a58a5956b8a2369f11cc59c1d7d1bb79a",
+    "previousVersion": "1.1.236",
+    "previousVersionCommit": "402a114b1f338ee5b1fd439f1353f2419c48ebdf",
+    "previousIncludedThroughCommit": "7b0e414dca14e3f20b18faa6ead853d302734e43",
     "verifiedLatestPushes": [
-      "7b0e414dca14e3f20b18faa6ead853d302734e43"
+      "0d141ee1bc4f6771ad01500c5f0d6a437ecd7800",
+      "6721fbc8f7757c75c29f81743262b9774b76bf00"
     ],
-    "checkpointReason": "文档编辑器被其他页面覆盖后，接受、保留来源接受和拒绝入口动态核对导航焦点，不再由迟到操作读取基线、修改草稿或清除提案。恢复焦点后有效操作正常；已开始的接受保留完成语义，不改控制器结算、接受锁、提案所有者和独立保存的版本校验。6项新增回归曾复现问题，另2项验证已开始接受在失焦后完成；完整编辑器182项及4入口严格noEmit类型检查通过，限定差异检查通过。版本关系以本轮实际配置核对；22项版本契约复用1.1.231的通过结果，其实现与测试未变。子线程仅静态复核，未运行测试。该后台草稿与提案正确性修复支持单独补丁版本。未运行全仓类型检查；真机路由事件时序、视觉交互和原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "累计两项文档操作可靠性修复：编辑器被其他页面覆盖后，不再由迟到的保存、另存副本和重新载入入口启动操作；已开始操作的完成语义保持不变。排序菜单每次打开使用独立身份，关闭时同步失效，旧选项不再改变排序或重置滚动，旧Escape不再关闭重开的菜单；当前菜单排序和焦点恢复路径保留。编辑器修复前8项失败、2项通过，修复后编辑器和真实路由210项及4入口严格noEmit类型检查通过，本轮沿用该修复的有效结果。排序菜单4项新增回归均在修复前复现，修复后完整列表72项及2入口严格noEmit类型检查通过，独立静态复核无阻断项。两项修复已分别提交并推送，足以支持补丁版本。版本关系按实际配置核对；未运行全仓测试或类型检查。真实浏览器焦点、真机事件时序和原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

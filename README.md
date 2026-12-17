@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.236` |
-| Source Android versionCode | `361` |
+| Current source version | `1.1.237` |
+| Source Android versionCode | `362` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Closing or reopening document sorting now ignores old choices and Escape actions, preserving the sort, scroll position, and current menu.
+- Delayed Save, Save a copy, and Reload actions no longer start while another page covers the document editor.
 - Delayed Accept and Reject actions no longer change document drafts or proposals while another page is open.
-- Old Reject actions no longer discard newer document proposals after regeneration or reopening the revision panel.
-- Old Accept actions no longer apply outdated or rejected document proposals.
 
-[Full update notes](docs/release/v1.1.236.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.237.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
