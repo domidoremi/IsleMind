@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.229` |
-| Source Android versionCode | `354` |
+| Current source version | `1.1.230` |
+| Source Android versionCode | `355` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Rapid document-list sort changes now respect the last selection.
 - Document revisions use the latest instructions, source selections, and model. Old source actions cannot include refreshed content.
 - Reopening document revision no longer restores a warning for an already cleared proposal.
-- Leaving a document discards late copy feedback. Returning to an unchanged document won’t start a duplicate pending copy.
 
-[Full update notes](docs/release/v1.1.229.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.230.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
