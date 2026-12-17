@@ -29,3 +29,17 @@ it('retains canonical snapshot types and object references through settings filt
   expect(schema).toBe(KNOWLEDGE_DOCUMENT_RECORD_SCHEMA)
   expect(selectedDocument).toBe(reviewedDocument)
 })
+
+it.each([0, 0.004])('matches memories whose displayed confidence rounds to zero (%s)', confidence => {
+  const base = {
+    schema: KNOWLEDGE_MEMORY_RECORD_SCHEMA, content: 'Reviewed fact', status: 'pending',
+    scope: { kind: 'user', id: 'local-user' }, sensitivity: 'normal', sourceKind: 'manual',
+    sourceMessageIds: ['source'], createdAt: 1, updatedAt: 1,
+  } as const
+  const zero = { ...base, id: 'zero', confidence } satisfies KnowledgeMemoryRecord
+  const other = { ...base, id: 'other', confidence: 0.23 } satisfies KnowledgeMemoryRecord
+  const unknown = { ...base, id: 'unknown' } satisfies KnowledgeMemoryRecord
+  const options = { statusFocus: 'all', reviewFocus: 'all', sortMode: 'updated' } as const
+  expect(filterAndSortMemories([zero, other, unknown], { ...options, filter: '0' })).toEqual([zero])
+  expect(filterAndSortMemories([zero, other, unknown], { ...options, filter: '23' })).toEqual([other])
+})

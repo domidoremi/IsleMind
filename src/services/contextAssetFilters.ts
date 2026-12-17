@@ -99,7 +99,7 @@ function memoryMatchesFilter(memory: MemoryItem, normalizedFilter: string): bool
     memory.sourceKind,
     memory.sourceDetail,
     typeof memory.confidence === 'number' ? Math.round(Math.max(0, Math.min(1, memory.confidence)) * 100) : undefined,
-  ].filter(Boolean).join(' ')
+  ].filter(value => value === 0 || Boolean(value)).join(' ')
   return searchableMeta.toLocaleLowerCase().includes(normalizedFilter)
 }
 
