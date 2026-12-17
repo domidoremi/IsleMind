@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.228",
-  "sourceAndroidVersionCode": 353,
-  "includedThroughCommit": "ad2d6f785627f6510e628ad6a7f59aa766dd269b",
+  "sourceVersion": "1.1.229",
+  "sourceAndroidVersionCode": 354,
+  "includedThroughCommit": "4b326ed538b1d0067ee2efefb3f53639214d4823",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.227",
-    "previousVersionCommit": "f89d6fc889155d04778e8654a0e0c4bdfab29e29",
-    "previousIncludedThroughCommit": "3322a5ae246fd5e5156d0d1831f9d2759cc04c75",
+    "previousVersion": "1.1.228",
+    "previousVersionCommit": "2872a63fd23d026d60d197b7e9c9cf4446f51ac3",
+    "previousIncludedThroughCommit": "ad2d6f785627f6510e628ad6a7f59aa766dd269b",
     "verifiedLatestPushes": [
-      "ad2d6f785627f6510e628ad6a7f59aa766dd269b"
+      "4b326ed538b1d0067ee2efefb3f53639214d4823"
     ],
-    "checkpointReason": "关闭并重新打开文档修订面板后，接受操作结算只更新仍打开且属于同一提案的反馈，不再恢复已清除提案的迟到失效提示。保留正常读取失败和版本冲突提示，不取消接受操作或修改持久化流程，接受锁仍只在finally中释放。新增2项回归修复前失败，修复后文档编辑和上下文2套150项通过；最终4项关键场景复核通过，包含当前有效提案失败仍显示原有失效提示。5入口严格noEmit类型检查、版本契约22项、版本同步、三语README三条亮点、更新说明结构、UTF-8/LF和限定差异检查通过，独立静态复核未发现接受流程回归。该用户可见修订反馈与面板生命周期修复支持单独补丁版本。未运行全仓类型检查；真实Android/iOS交互及原生SQLite行为还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "文档修订生成使用同步输入快照，修改指令、来源选择或模型后立即生成会读取最新输入；清空指令阻止旧请求，来源刷新后拒绝旧包含回调。模型旧回调按显示时的身份匹配当前列表。保留取消、请求身份和接受持久化流程。新增6项回归修复前失败、修复后通过，并补充2项模型重排和重配置回归；文档编辑与上下文2套158项、版本契约22项通过。5入口严格noEmit类型检查及限定差异检查通过，独立静态复核未发现接受反馈或取消锁回归。该主要功能的请求正确性修复支持单独补丁版本。未运行全仓类型检查；真实Android/iOS事件时序及原生SQLite行为还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-17",
