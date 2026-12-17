@@ -8093,7 +8093,8 @@ async function testKnowledgeIndexWriteIsolation(knowledgeModule) {
     for (const { name } of database.query("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'knowledge_hybrid_%'").all()) {
       database.exec(`DROP TRIGGER ${name}`)
     }
-    database.query('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?').run('knowledge-hybrid-index', 3)
+    database.exec('DROP TABLE knowledge_hybrid_cache_state')
+    database.query('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?').run('knowledge-hybrid-index', 3)
     database.exec("INSERT INTO chunk_embeddings VALUES ('orphan', '[1,0]', 2, 'provider', 'old-model', 10000, 'ready', NULL)")
     database.exec("INSERT INTO embedding_jobs VALUES ('embed-orphan', 'orphan', 'running', 'provider', NULL, 10000)")
     const sourceSnapshot = await repository.loadSnapshot()

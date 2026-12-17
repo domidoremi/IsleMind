@@ -48,6 +48,7 @@ const MIGRATION_SCOPE = 'knowledge-hybrid-index'
 const VECTOR_MIGRATION_VERSION = 1
 const PROVIDER_JOB_MIGRATION_VERSION = 2
 const SOURCE_LIFECYCLE_MIGRATION_VERSION = 3
+const CACHE_REVISION_MIGRATION_VERSION = 4
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1_000
 const VECTOR_SCAN_PAGE_SIZE = 128
 const MAX_QUERY_LENGTH = 16_384
@@ -74,6 +75,7 @@ const cacheRowSchema = v.object({
   query: v.string(),
   resultJson: v.string(),
   expiresAt: v.number(),
+  revision: retrievalRevisionSchema,
 })
 
 const cachedHitSchema = v.object({
@@ -402,6 +404,43 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
             `)
           },
         },
+        {
+          scope: MIGRATION_SCOPE,
+          version: CACHE_REVISION_MIGRATION_VERSION,
+          name: 'corpus-bound-hybrid-cache',
+          async up(transaction) {
+            await transaction.exec(`
+              CREATE TABLE IF NOT EXISTS knowledge_hybrid_cache_state (
+                id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+                revision TEXT NOT NULL
+              );
+              INSERT OR IGNORE INTO knowledge_hybrid_cache_state VALUES (1, lower(hex(randomblob(16))));
+              DELETE FROM rag_query_cache;
+              CREATE TRIGGER knowledge_hybrid_cache_invalidate
+                AFTER UPDATE OF revision ON knowledge_hybrid_cache_state BEGIN
+                  DELETE FROM rag_query_cache;
+                END;
+            `)
+            // Canonical revisions exclude hit counters and embedding bookkeeping.
+            // Vector triggers also cover read repairs and other index instances.
+            const changes = [
+              ['source_insert', 'INSERT', 'knowledge_chunks'],
+              ['source_delete', 'DELETE', 'knowledge_chunks'],
+              ['source_revision', 'UPDATE OF retrievalRevision', 'knowledge_chunks'],
+              ['document_provenance', 'UPDATE OF sourceUri, rawPath', 'knowledge_documents'],
+              ['embedding_insert', 'INSERT', 'chunk_embeddings'],
+              ['embedding_update', 'UPDATE', 'chunk_embeddings'],
+              ['embedding_delete', 'DELETE', 'chunk_embeddings'],
+            ] as const
+            for (const [name, event, table] of changes) {
+              await transaction.exec(`
+                CREATE TRIGGER knowledge_hybrid_cache_${name} AFTER ${event} ON ${table} BEGIN
+                  UPDATE knowledge_hybrid_cache_state SET revision = lower(hex(randomblob(16))) WHERE id = 1;
+                END;
+              `)
+            }
+          },
+        },
       ])
       return value
     })().catch((error: unknown) => {
@@ -422,7 +461,20 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     options: KnowledgeRepositoryOperationOptions = {},
   ): Promise<void> {
     const value = await database(options.signal)
-    await run(value, 'DELETE FROM rag_query_cache', [], options.signal)
+    await invalidateCache(value, options.signal)
+  }
+
+  async function invalidateCache(executor: SqliteExecutor, signal?: AbortSignal): Promise<void> {
+    // Its trigger clears entries atomically, including when the cache is empty.
+    await run(executor, 'UPDATE knowledge_hybrid_cache_state SET revision = lower(hex(randomblob(16))) WHERE id = 1', [], signal)
+  }
+
+  async function readCacheRevision(executor: SqliteExecutor, signal?: AbortSignal): Promise<string> {
+    const row = await executor.getFirst<{ revision: unknown }>('SELECT revision FROM knowledge_hybrid_cache_state WHERE id = 1')
+    throwIfAborted(signal)
+    const parsed = v.safeParse(retrievalRevisionSchema, row?.revision)
+    if (!parsed.success) throw new KnowledgeHybridIndexDataError()
+    return parsed.output
   }
 
   async function synchronizeEmbeddings(
@@ -527,7 +579,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         )
         await updateChunkEmbeddingProvider(transaction, write.chunk.id, options.signal)
       }
-      await run(transaction, 'DELETE FROM rag_query_cache', [], options.signal)
+      await invalidateCache(transaction, options.signal)
     })
     throwIfAborted(options.signal)
     return { chunkCount: writes.length, localCount, onnxCount, discarded }
@@ -639,7 +691,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
             options.signal,
           )
           await persistProviderJob(transaction, doneJob, options.signal)
-          await run(transaction, 'DELETE FROM rag_query_cache', [], options.signal)
+          await invalidateCache(transaction, options.signal)
           return true
         })
         if (committed) result.succeeded += 1
@@ -815,6 +867,9 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         // Initialization is shared by queries; a failed branch must only cancel
         // its own reads, not the initialization another query is awaiting.
         const value = await database(input.signal)
+        const cacheRevision = cacheKey && cacheTtlMs > 0
+          ? await readCacheRevision(value, input.signal)
+          : undefined
         const pending = [
           raceWithAbort(Promise.resolve().then(() => {
             throwIfAborted(controller.signal)
@@ -844,8 +899,8 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         const results = rerankKnowledgeSources(query, current, limit).map(normalizeHybridHit)
         await dependencies.repository.markFtsHits(results.map(toHitReference), { signal: input.signal })
         throwIfAborted(input.signal)
-        if (cacheKey && cacheTtlMs > 0) {
-          await writeCache(cacheKey, query, results, input.signal)
+        if (cacheKey && cacheRevision !== undefined) {
+          await writeCache(cacheKey, query, results, cacheRevision, input.signal)
         }
         return results.map(toPublicSearchHit)
       } catch (error) {
@@ -863,7 +918,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
       await value.transaction(async (transaction) => {
         await run(transaction, 'DELETE FROM chunk_embeddings', [], options.signal)
         await run(transaction, 'DELETE FROM embedding_jobs', [], options.signal)
-        await run(transaction, 'DELETE FROM rag_query_cache', [], options.signal)
+        await invalidateCache(transaction, options.signal)
       })
       throwIfAborted(options.signal)
     },
@@ -884,7 +939,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
           [normalizedId],
           options.signal,
         )
-        await run(transaction, 'DELETE FROM rag_query_cache', [], options.signal)
+        await invalidateCache(transaction, options.signal)
       })
       throwIfAborted(options.signal)
     },
@@ -1045,7 +1100,9 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
   ): Promise<RevisionedHybridSearchHit[] | undefined> {
     const value = await database(signal)
     const raw = await value.getFirst<Record<string, unknown>>(
-      'SELECT query, resultJson, expiresAt FROM rag_query_cache WHERE key = ?',
+      `SELECT query, resultJson, expiresAt,
+              (SELECT revision FROM knowledge_hybrid_cache_state WHERE id = 1) AS revision
+       FROM rag_query_cache WHERE key = ?`,
       [key],
     )
     throwIfAborted(signal)
@@ -1070,7 +1127,8 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
       return undefined
     }
     return value.transaction(async (transaction) => {
-      if (hits.length && (await filterCurrentSources(transaction, hits, signal)).length === hits.length) return hits
+      if (parsedRow.output.revision === await readCacheRevision(transaction, signal)
+        && hits.length && (await filterCurrentSources(transaction, hits, signal)).length === hits.length) return hits
       await run(transaction, 'DELETE FROM rag_query_cache WHERE key = ?', [key], signal)
       return undefined
     })
@@ -1080,14 +1138,16 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     key: string,
     query: string,
     results: readonly RevisionedHybridSearchHit[],
+    revision: string,
     signal?: AbortSignal,
   ): Promise<void> {
     if (!results.length) return
     const value = await database(signal)
     const now = normalizeTimestamp(clock.now())
     await value.transaction(async (transaction) => {
-      // A request may finish after deletion/import invalidates the cache. Never
-      // persist its old source text again, even when its in-flight snapshot exists.
+      // A request can outlive invalidation caused by sources outside its hits.
+      // Check the whole corpus as well as the source text in the write transaction.
+      if (revision !== await readCacheRevision(transaction, signal)) return
       if ((await filterCurrentSources(transaction, results, signal)).length !== results.length) return
       await run(
         transaction,
