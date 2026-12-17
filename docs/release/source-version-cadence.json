@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.240",
-  "sourceAndroidVersionCode": 365,
-  "includedThroughCommit": "b5b6a95438a42279960e95919c7dfec0699b2485",
+  "sourceVersion": "1.1.241",
+  "sourceAndroidVersionCode": 366,
+  "includedThroughCommit": "f4b34b9cdc2c0ec87521be0d25565b54cf9bd329",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.239",
-    "previousVersionCommit": "fdd039463e51bdc62fd83a8b94733f51de141edc",
-    "previousIncludedThroughCommit": "262f8f54065e5e78f1e9413f0fc9e017520b6ae3",
+    "previousVersion": "1.1.240",
+    "previousVersionCommit": "41e8ba49f3cb7c98688cadc0e6d267aea24fec21",
+    "previousIncludedThroughCommit": "b5b6a95438a42279960e95919c7dfec0699b2485",
     "verifiedLatestPushes": [
-      "b5b6a95438a42279960e95919c7dfec0699b2485"
+      "f4b34b9cdc2c0ec87521be0d25565b54cf9bd329"
     ],
-    "checkpointReason": "修复知识检索缓存与语料变化的并发一致性：查询开始前捕获同库持久修订，缓存读取和写回事务内复核；新增来源、元数据、向量更新及显式清理均使旧查询失去缓存复用或写回资格。原实现4项SQLite回归均失败；修复后11项SQLite回归、4套Jest共83项、现有混合检索/分页安全/索引写入隔离三项架构回归及修改入口严格noEmit类型检查通过。覆盖同库跨索引实例、向量修复、空缓存清理、关闭递归触发器、回滚和旧库升级重试，独立复核无阻断项。该问题可能使新增文档被旧缓存遮蔽约5分钟，影响检索正确性，足以单独发布补丁版本。未运行全仓测试或类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "修复RAPTOR和GraphRAG来源生命周期竞态：同步在事务内复核每文档来源修订和完整分块快照；来源替换、删除和显式清理使旧查询、同步及任务终态写回失效。迁移持久记录旧索引的重建资格，从当前来源自动恢复，初始化中断可重试。原实现4项来源回归均失败；修复后24项SQLite生命周期回归、另11项混合缓存回归、2套Jest共63项、现有Agentic架构回归及修改入口严格noEmit类型检查通过。覆盖健康并发同步、同库跨实例、关闭递归触发器、取消与失败、快照恢复契约、迁移回滚和中断续建，独立复核无阻断项。该问题影响高级检索的数据正确性，足以单独发布补丁版本。未运行全仓测试或类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

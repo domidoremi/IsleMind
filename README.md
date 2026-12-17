@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.240` |
-| Source Android versionCode | `365` |
+| Current source version | `1.1.241` |
+| Source Android versionCode | `366` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed advanced knowledge searches returning stale summaries or references after documents were replaced, deleted, or their indexes cleared.
 - Fixed stale search results being cached again after knowledge changes or cache clearing, which could hide newly added documents.
 - Fixed emoji and extended Chinese characters being cut in half in knowledge summaries, context, and citations.
-- Knowledge retrieval summaries now keep paragraph breaks and repeated punctuation, preventing headings, paragraphs, and lists from running together.
 
-[Full update notes](docs/release/v1.1.240.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.241.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
