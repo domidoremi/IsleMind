@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.230",
-  "sourceAndroidVersionCode": 355,
-  "includedThroughCommit": "fae8bb1e01046e91ec2796cabf5908cdeeb91b5c",
+  "sourceVersion": "1.1.231",
+  "sourceAndroidVersionCode": 356,
+  "includedThroughCommit": "75c5517a07e5d7788ded11e859c19452776266b0",
   "lastUpdate": {
-    "date": "2026-12-17",
-    "previousVersion": "1.1.229",
-    "previousVersionCommit": "c6fa6a36488d04850c31fc42e96874f5286a1782",
-    "previousIncludedThroughCommit": "4b326ed538b1d0067ee2efefb3f53639214d4823",
+    "date": "2026-12-18",
+    "previousVersion": "1.1.230",
+    "previousVersionCommit": "4c97f1bbfceee0e839ef19a2ce0cd68dab13fc4c",
+    "previousIncludedThroughCommit": "fae8bb1e01046e91ec2796cabf5908cdeeb91b5c",
     "verifiedLatestPushes": [
-      "fae8bb1e01046e91ec2796cabf5908cdeeb91b5c"
+      "75c5517a07e5d7788ded11e859c19452776266b0"
     ],
-    "checkpointReason": "文档列表快速切换排序并切回原值时，最终选择以当前缓存快照为准，不再被旧渲染闭包忽略。保留同值排序不重置滚动的原行为。新增2项切回排序回归修复前失败，2项同值滚动边界通过；修复后列表与视图状态2套66项通过。5入口严格noEmit类型检查及限定差异检查通过，独立静态复核未发现最新选择、同值滚动或setter调用契约回归。该用户可见排序正确性修复支持单独补丁版本。未运行全仓类型检查；四项新增Hook测试未直接验证真实列表视觉滚动或原生事件时序，Android/iOS真机及原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "切换文档仓库后，列表用本次访问的视口和内容尺寸恢复该仓库的滚动位置，不再提前用旧仓库尺寸截断缓存位置；返回同一仓库后，旧访问回调不会覆盖当前搜索、排序与滚动状态。2项跨仓库测量顺序回归修复前失败，2项同仓库搜索与排序保留列表实例的边界通过；修复后列表与视图状态2套71项通过，新增列表实例断言的2项受影响案例复核通过。5入口严格noEmit类型检查及限定差异检查通过，主线程检查已安装React Native列表与布局实现。该用户可见滚动恢复正确性修复支持单独补丁版本。未运行全仓类型检查；Android/iOS真机事件时序、视觉滚动与原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-17",
