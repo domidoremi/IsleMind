@@ -421,6 +421,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     () => observabilityKeyLoaded && (latestObservabilityKeyDraft.current.value !== observabilityKeyBaseline.current || Boolean(observabilityKeyError)))
   const [runtimeLogPath, setRuntimeLogPath] = useState<string | null>(null)
   const [systemStatusNotificationStatus, setSystemStatusNotificationStatus] = useState<AndroidStatusNotificationPermissionStatus | null>(null)
+  const systemStatusNotificationScope = useRef<{ panel: typeof panel; controller: AbortController } | null>(null)
   const controlView = 'system'
   const [portableBackupCategories, setPortableBackupCategories] = useState<PortableBackupCategory[]>(
     () => PORTABLE_BACKUP_CATEGORY_OPTIONS.map((option) => option.id),
@@ -496,10 +497,15 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       }
     }
   }, [panel]))
-  useEffect(() => {
-    if (panel !== 'advanced') return
-    void refreshSystemStatusNotificationStatus()
-  }, [panel, settings.systemStatusNotificationsEnabled])
+  useFocusEffect(useCallback(() => {
+    const scope = { panel, controller: new AbortController() }
+    systemStatusNotificationScope.current = scope
+    if (panel === 'advanced') void refreshSystemStatusNotificationStatus(scope.controller.signal)
+    return () => {
+      scope.controller.abort()
+      if (systemStatusNotificationScope.current === scope) systemStatusNotificationScope.current = null
+    }
+  }, [panel, settings.systemStatusNotificationsEnabled]))
 
   useEffect(() => {
     if (!expandedGovernanceGroups.accessRules && !expandedGroups.diagnostics) return
@@ -1014,22 +1020,31 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     updateSettings({ neverRemindUpdates: next }, { savedTitle: t(next ? 'updates.remindersDisabled' : 'updates.remindersEnabled') })
   }
 
+  function currentSystemStatusNotificationSignal() {
+    const scope = systemStatusNotificationScope.current
+    if (!scope || scope.panel !== panel || scope.controller.signal.aborted) return
+    return scope.controller.signal
+  }
+
   async function toggleSystemStatusNotifications() {
+    const signal = currentSystemStatusNotificationSignal()
+    if (!signal) return
     const next = settings.systemStatusNotificationsEnabled !== true
     if (!next) {
       updateSettings({ systemStatusNotificationsEnabled: false })
       void loadAndroidStatusNotification()
         .then(({ clearAndroidStatusNotification }) => clearAndroidStatusNotification())
         .catch(() => undefined)
-      void refreshSystemStatusNotificationStatus()
+      void refreshSystemStatusNotificationStatus(signal)
       dialog.toast({ title: t('settings.systemStatusNotificationsOff'), tone: 'amber' })
       return
     }
 
     const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
+    if (signal.aborted) return
     if (!androidStatusNotification || !androidStatusNotification.androidStatusNotificationsAvailable()) {
       updateSettings({ systemStatusNotificationsEnabled: false })
-      void refreshSystemStatusNotificationStatus()
+      void refreshSystemStatusNotificationStatus(signal)
       dialog.toast({
         title: t('settings.systemStatusNotificationsUnavailable'),
         message: t('settings.systemStatusNotificationsPermissionDeniedMessage'),
@@ -1044,6 +1059,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       buttonPositive: t('common.confirm'),
       buttonNegative: t('common.cancel'),
     })
+    if (signal.aborted) return
     setSystemStatusNotificationStatus(permission)
     if (!permission.granted) {
       updateSettings({ systemStatusNotificationsEnabled: false })
@@ -1056,15 +1072,19 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     }
 
     updateSettings({ systemStatusNotificationsEnabled: true })
-    void refreshSystemStatusNotificationStatus()
+    void refreshSystemStatusNotificationStatus(signal)
     dialog.toast({ title: t('settings.systemStatusNotificationsOn'), message: t('settings.systemStatusNotificationsDescription'), tone: 'mint' })
   }
 
   async function openSystemStatusNotificationSettings(target: AndroidStatusNotificationSettingsTarget) {
+    const signal = currentSystemStatusNotificationSignal()
+    if (!signal) return
     const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
+    if (signal.aborted) return
     const result = androidStatusNotification
       ? await androidStatusNotification.openAndroidStatusNotificationSettings(target)
       : { opened: false, target, reason: 'unavailable' as const }
+    if (signal.aborted) return
     if (!result.opened) {
       dialog.toast({
         title: t('settings.systemStatusNotificationsSettingsUnavailable'),
@@ -1076,7 +1096,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       return
     }
 
-    const status = await refreshSystemStatusNotificationStatus()
+    const status = await refreshSystemStatusNotificationStatus(signal)
+    if (!status || signal.aborted) return
     dialog.toast({
       title: t('settings.systemStatusNotificationsSettingsReturned'),
       message: describeSystemStatusNotification(status, t),
@@ -1084,11 +1105,14 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     })
   }
 
-  async function refreshSystemStatusNotificationStatus() {
+  async function refreshSystemStatusNotificationStatus(signal: AbortSignal) {
+    if (signal.aborted) return
     const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
+    if (signal.aborted) return
     const status = androidStatusNotification
       ? await androidStatusNotification.getAndroidStatusNotificationPermissionStatus()
       : { available: false, granted: false, backgroundReliable: false, reason: 'unavailable' as const }
+    if (signal.aborted) return
     setSystemStatusNotificationStatus(status)
     return status
   }
