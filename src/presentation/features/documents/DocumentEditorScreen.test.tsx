@@ -156,6 +156,19 @@ function mockIosAnnouncements() {
   return jest.spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined)
 }
 type View = Awaited<ReturnType<typeof render>>
+function retainedPress(element: ReturnType<View['getByRole']>): () => void {
+  let fiber = element.unstable_fiber
+  while (fiber !== null) {
+    const props: unknown = fiber.memoizedProps
+    if (props && typeof props === 'object' && 'onPress' in props && typeof props.onPress === 'function') {
+      const handler = props.onPress
+      return () => { handler() }
+    }
+    if (fiber.return === null || typeof fiber.return.type === 'string') break
+    fiber = fiber.return
+  }
+  throw new Error('Button has no press handler')
+}
 const revisionInstruction = 'Add the permitted alternative.'
 async function openRevision(view: View) {
   await fireEvent.press(view.getByRole('button', { name: 'documents.revision.open' }))
@@ -1795,6 +1808,98 @@ it.each(['removed', 'reconfigured'] as const)('requires a new revision model sel
   await fireEvent.press(generate())
   expect(f.port.propose).toHaveBeenCalledTimes(1)
   expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ target: next, instruction: revisionInstruction }), expect.any(AbortSignal))
+})
+
+it.each(['latest text', 'cleared text'] as const)('uses the current revision instruction when Generate follows %s before rendering', async change => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const input = view.getByTestId('document-revision-instruction')
+    const generate = view.getByRole('button', { name: 'documents.revision.generate' })
+    const instruction = change === 'latest text' ? 'Use the latest revision instruction.' : ''
+    await act(async () => { input.props.onChangeText(instruction); await fireEvent.press(generate) })
+    expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', instruction)
+    if (change === 'cleared text') expect(f.port.propose).not.toHaveBeenCalled()
+    else expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ instruction }), expect.any(AbortSignal))
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['include', 'exclude'] as const)('uses the current source selection when Generate follows %s before rendering', async change => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    if (change === 'exclude') await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    const toggle = view.getByRole('button', { name: `documents.revision.${change === 'include' ? 'includeSource' : 'excludeSource'}` })
+    const generate = view.getByRole('button', { name: 'documents.revision.generate' })
+    await act(async () => { await fireEvent.press(toggle); await fireEvent.press(generate) })
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ sources: change === 'include' ? [f.source] : [] }), expect.any(AbortSignal))
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('uses the current model selection when Generate follows a model change before rendering', async () => {
+  const f = fixture()
+  const first = f.port.listTargets()[0]
+  const second = { ...first, providerId: 'second', providerName: 'Second', model: 'second-model', upstreamModel: 'second-model' }
+  jest.mocked(f.port.listTargets).mockReturnValue([first, second])
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const select = view.getByRole('button', { name: 'Second · second-model' })
+    const generate = view.getByRole('button', { name: 'documents.revision.generate' })
+    await act(async () => { await fireEvent.press(select); await fireEvent.press(generate) })
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ target: second }), expect.any(AbortSignal))
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['reordered', 'reconfigured'] as const)('does not remap an earlier revision model callback after targets are %s', async change => {
+  const f = fixture()
+  const first = f.port.listTargets()[0]
+  const second = { ...first, providerId: 'second', providerName: 'Second', model: 'second-model', upstreamModel: 'second-model' }
+  jest.mocked(f.port.listTargets).mockReturnValue([first, second])
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    await openRevision(view)
+    const chooseSecond = retainedPress(view.getByRole('button', { name: 'Second · second-model' }))
+    mockEditorFocused = false
+    await view.rerender(element())
+    jest.mocked(f.port.listTargets).mockReturnValue([
+      { ...second, ...(change === 'reconfigured' ? { destination: 'http://127.0.0.1:18086/v1' } : {}) }, first,
+    ])
+    mockEditorFocused = true
+    await view.rerender(element())
+    await act(() => chooseSecond())
+    const generate = view.getByRole('button', { name: 'documents.revision.generate' })
+    await fireEvent.press(generate)
+    if (change === 'reconfigured') {
+      expect(generate).toBeDisabled()
+      expect(f.port.propose).not.toHaveBeenCalled()
+    } else expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ target: second }), expect.any(AbortSignal))
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('ignores an earlier source-inclusion callback after the reviewed source is refreshed', async () => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    const include = retainedPress(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    const updated = { ...f.source, updatedAt: 21, text: 'Updated source not reviewed by the old inclusion action.' }
+    jest.mocked(f.port.readSource).mockResolvedValueOnce(updated)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.refreshSource' }))
+    await act(() => include())
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ sources: [] }), expect.any(AbortSignal))
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
 })
 
 it('does not mark a proposal stale when two accept presses arrive before the editor renders', async () => {

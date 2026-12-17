@@ -12,6 +12,14 @@ import { documentTextPreview } from './documentTextPreview'
 
 export interface DocumentRevisionBase { draft: DocumentDraft; saved: SavedDocument | null }
 
+interface RevisionInputs {
+  targets: readonly DocumentRevisionTarget[]
+  selectedTarget?: DocumentRevisionTarget
+  instruction: string
+  sources: ReadonlyMap<string, DocumentRevisionSource>
+  selected: readonly string[]
+}
+
 export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, open: controlledOpen, embedded = false, onInputFocus, onInputBlur, onInputLayout }: DocumentRevisionBase & {
   port: DocumentRevisionPort
   disabled: boolean
@@ -26,11 +34,15 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const { colors } = useAppTheme()
   const [localOpen, setOpen] = useState(false)
   const open = controlledOpen ?? localOpen
-  const [targets, setTargets] = useState<readonly DocumentRevisionTarget[]>([])
-  const [selectedTarget, setSelectedTarget] = useState<DocumentRevisionTarget>()
-  const [instruction, setInstruction] = useState('')
-  const [sources, setSources] = useState(() => new Map<string, DocumentRevisionSource>())
-  const [selected, setSelected] = useState<string[]>([])
+  const [inputs, setInputs] = useState<RevisionInputs>(() => ({ targets: [], instruction: '', sources: new Map(), selected: [] }))
+  const inputsRef = useRef(inputs)
+  const updateInputs = useCallback((update: (current: RevisionInputs) => RevisionInputs) => {
+    const next = update(inputsRef.current)
+    // A Generate press can arrive before React commits the latest input event.
+    inputsRef.current = next
+    setInputs(next)
+  }, [])
+  const { targets, selectedTarget, instruction, sources, selected } = inputs
   const [reading, setReading] = useState<string>()
   const [running, setRunning] = useState(false)
   useAppUpdateBlocker(open || running || reading !== undefined, 'document-revision')
@@ -46,9 +58,13 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
 
   const loadTargets = useCallback((keepSelection: boolean) => {
     const next = port.listTargets()
-    setTargets(next)
-    setSelectedTarget((current) => keepSelection && current && next.some((item) => sameDocumentRevisionTarget(item, current)) ? current : undefined)
-  }, [port])
+    updateInputs((current) => {
+      const selectedTarget = current.selectedTarget
+      return { ...current, targets: next,
+        selectedTarget: keepSelection && selectedTarget && next.some((item) => sameDocumentRevisionTarget(item, selectedTarget)) ? selectedTarget : undefined,
+      }
+    })
+  }, [port, updateInputs])
 
   const cancel = useCallback(() => {
     if (operation.current) {
@@ -63,14 +79,14 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     if (open === wasOpen.current) return
     wasOpen.current = open
     cancel(); setProposal(undefined); setError(undefined)
-    if (open) setSelectedTarget(undefined)
-  }, [open, cancel])
+    if (open) updateInputs((current) => ({ ...current, selectedTarget: undefined }))
+  }, [open, cancel, updateInputs])
 
   useEffect(() => {
     cancel(); setProposal(undefined)
     return () => cancel()
   }, [draft, saved, port, cancel])
-  useEffect(() => { setSources(new Map()); setSelected([]) }, [draft.origin, port])
+  useEffect(() => { updateInputs((current) => ({ ...current, sources: new Map(), selected: [] })) }, [draft.origin, port, updateInputs])
   useFocusEffect(useCallback(() => {
     if (open) loadTargets(true)
     return cancel
@@ -95,15 +111,18 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   async function read(citationId: string) {
     if (!draft.origin || disabled || sourceRead.current || operation.current) return
     invalidate()
-    setSelected((values) => values.filter((id) => id !== citationId))
-    setSources((values) => { const next = new Map(values); next.delete(citationId); return next })
+    updateInputs((current) => {
+      const next = new Map(current.sources)
+      next.delete(citationId)
+      return { ...current, sources: next, selected: current.selected.filter((id) => id !== citationId) }
+    })
     const controller = new AbortController()
     sourceRead.current = controller
     setReading(citationId)
     try {
       const value = await port.readSource(draft.origin, citationId, controller.signal)
       if (!controller.signal.aborted && sourceRead.current === controller && latest.current.draft.origin === draft.origin) {
-        setSources((values) => new Map(values).set(citationId, value))
+        updateInputs((current) => ({ ...current, sources: new Map(current.sources).set(citationId, value) }))
       }
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof DocumentRevisionError ? reason.code : 'sourceUnavailable')
@@ -113,14 +132,20 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   }
 
   async function propose() {
-    if (disabled || operation.current || sourceRead.current || !target || !instruction.trim()) return
+    const current = inputsRef.current
+    const selectedTarget = current.selectedTarget
+    const target = selectedTarget && current.targets.find((item) => sameDocumentRevisionTarget(item, selectedTarget))
+    if (disabled || operation.current || sourceRead.current || !target || !current.instruction.trim()) return
     const controller = new AbortController()
     operation.current = controller
     const base = { draft, saved }
-    const chosen = selected.map((id) => sources.get(id)!).filter(Boolean).map((source) => ({ ...source }))
+    const chosen = current.selected.flatMap((id) => {
+      const source = current.sources.get(id)
+      return source ? [{ ...source }] : []
+    })
     setRunning(true); setError(undefined); setProposal(undefined)
     try {
-      const body = await port.propose({ draft, instruction, sources: chosen, target }, controller.signal)
+      const body = await port.propose({ draft, instruction: current.instruction, sources: chosen, target }, controller.signal)
       if (!controller.signal.aborted && operation.current === controller && latest.current.draft === draft && latest.current.saved === saved && latest.current.port === port) {
         setProposal({ base, body, target, sources: chosen })
       }
@@ -154,7 +179,11 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
       <Text selectable style={{ color: colors.textSecondary }}>{t('documents.revision.notice')}</Text>
       <IsleSelect options={targets.map((item, index) => ({ value: String(index), label: `${item.providerName} · ${item.model}` }))}
         value={target ? String(targetIndex) : undefined} placeholder={t('documents.revision.chooseModel')} disabled={disabled || running}
-        onChange={(value) => { invalidate(); setSelectedTarget(targets[Number(value)]) }} />
+        onChange={(value) => {
+          const chosen = targets[Number(value)]
+          invalidate()
+          updateInputs((current) => ({ ...current, selectedTarget: chosen && current.targets.find((item) => sameDocumentRevisionTarget(item, chosen)) }))
+        }} />
       {!targets.length ? <Text style={{ color: colors.textSecondary }}>{t('documents.revision.noModels')}</Text> : null}
       <IsleButton label={t('documents.revision.refreshModels')} compact disabled={disabled || running} onPress={refreshTargets} />
       {target ? <Text selectable testID="document-revision-destination" style={{ color: colors.textSecondary }}>
@@ -164,7 +193,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
       <IsleInput label={t('documents.revision.instruction')} accessibilityLabel={t('documents.revision.instruction')} testID="document-revision-instruction"
         value={instruction} multiline maxLength={DOCUMENT_REVISION_INSTRUCTION_LIMIT} editable={!disabled && !running}
         onFocus={onInputFocus} onBlur={onInputBlur} onLayout={onInputLayout}
-        onChangeText={(value) => { invalidate(); setInstruction(value) }} />
+        onChangeText={(value) => { invalidate(); updateInputs((current) => ({ ...current, instruction: value })) }} />
       <Text selectable style={{ color: colors.textSecondary }}>{t('documents.revision.sourceNotice')}</Text>
       {citations.map((citation) => {
         const source = sources.get(citation.id)
@@ -182,8 +211,11 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
               <IsleButton label={t(selected.includes(citation.id) ? 'documents.revision.removeSource' : 'documents.revision.addSource')}
                 accessibilityLabel={t(selected.includes(citation.id) ? 'documents.revision.excludeSource' : 'documents.revision.includeSource', { title: source.title })}
                 disabled={disabled || running} onPress={() => {
+                  if (inputsRef.current.sources.get(citation.id) !== source) return
                   invalidate()
-                  setSelected(selected.includes(citation.id) ? selected.filter((id) => id !== citation.id) : [...selected, citation.id])
+                  updateInputs((current) => ({ ...current,
+                    selected: current.selected.includes(citation.id) ? current.selected.filter((id) => id !== citation.id) : [...current.selected, citation.id],
+                  }))
                 }} />}
           </> : null}
         </View>
