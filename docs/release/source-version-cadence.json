@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.233",
-  "sourceAndroidVersionCode": 358,
-  "includedThroughCommit": "c68c110605c63768f0786a1e14249439ad65aea9",
+  "sourceVersion": "1.1.234",
+  "sourceAndroidVersionCode": 359,
+  "includedThroughCommit": "072861557b13bd806c9f7a08b4097c2ffb54c576",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.232",
-    "previousVersionCommit": "800f8bac722ed56d44d14483d31d2f25d99524ee",
-    "previousIncludedThroughCommit": "19583dd34a4b7421a1091d84739ba220ce5457a0",
+    "previousVersion": "1.1.233",
+    "previousVersionCommit": "336e5f392dce3c4f56e82a6d99b5c82166ae7bbf",
+    "previousIncludedThroughCommit": "c68c110605c63768f0786a1e14249439ad65aea9",
     "verifiedLatestPushes": [
-      "c68c110605c63768f0786a1e14249439ad65aea9"
+      "072861557b13bd806c9f7a08b4097c2ffb54c576"
     ],
-    "checkpointReason": "文档编辑器被其他页面覆盖时，迟到的来源读取或生成操作不会清除、替换已有修订提案；面板关闭、重开或卸载后，旧生成操作不能发起请求。读取与生成复用同一开放面板访问所有者，并检查当前导航焦点；不加入全局后台执行禁令。5项新增回归修复前失败，2项已有后台取消与覆盖页面中已开始保存的边界原本通过；修复后7项聚焦检查与完整编辑器162项回归通过。4入口严格noEmit类型检查及限定差异检查通过，主线程核对已安装Expo导航实现的当前路由与父导航焦点判断。版本关系按更新后的真实配置核对，版本契约22项复用1.1.231已通过结果，其实现与测试未变化。该用户可见修订提案与请求生命周期可靠性修复支持单独补丁版本。未运行全仓类型检查；Android/iOS真机按钮事件队列、视觉交互与原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "文档修订提案被替换或拒绝后，旧的接受及保留来源接受操作不会读取基线或覆盖草稿；拒绝和重新生成在React提交前也同步失效旧操作。提案状态与同步所有者使用同一setter，接受入口及反馈结算核对所有者，保留已开始接受的完成语义和独立保存的修订校验。8项新增回归曾复现问题；完整编辑器172项及4入口严格noEmit类型检查通过，限定差异检查通过。版本关系以本轮实际配置核对；22项版本契约复用1.1.231的通过结果，其实现与测试未变。子线程静态复核同步所有者和10项新增用例，未执行测试。该草稿正确性修复支持单独补丁版本。未运行全仓类型检查；真机按钮事件队列、视觉交互和原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

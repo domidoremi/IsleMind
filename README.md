@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.233` |
-| Source Android versionCode | `358` |
+| Current source version | `1.1.234` |
+| Source Android versionCode | `359` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Old Accept actions no longer apply outdated or rejected document proposals.
 - Delayed source-read or generation actions no longer discard or replace revision proposals while another page is open.
 - Closing or reopening document revision no longer allows old source-read actions to start requests.
-- Switching document repositories restores each list’s saved scroll position.
 
-[Full update notes](docs/release/v1.1.233.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.234.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
