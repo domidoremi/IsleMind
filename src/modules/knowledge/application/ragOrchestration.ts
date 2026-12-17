@@ -494,7 +494,12 @@ export function extractiveSummary(text: string, maxChars = 220): string {
   }
   const fallback = text.replace(/\s+/g, ' ').trim()
   const summary = selected.trim() || fallback
-  return summary.length > maxChars ? `${summary.slice(0, maxChars).trim()}...` : summary
+  if (summary.length > maxChars) {
+    let prefix = summary.slice(0, maxChars)
+    if ((summary.codePointAt(prefix.length - 1) ?? 0) > 0xffff) prefix = prefix.slice(0, -1)
+    return `${prefix.trim()}...`
+  }
+  return summary
 }
 
 export function createHashEmbeddingProvider(embed: (text: string) => number[]): EmbeddingProvider {

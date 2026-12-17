@@ -48,6 +48,36 @@ describe.each(['Intl', 'missing', 'throws'] as const)('RAG summaries with %s sen
       .toBe('First sentence.\n\nSecond sentence!')
   })
 
+  it.each(['🙂', '𠮷'])('never cuts %s into an unpaired surrogate when shortening a summary', character => {
+    const splitPrefix = 'a'.repeat(219)
+    expect(extractiveSummary(`${splitPrefix}${character} later details.`)).toBe(`${splitPrefix}...`)
+
+    const completePrefix = 'a'.repeat(218)
+    expect(extractiveSummary(`${completePrefix}${character} later details.`)).toBe(`${completePrefix}${character}...`)
+    expect(extractiveSummary(`${completePrefix}${character}`)).toBe(`${completePrefix}${character}`)
+  })
+
+  it('retains the original ASCII truncation limit and three-dot suffix', () => {
+    expect(extractiveSummary('a'.repeat(221))).toBe(`${'a'.repeat(220)}...`)
+  })
+
+  it.each(['🙂', '𠮷'])('never cuts %s into an unpaired surrogate in compressed sources or packed citations', character => {
+    const prefix = 'a'.repeat(179)
+    const text = `${prefix}${character} later details.`
+    const expected = `${prefix}...`
+    const source: RagRetrievalCandidate = {
+      id: 'unicode-note', candidateId: 'unicode-note', type: 'knowledge', origin: 'knowledge',
+      title: 'Unicode note', content: text,
+    }
+    expect(compressRagSource(source, 180)).toMatchObject({ content: expected, excerpt: expected })
+
+    const plan = createRagQueryPlan({
+      query: 'Find the note.', settings: { language: 'en', ragProfile: 'balanced' } as Settings,
+    })
+    const packed = packRagContext(plan, [source])
+    expect(packed.citations[0].excerpt).toBe(expected)
+  })
+
   it('preserves a complete multi-paragraph source when it fits in one chunk', () => {
     const text = '# Ferry notes\n\nThe ferry leaves at noon!?\n\n!!\n\n- Later departures vary.'
     const chunks = splitTextIntoSentenceChunks(text)
