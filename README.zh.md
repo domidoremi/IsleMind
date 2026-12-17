@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.227` |
-| 源码 Android 版本码 | `352` |
+| 当前源码版本 | `1.1.228` |
+| 源码 Android 版本码 | `353` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 重新打开文档修订面板后，不再显示已清除提案的迟到提示。
 - 离开文档页后会丢弃迟到的复制提示，返回未改动的文档页时不会重复执行正在进行的复制。
 - 富文本复制提示遵循系统显示时长，旧操作不会提前清除新提示。
-- 取消 Android 备份文件选择后，迟到的结果会按取消处理。
 
-[完整更新说明](docs/release/v1.1.227.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.228.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

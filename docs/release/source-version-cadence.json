@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.227",
-  "sourceAndroidVersionCode": 352,
-  "includedThroughCommit": "3322a5ae246fd5e5156d0d1831f9d2759cc04c75",
+  "sourceVersion": "1.1.228",
+  "sourceAndroidVersionCode": 353,
+  "includedThroughCommit": "ad2d6f785627f6510e628ad6a7f59aa766dd269b",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.226",
-    "previousVersionCommit": "5a4500624b94a1c77333bdf479f0dcde810819e3",
-    "previousIncludedThroughCommit": "7efa300ecfd5bcee1743567292c76c9de4b77bf9",
+    "previousVersion": "1.1.227",
+    "previousVersionCommit": "f89d6fc889155d04778e8654a0e0c4bdfab29e29",
+    "previousIncludedThroughCommit": "3322a5ae246fd5e5156d0d1831f9d2759cc04c75",
     "verifiedLatestPushes": [
-      "3322a5ae246fd5e5156d0d1831f9d2759cc04c75"
+      "ad2d6f785627f6510e628ad6a7f59aa766dd269b"
     ],
-    "checkpointReason": "文档页在Android、iOS和Web失焦时丢弃旧复制反馈；返回未改动的页面后保留当前在途复制锁，操作结算时只释放自己的锁，不恢复旧成功或失败提示。新增8项原生平台模拟回归修复前失败，修复后复制相关5套255项、版本契约22项及发布规划契约76项共353项通过；沿用项目严格选项的10入口限定TypeScript检查通过，未运行全仓类型检查。独立复核未发现新的生命周期或锁释放问题，版本同步、三语README三条亮点、更新说明结构、UTF-8/LF和限定差异检查通过。默认reset、内容变化和卸载仍沿用原有释放行为，不取消底层剪贴板操作，也不保证跨这些场景的原生写入互斥。该用户可见导航反馈和重复操作修复支持单独补丁版本。真实Android/iOS剪贴板及导航行为还没验证；按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "关闭并重新打开文档修订面板后，接受操作结算只更新仍打开且属于同一提案的反馈，不再恢复已清除提案的迟到失效提示。保留正常读取失败和版本冲突提示，不取消接受操作或修改持久化流程，接受锁仍只在finally中释放。新增2项回归修复前失败，修复后文档编辑和上下文2套150项通过；最终4项关键场景复核通过，包含当前有效提案失败仍显示原有失效提示。5入口严格noEmit类型检查、版本契约22项、版本同步、三语README三条亮点、更新说明结构、UTF-8/LF和限定差异检查通过，独立静态复核未发现接受流程回归。该用户可见修订反馈与面板生命周期修复支持单独补丁版本。未运行全仓类型检查；真实Android/iOS交互及原生SQLite行为还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-17",
