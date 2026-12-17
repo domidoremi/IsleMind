@@ -1902,6 +1902,113 @@ it('ignores an earlier source-inclusion callback after the reviewed source is re
   } finally { await view.unmount() }
 })
 
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('ignores a retained %s action after a newer proposal replaces it', async acceptAction => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const earlier = retainedPress(view.getByRole('button', { name: acceptAction }))
+    jest.mocked(f.port.propose).mockResolvedValueOnce('Newer explicitly requested proposal.')
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const reads = f.get.mock.calls.length
+    await act(() => earlier())
+    expect({
+      reads: f.get.mock.calls.length,
+      body: view.getByTestId('document-body').props.value,
+      proposal: view.queryByTestId('document-revision-proposed')?.props.children ?? null,
+    }).toEqual({ reads, body: 'Before body', proposal: 'Newer explicitly requested proposal.' })
+    expect(view.queryByTestId('document-review-context')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: acceptAction }))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Newer explicitly requested proposal.')
+    expect(f.get).toHaveBeenCalledTimes(reads + 1)
+    if (acceptAction === 'documents.revision.acceptWithSources') {
+      expect(view.getByTestId('document-review-body')).toHaveTextContent('Newer explicitly requested proposal.')
+      expect(view.getByTestId('document-review-source-0')).toHaveTextContent(f.source.text)
+    }
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally { await view.unmount() }
+})
+
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('ignores a retained %s action after its proposal is rejected', async acceptAction => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const earlier = retainedPress(view.getByRole('button', { name: acceptAction }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.reject' }))
+    const reads = f.get.mock.calls.length
+    await act(() => earlier())
+    expect(f.get).toHaveBeenCalledTimes(reads)
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+    expect(view.queryByTestId('document-review-context')).toBeNull()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally { await view.unmount() }
+})
+
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'].flatMap(acceptAction =>
+  (['rejected', 'regenerated'] as const).map(change => [acceptAction, change] as const),
+))('ignores a retained %s action %s before React commits', async (acceptAction, change) => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const earlier = retainedPress(view.getByRole('button', { name: acceptAction }))
+    const invalidate = retainedPress(view.getByRole('button', { name: change === 'rejected' ? 'documents.revision.reject' : 'documents.revision.generate' }))
+    jest.mocked(f.port.propose).mockResolvedValueOnce('Newer explicitly requested proposal.')
+    const reads = f.get.mock.calls.length
+    await act(() => { invalidate(); earlier() })
+    expect({
+      reads: f.get.mock.calls.length,
+      body: view.getByTestId('document-body').props.value,
+      proposal: view.queryByTestId('document-revision-proposed')?.props.children ?? null,
+    }).toEqual({ reads, body: 'Before body', proposal: change === 'rejected' ? null : 'Newer explicitly requested proposal.' })
+    expect(view.queryByTestId('document-review-context')).toBeNull()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally { await view.unmount() }
+})
+
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('finishes an already-started %s action after its revision context closes', async acceptAction => {
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    f.get.mockReturnValueOnce(pending.promise)
+    await fireEvent.press(view.getByRole('button', { name: acceptAction }))
+    await fireEvent.press(view.getByTestId('document-origin-toggle'))
+    expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+    await act(() => pending.resolve(f.durable()))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+    expect(view.queryByText('documents.revision.staleProposal')).toBeNull()
+    expect(f.get).toHaveBeenCalledTimes(2)
+    if (acceptAction === 'documents.revision.acceptWithSources') {
+      expect(view.getByTestId('document-review-body')).toHaveTextContent('Proposed body')
+      expect(view.getByTestId('document-review-source-0')).toHaveTextContent(f.source.text)
+    }
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally {
+    await act(() => pending.resolve(f.durable()))
+    await view.unmount()
+  }
+})
+
 it('does not mark a proposal stale when two accept presses arrive before the editor renders', async () => {
   const f = fixture()
   const pending = deferred<SavedDocument>()

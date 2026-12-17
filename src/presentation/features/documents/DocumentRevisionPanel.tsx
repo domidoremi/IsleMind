@@ -48,15 +48,21 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const [running, setRunning] = useState(false)
   useAppUpdateBlocker(open || running || reading !== undefined, 'document-revision')
   const [error, setError] = useState<string>()
-  const [proposal, setProposal] = useState<{ base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
+  const [proposal, setProposalState] = useState<{ base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
+  const proposalRef = useRef<typeof proposal>(undefined)
+  const setProposal = useCallback((next: typeof proposal) => {
+    // Invalidate captured Accept actions before React commits the next proposal.
+    proposalRef.current = next
+    setProposalState(next)
+  }, [])
   const operation = useRef<AbortController | null>(null)
   const sourceRead = useRef<AbortController | null>(null)
   // Read and Generate actions share the lifetime of the open revision panel.
   const requestVisit = useMemo(() => ({}), [open, draft.origin, port])
   const activeRequestVisit = useRef<object | null>(null)
   const accepting = useRef(false)
-  const latest = useRef({ draft, saved, port, disabled, open, proposal })
-  latest.current = { draft, saved, port, disabled, open, proposal }
+  const latest = useRef({ draft, saved, port, disabled, open })
+  latest.current = { draft, saved, port, disabled, open }
   const targetIndex = selectedTarget ? targets.findIndex((item) => sameDocumentRevisionTarget(item, selectedTarget)) : -1
   const target = targets[targetIndex]
 
@@ -89,12 +95,12 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     wasOpen.current = open
     cancel(); setProposal(undefined); setError(undefined)
     if (open) updateInputs((current) => ({ ...current, selectedTarget: undefined }))
-  }, [open, cancel, updateInputs])
+  }, [open, cancel, updateInputs, setProposal])
 
   useEffect(() => {
     cancel(); setProposal(undefined)
     return () => cancel()
-  }, [draft, saved, port, cancel])
+  }, [draft, saved, port, cancel, setProposal])
   useEffect(() => { updateInputs((current) => ({ ...current, sources: new Map(), selected: [] })) }, [draft.origin, port, updateInputs])
   useFocusEffect(useCallback(() => {
     if (open) loadTargets(true)
@@ -169,12 +175,12 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   }
 
   async function accept(retainSources = false) {
-    if (!proposal || disabled || accepting.current || proposal.base.draft !== latest.current.draft || proposal.base.saved !== latest.current.saved) return
+    if (!proposal || proposalRef.current !== proposal || disabled || accepting.current || proposal.base.draft !== latest.current.draft || proposal.base.saved !== latest.current.saved) return
     // A second press can arrive before the editor renders its disabled state.
     accepting.current = true
     try {
       const accepted = await onAccept(proposal.base, proposal.body, retainSources ? proposal.sources : undefined)
-      if (!latest.current.open || latest.current.proposal !== proposal) return
+      if (!latest.current.open || proposalRef.current !== proposal) return
       if (accepted) setProposal(undefined)
       else setError('staleProposal')
     } finally { accepting.current = false }
