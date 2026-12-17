@@ -24,6 +24,34 @@ it('does not fetch an already cancelled content URI', async () => {
   expect(fetch).not.toHaveBeenCalled()
 })
 
+it('aborts the waiting fetch transport without starting the response body', async () => {
+  const controller = new AbortController()
+  const arrayBuffer = jest.fn(async () => new ArrayBuffer(0))
+  const response = Object.assign(new Response(), { arrayBuffer })
+  let releaseResponse!: () => void
+  let removeAbortListener = () => {}
+  let transportAborted = false
+  jest.spyOn(globalThis, 'fetch').mockImplementationOnce((_input, options) => new Promise<Response>((resolve, reject) => {
+    const abortTransport = () => {
+      transportAborted = true
+      removeAbortListener()
+      reject(new DOMException('The content URI request was aborted.', 'AbortError'))
+    }
+    removeAbortListener = () => options?.signal?.removeEventListener('abort', abortTransport)
+    releaseResponse = () => { removeAbortListener(); resolve(response) }
+    if (options?.signal?.aborted) abortTransport()
+    else options?.signal?.addEventListener('abort', abortTransport, { once: true })
+  }))
+  const pending = readContentUriUtf8(uri, controller.signal)
+  const outcome = pending.then(value => value, error => error)
+  try {
+    controller.abort()
+    expect(transportAborted).toBe(true)
+    await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+    expect(arrayBuffer).not.toHaveBeenCalled()
+  } finally { releaseResponse(); await outcome }
+})
+
 it('does not read a body from a response received after cancellation', async () => {
   const controller = new AbortController()
   let finishFetch!: (response: Response) => void
