@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.214",
-  "sourceAndroidVersionCode": 339,
-  "includedThroughCommit": "2c64be3666847113df54ddbdf5ca7a68324023b3",
+  "sourceVersion": "1.1.215",
+  "sourceAndroidVersionCode": 340,
+  "includedThroughCommit": "91d9e4a173a22800e5a13c48911e6b3238d60b04",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.213",
-    "previousVersionCommit": "2c2373c850f6f1bba8ffcbcca129342523116e0f",
-    "previousIncludedThroughCommit": "aae8f3898d7211702d485d9dd265cf9b0cadc6d3",
+    "previousVersion": "1.1.214",
+    "previousVersionCommit": "9c25b7d90dc54c3f07b07446aeae7f68fb29d86a",
+    "previousIncludedThroughCommit": "2c64be3666847113df54ddbdf5ca7a68324023b3",
     "verifiedLatestPushes": [
-      "2c64be3666847113df54ddbdf5ca7a68324023b3"
+      "91d9e4a173a22800e5a13c48911e6b3238d60b04"
     ],
-    "checkpointReason": "Skills编辑器为每次打开、切换和重开分配独立访问身份，阻止旧名称、提示词、变量、保存和取消回调影响当前草稿；取消入口同步检查保存锁，阻止保存准入后同批次弹出丢弃确认。当前访问仍读取实时输入，保留同批次编辑、已准入保存、保存后基线更新和共享离开确认。新增11项回归，修复前11项有效失败，覆盖重开同技能、切换技能、创建新技能、同批次保存取消和真实JSON持久化。Skills设置、真实JSON管理组合与共享草稿边界3套187项已验证：186项全量通过，1项延迟写入夹具改为与真实仓库一致的不可变列表后定点复跑通过；TypeScript及限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器和Android真机还没验证。"
+    "checkpointReason": "数值偏好在保存入口重新校验实时草稿，阻止旧保存回调将空值或未完成的小数写成NaN或undefined。沿用共享草稿会话的错误处理，保留原设置和输入，修正后可重新保存。新增4项回归，修复前4项有效失败；偏好设置、共享字段会话及编辑边界3套66项通过，TypeScript和限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实JSON持久化、浏览器和Android真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
