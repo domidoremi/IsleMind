@@ -7,6 +7,7 @@ import {
   type SqliteValue,
 } from '@/platform/storage'
 import * as v from 'valibot'
+import { KnowledgeRepositoryConflictError } from '../contracts'
 import type {
   KnowledgeChunkHitReference,
   KnowledgeChunkRecord,
@@ -24,9 +25,10 @@ import { mergeAgenticKnowledgeCandidates } from '../domain/retrievalCandidateFus
 import { rerankKnowledgeSources } from '../domain/retrievalReranking'
 import type { KnowledgeScope } from '../domain/knowledgeScope'
 import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { assertKnowledgeChunkSourcesUnchanged, snapshotKnowledgeChunk } from '../domain/knowledgeMutationGuard'
 
 const MIGRATION_SCOPE = 'knowledge-agentic-index'
-const MIGRATION_VERSION = 1
+const MIGRATION_VERSION = 2
 const MAX_QUERY_LENGTH = 16_384
 const MAX_LIMIT = 24
 const MAX_PERSISTED_ROWS = 420
@@ -189,7 +191,7 @@ export function createSqliteKnowledgeAgenticIndex(
       const value = await databaseProvider.get()
       await applySqliteMigrations(value, [{
         scope: MIGRATION_SCOPE,
-        version: MIGRATION_VERSION,
+        version: 1,
         name: 'target-raptor-graphrag-indexes',
         async up(transaction) {
           await transaction.exec(`
@@ -242,7 +244,80 @@ export function createSqliteKnowledgeAgenticIndex(
               ON graph_relations(documentId);
           `)
         },
+      }, {
+        scope: MIGRATION_SCOPE,
+        version: MIGRATION_VERSION,
+        name: 'source-bound-agentic-indexes',
+        async up(transaction) {
+          await transaction.exec(`
+            CREATE TABLE knowledge_agentic_index_state (
+              id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+              revision TEXT NOT NULL
+            );
+            INSERT INTO knowledge_agentic_index_state (id, revision) VALUES (1, lower(hex(randomblob(16))));
+            CREATE TABLE knowledge_agentic_document_state (
+              documentId TEXT PRIMARY KEY NOT NULL,
+              sourceRevision TEXT NOT NULL,
+              indexRevision TEXT NOT NULL,
+              rebuildRequired INTEGER NOT NULL DEFAULT 0 CHECK (rebuildRequired IN (0, 1))
+            );
+            INSERT INTO knowledge_agentic_document_state (documentId, sourceRevision, indexRevision, rebuildRequired)
+              SELECT document.id, lower(hex(randomblob(16))), lower(hex(randomblob(16))),
+                CASE WHEN EXISTS (SELECT 1 FROM raptor_nodes WHERE documentId = document.id)
+                  OR EXISTS (SELECT 1 FROM graph_entities WHERE documentId = document.id)
+                  OR EXISTS (SELECT 1 FROM graph_relations WHERE documentId = document.id) THEN 1 ELSE 0 END
+              FROM knowledge_documents AS document;
+            DELETE FROM graph_relations;
+            DELETE FROM graph_entities;
+            DELETE FROM raptor_nodes;
+            DELETE FROM indexing_jobs WHERE kind IN ('raptor-lite', 'graphrag-lite');
+            UPDATE knowledge_chunks SET summaryNodeId = NULL;
+          `)
+          const chunkSourceColumns = `id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd,
+            semanticBoundary, headingPathJson, entitiesJson, relationsJson, parentChunkId, qualityScore,
+            embeddingModelId, rerankSignalsJson, createdAt, retrievalRevision`
+          for (const [name, event, table, ids] of [
+            ['chunk_insert', 'INSERT', 'knowledge_chunks', 'NEW.documentId'],
+            ['chunk_delete', 'DELETE', 'knowledge_chunks', 'OLD.documentId'],
+            ['chunk_update', `UPDATE OF ${chunkSourceColumns}`, 'knowledge_chunks', 'OLD.documentId, NEW.documentId'],
+            ['document_insert', 'INSERT', 'knowledge_documents', 'NEW.id'],
+            ['document_delete', 'DELETE', 'knowledge_documents', 'OLD.id'],
+            ['document_update', 'UPDATE OF id, title, sourceUri, rawPath, contentHash', 'knowledge_documents', 'OLD.id, NEW.id'],
+          ]) {
+            await transaction.exec(`
+              CREATE TRIGGER knowledge_agentic_${name} AFTER ${event} ON ${table} BEGIN
+                UPDATE knowledge_agentic_index_state SET revision = lower(hex(randomblob(16))) WHERE id = 1;
+                INSERT OR IGNORE INTO knowledge_agentic_document_state (documentId, sourceRevision, indexRevision)
+                  SELECT id, lower(hex(randomblob(16))), lower(hex(randomblob(16))) FROM knowledge_documents WHERE id IN (${ids});
+                UPDATE knowledge_agentic_document_state
+                  SET sourceRevision = lower(hex(randomblob(16))), indexRevision = lower(hex(randomblob(16)))
+                  WHERE documentId IN (${ids});
+                DELETE FROM knowledge_agentic_document_state
+                  WHERE documentId IN (${ids}) AND NOT EXISTS (
+                    SELECT 1 FROM knowledge_documents WHERE knowledge_documents.id = knowledge_agentic_document_state.documentId
+                  );
+                -- Revoke references to the nodes being removed. Snapshot imports
+                -- may also preserve legacy IDs which this index does not own.
+                UPDATE knowledge_chunks SET summaryNodeId = NULL WHERE documentId IN (${ids})
+                  AND summaryNodeId IN (SELECT id FROM raptor_nodes WHERE documentId IN (${ids}));
+                DELETE FROM graph_relations WHERE documentId IN (${ids});
+                DELETE FROM graph_entities WHERE documentId IN (${ids});
+                DELETE FROM raptor_nodes WHERE documentId IN (${ids});
+                DELETE FROM indexing_jobs WHERE documentId IN (${ids}) AND kind IN ('raptor-lite', 'graphrag-lite');
+              END;
+            `)
+          }
+        },
       }])
+      // The marker survives a process exit or rebuild failure after migration.
+      // Restore only previously indexed documents, using current canonical text.
+      const legacyDocuments = await value.getAll<{ documentId: string }>(
+        'SELECT documentId FROM knowledge_agentic_document_state WHERE rebuildRequired = 1 ORDER BY documentId',
+      )
+      for (const { documentId } of legacyDocuments) {
+        const chunks = await dependencies.repository.listChunks(documentId)
+        await synchronizeDocument(value, documentId, chunks.map(snapshotKnowledgeChunk), undefined, true)
+      }
       return value
     })().catch((error: unknown) => {
       if (initialized === pending) initialized = undefined
@@ -263,7 +338,8 @@ export function createSqliteKnowledgeAgenticIndex(
     options: KnowledgeRepositoryOperationOptions = {},
   ): Promise<KnowledgeAgenticSynchronizationResult> {
     throwIfAborted(options.signal)
-    const byDocument = validateAndGroupChunks(chunks)
+    const sourceChunks = chunks.map(snapshotKnowledgeChunk)
+    const byDocument = validateAndGroupChunks(sourceChunks)
     if (!byDocument.size) {
       return { documentCount: 0, chunkCount: 0, graphEntityCount: 0, graphRelationCount: 0, raptorNodeCount: 0 }
     }
@@ -278,7 +354,7 @@ export function createSqliteKnowledgeAgenticIndex(
       totals.raptorNodeCount += synchronized.raptorNodeCount
     }
 
-    return { documentCount: byDocument.size, chunkCount: chunks.length, ...totals }
+    return { documentCount: byDocument.size, chunkCount: sourceChunks.length, ...totals }
   }
 
   async function synchronizeDocument(
@@ -286,10 +362,26 @@ export function createSqliteKnowledgeAgenticIndex(
     documentId: string,
     chunks: readonly KnowledgeChunkRecord[],
     signal: AbortSignal | undefined,
+    restoringLegacy = false,
   ): Promise<{ entityCount: number; relationCount: number; raptorNodeCount: number }> {
     const now = normalizeTimestamp(clock.now(), 'index timestamp')
+    // Capture the revision before reading through the canonical repository. The
+    // transaction admits only the same source snapshot, including every chunk.
+    const initialState = await readDocumentState(value, documentId, signal)
+    if (restoringLegacy && !initialState?.rebuildRequired) return { entityCount: 0, relationCount: 0, raptorNodeCount: 0 }
+    const sourceRevision = initialState?.sourceRevision
+    if (!sourceRevision) throw new KnowledgeRepositoryConflictError()
+    const current = await dependencies.repository.listChunks(documentId, { signal })
+    assertKnowledgeChunkSourcesUnchanged(current, chunks)
+    let admittedRevision: string | undefined
     try {
       return await value.transaction(async (transaction) => {
+        const state = await readDocumentState(transaction, documentId, signal)
+        if (restoringLegacy && !state?.rebuildRequired) return { entityCount: 0, relationCount: 0, raptorNodeCount: 0 }
+        if (sourceRevision !== state?.sourceRevision) throw new KnowledgeRepositoryConflictError()
+        admittedRevision = state.indexRevision
+        await advanceIndexRevision(transaction, signal)
+        await run(transaction, 'UPDATE knowledge_agentic_document_state SET indexRevision = lower(hex(randomblob(16))) WHERE documentId = ?', [documentId], signal)
         await writeJob(transaction, documentId, 'graphrag-lite', 'running', 0, now, undefined, signal)
         await writeJob(transaction, documentId, 'raptor-lite', 'running', 0, now, undefined, signal)
         await run(transaction, 'DELETE FROM graph_relations WHERE documentId = ?', [documentId], signal)
@@ -299,22 +391,22 @@ export function createSqliteKnowledgeAgenticIndex(
         await run(transaction, 'DELETE FROM raptor_nodes WHERE documentId = ?', [documentId], signal)
         const raptorNodeCount = await writeRaptorIndex(transaction, documentId, chunks, now, signal)
         await writeJob(transaction, documentId, 'raptor-lite', 'done', 1, now, undefined, signal)
+        await run(transaction, 'UPDATE knowledge_agentic_document_state SET rebuildRequired = 0 WHERE documentId = ?', [documentId], signal)
         return { ...graph, raptorNodeCount }
       })
     } catch (error) {
+      if (error instanceof KnowledgeRepositoryConflictError) throw error
       const cancelled = signal?.aborted || error instanceof KnowledgeAgenticIndexCancelledError
       const terminalNow = normalizeTimestamp(clock.now(), 'index timestamp')
-      for (const kind of ['graphrag-lite', 'raptor-lite'] as const) {
-        await writeJob(
-          value,
-          documentId,
-          kind,
-          cancelled ? 'cancelled' : 'error',
-          0,
-          terminalNow,
-          cancelled ? 'cancelled' : 'Knowledge agentic index operation failed.',
-        ).catch(() => undefined)
-      }
+      await value.transaction(async transaction => {
+        // A replacement, deletion, clear, or newer synchronization owns its
+        // status after this operation rolls back. Do not overwrite that state.
+        if (!admittedRevision || admittedRevision !== (await readDocumentState(transaction, documentId))?.indexRevision) return
+        for (const kind of ['graphrag-lite', 'raptor-lite'] as const) {
+          await writeJob(transaction, documentId, kind, cancelled ? 'cancelled' : 'error',
+            0, terminalNow, cancelled ? 'cancelled' : 'Knowledge agentic index operation failed.')
+        }
+      }).catch(() => undefined)
       if (cancelled) throw new KnowledgeAgenticIndexCancelledError()
       throw error
     }
@@ -327,6 +419,7 @@ export function createSqliteKnowledgeAgenticIndex(
     if (!query || !techniques.length) return []
     const scope = sqliteKnowledgeScope(input.knowledgeScope, 'document')
     const value = await database(input.signal)
+    const revision = await readIndexRevision(value, input.signal)
     const batches: AgenticCandidate[][] = []
     for (const technique of techniques) {
       throwIfAborted(input.signal)
@@ -341,7 +434,9 @@ export function createSqliteKnowledgeAgenticIndex(
       results.flatMap(({ hitReference }) => hitReference ? [hitReference] : []),
       { signal: input.signal },
     )
-    return results.map(({ hitReference: _reference, ...result }) => result)
+    return value.transaction(async transaction => revision === await readIndexRevision(transaction, input.signal)
+      ? results.map(({ hitReference: _reference, ...result }) => result)
+      : [])
   }
 
   async function listJobs(
@@ -370,6 +465,9 @@ export function createSqliteKnowledgeAgenticIndex(
     const id = normalizeIdentifier(documentId, 'document id')
     const value = await database(options.signal)
     await value.transaction(async (transaction) => {
+      await advanceIndexRevision(transaction, options.signal)
+      await run(transaction, `UPDATE knowledge_agentic_document_state
+        SET sourceRevision = lower(hex(randomblob(16))), indexRevision = lower(hex(randomblob(16))), rebuildRequired = 0 WHERE documentId = ?`, [id], options.signal)
       await run(transaction, 'DELETE FROM graph_relations WHERE documentId = ?', [id], options.signal)
       await run(transaction, 'DELETE FROM graph_entities WHERE documentId = ?', [id], options.signal)
       await run(transaction, 'DELETE FROM raptor_nodes WHERE documentId = ?', [id], options.signal)
@@ -387,6 +485,9 @@ export function createSqliteKnowledgeAgenticIndex(
   async function clear(options: KnowledgeRepositoryOperationOptions = {}): Promise<void> {
     const value = await database(options.signal)
     await value.transaction(async (transaction) => {
+      await advanceIndexRevision(transaction, options.signal)
+      await run(transaction, `UPDATE knowledge_agentic_document_state
+        SET sourceRevision = lower(hex(randomblob(16))), indexRevision = lower(hex(randomblob(16))), rebuildRequired = 0`, [], options.signal)
       await run(transaction, 'DELETE FROM graph_relations', [], options.signal)
       await run(transaction, 'DELETE FROM graph_entities', [], options.signal)
       await run(transaction, 'DELETE FROM raptor_nodes', [], options.signal)
@@ -402,6 +503,33 @@ export function createSqliteKnowledgeAgenticIndex(
   }
 
   return { synchronize, search, listJobs, deleteDocument, clear }
+}
+
+async function readIndexRevision(database: SqliteExecutor, signal?: AbortSignal): Promise<string> {
+  throwIfAborted(signal)
+  const row = await database.getFirst<{ revision: string }>('SELECT revision FROM knowledge_agentic_index_state WHERE id = 1')
+  throwIfAborted(signal)
+  if (typeof row?.revision !== 'string' || !row.revision) throw new KnowledgeAgenticIndexDataError()
+  return row.revision
+}
+
+async function readDocumentState(
+  database: SqliteExecutor, documentId: string, signal?: AbortSignal,
+): Promise<{ sourceRevision: string; indexRevision: string; rebuildRequired: number } | undefined> {
+  throwIfAborted(signal)
+  const row = await database.getFirst<{ sourceRevision: string; indexRevision: string; rebuildRequired: number }>(
+    'SELECT sourceRevision, indexRevision, rebuildRequired FROM knowledge_agentic_document_state WHERE documentId = ?', [documentId],
+  )
+  throwIfAborted(signal)
+  if (!row) return undefined
+  if (typeof row.sourceRevision !== 'string' || !row.sourceRevision
+    || typeof row.indexRevision !== 'string' || !row.indexRevision
+    || (row.rebuildRequired !== 0 && row.rebuildRequired !== 1)) throw new KnowledgeAgenticIndexDataError()
+  return row
+}
+
+async function advanceIndexRevision(database: SqliteExecutor, signal?: AbortSignal): Promise<void> {
+  await run(database, 'UPDATE knowledge_agentic_index_state SET revision = lower(hex(randomblob(16))) WHERE id = 1', [], signal)
 }
 
 function validateAndGroupChunks(chunks: readonly KnowledgeChunkRecord[]): Map<string, KnowledgeChunkRecord[]> {

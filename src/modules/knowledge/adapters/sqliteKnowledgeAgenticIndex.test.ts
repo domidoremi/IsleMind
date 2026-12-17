@@ -27,8 +27,14 @@ function fixture() {
   const database: SqliteDatabase = {
     async exec() {},
     run,
-    async getFirst() { throw new Error('Unexpected single-row query.') },
-    async getAll<Row extends object>(sql: string) { return await readRows(sql) as readonly Row[] },
+    async getFirst<Row extends object>(sql: string) {
+      if (sql.includes('FROM knowledge_agentic_index_state')) return { revision: 'source-revision' } as unknown as Row
+      throw new Error('Unexpected single-row query.')
+    },
+    async getAll<Row extends object>(sql: string) {
+      if (sql.includes('WHERE rebuildRequired = 1')) return []
+      return await readRows(sql) as readonly Row[]
+    },
     async transaction<Value>(work: (transaction: SqliteExecutor) => Promise<Value>) { return work(database) },
   }
   const unused = () => { throw new Error('Unexpected repository operation.') }
