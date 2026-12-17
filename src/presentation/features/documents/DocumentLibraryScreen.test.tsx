@@ -82,6 +82,18 @@ function repository(list: jest.Mock) { return { list } as unknown as DocumentRep
 function summaries(): DocumentSummary[] {
   return [{ id: 'first', title: 'First idea', updatedAt: 10 }, { id: 'second', title: 'Second idea', updatedAt: 20 }] as DocumentSummary[]
 }
+type LibraryRender = Awaited<ReturnType<typeof render>>
+function retainedSortEvent(element: ReturnType<LibraryRender['getByTestId']>, event: 'onPress' | 'onKeyDown'): (...args: unknown[]) => void {
+  let fiber = element.unstable_fiber
+  while (fiber !== null) {
+    const props: unknown = fiber.memoizedProps
+    const handler = props && typeof props === 'object' ? (props as Record<string, unknown>)[event] : undefined
+    if (typeof handler === 'function') return (...args) => { handler(...args) }
+    if (fiber.return === null || typeof fiber.return.type === 'string') break
+    fiber = fiber.return
+  }
+  throw new Error(`Sort control has no ${event} handler`)
+}
 function watchAppActivity(initial: AppStateStatus = 'active') {
   AppState.currentState = initial
   const listeners = new Set<(state: AppStateStatus) => void>()
@@ -853,6 +865,66 @@ it.each(['updated', 'title'] as const)('keeps catalog scroll when the current %s
     expect(list).toHaveBeenCalledTimes(1)
     expect(router.push).not.toHaveBeenCalled()
   } finally { await view.unmount() }
+})
+
+it.each(['cancelled', 'reopened', 'cancelled before rendering'] as const)('ignores a retained sort choice after its menu is %s', async lifecycle => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined)
+  const list = jest.fn().mockResolvedValue(summaries())
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  try {
+    await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    const toggle = view.getByTestId('document-sort-toggle')
+    const earlier = retainedSortEvent(view.getByTestId('document-sort-title'), 'onPress')
+    const escape = { key: 'Escape', preventDefault: jest.fn(), stopPropagation: jest.fn() }
+    scroll.mockClear()
+    if (lifecycle === 'cancelled before rendering') {
+      const cancel = retainedSortEvent(toggle, 'onKeyDown')
+      await act(() => { cancel(escape); earlier() })
+    } else {
+      await fireEvent(toggle, 'keyDown', escape)
+      expect(view.queryByTestId('document-sort-title')).toBeNull()
+      if (lifecycle === 'reopened') await fireEvent.press(view.getByTestId('document-sort-toggle'))
+      await act(() => earlier())
+    }
+    expect(view.getAllByTestId(/^document-row-/).map(row => row.props.testID)).toEqual(['document-row-second', 'document-row-first'])
+    expect(view.getByTestId('document-sort-toggle')).toHaveProp('accessibilityValue', { text: 'documents.sortUpdated' })
+    expect(scroll).not.toHaveBeenCalled()
+    if (lifecycle === 'reopened') expect(view.getByTestId('document-sort-title')).toBeTruthy()
+    else {
+      expect(view.queryByTestId('document-sort-title')).toBeNull()
+      await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    }
+    await fireEvent.press(view.getByTestId('document-sort-title'))
+    expect(view.getAllByTestId(/^document-row-/).map(row => row.props.testID)).toEqual(['document-row-first', 'document-row-second'])
+    expect(view.queryByTestId('document-sort-title')).toBeNull()
+    expect(scroll).toHaveBeenLastCalledWith({ offset: 0, animated: false })
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(router.push).not.toHaveBeenCalled()
+  } finally { await view.unmount(); scroll.mockRestore(); platform.restore() }
+})
+
+it('does not close a reopened sort menu from an earlier Escape callback', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const list = jest.fn().mockResolvedValue(summaries())
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  try {
+    await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    const earlierEscape = retainedSortEvent(view.getByTestId('document-sort-toggle'), 'onKeyDown')
+    await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    expect(view.queryByTestId('document-sort-title')).toBeNull()
+    await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    const escape = { key: 'Escape', preventDefault: jest.fn(), stopPropagation: jest.fn() }
+    await act(() => earlierEscape(escape))
+    expect(view.getByTestId('document-sort-title')).toBeTruthy()
+    expect(escape.preventDefault).not.toHaveBeenCalled()
+    expect(escape.stopPropagation).not.toHaveBeenCalled()
+    await fireEvent(view.getByTestId('document-sort-toggle'), 'keyDown', escape)
+    expect(view.queryByTestId('document-sort-title')).toBeNull()
+    expect(escape.preventDefault).toHaveBeenCalledTimes(1)
+    expect(escape.stopPropagation).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount(); platform.restore() }
 })
 
 it('reapplies the current language to title matches and order without re-reading the catalog', async () => {

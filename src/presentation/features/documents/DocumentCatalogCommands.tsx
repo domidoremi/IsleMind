@@ -18,7 +18,9 @@ export function DocumentCatalogCommands({ controller, searchRef, onClearFocus }:
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
   const { query, sort, retainingRows, status, visible } = controller
-  const [sortOpen, setSortOpen] = useState(false)
+  const [sortMenu, setSortMenu] = useState<object | null>(null)
+  const activeSortMenu = useRef<object | null>(null)
+  const sortOpen = sortMenu !== null
   const searchControl = useRef<View>(null)
   const sortTrigger = useRef<View>(null)
   const sortChoices = useRef<View>(null)
@@ -26,15 +28,22 @@ export function DocumentCatalogCommands({ controller, searchRef, onClearFocus }:
   const hasCount = retainingRows && !!query.trim() && status === 'ready'
 
   function closeSort() {
+    activeSortMenu.current = null
+    setSortMenu(null)
     const choices = sortChoices.current as unknown as HTMLElement | null
     if (choices?.ownerDocument && choices.contains(choices.ownerDocument.activeElement)) {
       (sortTrigger.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
     }
-    setSortOpen(false)
+  }
+  function toggleSort() {
+    if (activeSortMenu.current) { closeSort(); return }
+    const menu = {}
+    activeSortMenu.current = menu
+    setSortMenu(menu)
   }
   const sortKeyboard = web ? {
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-      if (event.key !== 'Escape' || !sortOpen || event.defaultPrevented || event.nativeEvent?.isComposing
+      if (event.key !== 'Escape' || !sortMenu || activeSortMenu.current !== sortMenu || event.defaultPrevented || event.nativeEvent?.isComposing
         || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       event.preventDefault()
       event.stopPropagation()
@@ -42,6 +51,7 @@ export function DocumentCatalogCommands({ controller, searchRef, onClearFocus }:
     },
   } : {}
   function chooseSort(value: typeof sort) {
+    if (!sortMenu || activeSortMenu.current !== sortMenu) return
     closeSort()
     controller.changeSort(value)
   }
@@ -58,7 +68,7 @@ export function DocumentCatalogCommands({ controller, searchRef, onClearFocus }:
       </View>
       <IslePressable {...sortKeyboard} ref={web ? sortTrigger : undefined} testID="document-sort-toggle" accessibilityRole="button" accessibilityLabel={t('documents.sort')}
         accessibilityState={{ expanded: sortOpen }} accessibilityValue={{ text: t(sort === 'updated' ? 'documents.sortUpdated' : 'documents.sortTitle') }}
-        onPress={() => setSortOpen(value => !value)} style={styles.iconAction}>
+        onPress={toggleSort} style={styles.iconAction}>
         <AppIcon name="filter" size={18} color={sortOpen ? colors.ui.icon.accentForeground : colors.textSecondary} />
       </IslePressable>
     </View>
