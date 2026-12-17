@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.219",
-  "sourceAndroidVersionCode": 344,
-  "includedThroughCommit": "95fb7676c91255d09de266c5e973161806cc6926",
+  "sourceVersion": "1.1.220",
+  "sourceAndroidVersionCode": 345,
+  "includedThroughCommit": "83736fd2118cbbf3cde1014b77c07694c99d434d",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.218",
-    "previousVersionCommit": "b09619e97bebcb09db821aeabad6ccdaf9002c6d",
-    "previousIncludedThroughCommit": "026fd9df54d26fe5d093fff6ab331d0fcbdfae7c",
+    "previousVersion": "1.1.219",
+    "previousVersionCommit": "a276a1d5d3d9c32c354201874810772cf900d7ef",
+    "previousIncludedThroughCommit": "95fb7676c91255d09de266c5e973161806cc6926",
     "verifiedLatestPushes": [
-      "95fb7676c91255d09de266c5e973161806cc6926"
+      "83736fd2118cbbf3cde1014b77c07694c99d434d"
     ],
-    "checkpointReason": "原生通知端口保留内容键去重，并以每次mutation的对象身份判断失败清理归属，防止旧更新或旧清除失败后删除较新同键请求的记录。FIFO队列、owner约束、公开API与返回结果不变，最新失败仍允许重试。新增4项回归：修复前2项交错顺序用例实际返回shown或cleared而非deduplicated，2项最新失败重试通过；修复后4项聚焦通过，原生端口、UI调度器和全局通知层3套23项全量通过，TypeScript与限定差异检查通过。外层catch的身份判断仅静态复核，测试中的原生异常归一化为失败结果。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
+    "checkpointReason": "通知状态查询在首次await前登记独立请求对象，模块加载与查询返回后同时检查请求身份和页面取消信号，阻止同一次访问的旧查询覆盖系统设置返回后的新状态。有效权限结果发布前清空查询记录，阻止旧查询覆盖权限仍被拒绝且开关未变化的结果；旧访问的权限结果先检查取消信号，不会清空新访问的请求。原有busy锁、scope取消和公开接口不变，不取消原生请求。新增2项整组件回归，修复前均在后置按钮状态断言真实失败，修复后通知生命周期21项通过；系统设置页与跨主题控件2套283项全量通过，TypeScript与限定差异检查通过，并完成独立静态复核。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
