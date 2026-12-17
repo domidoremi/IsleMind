@@ -39,8 +39,8 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const operation = useRef<AbortController | null>(null)
   const sourceRead = useRef<AbortController | null>(null)
   const accepting = useRef(false)
-  const latest = useRef({ draft, saved, port, disabled })
-  latest.current = { draft, saved, port, disabled }
+  const latest = useRef({ draft, saved, port, disabled, open, proposal })
+  latest.current = { draft, saved, port, disabled, open, proposal }
   const targetIndex = selectedTarget ? targets.findIndex((item) => sameDocumentRevisionTarget(item, selectedTarget)) : -1
   const target = targets[targetIndex]
 
@@ -136,7 +136,9 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     // A second press can arrive before the editor renders its disabled state.
     accepting.current = true
     try {
-      if (await onAccept(proposal.base, proposal.body, retainSources ? proposal.sources : undefined)) setProposal(undefined)
+      const accepted = await onAccept(proposal.base, proposal.body, retainSources ? proposal.sources : undefined)
+      if (!latest.current.open || latest.current.proposal !== proposal) return
+      if (accepted) setProposal(undefined)
       else setError('staleProposal')
     } finally { accepting.current = false }
   }

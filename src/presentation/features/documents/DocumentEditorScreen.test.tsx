@@ -1818,6 +1818,34 @@ it('does not mark a proposal stale when two accept presses arrive before the edi
   expect(f.save).not.toHaveBeenCalled()
 })
 
+it.each(['read failure', 'changed revision'] as const)('does not restore discarded acceptance feedback after reopening the revision context on %s', async outcome => {
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    f.get.mockReturnValueOnce(pending.promise)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.accept' }))
+    await fireEvent.press(view.getByTestId('document-origin-toggle'))
+    await fireEvent.press(view.getByTestId('document-revision-toggle'))
+    expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+    expect(view.queryByText('documents.revision.staleProposal')).toBeNull()
+    await act(() => outcome === 'read failure'
+      ? pending.reject(new Error('Synthetic baseline read failure'))
+      : pending.resolve({ ...f.durable(), revision: 'r2' }))
+    expect(view.getByText(outcome === 'read failure' ? 'documents.loadFailed' : 'documents.conflict')).toBeTruthy()
+    expect(view.queryByText('documents.revision.staleProposal')).toBeNull()
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', revisionInstruction)
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.save).not.toHaveBeenCalled()
+  } finally {
+    await act(() => pending.resolve(f.durable()))
+    await view.unmount()
+  }
+})
+
 it('reads only on demand and sends a source only after an explicit include selection', async () => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
@@ -2189,6 +2217,7 @@ it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('
   await fireEvent.press(view.getByRole('button', { name: acceptAction }))
   expect(view.getByTestId('document-body').props.value).toBe('Before body')
   expect(view.getByText('documents.conflict')).toBeTruthy()
+  expect(view.getByText('documents.revision.staleProposal')).toBeTruthy()
   expect(f.save).not.toHaveBeenCalled()
   expect(f.durable().body).toBe('Newer durable body')
   expect(f.durable().reviewContext).toBeUndefined()
