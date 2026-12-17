@@ -1,5 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
-import { Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native'
+import { AccessibilityInfo, Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native'
 import { WorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import * as Clipboard from 'expo-clipboard'
 import { useIsleDialog } from '@/components/ui/isle'
@@ -250,6 +250,66 @@ it.each(cases)('rich code copy reports %s instead of assuming a resolved promise
   expect(Clipboard.setStringAsync).toHaveBeenCalledWith('const answer = 42\n')
   await act(async () => jest.advanceTimersByTime(1300))
   expect(view.getByRole('button', { name: 'common.copy' })).toBeTruthy()
+})
+
+it.each(['success', 'false'] as const)('rich-block copy honors the recommended feedback timeout after %s', async outcome => {
+  const recommended = jest.spyOn(AccessibilityInfo, 'getRecommendedTimeoutMillis').mockResolvedValue(6000)
+  try {
+    clipboardOutcome(outcome)
+    const view = await render(<MessageContent content={richCopyCases[0].content} />)
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    const label = outcome === 'success' ? 'common.copy. common.copied' : 'common.copyFailed'
+    await act(async () => jest.advanceTimersByTime(1300))
+    expect(view.queryByRole('button', { name: label })).not.toBeNull()
+    expect(recommended).toHaveBeenCalledWith(1300)
+    await act(async () => jest.advanceTimersByTime(4700))
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeTruthy()
+  } finally {
+    recommended.mockRestore()
+  }
+})
+
+it('rich-block copy discards a late recommended timeout after source replacement', async () => {
+  let finishTimeout!: (timeout: number) => void
+  const firstTimeout = new Promise<number>(resolve => { finishTimeout = resolve })
+  const recommended = jest.spyOn(AccessibilityInfo, 'getRecommendedTimeoutMillis')
+    .mockReturnValueOnce(firstTimeout).mockResolvedValue(6000)
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  try {
+    const view = await render(<MessageContent content={richCopyCases[0].content} />)
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(recommended).toHaveBeenCalledTimes(1)
+    await view.rerender(<MessageContent content={richCopyCases[0].nextContent} />)
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    await act(async () => { finishTimeout(1300); await firstTimeout })
+    await act(async () => jest.advanceTimersByTime(1300))
+    expect(view.queryByRole('button', { name: 'common.copy. common.copied' })).not.toBeNull()
+    await act(async () => jest.advanceTimersByTime(4700))
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeTruthy()
+  } finally {
+    await act(async () => { finishTimeout(1300); await firstTimeout })
+    recommended.mockRestore()
+  }
+})
+
+it('rich-block copy does not schedule a late recommended timeout after unmount', async () => {
+  let finishTimeout!: (timeout: number) => void
+  const lookup = new Promise<number>(resolve => { finishTimeout = resolve })
+  const recommended = jest.spyOn(AccessibilityInfo, 'getRecommendedTimeoutMillis').mockReturnValueOnce(lookup)
+  const schedule = jest.spyOn(globalThis, 'setTimeout')
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+  try {
+    const view = await render(<MessageContent content={richCopyCases[0].content} />)
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(recommended).toHaveBeenCalledTimes(1)
+    await view.unmount()
+    await act(async () => { finishTimeout(6000); await lookup })
+    expect(schedule.mock.calls.filter(([, timeout]) => timeout === 6000)).toEqual([])
+  } finally {
+    await act(async () => { finishTimeout(6000); await lookup })
+    recommended.mockRestore()
+    schedule.mockRestore()
+  }
 })
 
 it('keeps a failed rich-block action available for an immediate successful retry', async () => {

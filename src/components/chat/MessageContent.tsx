@@ -1,8 +1,9 @@
 import { APP_FONT_FAMILY } from '@/theme/font'
 import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { StyleSheet, View, useWindowDimensions } from 'react-native'
+import { AccessibilityInfo, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
+import { resolveAppFeedbackTimeout } from '@/components/ui/appFeedbackTimeout'
 import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import Markdown from 'react-native-markdown-display'
 import type { RenderRules } from 'react-native-markdown-display'
@@ -1189,11 +1190,17 @@ function CardHeader({
 
   function showActionFeedback(action: RichCardAction, label: string, failed = false) {
     if (feedbackTimer.current !== null) clearTimeout(feedbackTimer.current)
+    feedbackTimer.current = null
+    const owner = feedbackOwner.current
+    const generation = owner.generation
     setActionFeedback({ key: actionKey(action), label, failed })
-    feedbackTimer.current = setTimeout(() => {
-      feedbackTimer.current = null
-      setActionFeedback(null)
-    }, RICH_BLOCK_COPY_FEEDBACK_MS)
+    void resolveAppFeedbackTimeout(RICH_BLOCK_COPY_FEEDBACK_MS, AccessibilityInfo).then(timeout => {
+      if (!owner.mounted || owner.generation !== generation) return
+      feedbackTimer.current = setTimeout(() => {
+        feedbackTimer.current = null
+        if (owner.mounted && owner.generation === generation) setActionFeedback(null)
+      }, timeout)
+    })
   }
 
   function runAction(action: RichCardAction) {
