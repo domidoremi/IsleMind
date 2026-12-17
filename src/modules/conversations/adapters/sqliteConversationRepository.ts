@@ -7,7 +7,7 @@ import {
   type SqliteExecutor,
 } from '@/platform/storage'
 import type { Conversation, MessageStatus } from '@/types/chatContracts'
-import { sanitizeProcessTraceForBoundary, type ProcessTrace } from '@/core'
+import { sanitizeProcessTraceForBoundary, snapshotPlainData, type ProcessTrace } from '@/core'
 import { normalizeSearchText } from '@/utils/text'
 import { ConversationSearchChangedError } from '../contracts'
 import type {
@@ -616,6 +616,8 @@ export function createSqliteConversationRepository(
       return value.transaction(readReplacementSnapshot)
     },
     async compareAndReplaceSnapshot(target, expected, updateRelatedRecords) {
+      target = snapshotPlainData(target)
+      expected = snapshotPlainData(expected)
       if (new Set(target.map(conversation => conversation.id)).size !== target.length) {
         throw new ConversationRepositoryDataError()
       }
@@ -633,12 +635,14 @@ export function createSqliteConversationRepository(
       })
     },
     async save(conversation) {
+      conversation = snapshotPlainData(conversation)
       const value = await database()
       await value.transaction(async (transaction) => {
         await upsertConversation(transaction, conversation, await needsLegacyPayloadOnInsert(transaction), true)
       })
     },
     async replaceAll(conversations) {
+      conversations = snapshotPlainData(conversations)
       const value = await database()
       await value.transaction(async transaction => {
         await advanceSearchRevision(transaction)
