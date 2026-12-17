@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.243",
-  "sourceAndroidVersionCode": 368,
-  "includedThroughCommit": "f30456c1aaf331032b067b794c1818719ced8114",
+  "sourceVersion": "1.1.244",
+  "sourceAndroidVersionCode": 369,
+  "includedThroughCommit": "a73db497b4b177a8f3b64c3497685b7675e7be7b",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.242",
-    "previousVersionCommit": "99dae6687069b84fd609e73ad70a8093053601b2",
-    "previousIncludedThroughCommit": "a520c6d871b5375c409e4f2d8cb03377671e6850",
+    "previousVersion": "1.1.243",
+    "previousVersionCommit": "0a38925b1e34d544ca20fec826f771b39a53ed04",
+    "previousIncludedThroughCommit": "f30456c1aaf331032b067b794c1818719ced8114",
     "verifiedLatestPushes": [
-      "f30456c1aaf331032b067b794c1818719ced8114"
+      "a73db497b4b177a8f3b64c3497685b7675e7be7b"
     ],
-    "checkpointReason": "修复混合检索在命中记账及缓存写入等待期间来源变化后仍返回旧结果的问题。缓存命中保留语料修订，在记账后短事务内复核，失效时改走正常检索；新查询在全部写入结束后短事务过滤被替换或删除的来源，缓存关闭时同样生效。新增5项具名回归先复现失败，修复后16项SQLite回归、6套Jest共163项、混合索引和分页检索2项现有架构检查、修改入口严格noEmit类型检查通过，独立复核无阻断项。覆盖缓存命中、未命中和关闭、同ID换代、来源信息更新、缓存提交后删除、新增来源、健康缓存复用、并发取消隔离和替换后的命中归属。该问题影响知识检索数据正确性，足以单独发布补丁版本。未运行全仓测试或全仓类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "修复普通全文检索及其回退路径在命中记账期间文档变更后仍返回旧内容或旧来源信息的问题。对重排选中的候选在返回前执行短事务校验，比较当前分块修订、内容和来源信息，过滤已删除或替换的来源并保留原排序和分数。两项主路径及回退回归先复现失败，修复后16项真实SQLite回归、3套Jest共41个不同用例、2项现有架构定向检查和修改入口严格noEmit类型检查通过，独立复核无阻断项。覆盖同ID同内容同时间戳换代、来源信息更新、孤儿行、分批读取单事务、输入快照、部分保留、排序、取消和错误传播。该问题影响知识检索数据正确性，足以单独发布补丁版本。未运行全仓测试或全仓类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
