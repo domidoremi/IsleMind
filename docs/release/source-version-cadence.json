@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.218",
-  "sourceAndroidVersionCode": 343,
-  "includedThroughCommit": "026fd9df54d26fe5d093fff6ab331d0fcbdfae7c",
+  "sourceVersion": "1.1.219",
+  "sourceAndroidVersionCode": 344,
+  "includedThroughCommit": "95fb7676c91255d09de266c5e973161806cc6926",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.217",
-    "previousVersionCommit": "5e1ede4d32e727aa09038f8d95d377b797fe6e7d",
-    "previousIncludedThroughCommit": "ee6f19b2067a844944ff881f42c2beb0363445bf",
+    "previousVersion": "1.1.218",
+    "previousVersionCommit": "b09619e97bebcb09db821aeabad6ccdaf9002c6d",
+    "previousIncludedThroughCommit": "026fd9df54d26fe5d093fff6ab331d0fcbdfae7c",
     "verifiedLatestPushes": [
-      "026fd9df54d26fe5d093fff6ab331d0fcbdfae7c"
+      "95fb7676c91255d09de266c5e973161806cc6926"
     ],
-    "checkpointReason": "通知权限请求与系统设置操作共用当前页面的同步忙碌锁，发起前锁定相关控件，阻止重复点击及两类操作重叠；完成或失败后释放，旧页面请求不会解锁新页面的操作。保留原有取消检查与后台清除行为，不取消原生请求，也不提供跨页面的全局去重。新增6项回归，修复前5项有效失败、1项失败重试正向通过；修复后通知生命周期19项通过，系统设置页和跨主题控件2套281项全量通过，TypeScript与限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
+    "checkpointReason": "原生通知端口保留内容键去重，并以每次mutation的对象身份判断失败清理归属，防止旧更新或旧清除失败后删除较新同键请求的记录。FIFO队列、owner约束、公开API与返回结果不变，最新失败仍允许重试。新增4项回归：修复前2项交错顺序用例实际返回shown或cleared而非deduplicated，2项最新失败重试通过；修复后4项聚焦通过，原生端口、UI调度器和全局通知层3套23项全量通过，TypeScript与限定差异检查通过。外层catch的身份判断仅静态复核，测试中的原生异常归一化为失败结果。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
