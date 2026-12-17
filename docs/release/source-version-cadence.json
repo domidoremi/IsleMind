@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.215",
-  "sourceAndroidVersionCode": 340,
-  "includedThroughCommit": "91d9e4a173a22800e5a13c48911e6b3238d60b04",
+  "sourceVersion": "1.1.216",
+  "sourceAndroidVersionCode": 341,
+  "includedThroughCommit": "a6aa48c9421e81ea60834642dad4bfc9217b1b5e",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.214",
-    "previousVersionCommit": "9c25b7d90dc54c3f07b07446aeae7f68fb29d86a",
-    "previousIncludedThroughCommit": "2c64be3666847113df54ddbdf5ca7a68324023b3",
+    "previousVersion": "1.1.215",
+    "previousVersionCommit": "2734fabdf60b0210863f92a43b617e9873573ec0",
+    "previousIncludedThroughCommit": "91d9e4a173a22800e5a13c48911e6b3238d60b04",
     "verifiedLatestPushes": [
-      "91d9e4a173a22800e5a13c48911e6b3238d60b04"
+      "a6aa48c9421e81ea60834642dad4bfc9217b1b5e"
     ],
-    "checkpointReason": "数值偏好在保存入口重新校验实时草稿，阻止旧保存回调将空值或未完成的小数写成NaN或undefined。沿用共享草稿会话的错误处理，保留原设置和输入，修正后可重新保存。新增4项回归，修复前4项有效失败；偏好设置、共享字段会话及编辑边界3套66项通过，TypeScript和限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实JSON持久化、浏览器和Android真机还没验证。"
+    "checkpointReason": "偏好撤销记录绑定同步操作序号，阻止新保存后旧撤销恢复之前的设置，并保留同批次重复撤销时首个已准入写入的失败反馈。共享偏好hook阻止卸载后才开始的新保存，已准入持久化仍可完成。新增7项回归，修复前7项有效失败；其中3项通过实际设置页header回调复现旧撤销。偏好撤销、偏好页、系统设置页、共享字段会话和编辑边界5套289项通过，TypeScript和限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；系统通知页自有原生状态和toast迟到处理不在本轮修复范围，真实JSON持久化、浏览器及Android真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
