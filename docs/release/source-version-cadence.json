@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.244",
-  "sourceAndroidVersionCode": 369,
-  "includedThroughCommit": "a73db497b4b177a8f3b64c3497685b7675e7be7b",
+  "sourceVersion": "1.1.245",
+  "sourceAndroidVersionCode": 370,
+  "includedThroughCommit": "e981b94472ca90deda414c77662b35148c10de0a",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.243",
-    "previousVersionCommit": "0a38925b1e34d544ca20fec826f771b39a53ed04",
-    "previousIncludedThroughCommit": "f30456c1aaf331032b067b794c1818719ced8114",
+    "previousVersion": "1.1.244",
+    "previousVersionCommit": "293dd7bb86e839eb470f9299d7d674f0b573c536",
+    "previousIncludedThroughCommit": "a73db497b4b177a8f3b64c3497685b7675e7be7b",
     "verifiedLatestPushes": [
-      "a73db497b4b177a8f3b64c3497685b7675e7be7b"
+      "e981b94472ca90deda414c77662b35148c10de0a"
     ],
-    "checkpointReason": "修复普通全文检索及其回退路径在命中记账期间文档变更后仍返回旧内容或旧来源信息的问题。对重排选中的候选在返回前执行短事务校验，比较当前分块修订、内容和来源信息，过滤已删除或替换的来源并保留原排序和分数。两项主路径及回退回归先复现失败，修复后16项真实SQLite回归、3套Jest共41个不同用例、2项现有架构定向检查和修改入口严格noEmit类型检查通过，独立复核无阻断项。覆盖同ID同内容同时间戳换代、来源信息更新、孤儿行、分批读取单事务、输入快照、部分保留、排序、取消和错误传播。该问题影响知识检索数据正确性，足以单独发布补丁版本。未运行全仓测试或全仓类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "修复会话保存跨数据库等待读取可变输入，导致保存成功后消息行与计数不一致、会话无法再次读取的问题。保存、整库替换及条件替换在首次等待前捕获完整输入，条件替换同时固定预期基线并保留同事务比较、回调和最终验证。4项新增回归在原实现下失败，修复后10项增量保存及90项仓库真实SQLite回归、现有条件替换事务检查和限定入口严格noEmit类型检查通过，独立复核无阻断项。该问题影响持久化数据正确性，足以单独发布补丁版本。未运行全仓测试或全仓类型检查；Hermes、Expo原生SQLite和真机并发保存还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

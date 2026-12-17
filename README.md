@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.244` |
-| Source Android versionCode | `369` |
+| Current source version | `1.1.245` |
+| Source Android versionCode | `370` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed conversations becoming unreadable after a successful save when messages changed during saving.
 - Fixed full-text searches returning outdated content or source details when documents changed before the search completed.
 - Fixed hybrid searches returning outdated content or source details when documents changed before the search completed.
-- Fixed cached searches missing newly added relevant documents after the cache was invalidated.
 
-[Full update notes](docs/release/v1.1.244.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.245.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
