@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.222",
-  "sourceAndroidVersionCode": 347,
-  "includedThroughCommit": "4b773b340ae15e725d6df582a54d27bb21c7e374",
+  "sourceVersion": "1.1.223",
+  "sourceAndroidVersionCode": 348,
+  "includedThroughCommit": "c9dfb2a925dd8921897000c58bd38027d2460b11",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.221",
-    "previousVersionCommit": "f53d9d952763d5818fb4adf25ac00322bdba33e7",
-    "previousIncludedThroughCommit": "bc77c05b9dd3b8fd6706a6503c1db3f5672154cd",
+    "previousVersion": "1.1.222",
+    "previousVersionCommit": "48638bfec05828a7ac828c144fce68b9810a433f",
+    "previousIncludedThroughCommit": "4b773b340ae15e725d6df582a54d27bb21c7e374",
     "verifiedLatestPushes": [
-      "4b773b340ae15e725d6df582a54d27bb21c7e374"
+      "c9dfb2a925dd8921897000c58bd38027d2460b11"
     ],
-    "checkpointReason": "文档库焦点scope的日期刷新入口检查取消信号，阻止卸载、路由失焦或仓库替换后的AppState回调重设午夜定时器。新增3项整组件回归，修复前午夜安排次数分别从1变2、1变2、2变3；修复后11项聚焦日历用例及3套72项相关回归通过，TypeScript和限定差异检查通过。独立复核使用已安装的React Native事件发射器，验证移除订阅后同轮派发仍可能调用旧回调；合成夹具覆盖取消回调、保留计时回调、scope替换与正常前后台日期刷新，不能证明真实计时器会在clearTimeout后派发。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
+    "checkpointReason": "ContextPanel向记忆列表、记忆行、知识列表和知识行传递assetsBlocked；ContextAssetCard/List合并外部禁用和当前删除/清空确认busy，禁止阻塞期间新发起的删除、切换及清空。读取、来源详情和文本选择不受影响，原有同步资产锁、生命周期取消及已开始写入的收尾行为保持。新增1项行组件回归和1项知识设置页整组件回归，修复前切换按钮与另一条删除按钮未禁用，两项均失败；修复后2项聚焦回归及3套371项相关测试通过，TypeScript与限定差异检查通过。独立静态复核确认普通写入守卫与assetsBlocked条件对齐、4个生产渲染位置无遗漏，未再次运行Jest。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
