@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useFocusEffect } from 'expo-router'
 import { AppState, Platform, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
@@ -50,6 +50,8 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const [proposal, setProposal] = useState<{ base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
   const operation = useRef<AbortController | null>(null)
   const sourceRead = useRef<AbortController | null>(null)
+  const sourceVisit = useMemo(() => ({}), [open, draft.origin, port])
+  const activeSourceVisit = useRef<object | null>(null)
   const accepting = useRef(false)
   const latest = useRef({ draft, saved, port, disabled, open, proposal })
   latest.current = { draft, saved, port, disabled, open, proposal }
@@ -73,6 +75,11 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     }
     sourceRead.current?.abort(); sourceRead.current = null; setReading(undefined)
   }, [])
+
+  useLayoutEffect(() => {
+    activeSourceVisit.current = open ? sourceVisit : null
+    return () => { if (activeSourceVisit.current === sourceVisit) activeSourceVisit.current = null }
+  }, [open, sourceVisit])
 
   const wasOpen = useRef(false)
   useEffect(() => {
@@ -109,7 +116,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   function invalidate() { cancel(); setProposal(undefined); setError(undefined) }
 
   async function read(citationId: string) {
-    if (!draft.origin || disabled || sourceRead.current || operation.current) return
+    if (activeSourceVisit.current !== sourceVisit || !draft.origin || latest.current.disabled || sourceRead.current || operation.current) return
     invalidate()
     updateInputs((current) => {
       const next = new Map(current.sources)
@@ -121,13 +128,16 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     setReading(citationId)
     try {
       const value = await port.readSource(draft.origin, citationId, controller.signal)
-      if (!controller.signal.aborted && sourceRead.current === controller && latest.current.draft.origin === draft.origin) {
+      if (!controller.signal.aborted && sourceRead.current === controller && activeSourceVisit.current === sourceVisit && latest.current.draft.origin === draft.origin) {
         updateInputs((current) => ({ ...current, sources: new Map(current.sources).set(citationId, value) }))
       }
     } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof DocumentRevisionError ? reason.code : 'sourceUnavailable')
+      if (!controller.signal.aborted && sourceRead.current === controller && activeSourceVisit.current === sourceVisit) setError(reason instanceof DocumentRevisionError ? reason.code : 'sourceUnavailable')
     } finally {
-      if (sourceRead.current === controller) { sourceRead.current = null; setReading(undefined) }
+      if (sourceRead.current === controller) {
+        sourceRead.current = null
+        if (activeSourceVisit.current === sourceVisit) setReading(undefined)
+      }
     }
   }
 

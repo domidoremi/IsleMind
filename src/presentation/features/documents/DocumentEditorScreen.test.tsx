@@ -1951,6 +1951,75 @@ it.each(['read failure', 'changed revision'] as const)('does not restore discard
   }
 })
 
+it.each(['closed', 'reopened', 'unmounted'] as const)('rejects a source-read press from a %s revision visit', async state => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  let mounted = true
+  try {
+    await openRevision(view)
+    const read = retainedPress(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    if (state === 'unmounted') { await view.unmount(); mounted = false }
+    else {
+      await fireEvent.press(view.getByTestId('document-context-close'))
+      if (state === 'reopened') await openRevision(view)
+    }
+    await act(() => read())
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    if (mounted) {
+      if (state === 'closed') await openRevision(view)
+      expect(view.queryByTestId('document-revision-source-cite')).toBeNull()
+      expect(view.queryByText('documents.revision.sourceUnavailable')).toBeNull()
+      expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', revisionInstruction)
+      await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+      expect(f.port.readSource).toHaveBeenCalledTimes(1)
+      expect(view.getByTestId('document-revision-source-cite')).toHaveTextContent(f.source.text)
+      expect(f.save).not.toHaveBeenCalled()
+    }
+  } finally { if (mounted) await view.unmount() }
+})
+
+it.each(['succeeds', 'fails'] as const)('keeps the current source read when a retired request later %s', async outcome => {
+  const f = fixture()
+  const retired = deferred<DocumentRevisionSource>()
+  const current = deferred<DocumentRevisionSource>()
+  jest.mocked(f.port.readSource).mockReturnValueOnce(retired.promise).mockReturnValueOnce(current.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    const retiredSignal = jest.mocked(f.port.readSource).mock.calls[0][2]
+    await fireEvent.press(view.getByTestId('document-context-close'))
+    expect(retiredSignal).toMatchObject({ aborted: true })
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    const currentSignal = jest.mocked(f.port.readSource).mock.calls[1][2]
+    await act(() => outcome === 'succeeds'
+      ? retired.resolve({ ...f.source, text: 'Retired source text.' })
+      : retired.reject(new Error('Synthetic retired read failure')))
+    expect(f.port.readSource).toHaveBeenCalledTimes(2)
+    expect(currentSignal).toMatchObject({ aborted: false })
+    expect(view.queryByTestId('document-revision-source-cite')).toBeNull()
+    expect(view.queryByText('documents.revision.sourceUnavailable')).toBeNull()
+    expect(view.getByRole('button', { name: 'documents.revision.readSource' })).toBeDisabled()
+    if (outcome === 'succeeds') {
+      await act(() => current.reject(new Error('Synthetic current read failure')))
+      expect(view.getByText('documents.revision.sourceUnavailable')).toBeTruthy()
+      expect(view.queryByTestId('document-revision-source-cite')).toBeNull()
+      expect(view.getByRole('button', { name: 'documents.revision.readSource' })).toBeEnabled()
+    } else {
+      const source = { ...f.source, text: 'Current visit source text.' }
+      await act(() => current.resolve(source))
+      expect(view.getByTestId('document-revision-source-cite')).toHaveTextContent(source.text)
+      expect(view.queryByText('documents.revision.sourceUnavailable')).toBeNull()
+      expect(view.getByRole('button', { name: 'documents.revision.refreshSource' })).toBeEnabled()
+    }
+    expect(f.save).not.toHaveBeenCalled()
+  } finally {
+    await act(() => { retired.resolve(f.source); current.resolve(f.source) })
+    await view.unmount()
+  }
+})
+
 it('reads only on demand and sends a source only after an explicit include selection', async () => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
