@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.239",
-  "sourceAndroidVersionCode": 364,
-  "includedThroughCommit": "262f8f54065e5e78f1e9413f0fc9e017520b6ae3",
+  "sourceVersion": "1.1.240",
+  "sourceAndroidVersionCode": 365,
+  "includedThroughCommit": "b5b6a95438a42279960e95919c7dfec0699b2485",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.238",
-    "previousVersionCommit": "af890b8792130d32e0a7632e057cba216cdcb8d0",
-    "previousIncludedThroughCommit": "6aa0d72e9ab0f0b9448cbfb65bcc480ca567b0bb",
+    "previousVersion": "1.1.239",
+    "previousVersionCommit": "fdd039463e51bdc62fd83a8b94733f51de141edc",
+    "previousIncludedThroughCommit": "262f8f54065e5e78f1e9413f0fc9e017520b6ae3",
     "verifiedLatestPushes": [
-      "606c4ab15253e51a830f0c6c124ec8149e128f7f",
-      "262f8f54065e5e78f1e9413f0fc9e017520b6ae3"
+      "b5b6a95438a42279960e95919c7dfec0699b2485"
     ],
-    "checkpointReason": "累计两项知识文本正确性修复：检索摘要及上下文快照的正文、来源与引用在截断时不再切断emoji或扩展汉字的UTF-16代理对，避免将无效字符送入模型或保存到引用。保留各自现有预算和省略号规则。上下文新增回归在旧实现7项失败、10项通过；修复后三套限定回归66项、SQLite上下文快照恢复回归1项及两个修改文件入口的严格noEmit类型检查通过，独立静态复核无阻断项。两项修复已独立提交推送，足以支持补丁版本。未运行全仓测试或类型检查；Hermes、真机显示和实际模型推理效果还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "修复知识检索缓存与语料变化的并发一致性：查询开始前捕获同库持久修订，缓存读取和写回事务内复核；新增来源、元数据、向量更新及显式清理均使旧查询失去缓存复用或写回资格。原实现4项SQLite回归均失败；修复后11项SQLite回归、4套Jest共83项、现有混合检索/分页安全/索引写入隔离三项架构回归及修改入口严格noEmit类型检查通过。覆盖同库跨索引实例、向量修复、空缓存清理、关闭递归触发器、回滚和旧库升级重试，独立复核无阻断项。该问题可能使新增文档被旧缓存遮蔽约5分钟，影响检索正确性，足以单独发布补丁版本。未运行全仓测试或类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
