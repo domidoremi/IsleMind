@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.231` |
-| 源码 Android 版本码 | `356` |
+| 当前源码版本 | `1.1.232` |
+| 源码 Android 版本码 | `357` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 关闭或重开文档修订面板后，旧读取操作不再触发请求。
 - 切换文档仓库后，会恢复各自列表的滚动位置。
 - 连续切换文档列表排序时，会保留最后一次选择。
-- 文档修订按最新指令、来源和模型生成；来源刷新后，旧操作不会选中新内容。
 
-[完整更新说明](docs/release/v1.1.231.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.232.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

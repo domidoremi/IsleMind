@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.231",
-  "sourceAndroidVersionCode": 356,
-  "includedThroughCommit": "75c5517a07e5d7788ded11e859c19452776266b0",
+  "sourceVersion": "1.1.232",
+  "sourceAndroidVersionCode": 357,
+  "includedThroughCommit": "19583dd34a4b7421a1091d84739ba220ce5457a0",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.230",
-    "previousVersionCommit": "4c97f1bbfceee0e839ef19a2ce0cd68dab13fc4c",
-    "previousIncludedThroughCommit": "fae8bb1e01046e91ec2796cabf5908cdeeb91b5c",
+    "previousVersion": "1.1.231",
+    "previousVersionCommit": "7115942c8aed54aad916f0c723f53272be4d32de",
+    "previousIncludedThroughCommit": "75c5517a07e5d7788ded11e859c19452776266b0",
     "verifiedLatestPushes": [
-      "75c5517a07e5d7788ded11e859c19452776266b0"
+      "19583dd34a4b7421a1091d84739ba220ce5457a0"
     ],
-    "checkpointReason": "切换文档仓库后，列表用本次访问的视口和内容尺寸恢复该仓库的滚动位置，不再提前用旧仓库尺寸截断缓存位置；返回同一仓库后，旧访问回调不会覆盖当前搜索、排序与滚动状态。2项跨仓库测量顺序回归修复前失败，2项同仓库搜索与排序保留列表实例的边界通过；修复后列表与视图状态2套71项通过，新增列表实例断言的2项受影响案例复核通过。5入口严格noEmit类型检查及限定差异检查通过，主线程检查已安装React Native列表与布局实现。该用户可见滚动恢复正确性修复支持单独补丁版本。未运行全仓类型检查；Android/iOS真机事件时序、视觉滚动与原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "文档修订面板关闭、重开或卸载后，旧读取按钮回调不能重新发起来源请求；读取完成、错误与忙状态只属于当前访问，修订输入仍保留。3项旧回调回归修复前失败，2项已取消读取晚成功或晚失败的边界原本通过；修复后新增5项及完整编辑器157项回归通过，覆盖当前读取成功、失败、忙状态与输入保留。4入口严格noEmit类型检查及限定差异检查通过。版本关系按更新后的真实配置核对，版本契约22项沿用1.1.231已通过结果，其实现与测试未变化。该用户可见来源读取可靠性修复支持单独补丁版本。未运行全仓类型检查；Android/iOS真机按钮事件队列、视觉交互与原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
