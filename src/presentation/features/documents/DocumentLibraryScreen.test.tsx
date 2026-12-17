@@ -975,6 +975,84 @@ it('pins catalog commands outside the virtualized reading list and adds summary-
   expect(list).toHaveBeenCalledTimes(1)
 })
 
+it.each(['viewport-first', 'content-first'] as const)('restores repository scroll only after its own %s measurements arrive', async order => {
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined)
+  const nextRows = Array.from({ length: 6 }, (_, index) => ({ ...summaries()[0], id: `next-${index}`, title: `Next note ${index}`, createdAt: index + 1, updatedAt: index + 1 }))
+  const next = repository(jest.fn().mockResolvedValue(nextRows))
+  const cached = await render(<DocumentLibraryScreen repository={next} />)
+  try {
+    const list = cached.getByTestId('document-library-list')
+    await fireEvent(list, 'layout', { nativeEvent: { layout: { width: 390, height: 100, x: 0, y: 0 } } })
+    await fireEvent(list, 'contentSizeChange', 390, 600)
+    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 240 } } })
+  } finally { await cached.unmount() }
+  const previousRows = Array.from({ length: order === 'viewport-first' ? 1 : 8 }, (_, index) => ({ ...summaries()[0], id: `previous-${index}`, title: `Previous note ${index}`, createdAt: index + 1, updatedAt: index + 1 }))
+  const previous = repository(jest.fn().mockResolvedValue(previousRows))
+  const view = await render(<DocumentLibraryScreen repository={previous} />)
+  try {
+    const list = view.getByTestId('document-library-list')
+    await fireEvent(list, 'layout', { nativeEvent: { layout: { width: 390, height: order === 'viewport-first' ? 100 : 700, x: 0, y: 0 } } })
+    await fireEvent(list, 'contentSizeChange', 390, order === 'viewport-first' ? 180 : 900)
+    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 20 } } })
+    await view.rerender(<DocumentLibraryScreen repository={next} />)
+    const restored = view.getByTestId('document-library-list')
+    expect(restored).not.toBe(list)
+    scroll.mockClear()
+    if (order === 'content-first') {
+      await fireEvent(restored, 'contentSizeChange', 390, 600)
+      expect(scroll).not.toHaveBeenCalled()
+      await fireEvent(restored, 'layout', { nativeEvent: { layout: { width: 390, height: 100, x: 0, y: 0 } } })
+    } else {
+      await fireEvent(restored, 'layout', { nativeEvent: { layout: { width: 390, height: 100, x: 0, y: 0 } } })
+      expect(scroll).not.toHaveBeenCalled()
+      await fireEvent(restored, 'contentSizeChange', 390, 600)
+    }
+    expect(scroll).toHaveBeenLastCalledWith({ offset: 240, animated: false })
+    expect(view.queryByTestId('document-row-previous-0')).toBeNull()
+    expect(view.getAllByTestId(/^document-row-/)).toHaveLength(6)
+  } finally { await view.unmount(); scroll.mockRestore() }
+})
+
+it('ignores a retired catalog visit after returning to the same repository', async () => {
+  const first = repository(jest.fn().mockResolvedValue(summaries()))
+  const second = repository(jest.fn().mockResolvedValue(summaries()))
+  const view = await renderHook(({ repo }: { repo: DocumentRepository }) => useDocumentCatalogController(repo), { initialProps: { repo: first } })
+  try {
+    const retired = view.result.current
+    await act(() => { retired.onViewport(100); retired.onContent(600); retired.onScroll(120) })
+    await view.rerender({ repo: second })
+    await view.rerender({ repo: first })
+    await act(() => {
+      view.result.current.changeQuery('idea')
+      view.result.current.changeSort('title')
+      view.result.current.onScroll(200)
+    })
+    await act(() => {
+      retired.onViewport(20)
+      retired.onContent(30)
+      retired.onScroll(10)
+      retired.changeQuery('Old query')
+      retired.changeSort('updated')
+    })
+    expect(view.result.current).toMatchObject({ query: 'idea', sort: 'title' })
+    expect(view.result.current.getScrollOffset()).toBe(200)
+  } finally { await view.unmount() }
+})
+
+it.each(['search', 'sort'] as const)('keeps the same repository list mounted when its %s changes', async change => {
+  const repo = repository(jest.fn().mockResolvedValue(summaries()))
+  const view = await render(<DocumentLibraryScreen repository={repo} />)
+  try {
+    const list = view.getByTestId('document-library-list')
+    if (change === 'search') await fireEvent.changeText(view.getByLabelText('documents.search'), 'second')
+    else {
+      await fireEvent.press(view.getByTestId('document-sort-toggle'))
+      await fireEvent.press(view.getByTestId('document-sort-title'))
+    }
+    expect(view.getByTestId('document-library-list')).toBe(list)
+  } finally { await view.unmount() }
+})
+
 it.each(['viewport-first', 'content-first'] as const)('restores cached scroll with %s measurement and resets it on a new query', async (order) => {
   const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined)
   try {

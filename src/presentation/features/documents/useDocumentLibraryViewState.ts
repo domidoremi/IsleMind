@@ -11,6 +11,8 @@ interface DocumentLibrarySnapshot {
 
 export type DocumentLibrarySort = 'updated' | 'title'
 
+let nextListKey = 0
+
 function createViewState(repository: DocumentRepository) {
   let snapshot: DocumentLibrarySnapshot = { documents: [], query: '', hasSnapshot: false, sort: 'updated' }
   let scrollOffset = 0
@@ -31,6 +33,7 @@ function createViewState(repository: DocumentRepository) {
     publish({ ...snapshot, documents: [...documents], hasSnapshot: true })
   }
   return {
+    listKey: nextListKey++,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
@@ -85,6 +88,6 @@ export function useDocumentLibraryViewState(repository: DocumentRepository) {
     viewStates.set(repository, state)
   }
   const snapshot = useSyncExternalStore(state.subscribe, state.getSnapshot, state.getSnapshot)
-  return { ...snapshot, refreshDocuments: state.refreshDocuments, setQuery: state.setQuery, setSort: state.setSort,
+  return { ...snapshot, listKey: state.listKey, refreshDocuments: state.refreshDocuments, setQuery: state.setQuery, setSort: state.setSort,
     setOpenedId: state.setOpenedId, getScrollOffset: state.getScrollOffset, setScrollOffset: state.setScrollOffset }
 }

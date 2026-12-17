@@ -84,7 +84,7 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
         </View> : null}
       </View> : null}
       <View testID="document-library-reading" style={styles.reading}>
-        <FlatList ref={controller.list} testID="document-library-list" data={retainingRows ? rows : []}
+        <FlatList key={controller.listKey} ref={controller.list} testID="document-library-list" data={retainingRows ? rows : []}
           keyExtractor={row => row.id} initialNumToRender={16} maxToRenderPerBatch={16} windowSize={7}
           style={{ flex: 1 }} contentContainerStyle={styles.canvas}
           contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled"
