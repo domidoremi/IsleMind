@@ -508,6 +508,40 @@ it('suspends catalog calendar work on route blur and releases it on unmount', as
   expect(activity.listeners.size).toBe(0)
 })
 
+it.each(['unmounted', 'blurred', 'replaced'] as const)('does not rearm a retired catalog visit from a queued app-state callback (%s)', async lifecycle => {
+  const now = new Date(2026, 11, 6, 12).getTime()
+  jest.useFakeTimers({ now })
+  const timeouts = jest.spyOn(globalThis, 'setTimeout')
+  const scheduledMidnights = () => timeouts.mock.calls.filter(([, delay]) => delay === 12 * 60 * 60 * 1000).length
+  const activity = watchAppActivity()
+  const list = jest.fn().mockResolvedValue([])
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  let closed = false
+  try {
+    const queued = [...activity.listeners]
+    expect(queued).toHaveLength(1)
+    expect(list).toHaveBeenCalledTimes(1)
+    if (lifecycle === 'unmounted') { await view.unmount(); closed = true }
+    else if (lifecycle === 'blurred') {
+      const events = mockFocusEvents
+      if (!events) throw new Error('The catalog focus effect did not register')
+      await act(() => events.blur())
+    } else {
+      const nextList = jest.fn().mockResolvedValue([])
+      await view.rerender(<DocumentLibraryScreen repository={repository(nextList)} />)
+      expect(nextList).toHaveBeenCalledTimes(1)
+    }
+    expect(activity.listeners.size).toBe(lifecycle === 'replaced' ? 1 : 0)
+    const scheduled = scheduledMidnights()
+    await act(() => { queued.forEach(listener => listener('active')) })
+    expect(scheduledMidnights()).toBe(scheduled)
+    expect(list).toHaveBeenCalledTimes(1)
+  } finally {
+    if (!closed) await view.unmount()
+    jest.clearAllTimers()
+  }
+})
+
 it('waits for foreground before starting catalog calendar work and schedules the following midnight', async () => {
   const now = new Date(2026, 11, 6, 23, 59, 59, 500).getTime()
   jest.useFakeTimers({ now })

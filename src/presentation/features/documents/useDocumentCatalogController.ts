@@ -34,6 +34,7 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
     let foreground = AppState.currentState !== 'background' && AppState.currentState !== 'inactive'
     let timer: ReturnType<typeof setTimeout> | undefined
     const refreshCalendar = () => {
+      if (controller.signal.aborted) return
       if (timer !== undefined) { clearTimeout(timer); timer = undefined }
       if (!foreground) return
       const now = Date.now()
