@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.235` |
-| 源码 Android 版本码 | `360` |
+| 当前源码版本 | `1.1.236` |
+| 源码 Android 版本码 | `361` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 查看其他页面时，迟到的接受和拒绝操作不再修改文档草稿或修订提案。
 - 重新生成提案或重开修订面板后，旧拒绝操作不再清除新的文档提案。
 - 生成新提案或拒绝提案后，旧接受操作不再覆盖文档草稿。
-- 查看其他页面时，迟到的读取或生成操作不再清除、替换文档修订提案。
 
-[完整更新说明](docs/release/v1.1.235.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.236.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

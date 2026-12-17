@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.235",
-  "sourceAndroidVersionCode": 360,
-  "includedThroughCommit": "ee47453a58a5956b8a2369f11cc59c1d7d1bb79a",
+  "sourceVersion": "1.1.236",
+  "sourceAndroidVersionCode": 361,
+  "includedThroughCommit": "7b0e414dca14e3f20b18faa6ead853d302734e43",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.234",
-    "previousVersionCommit": "bd2e23db944128adf898f41971ac89becc8241d7",
-    "previousIncludedThroughCommit": "072861557b13bd806c9f7a08b4097c2ffb54c576",
+    "previousVersion": "1.1.235",
+    "previousVersionCommit": "51d201082bd0946a6e98a8eac8095b5ed8c9d1ba",
+    "previousIncludedThroughCommit": "ee47453a58a5956b8a2369f11cc59c1d7d1bb79a",
     "verifiedLatestPushes": [
-      "ee47453a58a5956b8a2369f11cc59c1d7d1bb79a"
+      "7b0e414dca14e3f20b18faa6ead853d302734e43"
     ],
-    "checkpointReason": "文档修订重新生成提案或关闭重开面板后，旧拒绝操作先核对当前提案所有者，不再清除新提案。保留当前拒绝同步失效旧接受、已开始接受继续完成以及独立保存的修订校验。2项新增回归曾复现问题，完整编辑器174项及4入口严格noEmit类型检查通过，限定差异检查通过。版本关系以本轮实际配置核对；22项版本契约复用1.1.231的通过结果，其实现与测试未变。子线程静态复核未发现本轮遗漏，未执行测试。该避免新提案丢失的修复支持单独补丁版本。未运行全仓类型检查；真机按钮事件队列、视觉交互和原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "文档编辑器被其他页面覆盖后，接受、保留来源接受和拒绝入口动态核对导航焦点，不再由迟到操作读取基线、修改草稿或清除提案。恢复焦点后有效操作正常；已开始的接受保留完成语义，不改控制器结算、接受锁、提案所有者和独立保存的版本校验。6项新增回归曾复现问题，另2项验证已开始接受在失焦后完成；完整编辑器182项及4入口严格noEmit类型检查通过，限定差异检查通过。版本关系以本轮实际配置核对；22项版本契约复用1.1.231的通过结果，其实现与测试未变。子线程仅静态复核，未运行测试。该后台草稿与提案正确性修复支持单独补丁版本。未运行全仓类型检查；真机路由事件时序、视觉交互和原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
