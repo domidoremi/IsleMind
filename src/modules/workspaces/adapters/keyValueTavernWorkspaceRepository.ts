@@ -162,7 +162,9 @@ export function createKeyValueTavernWorkspaceRepository<Snapshot>(
       storageKey,
       () => execute(options, work, true),
     )
-    const scheduled = mutationTail.then(executeMutation, executeMutation)
+    const scheduled = mutationTail
+      .then(executeMutation, executeMutation)
+      .catch((error: unknown) => mapFailure<Value>(error, signal))
     mutationTail = scheduled.then(() => undefined, () => undefined)
     return scheduled
   }

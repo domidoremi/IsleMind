@@ -68,6 +68,90 @@ async function seedWorkspaceExport() {
   return { application, empty, visible, privateMemory, pending, storage, stored, repository, persistence }
 }
 
+describe('Tavern workspace mutation lock failures', () => {
+  it.each([
+    { label: 'throws synchronously', failLock: () => { throw new Error('Lock unavailable') } },
+    { label: 'rejects asynchronously', failLock: () => Promise.reject(new Error('Lock unavailable')) },
+  ])('returns a retryable failure and recovers when the lock $label', async ({ failLock }) => {
+    const { empty, storage, stored } = await seedWorkspaceExport()
+    const original = stored.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)
+    let lockAttempts = 0
+    const repository = createKeyValueTavernWorkspaceRepository({
+      storage: {
+        ...storage,
+        runExclusive<Value>(_key: string, work: () => Promise<Value>): Promise<Value> {
+          lockAttempts += 1
+          return lockAttempts === 1 ? failLock() : work()
+        },
+      },
+      codec: tavernSnapshotCodec,
+      now,
+    })
+    const input = { scopeId: 'lock-retry', snapshot: empty, updatedAt: now() }
+
+    await expect(repository.createScope(input)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'persistence_failed', retryable: true },
+    })
+    expect(lockAttempts).toBe(1)
+    expect(storage.get).not.toHaveBeenCalled()
+    expect(storage.set).not.toHaveBeenCalled()
+    expect(storage.remove).not.toHaveBeenCalled()
+    expect(stored.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)).toBe(original)
+
+    await expect(repository.createScope(input)).resolves.toMatchObject({
+      ok: true,
+      value: { scopeId: input.scopeId, snapshot: empty, revision: 1 },
+    })
+    expect(lockAttempts).toBe(2)
+    expect(storage.get).toHaveBeenCalledTimes(1)
+    expect(storage.set).toHaveBeenCalledTimes(1)
+    expect(storage.remove).not.toHaveBeenCalled()
+    await expect(repository.getScope(input.scopeId)).resolves.toMatchObject({
+      ok: true,
+      value: { snapshot: empty, revision: 1 },
+    })
+  })
+
+  it('returns cancelled without accessing storage when the signal aborts before a waiting lock rejects', async () => {
+    const { empty, storage, stored } = await seedWorkspaceExport()
+    const original = stored.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)
+    let markLockRequested!: () => void
+    let rejectLock!: (error: Error) => void
+    const lockRequested = new Promise<void>((resolve) => { markLockRequested = resolve })
+    const waitingLock = new Promise<never>((_resolve, reject) => { rejectLock = reject })
+    const repository = createKeyValueTavernWorkspaceRepository({
+      storage: {
+        ...storage,
+        runExclusive<Value>(): Promise<Value> {
+          markLockRequested()
+          return waitingLock
+        },
+      },
+      codec: tavernSnapshotCodec,
+      now,
+    })
+    const controller = new AbortController()
+    const creating = repository.createScope({
+      scopeId: 'cancelled-lock', snapshot: empty, updatedAt: now(),
+    }, { signal: controller.signal })
+    const result = expect(creating).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'cancelled', retryable: false },
+    })
+
+    await lockRequested
+    controller.abort()
+    rejectLock(new Error('Lock unavailable'))
+
+    await result
+    expect(storage.get).not.toHaveBeenCalled()
+    expect(storage.set).not.toHaveBeenCalled()
+    expect(storage.remove).not.toHaveBeenCalled()
+    expect(stored.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)).toBe(original)
+  })
+})
+
 describe('Tavern workspace snapshot reads', () => {
   it('rejects a single export when storage fails instead of returning an empty snapshot', async () => {
     const { application, storage } = await seedWorkspaceExport()
