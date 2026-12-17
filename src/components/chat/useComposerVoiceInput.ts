@@ -48,10 +48,11 @@ export function useComposerVoiceInput({
   }, [])
 
   useEffect(() => {
-    if (state.phase === 'recording') {
+    // A new recording may start before Expo polls again; consume only new duration samples.
+    if (stateRef.current.phase === 'recording') {
       transition({ type: 'duration', durationMillis })
     }
-  }, [durationMillis, state.phase, transition])
+  }, [durationMillis, transition])
 
   useEffect(() => {
     if (state.phase !== 'success') return

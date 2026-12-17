@@ -3,6 +3,7 @@ import { Linking } from 'react-native'
 import { useComposerVoiceInput } from './useComposerVoiceInput'
 
 const mockRecorder = {}
+let mockDurationMillis = 0
 const mockPermission = jest.fn()
 const mockStart = jest.fn()
 const mockCancel = jest.fn()
@@ -11,7 +12,7 @@ const mockTranscribe = jest.fn()
 const mockDelete = jest.fn()
 
 jest.mock('@/services/speech', () => ({
-  useLocalAudioRecorder: () => ({ recorder: mockRecorder, durationMillis: 0 }),
+  useLocalAudioRecorder: () => ({ recorder: mockRecorder, durationMillis: mockDurationMillis }),
   getAudioRecordingAvailability: () => 'available',
   requestMicrophonePermission: () => mockPermission(),
   startLocalAudioRecording: (...args: unknown[]) => mockStart(...args),
@@ -29,6 +30,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   jest.resetAllMocks()
+  mockDurationMillis = 0
   mockPermission.mockResolvedValue({ granted: true })
   mockStart.mockResolvedValue(undefined)
   mockCancel.mockResolvedValue(undefined)
@@ -188,6 +190,29 @@ it('waits for a cancelled native stop before letting the recorder start again', 
   await act(async () => { await view.result.current.begin() })
   expect(view.result.current.state.phase).toBe('recording')
   expect(mockStart).toHaveBeenCalledTimes(2)
+})
+
+it.each(['cancel', 'transcription failure'] as const)('resets the timer when recording again after %s before the next recorder poll', async (outcome) => {
+  mockTranscribe.mockResolvedValueOnce('')
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+  await act(() => view.result.current.begin())
+  mockDurationMillis = 8400
+  await view.rerender({})
+  expect(view.result.current.state).toEqual({ phase: 'recording', durationMillis: 8400 })
+
+  if (outcome === 'cancel') {
+    await act(() => view.result.current.cancel())
+    expect(view.result.current.state.phase).toBe('idle')
+  } else {
+    await act(() => view.result.current.stop())
+    expect(view.result.current.state).toMatchObject({ phase: 'error', kind: 'transcription' })
+  }
+
+  await act(() => view.result.current.retry())
+  expect(view.result.current.state).toEqual({ phase: 'recording', durationMillis: 0 })
+  mockDurationMillis = 200
+  await view.rerender({})
+  expect(view.result.current.state).toEqual({ phase: 'recording', durationMillis: 200 })
 })
 
 it('cancels a pending transcription without waiting for the provider', async () => {
