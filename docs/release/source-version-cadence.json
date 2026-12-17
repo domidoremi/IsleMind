@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.216",
-  "sourceAndroidVersionCode": 341,
-  "includedThroughCommit": "a6aa48c9421e81ea60834642dad4bfc9217b1b5e",
+  "sourceVersion": "1.1.217",
+  "sourceAndroidVersionCode": 342,
+  "includedThroughCommit": "ee6f19b2067a844944ff881f42c2beb0363445bf",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.215",
-    "previousVersionCommit": "2734fabdf60b0210863f92a43b617e9873573ec0",
-    "previousIncludedThroughCommit": "91d9e4a173a22800e5a13c48911e6b3238d60b04",
+    "previousVersion": "1.1.216",
+    "previousVersionCommit": "2cb7ba82a09461f88f8d547ce4bcf61bd0e969b3",
+    "previousIncludedThroughCommit": "a6aa48c9421e81ea60834642dad4bfc9217b1b5e",
     "verifiedLatestPushes": [
-      "a6aa48c9421e81ea60834642dad4bfc9217b1b5e"
+      "ee6f19b2067a844944ff881f42c2beb0363445bf"
     ],
-    "checkpointReason": "偏好撤销记录绑定同步操作序号，阻止新保存后旧撤销恢复之前的设置，并保留同批次重复撤销时首个已准入写入的失败反馈。共享偏好hook阻止卸载后才开始的新保存，已准入持久化仍可完成。新增7项回归，修复前7项有效失败；其中3项通过实际设置页header回调复现旧撤销。偏好撤销、偏好页、系统设置页、共享字段会话和编辑边界5套289项通过，TypeScript和限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；系统通知页自有原生状态和toast迟到处理不在本轮修复范围，真实JSON持久化、浏览器及Android真机还没验证。"
+    "checkpointReason": "通知设置页的取消信号随焦点、页面和开关状态更新；模块加载、权限请求、系统设置返回及状态查询后检查信号，阻止迟到结果更新旧页面或发布提示。当前页面正常请求和返回仍可用；已发起的原生权限请求不会被取消。新增13项UI回归，覆盖卸载、失焦、页面替换和往返，以及正常权限与系统设置返回；原生设置返回夹具补齐接口要求的opened原因。系统设置页和跨主题控件2套275项全量通过，TypeScript和限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机权限、系统设置跳转还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
