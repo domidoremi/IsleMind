@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.242` |
-| Source Android versionCode | `367` |
+| Current source version | `1.1.243` |
+| Source Android versionCode | `368` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Fixed knowledge searches returning stale content, summaries, or references after documents were replaced, deleted, or their indexes cleared.
+- Fixed hybrid searches returning outdated content or source details when documents changed before the search completed.
+- Fixed cached searches missing newly added relevant documents after the cache was invalidated.
 - Fixed automatic recovery of advanced knowledge indexes failing when a document was replaced after an interrupted index upgrade.
-- Fixed stale search results being cached again after knowledge changes or cache clearing, which could hide newly added documents.
 
-[Full update notes](docs/release/v1.1.242.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.243.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

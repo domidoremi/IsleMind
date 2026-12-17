@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.242",
-  "sourceAndroidVersionCode": 367,
-  "includedThroughCommit": "a520c6d871b5375c409e4f2d8cb03377671e6850",
+  "sourceVersion": "1.1.243",
+  "sourceAndroidVersionCode": 368,
+  "includedThroughCommit": "f30456c1aaf331032b067b794c1818719ced8114",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.241",
-    "previousVersionCommit": "c8fed599b4c24cce5805eae85736c5b1841b58a0",
-    "previousIncludedThroughCommit": "f4b34b9cdc2c0ec87521be0d25565b54cf9bd329",
+    "previousVersion": "1.1.242",
+    "previousVersionCommit": "99dae6687069b84fd609e73ad70a8093053601b2",
+    "previousIncludedThroughCommit": "a520c6d871b5375c409e4f2d8cb03377671e6850",
     "verifiedLatestPushes": [
-      "a520c6d871b5375c409e4f2d8cb03377671e6850"
+      "f30456c1aaf331032b067b794c1818719ced8114"
     ],
-    "checkpointReason": "修复ColBERT来源生命周期竞态：同步捕获完整分块快照并在事务内复核每文档来源修订，查询返回前复核索引修订，来源替换、删除和显式清理使旧同步与旧查询失效。旧索引从当前来源自动恢复，重建中断保留恢复资格；同时修复RAPTOR和GraphRAG在重建中断后替换同ID文档丢失恢复资格的问题。文档保存使用同事务普通UPDATE与条件INSERT，兼容尚未执行索引迁移的旧数据库；Agentic迁移3原子替换来源触发器且保留有效索引数据。原实现5项ColBERT来源回归均失败，新增恢复替换和冷升级回归也先复现失败；修复后63项SQLite回归、4套Jest共139项、3项现有知识架构检查及修改入口严格noEmit类型检查通过，独立复核无阻断项。覆盖同库跨实例、健康同文档和异文档并发、取消与失败回滚、递归触发器开关、迁移回滚与中断续建、实际知识管理界面。该问题影响知识检索数据正确性与升级兼容性，足以单独发布补丁版本。未运行全仓测试或全仓类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "修复混合检索在命中记账及缓存写入等待期间来源变化后仍返回旧结果的问题。缓存命中保留语料修订，在记账后短事务内复核，失效时改走正常检索；新查询在全部写入结束后短事务过滤被替换或删除的来源，缓存关闭时同样生效。新增5项具名回归先复现失败，修复后16项SQLite回归、6套Jest共163项、混合索引和分页检索2项现有架构检查、修改入口严格noEmit类型检查通过，独立复核无阻断项。覆盖缓存命中、未命中和关闭、同ID换代、来源信息更新、缓存提交后删除、新增来源、健康缓存复用、并发取消隔离和替换后的命中归属。该问题影响知识检索数据正确性，足以单独发布补丁版本。未运行全仓测试或全仓类型检查；Hermes、Expo原生SQLite和真机并发检索还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
