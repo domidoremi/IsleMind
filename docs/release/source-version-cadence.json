@@ -31,11 +31,11 @@
     "checkpointReason": "切换文档仓库后，列表用本次访问的视口和内容尺寸恢复该仓库的滚动位置，不再提前用旧仓库尺寸截断缓存位置；返回同一仓库后，旧访问回调不会覆盖当前搜索、排序与滚动状态。2项跨仓库测量顺序回归修复前失败，2项同仓库搜索与排序保留列表实例的边界通过；修复后列表与视图状态2套71项通过，新增列表实例断言的2项受影响案例复核通过。5入口严格noEmit类型检查及限定差异检查通过，主线程检查已安装React Native列表与布局实现。该用户可见滚动恢复正确性修复支持单独补丁版本。未运行全仓类型检查；Android/iOS真机事件时序、视觉滚动与原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
-    "date": "2026-12-17",
-    "tag": "v1.1.230",
-    "sourceCommit": "4c97f1bbfceee0e839ef19a2ce0cd68dab13fc4c",
-    "publishedAt": "2026-12-17T14:57:21Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.230"
+    "date": "2026-12-18",
+    "tag": "v1.1.231",
+    "sourceCommit": "7115942c8aed54aad916f0c723f53272be4d32de",
+    "publishedAt": "2026-12-17T15:50:59Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.231"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-17",
