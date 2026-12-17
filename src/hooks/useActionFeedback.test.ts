@@ -58,6 +58,91 @@ it('honors the accessible timeout and does not time out errors', async () => {
   expect(hook.result.current.phase).toBe('error')
 })
 
+it.each(['success', 'false', 'reject'] as const)('keeps a reset operation locked until its %s result settles without restoring feedback', async outcome => {
+  let finish!: (value: boolean) => void
+  let fail!: (reason: unknown) => void
+  const pending = new Promise<boolean>((resolve, reject) => { finish = resolve; fail = reject })
+  const hook = await renderHook(() => useActionFeedback('source', 0))
+  const duplicate = jest.fn(async () => true)
+  let running: Promise<boolean> = Promise.resolve(false)
+  try {
+    await act(() => { running = hook.result.current.run(() => pending) })
+    await act(() => hook.result.current.reset({ preservePendingOperation: true }))
+    expect(hook.result.current.phase).toBe('pending')
+    await act(() => hook.result.current.run(duplicate))
+    expect(duplicate).not.toHaveBeenCalled()
+    let result: boolean | undefined
+    await act(async () => {
+      if (outcome === 'reject') fail(new Error('Synthetic copy failure'))
+      else finish(outcome === 'success')
+      result = await running
+    })
+    expect(result).toBe(outcome === 'success')
+    expect(hook.result.current.phase).toBe('idle')
+    await act(() => hook.result.current.run(duplicate))
+    expect(duplicate).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.phase).toBe('success')
+  } finally {
+    await act(async () => { finish(true); await running })
+    await hook.unmount()
+  }
+})
+
+it('keeps default reset permissive without letting the old result unlock a newer operation', async () => {
+  let finishFirst!: (value: boolean) => void
+  let finishSecond!: (value: boolean) => void
+  const first = new Promise<boolean>(resolve => { finishFirst = resolve })
+  const second = new Promise<boolean>(resolve => { finishSecond = resolve })
+  const hook = await renderHook(() => useActionFeedback('source', 0))
+  const duplicate = jest.fn(async () => true)
+  let firstRun: Promise<boolean> = Promise.resolve(false)
+  let secondRun: Promise<boolean> = Promise.resolve(false)
+  try {
+    await act(() => { firstRun = hook.result.current.run(() => first) })
+    await act(() => hook.result.current.reset())
+    expect(hook.result.current.phase).toBe('idle')
+    await act(() => { secondRun = hook.result.current.run(() => second) })
+    await act(async () => { finishFirst(true); await firstRun })
+    expect(hook.result.current.phase).toBe('pending')
+    await act(() => hook.result.current.run(duplicate))
+    expect(duplicate).not.toHaveBeenCalled()
+    await act(async () => { finishSecond(true); await secondRun })
+    expect(hook.result.current.phase).toBe('success')
+  } finally {
+    await act(async () => { finishFirst(true); finishSecond(true); await Promise.all([firstRun, secondRun]) })
+    await hook.unmount()
+  }
+})
+
+it('releases a preserved operation when content identity changes without restoring its old receipt', async () => {
+  let finish!: (value: boolean) => void
+  const pending = new Promise<boolean>(resolve => { finish = resolve })
+  const hook = await renderHook((id: string) => useActionFeedback(id, 0), { initialProps: 'first' })
+  let running: Promise<boolean> = Promise.resolve(false)
+  try {
+    await act(() => { running = hook.result.current.run(() => pending) })
+    await act(() => hook.result.current.reset({ preservePendingOperation: true }))
+    await hook.rerender('second')
+    await act(() => hook.result.current.run(async () => true))
+    await act(async () => { finish(false); await running })
+    expect(hook.result.current.phase).toBe('success')
+  } finally {
+    await act(async () => { finish(true); await running })
+    await hook.unmount()
+  }
+})
+
+it('clears a completed receipt with preserved reset without locking another operation', async () => {
+  const hook = await renderHook(() => useActionFeedback('source', 0))
+  await act(() => hook.result.current.run(async () => true))
+  await act(() => hook.result.current.reset({ preservePendingOperation: true }))
+  expect(hook.result.current.phase).toBe('idle')
+  const operation = jest.fn(async () => true)
+  await act(() => hook.result.current.run(operation))
+  expect(operation).toHaveBeenCalledTimes(1)
+  expect(hook.result.current.phase).toBe('success')
+})
+
 it('does not let a previous asynchronous timeout clear a newer receipt', async () => {
   let timeout: (value: number) => void = () => undefined
   jest.spyOn(AccessibilityInfo, 'getRecommendedTimeoutMillis')

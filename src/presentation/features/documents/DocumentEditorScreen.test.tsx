@@ -1613,6 +1613,52 @@ it.each([
   }
 })
 
+it.each((['android', 'ios'] as const).flatMap(platform =>
+  (['success', 'failure'] as const).flatMap(outcome =>
+    (['covered', 'returned'] as const).map(visibility => [platform, outcome, visibility] as const)
+  )
+))('native document copy on %s discards late %s feedback after %s navigation', async (platform, outcome, visibility) => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  const pending = deferred<void>()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReset()
+    .mockImplementationOnce(async () => { await pending.promise; return true })
+    .mockResolvedValueOnce(true)
+  const f = fixture()
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  const current = () => view.result.current
+  let first: Promise<void> | undefined
+  try {
+    await act(() => { first = current().copyText() })
+    expect(write.mock.calls).toEqual([['Before body']])
+    mockEditorFocused = false
+    await view.rerender(undefined)
+    if (visibility === 'returned') {
+      mockEditorFocused = true
+      await view.rerender(undefined)
+      await act(async () => current().copyText())
+      expect(write.mock.calls).toEqual([['Before body']])
+    }
+    await act(async () => {
+      if (outcome === 'failure') pending.reject(new Error('Synthetic clipboard failure'))
+      else pending.resolve()
+      await first
+    })
+    if (visibility === 'covered') {
+      mockEditorFocused = true
+      await view.rerender(undefined)
+    }
+    expect(current().copyFeedback.phase).toBe('idle')
+    await act(async () => current().copyText())
+    expect(write.mock.calls).toEqual([['Before body'], ['Before body']])
+    expect(current().copyFeedback.phase).toBe('success')
+    expect(f.save).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { pending.resolve(); await first })
+    await view.unmount()
+    write.mockReset()
+  }
+})
+
 it.each(['edit', 'same-text route change', 'remount', 'retained navigation'] as const)('prevents a pending Web copy from overlapping another copy after %s', async change => {
   jest.replaceProperty(Platform, 'OS', 'web')
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')

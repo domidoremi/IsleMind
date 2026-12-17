@@ -115,7 +115,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const sessionRef = useRef<EditorSession | null>(null)
   useFocusEffect(useCallback(() => () => {
     cancelConfirmation(sessionRef.current, 'editor')
-    if (Platform.OS === 'web') resetCopyFeedback()
+    resetCopyFeedback({ preservePendingOperation: true })
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
   const promotedRecovery = useRef<{ repository: DocumentRepository; id: string; recovery: RecoverySession } | null>(null)

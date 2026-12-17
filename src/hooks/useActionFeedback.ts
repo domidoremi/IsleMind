@@ -11,18 +11,19 @@ export function useActionFeedback(identity?: unknown, durationMs = 2600) {
   const [phase, setPhase] = useState<ActionFeedbackPhase>('idle')
   const generation = useRef(0)
   const mounted = useRef(true)
-  const pending = useRef(false)
+  const pending = useRef<{ owner: object; ticket: number } | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearTimer = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current)
     timer.current = null
   }, [])
-  const reset = useCallback(() => {
+  const reset = useCallback((options?: { preservePendingOperation?: boolean }) => {
     if (currentOwner.current !== owner) return
     generation.current += 1
-    pending.current = false
+    const retainOperation = options?.preservePendingOperation === true && pending.current !== null
+    if (!retainOperation) pending.current = null
     clearTimer()
-    if (mounted.current) setPhase('idle')
+    if (mounted.current) setPhase(retainOperation ? 'pending' : 'idle')
   }, [clearTimer, owner])
   useLayoutEffect(() => {
     mounted.current = true
@@ -40,7 +41,7 @@ export function useActionFeedback(identity?: unknown, durationMs = 2600) {
   const report = useCallback((result: Exclude<ActionFeedbackPhase, 'idle'>) => {
     if (currentOwner.current !== owner || !mounted.current) return
     const ticket = ++generation.current
-    pending.current = result === 'pending'
+    pending.current = result === 'pending' ? { owner, ticket } : null
     clearTimer()
     setPhase(result)
     if (result !== 'success' || durationMs <= 0) return
@@ -56,12 +57,18 @@ export function useActionFeedback(identity?: unknown, durationMs = 2600) {
   }, [clearTimer, durationMs, owner])
 
   const run = useCallback(async (operation: () => Promise<unknown>): Promise<boolean> => {
-    if (currentOwner.current !== owner || pending.current || !mounted.current) return false
+    const existingOperation = pending.current
+    if (currentOwner.current !== owner || existingOperation !== null || !mounted.current) return false
     report('pending')
     const ticket = generation.current
     let succeeded = false
     try { succeeded = await operation() !== false } catch { succeeded = false }
-    if (currentOwner.current === owner && mounted.current && generation.current === ticket) report(succeeded ? 'success' : 'error')
+    const activeOperation = pending.current
+    if (currentOwner.current === owner && mounted.current && activeOperation?.owner === owner && activeOperation.ticket === ticket) {
+      pending.current = null
+      if (generation.current === ticket) report(succeeded ? 'success' : 'error')
+      else setPhase('idle')
+    }
     return succeeded
   }, [owner, report])
   return { phase, run, report, reset }
