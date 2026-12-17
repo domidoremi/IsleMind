@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.220",
-  "sourceAndroidVersionCode": 345,
-  "includedThroughCommit": "83736fd2118cbbf3cde1014b77c07694c99d434d",
+  "sourceVersion": "1.1.221",
+  "sourceAndroidVersionCode": 346,
+  "includedThroughCommit": "bc77c05b9dd3b8fd6706a6503c1db3f5672154cd",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.219",
-    "previousVersionCommit": "a276a1d5d3d9c32c354201874810772cf900d7ef",
-    "previousIncludedThroughCommit": "95fb7676c91255d09de266c5e973161806cc6926",
+    "previousVersion": "1.1.220",
+    "previousVersionCommit": "c877357cbcb86f3899f1f0b87835f6f9b4d8c0a7",
+    "previousIncludedThroughCommit": "83736fd2118cbbf3cde1014b77c07694c99d434d",
     "verifiedLatestPushes": [
-      "83736fd2118cbbf3cde1014b77c07694c99d434d"
+      "bc77c05b9dd3b8fd6706a6503c1db3f5672154cd"
     ],
-    "checkpointReason": "通知状态查询在首次await前登记独立请求对象，模块加载与查询返回后同时检查请求身份和页面取消信号，阻止同一次访问的旧查询覆盖系统设置返回后的新状态。有效权限结果发布前清空查询记录，阻止旧查询覆盖权限仍被拒绝且开关未变化的结果；旧访问的权限结果先检查取消信号，不会清空新访问的请求。原有busy锁、scope取消和公开接口不变，不取消原生请求。新增2项整组件回归，修复前均在后置按钮状态断言真实失败，修复后通知生命周期21项通过；系统设置页与跨主题控件2套283项全量通过，TypeScript与限定差异检查通过，并完成独立静态复核。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
+    "checkpointReason": "诊断刷新在两次动态模块加载及目录事件返回后检查取消信号，阻止面板替换或卸载后继续启动目录读取与摘要构建；日志复制和分享在模块加载返回后检查信号，跳过取消后的日志读取和文件信息查询。现有操作scope、失败处理及剪贴板、分享、提示抑制逻辑不变，不撤销已开始的事件、读取或分享。新增2项整组件回归，修复前取消期间的目录事件结束后仍构建1次，预期0次；修复后4项聚焦回归与系统设置页、跨主题控件2套285项全量通过，TypeScript与限定差异检查通过。独立复核的8个内存合成夹具覆盖3个诊断取消阶段及正常流程、2个日志取消阶段及正常流程，全部通过；没有执行真实插件、SDK或日志读写。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
