@@ -175,7 +175,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   }
 
   async function accept(retainSources = false) {
-    if (!proposal || proposalRef.current !== proposal || disabled || accepting.current || proposal.base.draft !== latest.current.draft || proposal.base.saved !== latest.current.saved) return
+    if (!navigation.isFocused() || !proposal || proposalRef.current !== proposal || disabled || accepting.current || proposal.base.draft !== latest.current.draft || proposal.base.saved !== latest.current.saved) return
     // A second press can arrive before the editor renders its disabled state.
     accepting.current = true
     try {
@@ -255,7 +255,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           <IsleButton label={t('documents.revision.accept')} tone="primary" disabled={disabled} onPress={() => void accept()} />
           {proposal.sources.length ? <IsleButton label={t('documents.revision.acceptWithSources')} disabled={disabled} onPress={() => void accept(true)} /> : null}
-          <IsleButton label={t('documents.revision.reject')} disabled={disabled} onPress={() => { if (proposalRef.current === proposal) setProposal(undefined) }} />
+          <IsleButton label={t('documents.revision.reject')} disabled={disabled} onPress={() => { if (navigation.isFocused() && proposalRef.current === proposal) setProposal(undefined) }} />
         </View>
       </View> : null}
     </View>

@@ -2087,6 +2087,74 @@ it.each(['read failure', 'changed revision'] as const)('does not restore discard
   }
 })
 
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources', 'documents.revision.reject'].flatMap(action =>
+  (['before focus cleanup', 'after focus cleanup'] as const).map(timing => [action, timing] as const),
+))('ignores a retained %s proposal action while the editor is covered %s', async (action, timing) => {
+  const f = fixture()
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const earlier = retainedPress(view.getByRole('button', { name: action }))
+    const reads = f.get.mock.calls.length
+    mockEditorFocused = false
+    if (timing === 'after focus cleanup') await view.rerender(element())
+    await act(() => earlier())
+    expect({
+      reads: f.get.mock.calls.length,
+      body: view.getByTestId('document-body').props.value,
+      proposal: view.queryByTestId('document-revision-proposed')?.props.children ?? null,
+    }).toEqual({ reads, body: 'Before body', proposal: 'Proposed body' })
+    expect(view.queryByTestId('document-review-context')).toBeNull()
+    mockEditorFocused = true
+    await view.rerender(element())
+    await fireEvent.press(view.getByRole('button', { name: action }))
+    expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+    if (action === 'documents.revision.reject') {
+      expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+      expect(f.get).toHaveBeenCalledTimes(reads)
+    } else {
+      expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+      expect(f.get).toHaveBeenCalledTimes(reads + 1)
+      if (action === 'documents.revision.acceptWithSources') expect(view.getByTestId('document-review-body')).toHaveTextContent('Proposed body')
+    }
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally { await view.unmount() }
+})
+
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('finishes an already-started %s action after the editor is covered', async action => {
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    f.get.mockReturnValueOnce(pending.promise)
+    await fireEvent.press(view.getByRole('button', { name: action }))
+    expect(f.get).toHaveBeenCalledTimes(2)
+    mockEditorFocused = false
+    await view.rerender(element())
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    await act(() => pending.resolve(f.durable()))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+    expect(view.queryByText('documents.revision.staleProposal')).toBeNull()
+    if (action === 'documents.revision.acceptWithSources') expect(view.getByTestId('document-review-source-0')).toHaveTextContent(f.source.text)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally {
+    await act(() => pending.resolve(f.durable()))
+    await view.unmount()
+  }
+})
+
 it.each(['source read', 'generation'] as const)('ignores earlier %s revision actions while the editor is covered', async action => {
   const f = fixture()
   const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
