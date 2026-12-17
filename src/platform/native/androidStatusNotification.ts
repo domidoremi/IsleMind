@@ -108,7 +108,7 @@ export function createExpoAndroidStatusNotificationPort(
   dependencies?: AndroidStatusNotificationAdapterDependencies,
 ): AndroidStatusNotificationPort {
   let resolvedDependencies = dependencies
-  let lastMutationKey: string | null = null
+  let lastMutation: { key: string } | null = null
   let mutationTail: Promise<void> = Promise.resolve()
   let activeOwner: string | null = null
   const resolveDependencies = () => {
@@ -168,19 +168,20 @@ export function createExpoAndroidStatusNotificationPort(
     mutationKey: string,
     operation: () => Promise<AndroidStatusNotificationResult>,
   ): Promise<AndroidStatusNotificationResult> => {
-    if (mutationKey === lastMutationKey) {
+    if (mutationKey === lastMutation?.key) {
       return Promise.resolve({ shown: false, reason: 'deduplicated', backgroundReliable: false })
     }
-    lastMutationKey = mutationKey
+    const mutation = { key: mutationKey }
+    lastMutation = mutation
     const execute = async () => {
       const result = await operation()
-      // A denied/unavailable update should be eligible for a later retry.
-      if (!result.shown && result.reason !== 'cleared' && lastMutationKey === mutationKey) lastMutationKey = null
+      // Only this mutation's failure may make it eligible for a later retry.
+      if (!result.shown && result.reason !== 'cleared' && lastMutation === mutation) lastMutation = null
       return result
     }
     const result = mutationTail.then(execute, execute)
     const guardedResult = result.catch((error: unknown) => {
-      if (lastMutationKey === mutationKey) lastMutationKey = null
+      if (lastMutation === mutation) lastMutation = null
       throw error
     })
     mutationTail = guardedResult.then(() => undefined, () => undefined)

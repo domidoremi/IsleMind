@@ -2,7 +2,14 @@ import {
   createExpoAndroidStatusNotificationPort,
   type AndroidStatusNotificationAdapterDependencies,
   type AndroidStatusNotificationNativeModule,
+  type AndroidStatusNotificationResult,
 } from './androidStatusNotification'
+
+function deferred<T>() {
+  let complete: (value: T) => void
+  const promise = new Promise<T>((resolve) => { complete = resolve })
+  return { promise, resolve: (value: T) => complete(value) }
+}
 
 function createDependencies(overrides: Partial<AndroidStatusNotificationAdapterDependencies> = {}) {
   const nativeCalls: string[] = []
@@ -30,7 +37,7 @@ function createDependencies(overrides: Partial<AndroidStatusNotificationAdapterD
     startActivity: async () => undefined,
     ...overrides,
   }
-  return { dependencies, nativeCalls }
+  return { dependencies, nativeCalls, nativeModule }
 }
 
 const payload = {
@@ -93,6 +100,90 @@ describe('Expo Android status notification port', () => {
     await expect(duplicate).resolves.toMatchObject({ shown: false, reason: 'deduplicated' })
     await expect(first).resolves.toMatchObject({ shown: true, reason: 'shown' })
     expect(nativeCalls).toEqual(['permission', 'update'])
+  })
+
+  it('preserves a newer identical update when an older update fails', async () => {
+    const { dependencies, nativeModule } = createDependencies()
+    const oldStarted = deferred<void>()
+    const oldResult = deferred<AndroidStatusNotificationResult>()
+    const clearStarted = deferred<void>()
+    const clearResult = deferred<AndroidStatusNotificationResult>()
+    const shown = { shown: true, reason: 'shown', backgroundReliable: false }
+    const updateStatus = jest.fn(async () => shown).mockImplementationOnce(() => {
+      oldStarted.resolve(undefined)
+      return oldResult.promise
+    })
+    nativeModule.updateStatus = updateStatus
+    nativeModule.clearStatus = () => {
+      clearStarted.resolve(undefined)
+      return clearResult.promise
+    }
+    const port = createExpoAndroidStatusNotificationPort(dependencies)
+    const options = { enabled: true, owner: 'chat' }
+
+    const old = port.update(payload, options)
+    await oldStarted.promise
+    const clearing = port.clear()
+    const current = port.update({ ...payload }, options)
+    oldResult.resolve({ shown: false, reason: 'native_error', backgroundReliable: false })
+    await expect(old).resolves.toMatchObject({ reason: 'native_error' })
+    await clearStarted.promise
+    const duplicate = port.update({ ...payload }, options)
+    clearResult.resolve({ shown: false, reason: 'cleared', backgroundReliable: false })
+
+    await expect(clearing).resolves.toMatchObject({ reason: 'cleared' })
+    await expect(current).resolves.toMatchObject({ reason: 'shown' })
+    await expect(duplicate).resolves.toMatchObject({ reason: 'deduplicated' })
+    expect(updateStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves a newer identical clear when an older clear fails', async () => {
+    const { dependencies, nativeModule } = createDependencies()
+    const oldStarted = deferred<void>()
+    const oldResult = deferred<AndroidStatusNotificationResult>()
+    const updateStarted = deferred<void>()
+    const updateResult = deferred<AndroidStatusNotificationResult>()
+    const cleared = { shown: false, reason: 'cleared', backgroundReliable: false }
+    const clearStatus = jest.fn(async () => cleared).mockImplementationOnce(() => {
+      oldStarted.resolve(undefined)
+      return oldResult.promise
+    })
+    nativeModule.clearStatus = clearStatus
+    nativeModule.updateStatus = () => {
+      updateStarted.resolve(undefined)
+      return updateResult.promise
+    }
+    const port = createExpoAndroidStatusNotificationPort(dependencies)
+
+    const old = port.clear()
+    await oldStarted.promise
+    const updating = port.update(payload, { enabled: true })
+    const current = port.clear()
+    oldResult.resolve({ shown: false, reason: 'native_error', backgroundReliable: false })
+    await expect(old).resolves.toMatchObject({ reason: 'native_error' })
+    await updateStarted.promise
+    const duplicate = port.clear()
+    updateResult.resolve({ shown: true, reason: 'shown', backgroundReliable: false })
+
+    await expect(updating).resolves.toMatchObject({ reason: 'shown' })
+    await expect(current).resolves.toMatchObject({ reason: 'cleared' })
+    await expect(duplicate).resolves.toMatchObject({ reason: 'deduplicated' })
+    expect(clearStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['update', 'clear'] as const)('keeps a failed latest %s eligible for retry', async kind => {
+    const { dependencies, nativeModule } = createDependencies()
+    const success = { shown: kind === 'update', reason: kind === 'update' ? 'shown' : 'cleared', backgroundReliable: false }
+    const operation = jest.fn(async () => success).mockRejectedValueOnce(new Error('native failure'))
+    if (kind === 'update') nativeModule.updateStatus = operation
+    else nativeModule.clearStatus = operation
+    const port = createExpoAndroidStatusNotificationPort(dependencies)
+    const mutate = kind === 'update' ? () => port.update(payload, { enabled: true }) : () => port.clear()
+
+    await expect(mutate()).resolves.toMatchObject({ shown: false, reason: 'native_error', errorMessage: 'native failure' })
+    await expect(mutate()).resolves.toEqual(success)
+    await expect(mutate()).resolves.toMatchObject({ reason: 'deduplicated' })
+    expect(operation).toHaveBeenCalledTimes(2)
   })
 
   it('does not let a stale owner clear a newer notification', async () => {
