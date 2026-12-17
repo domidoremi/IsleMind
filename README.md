@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.217` |
-| Source Android versionCode | `342` |
+| Current source version | `1.1.218` |
+| Source Android versionCode | `343` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Notification controls pause during permission requests and system settings actions, preventing duplicate operations.
 - Old permission and status results are ignored after you leave the notification settings page.
 - Earlier undo actions cannot change settings after a newer save. Closed preference pages cannot start another save.
-- Incomplete numeric input no longer overwrites generation or workflow settings. Correct the input and save again.
 
-[Full update notes](docs/release/v1.1.217.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.218.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
