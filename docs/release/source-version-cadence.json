@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.226",
-  "sourceAndroidVersionCode": 351,
-  "includedThroughCommit": "7efa300ecfd5bcee1743567292c76c9de4b77bf9",
+  "sourceVersion": "1.1.227",
+  "sourceAndroidVersionCode": 352,
+  "includedThroughCommit": "3322a5ae246fd5e5156d0d1831f9d2759cc04c75",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.225",
-    "previousVersionCommit": "59165347a51a12b5265f685ad57dc69c9ce75fbd",
-    "previousIncludedThroughCommit": "ff568338899e0301ddcba51223d80348f27c39da",
+    "previousVersion": "1.1.226",
+    "previousVersionCommit": "5a4500624b94a1c77333bdf479f0dcde810819e3",
+    "previousIncludedThroughCommit": "7efa300ecfd5bcee1743567292c76c9de4b77bf9",
     "verifiedLatestPushes": [
-      "7efa300ecfd5bcee1743567292c76c9de4b77bf9"
+      "3322a5ae246fd5e5156d0d1831f9d2759cc04c75"
     ],
-    "checkpointReason": "富文本块复制成功和失败提示遵循系统建议时长；内容替换或卸载后丢弃旧时长查询，避免迟到计时器或提前清除新提示。新增4项回归修复前失败，修复后复制反馈52项及版本契约22项共74项通过；版本同步、三语README三条亮点、更新说明结构、UTF-8/LF和限定差异检查通过，独立静态复核无问题。该可见反馈和生命周期修复支持单独补丁版本。真实Android系统推荐时长及剪贴板行为还没验证；按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "文档页在Android、iOS和Web失焦时丢弃旧复制反馈；返回未改动的页面后保留当前在途复制锁，操作结算时只释放自己的锁，不恢复旧成功或失败提示。新增8项原生平台模拟回归修复前失败，修复后复制相关5套255项、版本契约22项及发布规划契约76项共353项通过；沿用项目严格选项的10入口限定TypeScript检查通过，未运行全仓类型检查。独立复核未发现新的生命周期或锁释放问题，版本同步、三语README三条亮点、更新说明结构、UTF-8/LF和限定差异检查通过。默认reset、内容变化和卸载仍沿用原有释放行为，不取消底层剪贴板操作，也不保证跨这些场景的原生写入互斥。该用户可见导航反馈和重复操作修复支持单独补丁版本。真实Android/iOS剪贴板及导航行为还没验证；按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-17",

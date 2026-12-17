@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.226` |
-| Source Android versionCode | `351` |
+| Current source version | `1.1.227` |
+| Source Android versionCode | `352` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Leaving a document discards late copy feedback. Returning to an unchanged document won’t start a duplicate pending copy.
 - Rich-text copy feedback follows system timing. Earlier copies no longer clear newer feedback.
 - Cancelling Android backup-file selection keeps late responses cancelled.
-- Memory search now finds entries with 0% displayed confidence.
 
-[Full update notes](docs/release/v1.1.226.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.227.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
