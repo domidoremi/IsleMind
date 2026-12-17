@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.223",
-  "sourceAndroidVersionCode": 348,
-  "includedThroughCommit": "c9dfb2a925dd8921897000c58bd38027d2460b11",
+  "sourceVersion": "1.1.224",
+  "sourceAndroidVersionCode": 349,
+  "includedThroughCommit": "f2d07a73a05134a8e8ddbf6d5a632b803759e18d",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.222",
-    "previousVersionCommit": "48638bfec05828a7ac828c144fce68b9810a433f",
-    "previousIncludedThroughCommit": "4b773b340ae15e725d6df582a54d27bb21c7e374",
+    "previousVersion": "1.1.223",
+    "previousVersionCommit": "f6b764b00be010ee1753be191b2e7b2fe6d0e370",
+    "previousIncludedThroughCommit": "c9dfb2a925dd8921897000c58bd38027d2460b11",
     "verifiedLatestPushes": [
-      "c9dfb2a925dd8921897000c58bd38027d2460b11"
+      "f2d07a73a05134a8e8ddbf6d5a632b803759e18d"
     ],
-    "checkpointReason": "ContextPanel向记忆列表、记忆行、知识列表和知识行传递assetsBlocked；ContextAssetCard/List合并外部禁用和当前删除/清空确认busy，禁止阻塞期间新发起的删除、切换及清空。读取、来源详情和文本选择不受影响，原有同步资产锁、生命周期取消及已开始写入的收尾行为保持。新增1项行组件回归和1项知识设置页整组件回归，修复前切换按钮与另一条删除按钮未禁用，两项均失败；修复后2项聚焦回归及3套371项相关测试通过，TypeScript与限定差异检查通过。独立静态复核确认普通写入守卫与assetsBlocked条件对齐、4个生产渲染位置无遗漏，未再次运行Jest。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
+    "checkpointReason": "记忆搜索元信息过滤保留数字0，修复置信度为0及四舍五入后显示0%的记录漏匹配，其余空值过滤、字段映射和排序不变。源码确认SQLite置信度契约接受0到1的有限数，格式化器将0和0.004显示为0%。新增两项回归，修复前搜索0均返回空列表；修复后仅匹配对应记录，并维持23%及未设置置信度的匹配边界。2项聚焦回归与3套367项相关测试通过，TypeScript和限定差异检查通过。未采用标题排序替换；当前Bun的5000条合成记录基准中该候选更慢，没有改动排序代码或依赖。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
