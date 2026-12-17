@@ -260,5 +260,5 @@ function normalizeMaxProviderContextChars(value: number | undefined): number {
 }
 
 function truncate(value: string, limit: number): string {
-  return value.length <= limit ? value : value.slice(0, limit)
+  return value.length <= limit ? value : value.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
 }
