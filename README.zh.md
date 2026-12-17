@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.241` |
-| 源码 Android 版本码 | `366` |
+| 当前源码版本 | `1.1.242` |
+| 源码 Android 版本码 | `367` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复知识文档被替换、删除或清理索引后，高级检索仍可能返回旧摘要或旧引用的问题。
+- 修复知识文档被替换、删除或清理索引后，检索仍可能返回旧内容、摘要或引用的问题。
+- 修复高级知识索引升级中断后，替换文档可能导致检索无法自动恢复的问题。
 - 修复知识库更新或清理缓存后，旧检索结果仍可能被复用、漏掉新文档的问题。
-- 修复知识检索摘要、上下文和引用在截断时切坏 emoji 或扩展汉字的问题。
 
-[完整更新说明](docs/release/v1.1.241.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.242.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
