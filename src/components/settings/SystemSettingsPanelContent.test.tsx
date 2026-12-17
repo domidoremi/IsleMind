@@ -2638,6 +2638,7 @@ describe('system status notification lifecycle', () => {
   type Permission = Awaited<ReturnType<typeof getAndroidStatusNotificationPermissionStatus>>
   const denied: Permission = { available: true, granted: false, backgroundReliable: false }
   const granted: Permission = { available: true, granted: true, backgroundReliable: false }
+  const notificationSwitchName = /^settings.systemStatusNotifications(?:\.|$)/
   const element = (focused = true, panel: Parameters<typeof SystemSettingsPanelContent>[0]['panel'] = 'advanced') =>
     <mockFocusContext.Provider value={focused}><SystemSettingsPanelContent panel={panel} /></mockFocusContext.Provider>
 
@@ -2748,6 +2749,132 @@ describe('system status notification lifecycle', () => {
     } finally {
       if (!closed) await screen.unmount()
       await act(async () => { returned.resolve({ opened: true, target: 'notifications', reason: 'opened' }); await returned.promise })
+    }
+  })
+
+  it.each([false, true])('admits one pending permission action and restores its controls (granted: %s)', async allowed => {
+    const permission = deferred<Permission>()
+    jest.mocked(requestAndroidStatusNotificationPermission).mockReturnValue(permission.promise)
+    const screen = await render(element())
+    try {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeTruthy())
+      mockDialog.toast.mockClear()
+      mockUpdateSettings.mockClear()
+      await act(async () => {
+        await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+        await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+      })
+      await waitFor(() => expect(requestAndroidStatusNotificationPermission).toHaveBeenCalled())
+      expect(requestAndroidStatusNotificationPermission).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('switch', { name: notificationSwitchName })).toBeDisabled()
+      expect(screen.getByRole('switch', { name: notificationSwitchName })).toHaveProp('accessibilityState', expect.objectContaining({ busy: true }))
+      expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeDisabled()
+      const outcome = allowed ? granted : denied
+      jest.mocked(getAndroidStatusNotificationPermissionStatus).mockResolvedValue(outcome)
+      await act(async () => { permission.resolve(outcome); await permission.promise })
+      expect(mockUpdateSettings).toHaveBeenCalledTimes(1)
+      expect(mockUpdateSettings).toHaveBeenCalledWith({ systemStatusNotificationsEnabled: allowed })
+      expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('switch', { name: notificationSwitchName })).not.toBeDisabled()
+      if (!allowed) {
+        jest.mocked(requestAndroidStatusNotificationPermission).mockResolvedValueOnce(granted)
+        jest.mocked(getAndroidStatusNotificationPermissionStatus).mockResolvedValue(granted)
+        await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+        await waitFor(() => expect(mockState.settings.systemStatusNotificationsEnabled).toBe(true))
+        expect(requestAndroidStatusNotificationPermission).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      await screen.unmount()
+      await act(async () => { permission.resolve(denied); await permission.promise })
+    }
+  })
+
+  it('keeps native settings actions unavailable while permission is pending', async () => {
+    const permission = deferred<Permission>()
+    jest.mocked(requestAndroidStatusNotificationPermission).mockReturnValue(permission.promise)
+    const screen = await render(element())
+    try {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeTruthy())
+      await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+      await waitFor(() => expect(requestAndroidStatusNotificationPermission).toHaveBeenCalledTimes(1))
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' }))
+      expect(openAndroidStatusNotificationSettings).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeDisabled()
+      await act(async () => { permission.resolve(denied); await permission.promise })
+      expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).not.toBeDisabled()
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' }))
+      await waitFor(() => expect(openAndroidStatusNotificationSettings).toHaveBeenCalledTimes(1))
+    } finally {
+      await screen.unmount()
+      await act(async () => { permission.resolve(denied); await permission.promise })
+    }
+  })
+
+  it('admits one pending native settings action and publishes one return receipt', async () => {
+    const returned = deferred<Awaited<ReturnType<typeof openAndroidStatusNotificationSettings>>>()
+    jest.mocked(openAndroidStatusNotificationSettings).mockReturnValue(returned.promise)
+    const screen = await render(element())
+    try {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeTruthy())
+      mockDialog.toast.mockClear()
+      await act(async () => {
+        await fireEvent.press(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' }))
+        await fireEvent.press(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' }))
+      })
+      await waitFor(() => expect(openAndroidStatusNotificationSettings).toHaveBeenCalled())
+      expect(openAndroidStatusNotificationSettings).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('switch', { name: notificationSwitchName })).toBeDisabled()
+      await act(async () => { returned.resolve({ opened: true, target: 'notifications', reason: 'opened' }); await returned.promise })
+      expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+      expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.systemStatusNotificationsSettingsReturned' }))
+      expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).not.toBeDisabled()
+    } finally {
+      await screen.unmount()
+      await act(async () => { returned.resolve({ opened: true, target: 'notifications', reason: 'opened' }); await returned.promise })
+    }
+  })
+
+  it('restores native settings controls after a failed open so the user can retry', async () => {
+    const returned = deferred<Awaited<ReturnType<typeof openAndroidStatusNotificationSettings>>>()
+    jest.mocked(openAndroidStatusNotificationSettings).mockReturnValueOnce(returned.promise)
+    const screen = await render(element())
+    try {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeTruthy())
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' }))
+      await waitFor(() => expect(openAndroidStatusNotificationSettings).toHaveBeenCalledTimes(1))
+      await act(async () => { returned.resolve({ opened: false, target: 'notifications', reason: 'failed' }); await returned.promise })
+      expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.systemStatusNotificationsSettingsUnavailable' }))
+      expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).not.toBeDisabled()
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' }))
+      await waitFor(() => expect(openAndroidStatusNotificationSettings).toHaveBeenCalledTimes(2))
+    } finally {
+      await screen.unmount()
+      await act(async () => { returned.resolve({ opened: false, target: 'notifications', reason: 'failed' }); await returned.promise })
+    }
+  })
+
+  it('does not release the current permission controls when a retired request settles', async () => {
+    const old = deferred<Permission>()
+    const current = deferred<Permission>()
+    jest.mocked(requestAndroidStatusNotificationPermission).mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const screen = await render(element())
+    try {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeTruthy())
+      await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+      await waitFor(() => expect(requestAndroidStatusNotificationPermission).toHaveBeenCalledTimes(1))
+      await screen.rerender(element(false))
+      await screen.rerender(element())
+      await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+      await waitFor(() => expect(requestAndroidStatusNotificationPermission).toHaveBeenCalledTimes(2))
+      await act(async () => { old.resolve(denied); await old.promise })
+      await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+      expect(requestAndroidStatusNotificationPermission).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('switch', { name: notificationSwitchName })).toBeDisabled()
+      await act(async () => { current.resolve(denied); await current.promise })
+      expect(screen.getByRole('switch', { name: notificationSwitchName })).not.toBeDisabled()
+    } finally {
+      await screen.unmount()
+      await act(async () => { old.resolve(denied); current.resolve(denied); await Promise.all([old.promise, current.promise]) })
     }
   })
 

@@ -421,7 +421,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     () => observabilityKeyLoaded && (latestObservabilityKeyDraft.current.value !== observabilityKeyBaseline.current || Boolean(observabilityKeyError)))
   const [runtimeLogPath, setRuntimeLogPath] = useState<string | null>(null)
   const [systemStatusNotificationStatus, setSystemStatusNotificationStatus] = useState<AndroidStatusNotificationPermissionStatus | null>(null)
-  const systemStatusNotificationScope = useRef<{ panel: typeof panel; controller: AbortController } | null>(null)
+  const systemStatusNotificationScope = useRef<{ panel: typeof panel; controller: AbortController; busy: boolean } | null>(null)
+  const [systemStatusNotificationBusy, setSystemStatusNotificationBusy] = useState(false)
   const controlView = 'system'
   const [portableBackupCategories, setPortableBackupCategories] = useState<PortableBackupCategory[]>(
     () => PORTABLE_BACKUP_CATEGORY_OPTIONS.map((option) => option.id),
@@ -498,8 +499,9 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     }
   }, [panel]))
   useFocusEffect(useCallback(() => {
-    const scope = { panel, controller: new AbortController() }
+    const scope = { panel, controller: new AbortController(), busy: false }
     systemStatusNotificationScope.current = scope
+    setSystemStatusNotificationBusy(false)
     if (panel === 'advanced') void refreshSystemStatusNotificationStatus(scope.controller.signal)
     return () => {
       scope.controller.abort()
@@ -1020,88 +1022,95 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     updateSettings({ neverRemindUpdates: next }, { savedTitle: t(next ? 'updates.remindersDisabled' : 'updates.remindersEnabled') })
   }
 
-  function currentSystemStatusNotificationSignal() {
+  async function runSystemStatusNotificationAction(action: (signal: AbortSignal) => Promise<void>) {
     const scope = systemStatusNotificationScope.current
-    if (!scope || scope.panel !== panel || scope.controller.signal.aborted) return
-    return scope.controller.signal
+    if (!scope || scope.panel !== panel || scope.controller.signal.aborted || scope.busy) return
+    scope.busy = true
+    setSystemStatusNotificationBusy(true)
+    try {
+      await action(scope.controller.signal)
+    } finally {
+      scope.busy = false
+      if (systemStatusNotificationScope.current === scope && !scope.controller.signal.aborted) setSystemStatusNotificationBusy(false)
+    }
   }
 
   async function toggleSystemStatusNotifications() {
-    const signal = currentSystemStatusNotificationSignal()
-    if (!signal) return
-    const next = settings.systemStatusNotificationsEnabled !== true
-    if (!next) {
-      updateSettings({ systemStatusNotificationsEnabled: false })
-      void loadAndroidStatusNotification()
-        .then(({ clearAndroidStatusNotification }) => clearAndroidStatusNotification())
-        .catch(() => undefined)
-      void refreshSystemStatusNotificationStatus(signal)
-      dialog.toast({ title: t('settings.systemStatusNotificationsOff'), tone: 'amber' })
-      return
-    }
+    await runSystemStatusNotificationAction(async signal => {
+      const next = settings.systemStatusNotificationsEnabled !== true
+      if (!next) {
+        updateSettings({ systemStatusNotificationsEnabled: false })
+        void loadAndroidStatusNotification()
+          .then(({ clearAndroidStatusNotification }) => clearAndroidStatusNotification())
+          .catch(() => undefined)
+        void refreshSystemStatusNotificationStatus(signal)
+        dialog.toast({ title: t('settings.systemStatusNotificationsOff'), tone: 'amber' })
+        return
+      }
 
-    const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
-    if (signal.aborted) return
-    if (!androidStatusNotification || !androidStatusNotification.androidStatusNotificationsAvailable()) {
-      updateSettings({ systemStatusNotificationsEnabled: false })
-      void refreshSystemStatusNotificationStatus(signal)
-      dialog.toast({
-        title: t('settings.systemStatusNotificationsUnavailable'),
-        message: t('settings.systemStatusNotificationsPermissionDeniedMessage'),
-        tone: 'danger',
+      const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
+      if (signal.aborted) return
+      if (!androidStatusNotification || !androidStatusNotification.androidStatusNotificationsAvailable()) {
+        updateSettings({ systemStatusNotificationsEnabled: false })
+        void refreshSystemStatusNotificationStatus(signal)
+        dialog.toast({
+          title: t('settings.systemStatusNotificationsUnavailable'),
+          message: t('settings.systemStatusNotificationsPermissionDeniedMessage'),
+          tone: 'danger',
+        })
+        return
+      }
+
+      const permission = await androidStatusNotification.requestAndroidStatusNotificationPermission({
+        title: t('settings.systemStatusNotificationsPermissionTitle'),
+        message: t('settings.systemStatusNotificationsPermissionMessage'),
+        buttonPositive: t('common.confirm'),
+        buttonNegative: t('common.cancel'),
       })
-      return
-    }
+      if (signal.aborted) return
+      setSystemStatusNotificationStatus(permission)
+      if (!permission.granted) {
+        updateSettings({ systemStatusNotificationsEnabled: false })
+        dialog.toast({
+          title: t('settings.systemStatusNotificationsPermissionDenied'),
+          message: t('settings.systemStatusNotificationsPermissionDeniedMessage'),
+          tone: 'danger',
+        })
+        return
+      }
 
-    const permission = await androidStatusNotification.requestAndroidStatusNotificationPermission({
-      title: t('settings.systemStatusNotificationsPermissionTitle'),
-      message: t('settings.systemStatusNotificationsPermissionMessage'),
-      buttonPositive: t('common.confirm'),
-      buttonNegative: t('common.cancel'),
+      updateSettings({ systemStatusNotificationsEnabled: true })
+      void refreshSystemStatusNotificationStatus(signal)
+      dialog.toast({ title: t('settings.systemStatusNotificationsOn'), message: t('settings.systemStatusNotificationsDescription'), tone: 'mint' })
     })
-    if (signal.aborted) return
-    setSystemStatusNotificationStatus(permission)
-    if (!permission.granted) {
-      updateSettings({ systemStatusNotificationsEnabled: false })
-      dialog.toast({
-        title: t('settings.systemStatusNotificationsPermissionDenied'),
-        message: t('settings.systemStatusNotificationsPermissionDeniedMessage'),
-        tone: 'danger',
-      })
-      return
-    }
-
-    updateSettings({ systemStatusNotificationsEnabled: true })
-    void refreshSystemStatusNotificationStatus(signal)
-    dialog.toast({ title: t('settings.systemStatusNotificationsOn'), message: t('settings.systemStatusNotificationsDescription'), tone: 'mint' })
   }
 
   async function openSystemStatusNotificationSettings(target: AndroidStatusNotificationSettingsTarget) {
-    const signal = currentSystemStatusNotificationSignal()
-    if (!signal) return
-    const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
-    if (signal.aborted) return
-    const result = androidStatusNotification
-      ? await androidStatusNotification.openAndroidStatusNotificationSettings(target)
-      : { opened: false, target, reason: 'unavailable' as const }
-    if (signal.aborted) return
-    if (!result.opened) {
-      dialog.toast({
-        title: t('settings.systemStatusNotificationsSettingsUnavailable'),
-        message: result.reason === 'unsupported_api'
-          ? t('settings.systemStatusNotificationsPromotedSettingsUnsupportedMessage')
-          : t('settings.systemStatusNotificationsSettingsUnavailableMessage'),
-        tone: 'danger',
-      })
-      return
-    }
+    await runSystemStatusNotificationAction(async signal => {
+      const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
+      if (signal.aborted) return
+      const result = androidStatusNotification
+        ? await androidStatusNotification.openAndroidStatusNotificationSettings(target)
+        : { opened: false, target, reason: 'unavailable' as const }
+      if (signal.aborted) return
+      if (!result.opened) {
+        dialog.toast({
+          title: t('settings.systemStatusNotificationsSettingsUnavailable'),
+          message: result.reason === 'unsupported_api'
+            ? t('settings.systemStatusNotificationsPromotedSettingsUnsupportedMessage')
+            : t('settings.systemStatusNotificationsSettingsUnavailableMessage'),
+          tone: 'danger',
+        })
+        return
+      }
 
-    const status = await refreshSystemStatusNotificationStatus(signal)
-    if (!status || signal.aborted) return
-    dialog.toast({
-      title: t('settings.systemStatusNotificationsSettingsReturned'),
-      message: describeSystemStatusNotification(status, t),
-      tone: status.granted ? 'mint' : 'amber',
+      const status = await refreshSystemStatusNotificationStatus(signal)
+      if (!status || signal.aborted) return
+      dialog.toast({
+        title: t('settings.systemStatusNotificationsSettingsReturned'),
+        message: describeSystemStatusNotification(status, t),
+        tone: status.granted ? 'mint' : 'amber',
+      })
     })
   }
 
@@ -1564,6 +1573,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             title={t('settings.systemStatusNotifications')}
             description={systemStatusNotificationDescription}
             active={settings.systemStatusNotificationsEnabled === true}
+            busy={systemStatusNotificationBusy}
             onPress={() => void toggleSystemStatusNotifications()}
             first
           />
@@ -1573,6 +1583,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 <IsleButton
                   compact
                   label={t('settings.systemStatusNotificationsOpenSettings')}
+                  disabled={systemStatusNotificationBusy}
                   icon={foreground => <AppIcon name="settings" color={foreground} size={14} />}
                   onPress={() => void openSystemStatusNotificationSettings('notifications')}
                   style={actionCompact ? { alignSelf: 'stretch' } : { alignSelf: 'flex-start', minWidth: 0 }}
@@ -1582,6 +1593,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 <IsleButton
                   compact
                   label={t('settings.systemStatusNotificationsOpenPromotedSettings')}
+                  disabled={systemStatusNotificationBusy}
                   icon={foreground => <AppIcon name="settings" color={foreground} size={14} />}
                   onPress={() => void openSystemStatusNotificationSettings('promoted')}
                   style={actionCompact ? { alignSelf: 'stretch' } : { alignSelf: 'flex-start', minWidth: 0 }}
@@ -2187,6 +2199,7 @@ function SettingsToggleRow({
   active,
   icon,
   onPress,
+  busy,
   first = false,
 }: {
   title: string
@@ -2194,13 +2207,14 @@ function SettingsToggleRow({
   active: boolean
   icon?: ReactNode
   onPress: () => void
+  busy?: boolean
   first?: boolean
 }) {
   const { colors } = useAppTheme()
   const accentMotion = useThemeMotion('accent')
   const dividerColor = colors.ui.monet ? colors.material.stroke : colors.ui.semantic.chrome.border
   return (
-    <IslePressable haptic accessibilityRole="switch" accessibilityLabel={description ? `${title}. ${description}` : title} accessibilityState={{ checked: active }} onPress={onPress} style={{ borderRadius: Math.min(colors.ui.radius.controlMiddle, 8) }}>
+    <IslePressable haptic accessibilityRole="switch" accessibilityLabel={description ? `${title}. ${description}` : title} accessibilityState={{ checked: active, ...(busy === undefined ? {} : { busy, disabled: busy }) }} disabled={busy} onPress={onPress} style={{ borderRadius: Math.min(colors.ui.radius.controlMiddle, 8) }}>
       <MotiView
         animate={{ backgroundColor: 'transparent' }}
         transition={accentMotion.transition}
