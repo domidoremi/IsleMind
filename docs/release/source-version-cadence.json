@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.224",
-  "sourceAndroidVersionCode": 349,
-  "includedThroughCommit": "f2d07a73a05134a8e8ddbf6d5a632b803759e18d",
+  "sourceVersion": "1.1.225",
+  "sourceAndroidVersionCode": 350,
+  "includedThroughCommit": "ff568338899e0301ddcba51223d80348f27c39da",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.223",
-    "previousVersionCommit": "f6b764b00be010ee1753be191b2e7b2fe6d0e370",
-    "previousIncludedThroughCommit": "c9dfb2a925dd8921897000c58bd38027d2460b11",
+    "previousVersion": "1.1.224",
+    "previousVersionCommit": "70e9a8dff8cc37290d7bd111550ef95ccdf5ffe4",
+    "previousIncludedThroughCommit": "f2d07a73a05134a8e8ddbf6d5a632b803759e18d",
     "verifiedLatestPushes": [
-      "f2d07a73a05134a8e8ddbf6d5a632b803759e18d"
+      "ff568338899e0301ddcba51223d80348f27c39da"
     ],
-    "checkpointReason": "记忆搜索元信息过滤保留数字0，修复置信度为0及四舍五入后显示0%的记录漏匹配，其余空值过滤、字段映射和排序不变。源码确认SQLite置信度契约接受0到1的有限数，格式化器将0和0.004显示为0%。新增两项回归，修复前搜索0均返回空列表；修复后仅匹配对应记录，并维持23%及未设置置信度的匹配边界。2项聚焦回归与3套367项相关测试通过，TypeScript和限定差异检查通过。未采用标题排序替换；当前Bun的5000条合成记录基准中该候选更慢，没有改动排序代码或依赖。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器及Android真机行为还没验证。"
+    "checkpointReason": "原生备份文件选择在picker错误、无有效资产或关闭返回时优先保留signal取消结果。取消后不会读取迟到的已选文件，选中临时副本仍走既有finally清理。新增4项延迟picker取消与2项未取消的关闭/错误回归；修复前关闭、空结果和错误3项误报选择取消或picker失败；修复后6项聚焦及3套202项相关测试通过，TypeScript和限定差异检查通过。知识文件导入另有5套96项相关检查通过，未发现新缺陷且未改动。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实Android picker行为及实际副本删除结果还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
