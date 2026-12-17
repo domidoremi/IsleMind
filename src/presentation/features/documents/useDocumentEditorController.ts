@@ -522,7 +522,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const { draft, saved, error } = snapshot
     const canWrite = asCopy ? !!(saved && error) || snapshot.recoveryError === 'recoveryConflict'
       : snapshot.recoveryError !== 'recoveryConflict' && resolveDocumentDraftState(snapshot).canSave
-    if (!session || !draft?.title.trim() || !canWrite || !begin(session, asCopy ? 'saveCopy' : 'save')) return
+    if (!session || !navigation.isFocused() || !draft?.title.trim() || !canWrite || !begin(session, asCopy ? 'saveCopy' : 'save')) return
     if (!asCopy) update(session, { error: null })
     try {
       const retainOtherRecovery = asCopy && session.recovery?.conflicted
@@ -552,7 +552,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
 
   async function reload() {
     const session = currentSession()
-    if (!session || !saved) return
+    if (!session || !navigation.isFocused() || !saved) return
     if (dirty && !await confirmCurrent(session, { title: t('documents.reload'), message: t('documents.discardMessage'),
       confirmLabel: t('documents.reload'), cancelLabel: t('common.cancel'), tone: 'danger' })) return
     if (!matchesSnapshot(session, draft, saved) || !begin(session, 'reload')) return

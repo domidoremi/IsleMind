@@ -1566,6 +1566,87 @@ it('finishes an existing save in the covered editor without changing the source 
   await view.unmount()
 })
 
+it.each((['save existing', 'save new', 'save copy', 'reload'] as const).flatMap(command =>
+  (['before focus cleanup', 'after focus cleanup'] as const).map(timing => [command, timing] as const),
+))('ignores a retained %s document command while the editor is covered %s', async (command, timing) => {
+  if (command === 'save new') delete mockRoute.id
+  const f = fixture(), recovery = enableRecovery(f)
+  f.create.mockImplementation(async draft => parseSavedDocument({ ...f.durable(), ...draft, id: 'created' }))
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    const body = view.getByTestId('document-body')
+    await fireEvent.changeText(body, 'Writing to retain while visiting another page')
+    if (command === 'save copy' || command === 'reload') {
+      f.save.mockRejectedValueOnce(new Error('Synthetic save failure'))
+      await fireEvent.press(view.getByTestId('document-save-action'))
+      expect(view.getByRole('alert')).toHaveTextContent('documents.saveFailed')
+    }
+    if (command === 'reload') {
+      await fireEvent.changeText(body, f.durable().body)
+      f.replace()
+    }
+    const button = () => command === 'save copy' ? view.getByRole('button', { name: 'documents.saveCopy' })
+      : command === 'reload' ? view.getByRole('button', { name: 'documents.reload' })
+        : view.getByTestId('document-save-action')
+    const earlier = retainedPress(button())
+    const before = { reads: f.get.mock.calls.length, saves: f.save.mock.calls.length, creates: f.create.mock.calls.length, writes: recovery.write.mock.calls.length }
+    const retainedBody = body.props.value
+    const retainedRecovery = (await recovery.read()).content
+
+    mockEditorFocused = false
+    if (timing === 'after focus cleanup') await view.rerender(element())
+    await act(async () => earlier())
+    expect({ reads: f.get.mock.calls.length, saves: f.save.mock.calls.length, creates: f.create.mock.calls.length, writes: recovery.write.mock.calls.length }).toEqual(before)
+    expect(body).toHaveProp('value', retainedBody)
+    expect((await recovery.read()).content).toEqual(retainedRecovery)
+    expect(mockSetEditorParams).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+
+    mockEditorFocused = true
+    await view.rerender(element())
+    await fireEvent.press(button())
+    if (command === 'save existing') expect(f.save).toHaveBeenCalledTimes(before.saves + 1)
+    else if (command === 'reload') {
+      expect(f.get).toHaveBeenCalledTimes(before.reads + 1)
+      expect(body).toHaveProp('value', 'Newer durable body')
+    } else expect(f.create).toHaveBeenCalledTimes(before.creates + 1)
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  } finally { await view.unmount() }
+})
+
+it.each(['succeeds', 'fails'] as const)('finishes an already-started reload that %s after the editor is covered', async outcome => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  const pending = deferred<SavedDocument>()
+  let reloading: Promise<void> | undefined
+  try {
+    await act(() => view.result.current.editDraft({ body: 'Writing reviewed before reloading' }))
+    f.get.mockReturnValueOnce(pending.promise)
+    await act(() => { reloading = view.result.current.reload() })
+    expect(view.result.current.operation).toBe('reload')
+    mockEditorFocused = false
+    await view.rerender({})
+    await act(async () => {
+      if (outcome === 'succeeds') pending.resolve({ ...f.durable(), revision: 'r2', body: 'Reloaded document' })
+      else pending.reject(new Error('Synthetic reload failure'))
+      await reloading
+    })
+    expect(view.result.current.operation).toBeNull()
+    if (outcome === 'succeeds') {
+      expect(view.result.current.draft?.body).toBe('Reloaded document')
+      expect(view.result.current.dirty).toBe(false)
+      expect((await recovery.read()).content).toBeNull()
+    } else {
+      expect(view.result.current.draft?.body).toBe('Writing reviewed before reloading')
+      expect(view.result.current.error).toBe('loadFailed')
+      expect((await recovery.read()).content?.draft.body).toBe('Writing reviewed before reloading')
+    }
+    expect(router.replace).not.toHaveBeenCalled()
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it.each(['success', 'false', 'reject'] as const)('confirms only a real document-copy outcome: %s', async outcome => {
   if (outcome === 'reject') jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Clipboard unavailable'))
   else jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(outcome === 'success')
