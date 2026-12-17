@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.238",
-  "sourceAndroidVersionCode": 363,
-  "includedThroughCommit": "6aa0d72e9ab0f0b9448cbfb65bcc480ca567b0bb",
+  "sourceVersion": "1.1.239",
+  "sourceAndroidVersionCode": 364,
+  "includedThroughCommit": "262f8f54065e5e78f1e9413f0fc9e017520b6ae3",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.237",
-    "previousVersionCommit": "a97215cda042e2e14af7d9aa2962afec01ba85ef",
-    "previousIncludedThroughCommit": "6721fbc8f7757c75c29f81743262b9774b76bf00",
+    "previousVersion": "1.1.238",
+    "previousVersionCommit": "af890b8792130d32e0a7632e057cba216cdcb8d0",
+    "previousIncludedThroughCommit": "6aa0d72e9ab0f0b9448cbfb65bcc480ca567b0bb",
     "verifiedLatestPushes": [
-      "6aa0d72e9ab0f0b9448cbfb65bcc480ca567b0bb"
+      "606c4ab15253e51a830f0c6c124ec8149e128f7f",
+      "262f8f54065e5e78f1e9413f0fc9e017520b6ae3"
     ],
-    "checkpointReason": "知识检索的抽取式摘要丢失独立空行和部分连续标点，会将标题、正文与列表粘连后送入模型上下文及引用摘要，影响证据完整性，足以单独支持补丁版本。复用知识导入器已有的保真分句实现，摘要仅按非空句段计数，质量评分排除空白段；导入器分块与存储语义保持。18项摘要回归先前均在旧代码复现；最终四套限定测试51项、RAG检索评估、统一上下文编排和4入口严格noEmit类型检查通过，独立静态复核无阻断项。修复已独立提交推送，相关临时配置已删除。未运行全仓测试或类型检查；Hermes、真机显示和实际模型推理效果还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "累计两项知识文本正确性修复：检索摘要及上下文快照的正文、来源与引用在截断时不再切断emoji或扩展汉字的UTF-16代理对，避免将无效字符送入模型或保存到引用。保留各自现有预算和省略号规则。上下文新增回归在旧实现7项失败、10项通过；修复后三套限定回归66项、SQLite上下文快照恢复回归1项及两个修改文件入口的严格noEmit类型检查通过，独立静态复核无阻断项。两项修复已独立提交推送，足以支持补丁版本。未运行全仓测试或类型检查；Hermes、真机显示和实际模型推理效果还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
