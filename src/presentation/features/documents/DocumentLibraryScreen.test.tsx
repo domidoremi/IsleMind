@@ -1,4 +1,4 @@
-import { act, fireEvent, render, within } from '@testing-library/react-native'
+import { act, fireEvent, render, renderHook, within } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { useImperativeHandle, useLayoutEffect, type Ref } from 'react'
 import type { DocumentRepository, DocumentSummary } from '@/modules/documents'
@@ -6,6 +6,7 @@ import { parseSavedDocument } from '@/modules/documents'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { AppState, FlatList, Platform, type AppStateStatus, type TextInput, type View, type ViewProps } from 'react-native'
 import DocumentLibraryScreen from './DocumentLibraryScreen'
+import { useDocumentCatalogController } from './useDocumentCatalogController'
 import * as presentation from './documentLibraryPresentation'
 
 let mockFamily: CanonicalThemeId = 'minimal'
@@ -822,6 +823,36 @@ it('sorts the existing catalog without re-reading it and retains the chosen sort
   expect(returned.getByTestId('document-sort-title').props.accessibilityState.checked).toBe(true)
   expect(returned.getByTestId('document-row-second').props.accessibilityState.selected).toBe(true)
   expect(router.push).toHaveBeenCalledWith({ pathname: '/documents/edit', params: { id: 'second' } })
+})
+
+it.each(['updated', 'title'] as const)('uses the latest catalog sort when returning to %s before rendering', async initial => {
+  const list = jest.fn().mockResolvedValue(summaries())
+  const repo = repository(list)
+  const view = await renderHook(() => useDocumentCatalogController(repo))
+  try {
+    if (initial === 'title') await act(() => view.result.current.changeSort(initial))
+    const chooseSort = view.result.current.changeSort
+    await act(() => { chooseSort(initial === 'updated' ? 'title' : 'updated'); chooseSort(initial) })
+    expect(view.result.current.sort).toBe(initial)
+    expect(view.result.current.visible.map(document => document.id)).toEqual(initial === 'updated' ? ['second', 'first'] : ['first', 'second'])
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(router.push).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['updated', 'title'] as const)('keeps catalog scroll when the current %s sort is selected again', async initial => {
+  const list = jest.fn().mockResolvedValue(summaries())
+  const repo = repository(list)
+  const view = await renderHook(() => useDocumentCatalogController(repo))
+  try {
+    if (initial === 'title') await act(() => view.result.current.changeSort(initial))
+    view.result.current.setScrollOffset(240)
+    await act(() => view.result.current.changeSort(initial))
+    expect(view.result.current.sort).toBe(initial)
+    expect(view.result.current.getScrollOffset()).toBe(240)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(router.push).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
 })
 
 it('reapplies the current language to title matches and order without re-reading the catalog', async () => {

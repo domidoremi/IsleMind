@@ -87,9 +87,9 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
       state.setQuery(value); resetScroll()
     },
     changeSort: (value: typeof sort) => {
-      if (value === sort) return
+      if (!state.setSort(value)) return
       setCalendarDay(currentLocalDay())
-      state.setSort(value); resetScroll()
+      resetScroll()
     },
     onViewport: (height: number) => { viewportHeight.current = height; restoreScroll() },
     onContent: (height: number) => { contentHeight.current = height; restoreScroll() },

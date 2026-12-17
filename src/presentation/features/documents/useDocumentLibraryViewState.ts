@@ -60,9 +60,10 @@ function createViewState(repository: DocumentRepository) {
       publish({ ...snapshot, query })
     },
     setSort: (sort: DocumentLibrarySort) => {
-      if (snapshot.sort === sort) return
+      if (snapshot.sort === sort) return false
       scrollOffset = 0
       publish({ ...snapshot, sort })
+      return true
     },
     setOpenedId: (openedId: string) => publish({ ...snapshot, openedId }),
     getScrollOffset: () => scrollOffset,
