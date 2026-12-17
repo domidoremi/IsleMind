@@ -62,11 +62,14 @@ export async function searchKnowledgeFts(
   }))
   const reranked = rerankKnowledgeSources(query, candidates, limit)
   const selectedChunkIds = new Set(reranked.map((source) => source.chunkId))
+  const selectedCandidates = ftsCandidates.filter((candidate) => selectedChunkIds.has(candidate.id))
   await knowledgeRepository.markFtsHits(
-    ftsCandidates.filter((candidate) => selectedChunkIds.has(candidate.id)),
+    selectedCandidates,
     { signal: options?.signal },
   )
-  return reranked
+  const current = await knowledgeRepository.filterCurrentFtsHits(selectedCandidates, { signal: options?.signal })
+  const retainedChunkIds = new Set(current.map((candidate) => candidate.id))
+  return reranked.filter((source) => retainedChunkIds.has(source.id))
 }
 
 type AppIndexedKnowledgeSearchDriver = IndexedKnowledgeSearchDriver<

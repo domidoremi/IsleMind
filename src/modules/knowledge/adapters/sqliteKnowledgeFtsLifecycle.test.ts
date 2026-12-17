@@ -1,0 +1,303 @@
+import { expect, it } from '@jest/globals'
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import {
+  KNOWLEDGE_CHUNK_RECORD_SCHEMA, KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
+  type KnowledgeChunkRecord, type KnowledgeDocumentRecord, type KnowledgeFtsSearchHit,
+  type KnowledgeRepositoryOperationOptions,
+} from '../contracts'
+import { createSqliteKnowledgeRepository, KnowledgeRepositoryCancelledError } from './sqliteKnowledgeRepository'
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(yes => { resolve = yes })
+  return { promise, resolve }
+}
+
+async function fixture(chunkCount = 1) {
+  const { Database } = require('bun:sqlite')
+  const native = new Database(':memory:')
+  let queue: Promise<unknown> = Promise.resolve()
+  let beforeOpen: (() => Promise<void>) | undefined
+  let afterRead: (() => Promise<void>) | undefined
+  let afterCommit: (() => void) | undefined
+  let inTransaction = false
+  let opens = 0
+  const reads: { parameterCount: number; inTransaction: boolean }[] = []
+  const transactions: ('commit' | 'rollback')[] = []
+  const executor: SqliteExecutor = {
+    async exec(sql) { native.exec(sql) },
+    async run(sql, parameters = []) {
+      const result = native.query(sql).run(...parameters)
+      return { changes: result.changes, lastInsertRowId: Number(result.lastInsertRowid) }
+    },
+    async getFirst<Row extends object>(sql: string, parameters: readonly SqliteValue[] = []) {
+      return native.query(sql).get(...parameters) as Row | null
+    },
+    async getAll<Row extends object>(sql: string, parameters: readonly SqliteValue[] = []) {
+      const rows = native.query(sql).all(...parameters) as Row[]
+      reads.push({ parameterCount: parameters.length, inTransaction })
+      await afterRead?.()
+      return rows
+    },
+  }
+  const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
+    const pending = queue.catch(() => undefined).then(work)
+    queue = pending
+    return pending
+  }
+  const database: SqliteDatabase = {
+    exec: sql => enqueue(() => executor.exec(sql)),
+    run: (sql, parameters) => enqueue(() => executor.run(sql, parameters)),
+    getFirst: (sql, parameters) => enqueue(() => executor.getFirst(sql, parameters)),
+    getAll: (sql, parameters) => enqueue(() => executor.getAll(sql, parameters)),
+    transaction: work => enqueue(async () => {
+      native.exec('BEGIN IMMEDIATE')
+      inTransaction = true
+      let result
+      try {
+        result = await work(executor)
+        native.exec('COMMIT')
+        transactions.push('commit')
+      } catch (error) {
+        native.exec('ROLLBACK')
+        transactions.push('rollback')
+        throw error
+      } finally { inTransaction = false }
+      afterCommit?.()
+      return result
+    }),
+  }
+  const repository = createSqliteKnowledgeRepository({ get: async () => {
+    opens += 1
+    await beforeOpen?.()
+    return database
+  } }, { clock: { now: () => 10_000 } })
+  async function save(id = 'a', count = 1) {
+    const document: KnowledgeDocumentRecord = {
+      schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id, title: 'Island memory', mimeType: 'text/plain',
+      size: count * 21, chunkCount: count, status: 'ready', sourceUri: `file:///${id}.txt`, rawPath: `${id}.txt`,
+      createdAt: 10_000, updatedAt: 10_000,
+    }
+    const chunks: KnowledgeChunkRecord[] = Array.from({ length: count }, (_, ordinal) => ({
+      schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: `${id}-chunk-${ordinal}`, documentId: id, title: document.title,
+      content: 'Island memory archive', ordinal, chunkIndex: ordinal, createdAt: 10_000,
+    }))
+    await repository.saveDocument(document, chunks)
+  }
+  await save('a', chunkCount)
+  await save('b')
+  const search = () => repository.searchFts({ query: 'Island memory', limit: chunkCount + 1 })
+  const hits = await search()
+  reads.length = 0
+  transactions.length = 0
+  return {
+    repository, database, native, hits, save, search, reads, transactions,
+    opens: () => opens,
+    beforeOpen: (hook?: typeof beforeOpen) => { beforeOpen = hook },
+    afterRead: (hook?: typeof afterRead) => { afterRead = hook },
+    afterCommit: (hook?: typeof afterCommit) => { afterCommit = hook },
+    close: () => native.close(),
+  }
+}
+
+it('retains order, duplicate scores, and candidates after repeated hit attribution at the same clock', async () => {
+  const f = await fixture()
+  try {
+    const a = f.hits.find(hit => hit.documentId === 'a')!
+    const b = f.hits.find(hit => hit.documentId === 'b')!
+    const selected = [{ ...b, score: 0.25 }, { ...a, score: -4.2 }, { ...b, score: 42 }]
+    await f.repository.markFtsHits(selected)
+    await f.repository.markFtsHits(selected)
+    expect(await f.repository.filterCurrentFtsHits(selected)).toEqual(selected)
+    expect(f.native.query('SELECT lastHitAt FROM knowledge_chunks ORDER BY id').all()).toEqual([
+      { lastHitAt: 10_000 }, { lastHitAt: 10_000 },
+    ])
+    expect(f.reads).toEqual([{ parameterCount: 2, inTransaction: true }])
+    expect(f.transactions).toEqual(['commit', 'commit', 'commit'])
+  } finally { f.close() }
+})
+
+it.each(['document deletion', 'chunk deletion', 'orphaned chunk', 'same-text replacement'] as const)(
+  'drops stale evidence after %s while retaining an unchanged source',
+  async change => {
+    const f = await fixture()
+    try {
+      const a = f.hits.find(hit => hit.documentId === 'a')!
+      const b = f.hits.find(hit => hit.documentId === 'b')!
+      if (change === 'document deletion') await f.repository.deleteDocument('a')
+      else if (change === 'chunk deletion') await f.database.run('DELETE FROM knowledge_chunks WHERE id = ?', [a.id])
+      else if (change === 'orphaned chunk') await f.database.run('DELETE FROM knowledge_documents WHERE id = ?', [a.documentId])
+      else {
+        await f.save()
+        const replacement = (await f.search()).find(hit => hit.id === a.id)!
+        expect(replacement).toEqual({ ...a, retrievalRevision: expect.any(String) })
+        expect(replacement.retrievalRevision).not.toBe(a.retrievalRevision)
+      }
+      expect(await f.repository.filterCurrentFtsHits([a, b])).toEqual([b])
+    } finally { f.close() }
+  },
+)
+
+it.each(['sourceUri', 'rawPath'] as const)(
+  'drops changed document %s even when the chunk revision is unchanged',
+  async field => {
+    const f = await fixture()
+    try {
+      const a = f.hits.find(hit => hit.documentId === 'a')!
+      const b = f.hits.find(hit => hit.documentId === 'b')!
+      await f.database.run(`UPDATE knowledge_documents SET ${field} = ? WHERE id = ?`, ['replacement-path', a.documentId])
+      expect(f.native.query('SELECT retrievalRevision FROM knowledge_chunks WHERE id = ?').get(a.id))
+        .toEqual({ retrievalRevision: a.retrievalRevision })
+      expect(await f.repository.filterCurrentFtsHits([a, b])).toEqual([b])
+    } finally { f.close() }
+  },
+)
+
+it('compares all returned source fields while leaving scores owned by the caller', async () => {
+  const f = await fixture()
+  try {
+    const hit = f.hits[0]
+    const changed: KnowledgeFtsSearchHit[] = [
+      { ...hit, id: 'missing-chunk' },
+      { ...hit, retrievalRevision: 'different-revision' },
+      { ...hit, documentId: 'different-document' },
+      { ...hit, title: 'Different title' },
+      { ...hit, content: 'Different content' },
+      { ...hit, ordinal: hit.ordinal + 1 },
+      { ...hit, chunkIndex: undefined },
+      { ...hit, sourceUri: undefined },
+      { ...hit, rawPath: undefined },
+    ]
+    const rescored = { ...hit, score: 123 }
+    expect(await f.repository.filterCurrentFtsHits([...changed, rescored])).toEqual([rescored])
+  } finally { f.close() }
+})
+
+it('captures candidate fields, ordering, scores, and the signal before opening storage', async () => {
+  const f = await fixture()
+  const started = deferred(), gate = deferred()
+  const selected = f.hits.map(hit => ({ ...hit }))
+  const expected = selected.map(hit => ({ ...hit }))
+  const options: KnowledgeRepositoryOperationOptions = { signal: new AbortController().signal }
+  f.beforeOpen(async () => { started.resolve(); await gate.promise })
+  const pending = f.repository.filterCurrentFtsHits(selected, options)
+  try {
+    await started.promise
+    selected[0].title = 'Mutated title'
+    selected[0].score = 999
+    selected.reverse()
+    selected.pop()
+    const replacement = new AbortController()
+    replacement.abort()
+    options.signal = replacement.signal
+    gate.resolve()
+    expect(await pending).toEqual(expected)
+  } finally { gate.resolve(); await Promise.allSettled([pending]); f.close() }
+})
+
+it('skips storage for empty input and rejects an already cancelled request', async () => {
+  const f = await fixture()
+  try {
+    const opens = f.opens()
+    expect(await f.repository.filterCurrentFtsHits([])).toEqual([])
+    const controller = new AbortController()
+    controller.abort()
+    await expect(f.repository.filterCurrentFtsHits([], { signal: controller.signal }))
+      .rejects.toBeInstanceOf(KnowledgeRepositoryCancelledError)
+    await expect(f.repository.filterCurrentFtsHits(f.hits, { signal: controller.signal }))
+      .rejects.toBeInstanceOf(KnowledgeRepositoryCancelledError)
+    expect(f.opens()).toBe(opens)
+    expect(f.reads).toEqual([])
+    expect(f.transactions).toEqual([])
+  } finally { f.close() }
+})
+
+it('rejects cancellation while opening storage using the captured signal', async () => {
+  const f = await fixture()
+  const started = deferred(), gate = deferred()
+  const controller = new AbortController()
+  const options: KnowledgeRepositoryOperationOptions = { signal: controller.signal }
+  f.beforeOpen(async () => { started.resolve(); await gate.promise })
+  const pending = f.repository.filterCurrentFtsHits(f.hits, options)
+  const settled = Promise.allSettled([pending])
+  try {
+    await started.promise
+    controller.abort()
+    options.signal = undefined
+    gate.resolve()
+    await expect(pending).rejects.toBeInstanceOf(KnowledgeRepositoryCancelledError)
+    expect(f.reads).toEqual([])
+  } finally { gate.resolve(); await settled; f.close() }
+})
+
+it('rejects cancellation before transaction admission without reading canonical rows', async () => {
+  const f = await fixture()
+  const started = deferred(), gate = deferred()
+  const blocker = f.database.transaction(async () => { started.resolve(); await gate.promise })
+  await started.promise
+  const controller = new AbortController()
+  const opened = deferred()
+  f.beforeOpen(async () => { opened.resolve() })
+  const pending = f.repository.filterCurrentFtsHits(f.hits, { signal: controller.signal })
+  const settled = Promise.allSettled([pending])
+  try {
+    await opened.promise
+    // Let the initialized repository enqueue its transaction behind the blocker.
+    await Promise.resolve()
+    await Promise.resolve()
+    controller.abort()
+    gate.resolve()
+    await expect(pending).rejects.toBeInstanceOf(KnowledgeRepositoryCancelledError)
+    expect(f.reads).toEqual([])
+  } finally { gate.resolve(); await Promise.allSettled([blocker, settled]); f.close() }
+})
+
+it.each(['read', 'commit'] as const)(
+  'rejects cancellation after the final canonical %s',
+  async boundary => {
+    const f = await fixture()
+    const controller = new AbortController()
+    if (boundary === 'read') f.afterRead(async () => { controller.abort() })
+    else f.afterCommit(() => { controller.abort() })
+    try {
+      await expect(f.repository.filterCurrentFtsHits(f.hits, { signal: controller.signal }))
+        .rejects.toBeInstanceOf(KnowledgeRepositoryCancelledError)
+      expect(f.transactions).toEqual([boundary === 'read' ? 'rollback' : 'commit'])
+    } finally { f.close() }
+  },
+)
+
+it('keeps bounded batches in one transaction ahead of a queued source change', async () => {
+  const f = await fixture(1_001)
+  const started = deferred(), gate = deferred()
+  f.afterRead(async () => { f.afterRead(); started.resolve(); await gate.promise })
+  const pending = f.repository.filterCurrentFtsHits(f.hits)
+  let update: Promise<unknown> = Promise.resolve()
+  try {
+    await started.promise
+    let updated = false
+    update = f.database.run('UPDATE knowledge_documents SET sourceUri = ?', ['new-source'])
+      .then(() => { updated = true })
+    await Promise.resolve()
+    expect(updated).toBe(false)
+    gate.resolve()
+    expect(await pending).toEqual(f.hits)
+    await update
+    expect(f.reads.length).toBeGreaterThan(1)
+    expect(f.reads.every(read => read.inTransaction && read.parameterCount <= 999)).toBe(true)
+    expect(f.transactions).toEqual(['commit'])
+    expect(await f.repository.filterCurrentFtsHits(f.hits)).toEqual([])
+  } finally { gate.resolve(); await Promise.allSettled([pending, update]); f.close() }
+})
+
+it('propagates storage failures and leaves the owner queue usable', async () => {
+  const f = await fixture()
+  const failure = new Error('Canonical read failed')
+  f.afterRead(async () => { throw failure })
+  try {
+    await expect(f.repository.filterCurrentFtsHits(f.hits)).rejects.toBe(failure)
+    expect(f.transactions).toEqual(['rollback'])
+    f.afterRead()
+    expect(await f.repository.filterCurrentFtsHits(f.hits)).toEqual(f.hits)
+  } finally { f.close() }
+})

@@ -338,6 +338,14 @@ export interface KnowledgeFtsSearchPort {
   ): Promise<void>
 }
 
+/** Revalidates selected candidates against their current canonical sources. */
+export interface KnowledgeFtsHitFilter {
+  filterCurrentFtsHits(
+    hits: readonly KnowledgeFtsSearchHit[],
+    options?: KnowledgeRepositoryOperationOptions,
+  ): Promise<readonly KnowledgeFtsSearchHit[]>
+}
+
 export interface KnowledgeDocumentRepository {
   loadSnapshot(
     options?: KnowledgeRepositoryOperationOptions,
@@ -387,7 +395,7 @@ export interface KnowledgeLocalSourceReader {
   ): Promise<KnowledgeLocalSource | undefined>
 }
 
-export type KnowledgeRepository = KnowledgeMemoryRepository & KnowledgeDocumentRepository & KnowledgeFtsSearchPort & KnowledgeLocalSourceReader
+export type KnowledgeRepository = KnowledgeMemoryRepository & KnowledgeDocumentRepository & KnowledgeFtsSearchPort & KnowledgeFtsHitFilter & KnowledgeLocalSourceReader
 
 export interface KnowledgeDocumentImportInput {
   title: string

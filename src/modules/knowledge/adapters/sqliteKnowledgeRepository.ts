@@ -64,6 +64,7 @@ const MAX_DOCUMENT_SOURCE_LENGTH = 2_048
 const MAX_CHUNK_CONTENT_LENGTH = 24_000
 const MAX_METADATA_ITEMS = 64
 const MAX_FTS_QUERY_LENGTH = 16_384
+const FTS_HIT_FILTER_BATCH_SIZE = 400
 
 const MEMORY_SELECT_COLUMNS = `id, content, status, scopeKind, scopeId, subject, factKey, factValue,
   sensitivity, sourceMessageIdsJson, validFrom, validUntil, supersedesId, conflictWithId,
@@ -810,6 +811,53 @@ export function createSqliteKnowledgeRepository(
     throwIfAborted(operation.signal)
   }
 
+  async function filterCurrentFtsHits(
+    hits: readonly KnowledgeFtsSearchHit[],
+    operation: KnowledgeRepositoryOperationOptions = {},
+  ): Promise<readonly KnowledgeFtsSearchHit[]> {
+    const signal = operation.signal
+    const candidates = hits.map(hit => ({ ...hit, id: normalizeIdentifier(hit.id, 'chunk id') }))
+    const chunkIds = [...new Set(candidates.map(hit => hit.id))]
+    throwIfAborted(signal)
+    if (!chunkIds.length) return []
+
+    const value = await database(signal)
+    const currentById = await value.transaction(async transaction => {
+      const current = new Map<string, KnowledgeFtsSearchHit>()
+      for (let offset = 0; offset < chunkIds.length; offset += FTS_HIT_FILTER_BATCH_SIZE) {
+        throwIfAborted(signal)
+        const batch = chunkIds.slice(offset, offset + FTS_HIT_FILTER_BATCH_SIZE)
+        const rows = await transaction.getAll<Record<string, unknown>>(
+          `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.retrievalRevision,
+                  d.sourceUri, d.rawPath, 0.0 AS score
+           FROM knowledge_chunks AS c
+           JOIN knowledge_documents AS d ON d.id = c.documentId
+           WHERE c.id IN (${batch.map(() => '?').join(', ')})`,
+          batch,
+        )
+        throwIfAborted(signal)
+        for (const row of rows) {
+          const hit = normalizeFtsSearchRow(row)
+          current.set(hit.id, hit)
+        }
+      }
+      return current
+    })
+    throwIfAborted(signal)
+    return candidates.filter(hit => {
+      const current = currentById.get(hit.id)
+      return current !== undefined
+        && current.retrievalRevision === hit.retrievalRevision
+        && current.documentId === hit.documentId
+        && current.title === hit.title
+        && current.content === hit.content
+        && current.ordinal === hit.ordinal
+        && current.chunkIndex === hit.chunkIndex
+        && current.sourceUri === hit.sourceUri
+        && current.rawPath === hit.rawPath
+    })
+  }
+
   async function deleteDocument(id: string, operation: KnowledgeDocumentMutationOptions = {}): Promise<void> {
     operation = snapshotKnowledgeMutationOptions(operation)
     const documentId = normalizeIdentifier(id, 'document id')
@@ -995,6 +1043,7 @@ export function createSqliteKnowledgeRepository(
     readLocalSource,
     searchFts,
     markFtsHits,
+    filterCurrentFtsHits,
     deleteDocument,
     clearDocuments,
     replaceSnapshot,

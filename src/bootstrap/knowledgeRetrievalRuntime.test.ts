@@ -1,5 +1,9 @@
-import { searchAgenticKnowledgeWithScope } from './knowledgeRetrievalRuntime'
+import { searchAgenticKnowledgeWithScope, searchKnowledgeWithFallback } from './knowledgeRetrievalRuntime'
 import { buildExactKnowledgeScope } from '@/modules/knowledge/domain/knowledgeScope'
+import type { KnowledgeFtsSearchHit, KnowledgeFtsSearchInput, KnowledgeRepositoryOperationOptions } from '@/modules/knowledge/contracts'
+import type { KnowledgeHybridSearchRequest } from '@/modules/knowledge/application/knowledgeRetrievalUseCase'
+import type { KnowledgeHybridSearchHit } from '@/modules/knowledge/adapters/sqliteKnowledgeHybridIndex'
+import type { AIProvider } from '@/types/providerContracts'
 import type {
   KnowledgeColbertSearchHit,
   KnowledgeColbertSearchInput,
@@ -11,6 +15,9 @@ import type {
 
 const mockColbertSearch = jest.fn<Promise<readonly KnowledgeColbertSearchHit[]>, [KnowledgeColbertSearchInput]>()
 const mockAgenticSearch = jest.fn<Promise<readonly KnowledgeAgenticSearchHit[]>, [SqliteKnowledgeAgenticSearchInput]>()
+const mockFtsSearch = jest.fn<Promise<readonly KnowledgeFtsSearchHit[]>, [KnowledgeFtsSearchInput]>()
+const mockFilterCurrentFtsHits = jest.fn<Promise<readonly KnowledgeFtsSearchHit[]>, [readonly KnowledgeFtsSearchHit[], KnowledgeRepositoryOperationOptions?]>()
+const mockHybridSearch = jest.fn<Promise<readonly KnowledgeHybridSearchHit[]>, [KnowledgeHybridSearchRequest<AIProvider>]>()
 const mockMarkFtsHits = jest.fn(), mockLog = jest.fn()
 
 jest.mock('@/modules/knowledge', () => ({
@@ -21,8 +28,12 @@ jest.mock('@/modules/knowledge', () => ({
 jest.mock('./knowledgeRepository', () => ({
   knowledgeColbertIndex: { search: (...args: [KnowledgeColbertSearchInput]) => mockColbertSearch(...args) },
   knowledgeAgenticIndex: { search: (...args: [SqliteKnowledgeAgenticSearchInput]) => mockAgenticSearch(...args) },
-  knowledgeHybridIndex: {},
-  knowledgeRepository: { markFtsHits: (...args: unknown[]) => mockMarkFtsHits(...args) },
+  knowledgeHybridIndex: { searchHybrid: (input: KnowledgeHybridSearchRequest<AIProvider>) => mockHybridSearch(input) },
+  knowledgeRepository: {
+    searchFts: (input: KnowledgeFtsSearchInput) => mockFtsSearch(input),
+    markFtsHits: (...args: unknown[]) => mockMarkFtsHits(...args),
+    filterCurrentFtsHits: (hits: readonly KnowledgeFtsSearchHit[], options?: KnowledgeRepositoryOperationOptions) => mockFilterCurrentFtsHits(hits, options),
+  },
 }))
 jest.mock('@/services/runtimeHealthLog', () => ({
   logContextOperation: (...args: unknown[]) => mockLog(...args),
@@ -46,8 +57,92 @@ beforeEach(() => {
   jest.resetAllMocks()
   mockColbertSearch.mockResolvedValue([])
   mockAgenticSearch.mockResolvedValue([])
+  mockFtsSearch.mockResolvedValue([])
+  mockFilterCurrentFtsHits.mockImplementation(async hits => hits)
+  mockHybridSearch.mockResolvedValue([])
 })
 afterEach(() => jest.restoreAllMocks())
+
+const ftsHit: KnowledgeFtsSearchHit = {
+  id: 'fts-chunk', retrievalRevision: 'source-1', documentId: 'fts-document',
+  title: 'Island notes', content: 'Island notes archive', ordinal: 0,
+  rawPath: '/island-notes.txt', score: -4,
+}
+const ftsInput = { query: 'island notes', limit: 3, ragMode: 'fts' as const, embeddingMode: 'local' as const }
+
+it.each(['primary', 'fallback'] as const)('does not return an FTS hit revoked during attribution on the %s path', async path => {
+  const caller = new AbortController()
+  mockFtsSearch.mockResolvedValue([ftsHit])
+  mockHybridSearch.mockRejectedValueOnce(new Error('Hybrid unavailable'))
+  mockMarkFtsHits.mockImplementationOnce(async () => { mockFilterCurrentFtsHits.mockResolvedValueOnce([]) })
+
+  const results = await searchKnowledgeWithFallback({
+    ...ftsInput, ragMode: path === 'primary' ? 'fts' : 'hybrid', signal: caller.signal,
+  })
+
+  expect(results).toEqual([])
+  expect(mockFilterCurrentFtsHits).toHaveBeenCalledWith([ftsHit], { signal: caller.signal })
+  expect(mockFtsSearch).toHaveBeenCalledTimes(1)
+})
+
+it('retains FTS ranking, scores, and provenance while filtering revoked selected hits', async () => {
+  const weak = { ...ftsHit, id: 'weak-chunk', ordinal: 1, score: -1 }
+  mockFtsSearch.mockResolvedValue([weak, ftsHit])
+  mockFilterCurrentFtsHits.mockResolvedValueOnce([weak])
+  const results = await searchKnowledgeWithFallback({ ...ftsInput, limit: 2 })
+
+  expect(results).toEqual([expect.objectContaining({
+    id: weak.id, chunkId: weak.id, documentId: weak.documentId, chunkIndex: 1,
+    title: weak.title, content: weak.content, excerpt: weak.content, sourceUri: weak.rawPath,
+    ftsScore: -1, score: expect.any(Number), similarityScore: expect.any(Number),
+  })])
+  expect(results[0]).not.toHaveProperty('retrievalRevision')
+  expect(mockMarkFtsHits).toHaveBeenCalledWith([weak, ftsHit], { signal: undefined })
+  expect(mockFilterCurrentFtsHits).toHaveBeenCalledWith([weak, ftsHit], { signal: undefined })
+})
+
+it('attributes and validates only the FTS candidates selected by the ranker', async () => {
+  const weak = { ...ftsHit, id: 'weak-chunk', ordinal: 1, score: -1 }
+  mockFtsSearch.mockResolvedValue([weak, ftsHit])
+  const results = await searchKnowledgeWithFallback({ ...ftsInput, limit: 1 })
+
+  expect(results.map(hit => hit.id)).toEqual([ftsHit.id])
+  expect(mockMarkFtsHits).toHaveBeenCalledWith([ftsHit], { signal: undefined })
+  expect(mockFilterCurrentFtsHits).toHaveBeenCalledWith([ftsHit], { signal: undefined })
+})
+
+it('preserves ranker order when storage retains all FTS candidates in their original order', async () => {
+  const weak = { ...ftsHit, id: 'weak-chunk', ordinal: 1, score: -1 }
+  mockFtsSearch.mockResolvedValue([weak, ftsHit])
+  const results = await searchKnowledgeWithFallback({ ...ftsInput, limit: 2 })
+  expect(results.map(hit => hit.id)).toEqual([ftsHit.id, weak.id])
+})
+
+it('rejects cancellation during final FTS source validation without starting fallback', async () => {
+  const caller = new AbortController(), started = deferred<void>(), gate = deferred<void>()
+  mockFtsSearch.mockResolvedValue([ftsHit])
+  mockFilterCurrentFtsHits.mockImplementationOnce(async () => { started.resolve(); await gate.promise; return [ftsHit] })
+  const pending = searchKnowledgeWithFallback({ ...ftsInput, signal: caller.signal })
+  try {
+    await started.promise
+    const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    caller.abort()
+    gate.resolve()
+    await cancelled
+    expect(mockFtsSearch).toHaveBeenCalledTimes(1)
+    expect(mockLog).not.toHaveBeenCalled()
+  } finally { gate.resolve(); await Promise.allSettled([pending]) }
+})
+
+it('does not return unvalidated FTS sources when final validation fails on both attempts', async () => {
+  const failure = new Error('Canonical read failed')
+  mockFtsSearch.mockResolvedValue([ftsHit])
+  mockFilterCurrentFtsHits.mockRejectedValue(failure)
+  expect(await searchKnowledgeWithFallback(ftsInput)).toEqual([])
+  expect(mockFtsSearch).toHaveBeenCalledTimes(2)
+  expect(mockLog).toHaveBeenCalledWith(expect.objectContaining({ detail: 'fts_search_failed', error: failure }))
+  expect(mockLog).toHaveBeenCalledWith(expect.objectContaining({ detail: 'fts_fallback_failed', error: failure }))
+})
 
 it('passes the exact selection to both indexes before ranking and still filters returned results', async () => {
   const knowledgeScope = buildExactKnowledgeScope(['selected'])
