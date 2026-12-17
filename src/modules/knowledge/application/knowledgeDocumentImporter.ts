@@ -11,6 +11,7 @@ import {
 } from '../contracts'
 import { buildKnowledgeChunkMetadata } from '../domain/knowledgeChunkMetadata'
 import { KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX } from '../domain/knowledgeScope'
+import { segmentKnowledgeSentences } from '../domain/knowledgeSentenceSegmentation'
 import { truncateKnowledgeText } from '../domain/knowledgeText'
 import { KnowledgeDocumentImportCancelledError, KnowledgeDocumentImportDataError } from './knowledgeDocumentImport'
 
@@ -120,7 +121,7 @@ interface ChunkDraft {
 function splitText(text: string, targetLength: number): ChunkDraft[] {
   const normalized = text.replace(/\r\n/g, '\n').trim()
   if (!normalized) return []
-  const sentences = segmentSentences(normalized)
+  const sentences = segmentKnowledgeSentences(normalized)
   const chunks: ChunkDraft[] = []
   let current: string[] = []
   let currentStart = 0
@@ -159,21 +160,6 @@ function splitText(text: string, targetLength: number): ChunkDraft[] {
   }
   flush(sentences.length - 1)
   return chunks
-}
-
-function segmentSentences(text: string): string[] {
-  const Segmenter = (Intl as typeof Intl & { Segmenter?: new (
-    locale?: string,
-    options?: Record<string, string>,
-  ) => { segment: (input: string) => Iterable<{ segment: string }> } }).Segmenter
-  // Preserve separators in both modes; the segments are rejoined as source text.
-  if (Segmenter) {
-    try {
-      const result = Array.from(new Segmenter(undefined, { granularity: 'sentence' }).segment(text), item => item.segment)
-      if (result.length) return result
-    } catch {}
-  }
-  return text.match(/[^。！？!?;；\n]+[。！？!?;；]*|[。！？!?;；]+|\n+/g) ?? [text]
 }
 
 function normalizeKnowledgeSourceLabel(value: string | undefined): string | undefined {

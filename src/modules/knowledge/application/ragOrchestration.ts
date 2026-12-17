@@ -2,6 +2,7 @@ import type { KnowledgeChunk, RagContextPack, RagEvaluationResult, RagGeneration
 import type { Language, RagProfile, Settings } from '@/types/settingsContracts'
 import { estimateTextTokens, TOKEN_ESTIMATOR_VERSION } from '@/core'
 import { stableContentHash } from '@/core'
+import { segmentKnowledgeSentences } from '../domain/knowledgeSentenceSegmentation'
 export interface SentenceChunk {
   content: string
   sentenceStart: number
@@ -430,7 +431,7 @@ export function buildFlareContextPrompt(query: string, sources: RetrievalSource[
 export function splitTextIntoSentenceChunks(text: string, targetLength = TARGET_CHUNK_LENGTH): SentenceChunk[] {
   const normalized = text.replace(/\r\n/g, '\n').trim()
   if (!normalized) return []
-  const sentences = segmentSentences(normalized)
+  const sentences = segmentKnowledgeSentences(normalized)
   const chunks: SentenceChunk[] = []
   let current: string[] = []
   let currentStart = 0
@@ -482,10 +483,17 @@ export function compressRagSource(source: RetrievalSource, maxChars = 720): Retr
 }
 
 export function extractiveSummary(text: string, maxChars = 220): string {
-  const sentences = segmentSentences(text)
-  const selected = sentences.slice(0, 2).join('').trim()
+  let selected = ''
+  let sentenceCount = 0
+  for (const sentence of segmentKnowledgeSentences(text)) {
+    if (sentence.trim()) {
+      if (sentenceCount === 2) break
+      sentenceCount += 1
+    }
+    selected += sentence
+  }
   const fallback = text.replace(/\s+/g, ' ').trim()
-  const summary = selected || fallback
+  const summary = selected.trim() || fallback
   return summary.length > maxChars ? `${summary.slice(0, maxChars).trim()}...` : summary
 }
 
@@ -514,21 +522,6 @@ export function annotateCitationIndex(source: RetrievalSource, index: number): R
     ...source,
     chunkIndex: source.chunkIndex ?? index,
   }
-}
-
-function segmentSentences(text: string): string[] {
-  const Segmenter = (Intl as typeof Intl & { Segmenter?: new (locale?: string, options?: Record<string, string>) => { segment: (input: string) => Iterable<{ segment: string }> } }).Segmenter
-  if (Segmenter) {
-    try {
-      const segmenter = new Segmenter(undefined, { granularity: 'sentence' })
-      const result = Array.from(segmenter.segment(text)).map((item) => item.segment).filter((item) => item.trim())
-      if (result.length) return result
-    } catch {
-      // Regex fallback below.
-    }
-  }
-  const matches = text.match(/[^。！？!?;\n]+[。！？!?;；]?|\n+/g) ?? [text]
-  return matches.map((item) => item).filter((item) => item.trim())
 }
 
 function tokenizeForRerank(text: string): Set<string> {
@@ -1006,7 +999,7 @@ function completeRagTrace(step: RagTraceStep, completedAt: number): RagTraceStep
 function estimateChunkQuality(content: string): number {
   const trimmed = content.trim()
   if (!trimmed) return 0
-  const sentenceCount = segmentSentences(trimmed).length
+  const sentenceCount = segmentKnowledgeSentences(trimmed).filter(segment => segment.trim()).length
   const lengthScore = lengthFitness(trimmed.length)
   const structureScore = /(^|\n)#{1,6}\s|\n[-*]\s|\n\d+[.)]/.test(trimmed) ? 0.12 : 0
   const sentenceScore = Math.min(0.18, sentenceCount / 20)
