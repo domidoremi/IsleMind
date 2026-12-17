@@ -284,12 +284,13 @@ it('isolates a failed query from a concurrent query sharing the caller signal an
 
     healthyGate.resolve()
     await expect(healthy).resolves.toEqual([expect.objectContaining({ id: chunk.id, vectorScore: 1 })])
+    const completedReads = [...f.readRows.mock.calls]
     failedGate.resolve()
     await flushWork()
     expect(failedNotice).not.toHaveBeenCalled()
     expect(healthyNotice).toHaveBeenCalledTimes(1)
     expect(f.repository.markFtsHits).toHaveBeenCalledTimes(1)
-    expect(f.readRows).toHaveBeenCalledTimes(2)
+    expect(f.readRows.mock.calls).toEqual(completedReads)
     expect(f.run).not.toHaveBeenCalled()
   } finally {
     failedFts.resolve([])

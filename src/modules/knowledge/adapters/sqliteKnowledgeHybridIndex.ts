@@ -858,9 +858,14 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         if (cacheKey && cacheTtlMs > 0 && !input.onEmbeddingResolved) {
           const cached = await readCache(cacheKey, query, input.signal)
           if (cached) {
-            await dependencies.repository.markFtsHits(cached.map(toHitReference), { signal: input.signal })
+            await dependencies.repository.markFtsHits(cached.hits.map(toHitReference), { signal: input.signal })
+            const value = await database(input.signal)
+            const reusable = await value.transaction(async transaction =>
+              cached.revision === await readCacheRevision(transaction, input.signal)
+              && (await filterCurrentSources(transaction, cached.hits, input.signal)).length === cached.hits.length,
+            )
             throwIfAborted(input.signal)
-            return cached.map(toPublicSearchHit)
+            if (reusable) return cached.hits.map(toPublicSearchHit)
           }
         }
 
@@ -902,7 +907,11 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         if (cacheKey && cacheRevision !== undefined) {
           await writeCache(cacheKey, query, results, cacheRevision, input.signal)
         }
-        return results.map(toPublicSearchHit)
+        // Attribution and cache writes can yield to source mutations too. Finish
+        // with one consistent read after those writes, including when caching is off.
+        const retained = await value.transaction(transaction => filterCurrentSources(transaction, results, input.signal))
+        throwIfAborted(input.signal)
+        return retained.map(toPublicSearchHit)
       } catch (error) {
         throwCancellationIfAborted(input.signal)
         throw error
@@ -1097,7 +1106,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     key: string,
     query: string,
     signal?: AbortSignal,
-  ): Promise<RevisionedHybridSearchHit[] | undefined> {
+  ): Promise<{ hits: RevisionedHybridSearchHit[]; revision: string } | undefined> {
     const value = await database(signal)
     const raw = await value.getFirst<Record<string, unknown>>(
       `SELECT query, resultJson, expiresAt,
@@ -1128,7 +1137,9 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     }
     return value.transaction(async (transaction) => {
       if (parsedRow.output.revision === await readCacheRevision(transaction, signal)
-        && hits.length && (await filterCurrentSources(transaction, hits, signal)).length === hits.length) return hits
+        && hits.length && (await filterCurrentSources(transaction, hits, signal)).length === hits.length) {
+        return { hits, revision: parsedRow.output.revision }
+      }
       await run(transaction, 'DELETE FROM rag_query_cache WHERE key = ?', [key], signal)
       return undefined
     })

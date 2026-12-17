@@ -7531,12 +7531,14 @@ async function testSqliteKnowledgeHybridIndex(knowledgeModule) {
     let queryOverride
     let beforeEmbedding
     let beforeMarkFtsHits
+    let afterMarkFtsHits
     const index = knowledgeModule.createSqliteKnowledgeHybridIndex(storage, {
       repository: {
         ...repository,
         async markFtsHits(...args) {
           if (beforeMarkFtsHits) await beforeMarkFtsHits(args[0])
-          return repository.markFtsHits(...args)
+          await repository.markFtsHits(...args)
+          if (afterMarkFtsHits) await afterMarkFtsHits()
         },
       },
       clock,
@@ -7742,14 +7744,22 @@ async function testSqliteKnowledgeHybridIndex(knowledgeModule) {
       beforeMarkFtsHits = async (candidates) => {
         beforeMarkFtsHits = undefined
         assert.deepEqual(candidates.map(candidate => typeof candidate === 'string' ? candidate : candidate.id), [chunk.id])
+        assert.equal(embeddingCalls - callsBeforeSearch, cache === 'cold' ? 1 : 0, `verified the ${cache} path before invalidation`)
         await repository.replaceSnapshot({ ...before, chunks: [replacement] }, { expectedSnapshots: [before], signal })
       }
-      await index.searchHybrid(searchInput)
+      afterMarkFtsHits = async () => {
+        afterMarkFtsHits = undefined
+        const [stored] = (await repository.loadSnapshot({ signal })).chunks
+        replacementHitTimes[cache] = stored.lastHitAt
+      }
+      const hits = await index.searchHybrid(searchInput)
       assert.equal(beforeMarkFtsHits, undefined, `${cache} search reached its hit writer after reading old candidates`)
-      assert.equal(embeddingCalls - callsBeforeSearch, cache === 'cold' ? 1 : 0, `verified the ${cache} cache path`)
+      assert.equal(embeddingCalls - callsBeforeSearch, 1, 'a revoked warm cache refreshes the query once')
+      assert.ok(hits.every(hit => hit.content === replacement.content), 'hybrid retrieval never returns the old source after attribution')
       const [stored] = (await repository.loadSnapshot({ signal })).chunks
       assert.equal(stored.content, replacement.content)
-      replacementHitTimes[cache] = stored.lastHitAt
+      if (hits.length) assert.ok(stored.lastHitAt > 1, 'only a fresh hit may be attributed to the replacement')
+      else assert.equal(stored.lastHitAt, 1)
     }
     assert.deepEqual(replacementHitTimes, { cold: 1, warm: 1 }, 'delayed hybrid hits must not be attributed to a replacement chunk')
   } finally {

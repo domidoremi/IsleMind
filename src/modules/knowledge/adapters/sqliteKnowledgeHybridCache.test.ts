@@ -13,7 +13,7 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function fixture() {
+async function fixture(cacheTtlMs?: number) {
   const { Database } = require('bun:sqlite')
   const native = new Database(':memory:')
   native.exec('PRAGMA foreign_keys = ON')
@@ -56,6 +56,8 @@ async function fixture() {
   let beforeEmbedding: (() => Promise<void>) | undefined
   let afterFts: (() => void) | undefined
   let afterCacheRead: (() => Promise<void>) | undefined
+  let afterMarkHits: (() => Promise<void>) | undefined
+  let afterCacheWrite: (() => Promise<void>) | undefined
   const queryEmbedding: KnowledgeQueryEmbeddingUseCase<never> = {
     async resolve(input) {
       embeddingCalls += 1
@@ -70,11 +72,25 @@ async function fixture() {
       if (sql.includes('FROM rag_query_cache')) await afterCacheRead?.()
       return row
     },
+    async transaction(work) {
+      let wroteCache = false
+      const result = await database.transaction(transaction => work({
+        ...transaction,
+        async run(sql, parameters) {
+          const result = await transaction.run(sql, parameters)
+          if (sql.includes('INSERT OR REPLACE INTO rag_query_cache')) wroteCache = true
+          return result
+        },
+      }))
+      if (wroteCache) await afterCacheWrite?.()
+      return result
+    },
   }) }, {
-    clock, queryEmbedding,
+    clock, queryEmbedding, cacheTtlMs,
     repository: {
       ...repository,
       async searchFts(input) { const hits = await repository.searchFts(input); afterFts?.(); return hits },
+      async markFtsHits(...args) { await repository.markFtsHits(...args); await afterMarkHits?.() },
     },
   })
   const otherIndex = createSqliteKnowledgeHybridIndex<never>(storage, { repository, queryEmbedding, clock })
@@ -100,9 +116,59 @@ async function fixture() {
     beforeEmbedding: (hook?: typeof beforeEmbedding) => { beforeEmbedding = hook },
     afterFts: (hook?: typeof afterFts) => { afterFts = hook },
     afterCacheRead: (hook?: typeof afterCacheRead) => { afterCacheRead = hook },
+    afterMarkHits: (hook?: typeof afterMarkHits) => { afterMarkHits = hook },
+    afterCacheWrite: (hook?: typeof afterCacheWrite) => { afterCacheWrite = hook },
     close: () => native.close(),
   }
 }
+
+it.each(['miss', 'hit', 'disabled'] as const)(
+  'discards sources changed during hit attribution on a cache %s',
+  async cache => {
+    for (const change of ['deletion', 'same-id-replacement', 'document-provenance'] as const) {
+      const f = await fixture(cache === 'disabled' ? 0 : undefined)
+      try {
+        if (cache === 'hit') await f.index.searchHybrid(f.input)
+        f.afterMarkHits(async () => {
+          f.afterMarkHits()
+          if (change === 'deletion') await f.repository.deleteDocument('a')
+          else if (change === 'same-id-replacement') await f.save('a')
+          else await f.database.run('UPDATE knowledge_documents SET sourceUri = ? WHERE id = ?', ['content://knowledge/current', 'a'])
+        })
+        const results = await f.index.searchHybrid(f.input)
+        if (cache === 'hit' && change !== 'deletion') {
+          expect(results).toHaveLength(1)
+          if (change === 'document-provenance') expect(results[0].sourceUri).toBe('content://knowledge/current')
+          expect(f.embeddingCalls()).toBe(2)
+        } else expect(results).toEqual([])
+        const fresh = await f.index.searchHybrid(f.input)
+        expect(fresh).toHaveLength(change === 'deletion' ? 0 : 1)
+      } finally { f.close() }
+    }
+  },
+)
+
+it('does not return a source deleted after its cache write commits', async () => {
+  const f = await fixture()
+  try {
+    f.afterCacheWrite(async () => { f.afterCacheWrite(); await f.repository.deleteDocument('a') })
+    expect(await f.index.searchHybrid(f.input)).toEqual([])
+    expect(f.cacheCount()).toBe(0)
+  } finally { f.close() }
+})
+
+it('refreshes a cache invalidated by a new source during hit attribution', async () => {
+  const f = await fixture()
+  try {
+    await f.index.searchHybrid(f.input)
+    f.afterMarkHits(async () => { f.afterMarkHits(); await f.save('z') })
+    const fresh = await f.index.searchHybrid(f.input)
+    expect(fresh.map(hit => hit.id).sort()).toEqual(['a-chunk', 'z-chunk'])
+    expect(f.embeddingCalls()).toBe(2)
+    expect(await f.index.searchHybrid(f.input)).toEqual(fresh)
+    expect(f.embeddingCalls()).toBe(2)
+  } finally { f.close() }
+})
 
 it.each(['new-source', 'empty-cache-clear', 'embedding-clear', 'document-embedding-clear', 'empty-synchronization'] as const)(
   'does not refill a cache invalidated by %s while query embedding was pending',
