@@ -1933,6 +1933,35 @@ it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('
   } finally { await view.unmount() }
 })
 
+it.each(['regeneration', 'reopening'] as const)('keeps a new proposal when an old Reject action arrives after %s', async change => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const earlierReject = retainedPress(view.getByRole('button', { name: 'documents.revision.reject' }))
+    if (change === 'reopening') {
+      await fireEvent.press(view.getByTestId('document-origin-toggle'))
+      await fireEvent.press(view.getByTestId('document-revision-toggle'))
+      await fireEvent.press(view.getByRole('button', { name: 'Provider · model' }))
+    }
+    jest.mocked(f.port.propose).mockResolvedValueOnce('New proposal to review.')
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    expect(view.getByTestId('document-revision-proposed')).toHaveTextContent('New proposal to review.')
+    const reads = f.get.mock.calls.length
+    await act(() => earlierReject())
+    expect(view.queryByTestId('document-revision-proposed')?.props.children ?? null).toBe('New proposal to review.')
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    expect(f.get).toHaveBeenCalledTimes(reads)
+    expect(f.port.propose).toHaveBeenCalledTimes(2)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.accept' }))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'New proposal to review.')
+    expect(f.get).toHaveBeenCalledTimes(reads + 1)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally { await view.unmount() }
+})
+
 it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('ignores a retained %s action after its proposal is rejected', async acceptAction => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)

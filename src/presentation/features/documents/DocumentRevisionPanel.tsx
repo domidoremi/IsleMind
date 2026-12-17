@@ -51,7 +51,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const [proposal, setProposalState] = useState<{ base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
   const proposalRef = useRef<typeof proposal>(undefined)
   const setProposal = useCallback((next: typeof proposal) => {
-    // Invalidate captured Accept actions before React commits the next proposal.
+    // Invalidate captured proposal actions before React commits the next proposal.
     proposalRef.current = next
     setProposalState(next)
   }, [])
@@ -255,7 +255,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           <IsleButton label={t('documents.revision.accept')} tone="primary" disabled={disabled} onPress={() => void accept()} />
           {proposal.sources.length ? <IsleButton label={t('documents.revision.acceptWithSources')} disabled={disabled} onPress={() => void accept(true)} /> : null}
-          <IsleButton label={t('documents.revision.reject')} disabled={disabled} onPress={() => setProposal(undefined)} />
+          <IsleButton label={t('documents.revision.reject')} disabled={disabled} onPress={() => { if (proposalRef.current === proposal) setProposal(undefined) }} />
         </View>
       </View> : null}
     </View>
