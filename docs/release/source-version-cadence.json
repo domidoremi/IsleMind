@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.237",
-  "sourceAndroidVersionCode": 362,
-  "includedThroughCommit": "6721fbc8f7757c75c29f81743262b9774b76bf00",
+  "sourceVersion": "1.1.238",
+  "sourceAndroidVersionCode": 363,
+  "includedThroughCommit": "6aa0d72e9ab0f0b9448cbfb65bcc480ca567b0bb",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.236",
-    "previousVersionCommit": "402a114b1f338ee5b1fd439f1353f2419c48ebdf",
-    "previousIncludedThroughCommit": "7b0e414dca14e3f20b18faa6ead853d302734e43",
+    "previousVersion": "1.1.237",
+    "previousVersionCommit": "a97215cda042e2e14af7d9aa2962afec01ba85ef",
+    "previousIncludedThroughCommit": "6721fbc8f7757c75c29f81743262b9774b76bf00",
     "verifiedLatestPushes": [
-      "0d141ee1bc4f6771ad01500c5f0d6a437ecd7800",
-      "6721fbc8f7757c75c29f81743262b9774b76bf00"
+      "6aa0d72e9ab0f0b9448cbfb65bcc480ca567b0bb"
     ],
-    "checkpointReason": "累计两项文档操作可靠性修复：编辑器被其他页面覆盖后，不再由迟到的保存、另存副本和重新载入入口启动操作；已开始操作的完成语义保持不变。排序菜单每次打开使用独立身份，关闭时同步失效，旧选项不再改变排序或重置滚动，旧Escape不再关闭重开的菜单；当前菜单排序和焦点恢复路径保留。编辑器修复前8项失败、2项通过，修复后编辑器和真实路由210项及4入口严格noEmit类型检查通过，本轮沿用该修复的有效结果。排序菜单4项新增回归均在修复前复现，修复后完整列表72项及2入口严格noEmit类型检查通过，独立静态复核无阻断项。两项修复已分别提交并推送，足以支持补丁版本。版本关系按实际配置核对；未运行全仓测试或类型检查。真实浏览器焦点、真机事件时序和原生SQLite还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "知识检索的抽取式摘要丢失独立空行和部分连续标点，会将标题、正文与列表粘连后送入模型上下文及引用摘要，影响证据完整性，足以单独支持补丁版本。复用知识导入器已有的保真分句实现，摘要仅按非空句段计数，质量评分排除空白段；导入器分块与存储语义保持。18项摘要回归先前均在旧代码复现；最终四套限定测试51项、RAG检索评估、统一上下文编排和4入口严格noEmit类型检查通过，独立静态复核无阻断项。修复已独立提交推送，相关临时配置已删除。未运行全仓测试或类型检查；Hermes、真机显示和实际模型推理效果还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
