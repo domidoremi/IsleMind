@@ -33,7 +33,7 @@ import {
 import { createConversationMessageController, type ConversationMessageInput } from '@/presentation/features/conversations/conversationMessageController'
 import { bindConversationMessageRuntime, captureConversationMessageAttachments, releaseConversationMessageRuntime, type ConversationMessageRuntime } from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
 import { CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR, notifyConversationEditorInvalidation, withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { pickDocument } from '@/services/attachment'
+import { pickDocument, pickImage, takePhoto } from '@/services/attachment'
 import type { transcribeLocalAudio } from '@/services/speech'
 import { useChatStore } from '@/store/chatStore'
 import type { Attachment, Conversation } from '@/types/chatContracts'
@@ -2946,6 +2946,55 @@ it('keeps a file added after reset without restoring the rejected draft', async 
   }
 })
 
+it.each(['selected', 'cancelled', 'failed'] as const)('opens only one attachment picker at a time and allows another after it is %s', async outcome => {
+  const selected: Attachment = { id: 'selected-once', type: 'text', name: 'Selected once.txt', uri: 'file:///selected.txt', mimeType: 'text/plain', size: 4, base64: 'dGVzdA==' }
+  const next = { ...selected, id: 'next-selection', name: 'Next selection.txt' }
+  let finishPick!: (value: Attachment | null) => void
+  let failPick!: (error: Error) => void
+  const picking = new Promise<Attachment | null>((resolve, reject) => { finishPick = resolve; failPick = reject })
+  let opened = false
+  const startPick = jest.fn(() => {
+    if (opened) return Promise.reject(new Error('A document picker is already in progress'))
+    opened = true
+    return picking
+  })
+  jest.mocked(pickDocument).mockReset().mockImplementation(startPick)
+  jest.mocked(pickImage).mockClear()
+  jest.mocked(takePhoto).mockClear()
+  const toastCount = mockToast.mock.calls.length
+  const view = await render(<Composer onSend={jest.fn()} utilitiesOpen viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  let pressingPicker: ReturnType<typeof fireEvent.press> | undefined
+
+  try {
+    const attachFile = () => view.getByRole('button', { name: 'chat.attachFile' })
+    await act(async () => { pressingPicker = fireEvent.press(attachFile()) })
+    await fireEvent.press(attachFile())
+    await fireEvent.press(view.getByRole('button', { name: 'chat.attachImage' }))
+    await fireEvent.press(view.getByRole('button', { name: 'chat.attachCamera' }))
+    expect(startPick).toHaveBeenCalledTimes(1)
+    expect(pickImage).not.toHaveBeenCalled()
+    expect(takePhoto).not.toHaveBeenCalled()
+    expect(mockToast).toHaveBeenCalledTimes(toastCount)
+
+    await act(async () => {
+      if (outcome === 'failed') failPick(new Error('Picker unavailable'))
+      else finishPick(outcome === 'selected' ? selected : null)
+      await pressingPicker
+    })
+    expect(view.queryAllByText(selected.name)).toHaveLength(outcome === 'selected' ? 1 : 0)
+    expect(mockToast).toHaveBeenCalledTimes(toastCount + (outcome === 'failed' ? 1 : 0))
+    jest.mocked(pickDocument).mockResolvedValueOnce(next)
+    await fireEvent.press(attachFile())
+    expect(pickDocument).toHaveBeenCalledTimes(2)
+    expect(view.getByText(next.name)).toBeTruthy()
+  } finally {
+    await act(async () => { finishPick(null); await pressingPicker })
+    await view.unmount()
+    jest.mocked(pickDocument).mockReset()
+  }
+})
+
 it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s and ignores its late result without affecting a new selection', async exit => {
   const key = `${exit}-during-picker`
   const { restart, finishRead } = delayDraftRead(key, 'Notes discarded by reset.', [])
@@ -2954,6 +3003,8 @@ it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s 
   let finishPick!: () => void
   const picking = new Promise<typeof selected>(resolve => { finishPick = () => resolve(selected) })
   let view: Awaited<ReturnType<typeof render>> | undefined
+  let finishCurrentPick = () => {}
+  let pressingCurrentPicker: ReturnType<typeof fireEvent.press> | undefined
   bindConversationComposerDraftPersistence(persistence)
   const composer = (draftKey = key) => <Composer draftPersistenceKey={draftKey} onSend={jest.fn()}
     utilitiesOpen viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
@@ -2977,24 +3028,28 @@ it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s 
 
     if (exit === 'unmount') screen = view = await render(composer())
     const current = { ...selected, id: 'current', name: 'Current file.txt' }
-    const currentPick = jest.fn((_signal?: AbortSignal) => Promise.resolve(current))
+    const currentPicking = new Promise<typeof current>(resolve => { finishCurrentPick = () => resolve(current) })
+    const currentPick = jest.fn((_signal?: AbortSignal) => currentPicking)
     jest.mocked(pickDocument).mockImplementationOnce(currentPick)
-    await fireEvent.press(screen.getByRole('button', { name: 'chat.attachFile' }))
+    await act(async () => { pressingCurrentPicker = fireEvent.press(screen.getByRole('button', { name: 'chat.attachFile' })) })
     const currentSignal = currentPick.mock.calls[0][0]
     expect(currentSignal).toBeDefined()
     expect(currentSignal?.aborted).toBe(false)
     expect(currentSignal).not.toBe(signal)
-    expect(screen.getByText(current.name)).toBeTruthy()
+    const pickerCallCount = jest.mocked(pickDocument).mock.calls.length
 
     const toastCount = mockToast.mock.calls.length
     await act(async () => { finishPick(); await pressingPicker })
 
     expect(screen.queryByText(selected.name)).toBeNull()
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.attachFile' }))
+    expect(pickDocument).toHaveBeenCalledTimes(pickerCallCount)
+    await act(async () => { finishCurrentPick(); await pressingCurrentPicker })
     expect(screen.getByText(current.name)).toBeTruthy()
     expect(currentSignal?.aborted).toBe(false)
     expect(mockToast).toHaveBeenCalledTimes(toastCount)
   } finally {
-    finishPick()
+    await act(async () => { finishPick(); finishCurrentPick(); await pressingCurrentPicker })
     await view?.unmount()
     notifyConversationComposerDraftReset()
     releaseConversationComposerDraftPersistence(persistence)

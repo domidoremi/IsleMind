@@ -196,6 +196,7 @@ export function Composer({
   const [sendingReplay, setSendingReplay] = useState(false)
   const sending = sendingDraft || sendingReplay
   const sendingRef = useRef(false)
+  const attachmentPickerOwnerRef = useRef<(() => boolean) | null>(null)
   const documentAdmissionRef = useRef<{ files: readonly Attachment[]; isCurrent: () => boolean; transcripts: string[] } | null>(null)
   const currentDocumentAdmission = useCallback(() => {
     const pending = documentAdmissionRef.current
@@ -545,10 +546,16 @@ export function Composer({
   }
 
   async function addAttachment(entry: ChatMultimodalEntry, picker: (signal: AbortSignal) => Promise<Attachment | null>) {
-    if (!isMultimodalEntryAvailable(entry)) return
+    if (!isMultimodalEntryAvailable(entry) || attachmentPickerOwnerRef.current?.()) return
     const isCurrent = captureDraftOwner()
+    attachmentPickerOwnerRef.current = isCurrent
     try {
-      const attachment = await picker(captureDraftOwnerSignal())
+      let attachment: Attachment | null
+      try {
+        attachment = await picker(captureDraftOwnerSignal())
+      } finally {
+        if (attachmentPickerOwnerRef.current === isCurrent) attachmentPickerOwnerRef.current = null
+      }
       const restoring = pendingDeferredRestore()
       if (restoring) await restoring
       if (attachment && isCurrent()) {
