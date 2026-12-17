@@ -119,16 +119,16 @@ export function createExpoPortableDataTransferPort(
           type: ['application/json', 'text/json', 'text/plain'],
         })
       } catch {
-        return { ok: false, reason: 'picker_failed' }
+        return selectionOptions.signal?.aborted ? cancelledSelection() : { ok: false, reason: 'picker_failed' }
       }
 
       const asset = Array.isArray(picked.assets) ? picked.assets[0] : undefined
       if (!asset || typeof asset.uri !== 'string' || !asset.uri.trim()) {
-        return { ok: false, reason: 'selection_cancelled' }
+        return selectionOptions.signal?.aborted ? cancelledSelection() : { ok: false, reason: 'selection_cancelled' }
       }
       if (picked.canceled) {
         await deleteTemporaryImportCopy(asset.uri, { assumeTemporaryCopy: true })
-        return { ok: false, reason: 'selection_cancelled' }
+        return selectionOptions.signal?.aborted ? cancelledSelection() : { ok: false, reason: 'selection_cancelled' }
       }
 
       try {
