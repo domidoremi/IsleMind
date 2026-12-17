@@ -31,8 +31,12 @@ function fixture() {
   const database: SqliteDatabase = {
     async exec() {},
     run,
-    async getFirst() { throw new Error('Unexpected single-row query.') },
+    async getFirst<Row extends object>(sql: string) {
+      if (sql.includes('FROM knowledge_colbert_index_state')) return { revision: 'current-index' } as unknown as Row
+      throw new Error(`Unexpected single-row query: ${sql}`)
+    },
     async getAll<Row extends object>(sql: string) {
+      if (sql.includes('WHERE rebuildRequired = 1')) return []
       if (sql.includes('FROM colbert_embeddings')) return await readCandidates() as readonly Row[]
       if (sql.includes('FROM knowledge_chunks')) return await readHits() as readonly Row[]
       throw new Error(`Unexpected query: ${sql}`)
@@ -192,7 +196,7 @@ it.each(['repository', 'provider', 'migrations'] as const)(
       await expect(f.index.clear()).resolves.toBeUndefined()
       expect(f.repository.listDocuments).toHaveBeenCalledTimes(2)
       expect(f.getDatabase).toHaveBeenCalledTimes(stage === 'repository' ? 1 : 2)
-      expect(f.run).toHaveBeenCalledTimes(4)
+      expect(f.run).toHaveBeenCalledTimes(8)
     } finally {
       gate.resolve()
       await results

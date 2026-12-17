@@ -28,7 +28,7 @@ import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
 import { assertKnowledgeChunkSourcesUnchanged, snapshotKnowledgeChunk } from '../domain/knowledgeMutationGuard'
 
 const MIGRATION_SCOPE = 'knowledge-agentic-index'
-const MIGRATION_VERSION = 2
+const MIGRATION_VERSION = 3
 const MAX_QUERY_LENGTH = 16_384
 const MAX_LIMIT = 24
 const MAX_PERSISTED_ROWS = 420
@@ -246,7 +246,7 @@ export function createSqliteKnowledgeAgenticIndex(
         },
       }, {
         scope: MIGRATION_SCOPE,
-        version: MIGRATION_VERSION,
+        version: 2,
         name: 'source-bound-agentic-indexes',
         async up(transaction) {
           await transaction.exec(`
@@ -273,41 +273,13 @@ export function createSqliteKnowledgeAgenticIndex(
             DELETE FROM indexing_jobs WHERE kind IN ('raptor-lite', 'graphrag-lite');
             UPDATE knowledge_chunks SET summaryNodeId = NULL;
           `)
-          const chunkSourceColumns = `id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd,
-            semanticBoundary, headingPathJson, entitiesJson, relationsJson, parentChunkId, qualityScore,
-            embeddingModelId, rerankSignalsJson, createdAt, retrievalRevision`
-          for (const [name, event, table, ids] of [
-            ['chunk_insert', 'INSERT', 'knowledge_chunks', 'NEW.documentId'],
-            ['chunk_delete', 'DELETE', 'knowledge_chunks', 'OLD.documentId'],
-            ['chunk_update', `UPDATE OF ${chunkSourceColumns}`, 'knowledge_chunks', 'OLD.documentId, NEW.documentId'],
-            ['document_insert', 'INSERT', 'knowledge_documents', 'NEW.id'],
-            ['document_delete', 'DELETE', 'knowledge_documents', 'OLD.id'],
-            ['document_update', 'UPDATE OF id, title, sourceUri, rawPath, contentHash', 'knowledge_documents', 'OLD.id, NEW.id'],
-          ]) {
-            await transaction.exec(`
-              CREATE TRIGGER knowledge_agentic_${name} AFTER ${event} ON ${table} BEGIN
-                UPDATE knowledge_agentic_index_state SET revision = lower(hex(randomblob(16))) WHERE id = 1;
-                INSERT OR IGNORE INTO knowledge_agentic_document_state (documentId, sourceRevision, indexRevision)
-                  SELECT id, lower(hex(randomblob(16))), lower(hex(randomblob(16))) FROM knowledge_documents WHERE id IN (${ids});
-                UPDATE knowledge_agentic_document_state
-                  SET sourceRevision = lower(hex(randomblob(16))), indexRevision = lower(hex(randomblob(16)))
-                  WHERE documentId IN (${ids});
-                DELETE FROM knowledge_agentic_document_state
-                  WHERE documentId IN (${ids}) AND NOT EXISTS (
-                    SELECT 1 FROM knowledge_documents WHERE knowledge_documents.id = knowledge_agentic_document_state.documentId
-                  );
-                -- Revoke references to the nodes being removed. Snapshot imports
-                -- may also preserve legacy IDs which this index does not own.
-                UPDATE knowledge_chunks SET summaryNodeId = NULL WHERE documentId IN (${ids})
-                  AND summaryNodeId IN (SELECT id FROM raptor_nodes WHERE documentId IN (${ids}));
-                DELETE FROM graph_relations WHERE documentId IN (${ids});
-                DELETE FROM graph_entities WHERE documentId IN (${ids});
-                DELETE FROM raptor_nodes WHERE documentId IN (${ids});
-                DELETE FROM indexing_jobs WHERE documentId IN (${ids}) AND kind IN ('raptor-lite', 'graphrag-lite');
-              END;
-            `)
-          }
+          await replaceAgenticSourceTriggers(transaction)
         },
+      }, {
+        scope: MIGRATION_SCOPE,
+        version: MIGRATION_VERSION,
+        name: 'preserve-agentic-recovery-state',
+        up: replaceAgenticSourceTriggers,
       }])
       // The marker survives a process exit or rebuild failure after migration.
       // Restore only previously indexed documents, using current canonical text.
@@ -503,6 +475,45 @@ export function createSqliteKnowledgeAgenticIndex(
   }
 
   return { synchronize, search, listJobs, deleteDocument, clear }
+}
+
+async function replaceAgenticSourceTriggers(transaction: SqliteExecutor): Promise<void> {
+  const chunkSourceColumns = `id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd,
+    semanticBoundary, headingPathJson, entitiesJson, relationsJson, parentChunkId, qualityScore,
+    embeddingModelId, rerankSignalsJson, createdAt, retrievalRevision`
+  for (const [name, event, table, ids] of [
+    ['chunk_insert', 'INSERT', 'knowledge_chunks', 'NEW.documentId'],
+    ['chunk_delete', 'DELETE', 'knowledge_chunks', 'OLD.documentId'],
+    ['chunk_update', `UPDATE OF ${chunkSourceColumns}`, 'knowledge_chunks', 'OLD.documentId, NEW.documentId'],
+    ['document_insert', 'INSERT', 'knowledge_documents', 'NEW.id'],
+    ['document_delete', 'DELETE', 'knowledge_documents', 'OLD.id'],
+    ['document_update', 'UPDATE OF id, title, sourceUri, rawPath, contentHash', 'knowledge_documents', 'OLD.id, NEW.id'],
+  ]) {
+    await transaction.exec(`
+      DROP TRIGGER IF EXISTS knowledge_agentic_${name};
+      CREATE TRIGGER knowledge_agentic_${name} AFTER ${event} ON ${table} BEGIN
+        UPDATE knowledge_agentic_index_state SET revision = lower(hex(randomblob(16))) WHERE id = 1;
+        INSERT INTO knowledge_agentic_document_state (documentId, sourceRevision, indexRevision)
+          SELECT id, lower(hex(randomblob(16))), lower(hex(randomblob(16))) FROM knowledge_documents WHERE id IN (${ids})
+            AND NOT EXISTS (SELECT 1 FROM knowledge_agentic_document_state WHERE documentId = knowledge_documents.id);
+        UPDATE knowledge_agentic_document_state
+          SET sourceRevision = lower(hex(randomblob(16))), indexRevision = lower(hex(randomblob(16)))
+          WHERE documentId IN (${ids});
+        DELETE FROM knowledge_agentic_document_state
+          WHERE documentId IN (${ids}) AND NOT EXISTS (
+            SELECT 1 FROM knowledge_documents WHERE knowledge_documents.id = knowledge_agentic_document_state.documentId
+          );
+        -- Revoke references to the nodes being removed. Snapshot imports
+        -- may also preserve legacy IDs which this index does not own.
+        UPDATE knowledge_chunks SET summaryNodeId = NULL WHERE documentId IN (${ids})
+          AND summaryNodeId IN (SELECT id FROM raptor_nodes WHERE documentId IN (${ids}));
+        DELETE FROM graph_relations WHERE documentId IN (${ids});
+        DELETE FROM graph_entities WHERE documentId IN (${ids});
+        DELETE FROM raptor_nodes WHERE documentId IN (${ids});
+        DELETE FROM indexing_jobs WHERE documentId IN (${ids}) AND kind IN ('raptor-lite', 'graphrag-lite');
+      END;
+    `)
+  }
 }
 
 async function readIndexRevision(database: SqliteExecutor, signal?: AbortSignal): Promise<string> {

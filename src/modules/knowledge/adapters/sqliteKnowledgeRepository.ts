@@ -609,24 +609,25 @@ export function createSqliteKnowledgeRepository(
     await value.transaction(async (transaction) => {
       await run(transaction, 'DELETE FROM knowledge_fts WHERE documentId = ?', [normalizedDocument.id], operation.signal)
       await run(transaction, 'DELETE FROM knowledge_chunks WHERE documentId = ?', [normalizedDocument.id], operation.signal)
+      const fields = [
+        normalizedDocument.title, normalizedDocument.mimeType, normalizedDocument.size, normalizedDocument.chunkCount,
+        normalizedDocument.status, normalizedDocument.error ?? null, normalizedDocument.sourceUri ?? null,
+        normalizedDocument.rawPath ?? null, normalizedDocument.contentHash ?? null,
+        normalizedDocument.createdAt, normalizedDocument.updatedAt,
+      ]
+      // Preserve source recovery state even before older index triggers upgrade.
+      // REPLACE deletes that state; an UPSERT can override a trigger's OR IGNORE.
       await run(transaction,
-        `INSERT OR REPLACE INTO knowledge_documents (
+        `UPDATE knowledge_documents SET title = ?, mimeType = ?, size = ?, chunkCount = ?, status = ?, error = ?,
+           sourceUri = ?, rawPath = ?, contentHash = ?, createdAt = ?, updatedAt = ? WHERE id = ?`,
+        [...fields, normalizedDocument.id], operation.signal,
+      )
+      await run(transaction,
+        `INSERT INTO knowledge_documents (
            id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          normalizedDocument.id,
-          normalizedDocument.title,
-          normalizedDocument.mimeType,
-          normalizedDocument.size,
-          normalizedDocument.chunkCount,
-          normalizedDocument.status,
-          normalizedDocument.error ?? null,
-          normalizedDocument.sourceUri ?? null,
-          normalizedDocument.rawPath ?? null,
-          normalizedDocument.contentHash ?? null,
-          normalizedDocument.createdAt,
-          normalizedDocument.updatedAt,
-        ],
+         ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           WHERE NOT EXISTS (SELECT 1 FROM knowledge_documents WHERE id = ?)`,
+        [normalizedDocument.id, ...fields, normalizedDocument.id],
         operation.signal,
       )
       for (const chunk of normalizedChunks) {

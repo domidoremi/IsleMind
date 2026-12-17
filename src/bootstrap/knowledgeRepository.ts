@@ -306,8 +306,8 @@ export async function deleteKnowledgeDocumentRecords(
     assertKnowledgeDocumentUnchanged(current, operation.expectedDocument)
   }
   try {
-    // ColBERT cleanup still needs canonical chunks. Recheck the guard in the
-    // canonical transaction and repair derived indexes if a late conflict wins.
+    // Recheck the guard in the canonical transaction and repair derived indexes
+    // if a late conflict wins after index cleanup.
     await deleteKnowledgeDocumentIndexes(documentId, operation)
     throwIfAborted(operation.signal)
     await knowledgeRepository.deleteDocument(documentId, operation)

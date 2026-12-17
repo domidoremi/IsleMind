@@ -924,7 +924,7 @@ it('retains an actual pasted draft after canonical SQL save failure and explicit
   await pasteDraft(screen)
   let fail = true
   host.hooks.beforeSql = async source => {
-    if (fail && source.includes('INSERT OR REPLACE INTO knowledge_documents')) { fail = false; throw new Error('Document save failed') }
+    if (fail && source.includes('INSERT INTO knowledge_documents')) { fail = false; throw new Error('Document save failed') }
   }
   await importText(screen)
   await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
@@ -970,7 +970,7 @@ it('does not repeat a successful actual text import when catalog readback fails 
   host.hooks.beforeSql = async source => {
     if (written && fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Import readback failed') }
   }
-  const baseline = writes('INSERT OR REPLACE INTO knowledge_documents').length
+  const baseline = writes('INSERT INTO knowledge_documents').length
   await importText(screen)
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeDisabled()
@@ -980,7 +980,7 @@ it('does not repeat a successful actual text import when catalog readback fails 
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   await ready(screen, added.title)
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
-  expect(writes('INSERT OR REPLACE INTO knowledge_documents')).toHaveLength(baseline + 1)
+  expect(writes('INSERT INTO knowledge_documents')).toHaveLength(baseline + 1)
   expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
 })
 
@@ -1041,7 +1041,7 @@ it('retires a pasted import queued at its canonical SQL write on actual unmount 
   const entered = deferred<void>()
   const release = deferred<void>()
   host.hooks.beforeSql = async source => {
-    if (source.includes('INSERT OR REPLACE INTO knowledge_documents')) { entered.resolve(); await release.promise }
+    if (source.includes('INSERT INTO knowledge_documents')) { entered.resolve(); await release.promise }
   }
   try {
     await importText(screen)
@@ -1488,12 +1488,12 @@ it('keeps actual cancelled-import readback debt after its adapter settles and re
     const recordsBeforeRetry = await freshRepository().listDocuments()
     expect(recordsBeforeRetry).toHaveLength(2)
     expect(recordsBeforeRetry.find(document => document.id !== saved.document.id)?.status).toBe('error')
-    const before = writes('INSERT OR REPLACE INTO knowledge_documents').length
+    const before = writes('INSERT INTO knowledge_documents').length
     await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
     await ready(screen, 'New reviewed notes')
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
     expect(await freshRepository().listDocuments()).toEqual(recordsBeforeRetry)
-    expect(writes('INSERT OR REPLACE INTO knowledge_documents')).toHaveLength(before)
+    expect(writes('INSERT INTO knowledge_documents')).toHaveLength(before)
     expect(screen.getByLabelText('contextPanel.body').props.value).toBe('New local knowledge without any supplier call.')
   } finally { release.resolve(); await host.idle() }
 })

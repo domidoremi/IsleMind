@@ -3042,43 +3042,8 @@ async function testSqliteKnowledgeAgenticIndex(knowledgeModule) {
 async function testSqliteKnowledgeColbertIndex(knowledgeModule) {
   const database = new Database(':memory:')
   try {
-    database.exec(`
-      CREATE TABLE schema_migrations (
-        scope TEXT NOT NULL,
-        version INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        appliedAt INTEGER NOT NULL,
-        PRIMARY KEY (scope, version)
-      );
-      CREATE TABLE knowledge_documents (
-        id TEXT PRIMARY KEY NOT NULL,
-        title TEXT NOT NULL,
-        mimeType TEXT NOT NULL,
-        size INTEGER NOT NULL,
-        chunkCount INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        sourceUri TEXT,
-        rawPath TEXT,
-        createdAt INTEGER NOT NULL,
-        updatedAt INTEGER NOT NULL
-      );
-      CREATE TABLE knowledge_chunks (
-        id TEXT PRIMARY KEY NOT NULL,
-        documentId TEXT NOT NULL,
-        title TEXT NOT NULL,
-        content TEXT NOT NULL,
-        ordinal INTEGER NOT NULL,
-        chunkIndex INTEGER,
-        createdAt INTEGER NOT NULL
-      );
-      INSERT INTO knowledge_documents
-        (id, title, mimeType, size, chunkCount, status, sourceUri, rawPath, createdAt, updatedAt)
-      VALUES ('document-colbert', 'ColBERT notes', 'text/plain', 64, 1, 'ready',
-        'file:///notes/colbert.md', '/notes/colbert.md', 100, 100);
-      INSERT INTO knowledge_chunks (id, documentId, title, content, ordinal, chunkIndex, createdAt)
-      VALUES ('chunk-colbert', 'document-colbert', 'ColBERT notes',
-        'island migration preserves local knowledge', 0, 0, 100);
-    `)
+    database.exec('PRAGMA foreign_keys = ON')
+    let invalidHit = false
     const executor = {
       async exec(source) { database.exec(source) },
       async run(source, parameters = []) {
@@ -3089,7 +3054,10 @@ async function testSqliteKnowledgeColbertIndex(knowledgeModule) {
         return database.query(source).get(...parameters) ?? null
       },
       async getAll(source, parameters = []) {
-        return database.query(source).all(...parameters)
+        const rows = database.query(source).all(...parameters)
+        return invalidHit && source.includes('FROM knowledge_chunks AS c')
+          ? rows.map(row => ({ ...row, createdAt: 'invalid' }))
+          : rows
       },
     }
     const provider = {
@@ -3110,13 +3078,7 @@ async function testSqliteKnowledgeColbertIndex(knowledgeModule) {
         }
       },
     }
-    const repository = {
-      async listDocuments() { return [] },
-      async listChunks() { return [] },
-      async saveDocument() {},
-      async deleteDocument() {},
-      async updateDocumentStatus() {},
-    }
+    const repository = knowledgeModule.createSqliteKnowledgeRepository(provider)
     const index = knowledgeModule.createSqliteKnowledgeColbertIndex(provider, {
       repository,
       clock: { now: () => 200 },
@@ -3132,6 +3094,11 @@ async function testSqliteKnowledgeColbertIndex(knowledgeModule) {
       chunkIndex: 0,
       createdAt: 100,
     }
+    await repository.saveDocument({
+      schema: knowledgeModule.KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
+      id: chunk.documentId, title: chunk.title, mimeType: 'text/plain', size: 64, chunkCount: 1, status: 'ready',
+      sourceUri: 'file:///notes/colbert.md', rawPath: '/notes/colbert.md', createdAt: 100, updatedAt: 100,
+    }, [chunk])
     const synchronized = await index.synchronize([chunk], { signal })
     assert.equal(synchronized.documentCount, 1)
     assert.ok(synchronized.tokenCount > 0)
@@ -3148,12 +3115,19 @@ async function testSqliteKnowledgeColbertIndex(knowledgeModule) {
     assert.equal(hit.score, 1)
 
     database.query("UPDATE knowledge_chunks SET createdAt = 'invalid' WHERE id = ?").run(chunk.id)
+    assert.deepEqual(
+      await index.search({ query: 'island', limit: 4, signal }), [],
+      'canonical source changes revoke the previous ColBERT tokens',
+    )
+    database.query('UPDATE knowledge_chunks SET createdAt = ? WHERE id = ?').run(100, chunk.id)
+    await index.synchronize(await repository.listChunks(chunk.documentId), { signal })
+    invalidHit = true
     await assert.rejects(
       index.search({ query: 'island', limit: 4, signal }),
       knowledgeModule.KnowledgeColbertIndexDataError,
       'invalid persisted ColBERT candidates are rejected at the target boundary',
     )
-    database.query('UPDATE knowledge_chunks SET createdAt = ? WHERE id = ?').run(100, chunk.id)
+    invalidHit = false
 
     const cancellation = new AbortController()
     cancellation.abort()
@@ -6691,7 +6665,7 @@ async function testSqliteKnowledgeRepository(knowledgeModule) {
     createdAt: 3_100,
   }
   await repository.saveDocument(document, [chunk])
-  const documentInsert = fixture.calls.find((call) => call.kind === 'run' && call.source.includes('INSERT OR REPLACE INTO knowledge_documents'))
+  const documentInsert = fixture.calls.find((call) => call.kind === 'run' && call.source.includes('INSERT INTO knowledge_documents'))
   assert.ok(documentInsert.parameters.includes(document.sourceUri))
   assert.ok(documentInsert.parameters.includes(document.rawPath))
   assert.ok(documentInsert.parameters.includes(document.contentHash))

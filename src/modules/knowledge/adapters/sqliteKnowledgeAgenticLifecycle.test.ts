@@ -92,10 +92,25 @@ async function fixture() {
     }
     await database.exec('DROP TABLE knowledge_agentic_index_state')
     await database.exec('DROP TABLE knowledge_agentic_document_state')
-    await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-agentic-index', 2])
+    await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?', ['knowledge-agentic-index', 2])
+  }
+  async function useVersionTwoSourceTriggers() {
+    const triggers = await database.getAll<{ name: string; sql: string }>(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'knowledge_agentic_%'",
+    )
+    for (const { name, sql } of triggers) {
+      if (!/^knowledge_agentic_[a-z_]+$/.test(name)) throw new Error('Unexpected trigger name')
+      const legacySql = sql
+        .replace('INSERT INTO knowledge_agentic_document_state', 'INSERT OR IGNORE INTO knowledge_agentic_document_state')
+        .replace('AND NOT EXISTS (SELECT 1 FROM knowledge_agentic_document_state WHERE documentId = knowledge_documents.id)', '')
+      if (sql === legacySql) throw new Error('Source trigger fixture was not downgraded')
+      await database.exec(`DROP TRIGGER ${name}`)
+      await database.exec(legacySql)
+    }
+    await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-agentic-index', 3])
   }
   return {
-    database, native, repository, index, otherIndex, chunks, save, search, storage, clock, useLegacyIndexSchema,
+    database, native, repository, index, otherIndex, chunks, save, search, storage, clock, useLegacyIndexSchema, useVersionTwoSourceTriggers,
     beforeOpen: (hook?: typeof beforeOpen) => { beforeOpen = hook },
     afterRead: (hook?: typeof afterRead) => { afterRead = hook },
     createIndex: (provider: SqliteDatabaseProvider = storage) => createSqliteKnowledgeAgenticIndex(provider, { repository, clock }),
@@ -459,12 +474,14 @@ it('upgrades a legacy index atomically, retries after migration failure, and pre
   } finally { f.close() }
 })
 
-it('resumes legacy recovery from durable canonical sources after a post-migration rebuild failure', async () => {
+it.each(['unchanged', 'replacement', 'replacement-recursive'] as const)(
+  'resumes legacy recovery with %s sources after a rebuild failure', async change => {
   const f = await fixture()
   try {
     await f.index.synchronize(f.chunks)
     const sourceRevisions = await f.database.getAll('SELECT id, retrievalRevision FROM knowledge_chunks')
     await f.useLegacyIndexSchema()
+    await f.database.exec(`PRAGMA recursive_triggers = ${change === 'replacement-recursive' ? 'ON' : 'OFF'}`)
     const failure = new Error('Legacy rebuild interrupted')
     const interrupted = f.createIndex({ get: async () => ({
       ...f.database,
@@ -480,11 +497,63 @@ it('resumes legacy recovery from durable canonical sources after a post-migratio
     await expect(interrupted.search(input)).rejects.toBe(failure)
     expect(await f.database.getFirst('SELECT rebuildRequired FROM knowledge_agentic_document_state WHERE documentId = ?', ['a'])).toEqual({ rebuildRequired: 1 })
     expect(f.counts()).toMatchObject({ entities: 0, relations: 0, summaries: 0 })
+    if (change !== 'unchanged') await f.save('Replacement travel notes')
     const resumed = f.createIndex()
-    expect((await resumed.search(input)).length).toBeGreaterThan(0)
+    const hits = await resumed.search(input)
+    expect(hits.length).toBeGreaterThan(0)
+    if (change !== 'unchanged') expect(hits.some(hit => hit.content.includes('Replacement travel notes'))).toBe(true)
     expect(await f.database.getFirst('SELECT rebuildRequired FROM knowledge_agentic_document_state WHERE documentId = ?', ['a'])).toEqual({ rebuildRequired: 0 })
-    expect(await f.database.getAll('SELECT id, retrievalRevision FROM knowledge_chunks')).toEqual(sourceRevisions)
+    if (change === 'unchanged') expect(await f.database.getAll('SELECT id, retrievalRevision FROM knowledge_chunks')).toEqual(sourceRevisions)
     expect((await resumed.listJobs()).map(job => job.status)).toEqual(['done', 'done'])
+  } finally { f.close() }
+})
+
+it('upgrades existing version-two source triggers atomically without resetting valid index data', async () => {
+  const f = await fixture()
+  try {
+    await f.index.synchronize(f.chunks)
+    await f.useVersionTwoSourceTriggers()
+    const before = await f.database.getAll("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'knowledge_agentic_%' ORDER BY name")
+    const state = await f.database.getFirst('SELECT * FROM knowledge_agentic_index_state')
+    const sourceRevisions = await f.database.getAll('SELECT id, retrievalRevision FROM knowledge_chunks')
+    const counts = f.counts()
+    let fail = true
+    const failure = new Error('Source trigger upgrade interrupted')
+    const migrating = f.createIndex({ get: async () => ({
+      ...f.database,
+      transaction: work => f.database.transaction(transaction => work({
+        ...transaction,
+        async exec(sql) {
+          await transaction.exec(sql)
+          if (fail && sql.includes('CREATE TRIGGER knowledge_agentic_document_update')) throw failure
+        },
+      })),
+    }) })
+    const input = { query: 'Island memory', limit: 4, techniques: ['raptor'] as const }
+    await expect(migrating.search(input)).rejects.toBe(failure)
+    expect(await f.database.getAll("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'knowledge_agentic_%' ORDER BY name")).toEqual(before)
+    expect(await f.database.getFirst('SELECT version FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-agentic-index', 3])).toBeNull()
+    expect(await f.database.getFirst('SELECT * FROM knowledge_agentic_index_state')).toEqual(state)
+    expect(f.counts()).toEqual(counts)
+    fail = false
+    expect((await migrating.search(input)).length).toBeGreaterThan(0)
+    expect(await f.database.getFirst('SELECT * FROM knowledge_agentic_index_state')).toEqual(state)
+    expect(await f.database.getAll('SELECT id, retrievalRevision FROM knowledge_chunks')).toEqual(sourceRevisions)
+    expect(f.counts()).toEqual(counts)
+    await f.database.run('UPDATE knowledge_agentic_document_state SET rebuildRequired = 1 WHERE documentId = ?', ['a'])
+    await f.save('Replacement travel notes')
+    expect((await f.createIndex().search({ ...input, query: 'travel' }))[0]?.content).toContain('Replacement travel notes')
+  } finally { f.close() }
+})
+
+it('can replace source records before lazy version-two index trigger upgrades', async () => {
+  const f = await fixture()
+  try {
+    await f.index.synchronize(f.chunks)
+    await f.useVersionTwoSourceTriggers()
+    await f.database.run('UPDATE knowledge_agentic_document_state SET rebuildRequired = 1 WHERE documentId = ?', ['a'])
+    await f.save('Replacement travel notes')
+    expect((await f.createIndex().search({ query: 'travel', limit: 4, techniques: ['raptor'] }))[0]?.content).toContain('Replacement travel notes')
   } finally { f.close() }
 })
 

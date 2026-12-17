@@ -7,6 +7,7 @@ import {
   type SqliteValue,
 } from '@/platform/storage'
 import * as v from 'valibot'
+import { KnowledgeRepositoryConflictError } from '../contracts'
 import type {
   KnowledgeChunkRecord,
   KnowledgeDocumentRepository,
@@ -15,9 +16,10 @@ import type {
 import { createLocalKnowledgeEmbedding, tokenizeKnowledgeText } from '../domain/localVectorIndex'
 import type { KnowledgeScope } from '../domain/knowledgeScope'
 import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { assertKnowledgeChunkSourcesUnchanged, snapshotKnowledgeChunk } from '../domain/knowledgeMutationGuard'
 
 const MIGRATION_SCOPE = 'knowledge-colbert-index'
-const MIGRATION_VERSION = 1
+const MIGRATION_VERSION = 2
 const MODEL_ID = 'local-token-hash-v1'
 const MAX_INDEX_TOKENS = 48
 const MAX_QUERY_TOKENS = 24
@@ -120,7 +122,7 @@ export function createSqliteKnowledgeColbertIndex(
       const value = await databaseProvider.get()
       await applySqliteMigrations(value, [{
         scope: MIGRATION_SCOPE,
-        version: MIGRATION_VERSION,
+        version: 1,
         name: 'target-colbert-lite-index',
         async up(transaction) {
           await transaction.exec(`
@@ -149,7 +151,69 @@ export function createSqliteKnowledgeColbertIndex(
             );
           `)
         },
+      }, {
+        scope: MIGRATION_SCOPE,
+        version: MIGRATION_VERSION,
+        name: 'source-bound-colbert-index',
+        async up(transaction) {
+          await transaction.exec(`
+            CREATE TABLE knowledge_colbert_index_state (
+              id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+              revision TEXT NOT NULL
+            );
+            INSERT INTO knowledge_colbert_index_state (id, revision) VALUES (1, lower(hex(randomblob(16))));
+            CREATE TABLE knowledge_colbert_document_state (
+              documentId TEXT PRIMARY KEY NOT NULL,
+              sourceRevision TEXT NOT NULL,
+              rebuildRequired INTEGER NOT NULL DEFAULT 0 CHECK (rebuildRequired IN (0, 1))
+            );
+            INSERT INTO knowledge_colbert_document_state (documentId, sourceRevision, rebuildRequired)
+              SELECT document.id, lower(hex(randomblob(16))),
+                CASE WHEN EXISTS (SELECT 1 FROM colbert_embeddings AS token
+                  JOIN knowledge_chunks AS chunk ON chunk.id = token.chunkId WHERE chunk.documentId = document.id)
+                  OR EXISTS (SELECT 1 FROM indexing_jobs WHERE documentId = document.id AND kind = 'colbert-lite' AND status = 'done')
+                  THEN 1 ELSE 0 END
+              FROM knowledge_documents AS document;
+            DELETE FROM colbert_embeddings;
+            DELETE FROM indexing_jobs WHERE kind = 'colbert-lite';
+          `)
+          const chunkSourceColumns = `id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd,
+            semanticBoundary, headingPathJson, entitiesJson, relationsJson, parentChunkId, qualityScore,
+            embeddingModelId, rerankSignalsJson, createdAt, retrievalRevision`
+          for (const [name, event, table, documentIds, chunkIds] of [
+            ['chunk_insert', 'INSERT', 'knowledge_chunks', 'NEW.documentId', 'NEW.id'],
+            ['chunk_delete', 'DELETE', 'knowledge_chunks', 'OLD.documentId', 'OLD.id'],
+            ['chunk_update', `UPDATE OF ${chunkSourceColumns}`, 'knowledge_chunks', 'OLD.documentId, NEW.documentId', 'OLD.id, NEW.id'],
+            ['document_insert', 'INSERT', 'knowledge_documents', 'NEW.id', 'NULL'],
+            ['document_delete', 'DELETE', 'knowledge_documents', 'OLD.id', 'NULL'],
+            ['document_update', 'UPDATE OF id, title, sourceUri, rawPath, contentHash', 'knowledge_documents', 'OLD.id, NEW.id', 'NULL'],
+          ]) {
+            await transaction.exec(`
+              CREATE TRIGGER knowledge_colbert_${name} AFTER ${event} ON ${table} BEGIN
+                UPDATE knowledge_colbert_index_state SET revision = lower(hex(randomblob(16))) WHERE id = 1;
+                INSERT INTO knowledge_colbert_document_state (documentId, sourceRevision)
+                  SELECT id, lower(hex(randomblob(16))) FROM knowledge_documents WHERE id IN (${documentIds})
+                    AND NOT EXISTS (SELECT 1 FROM knowledge_colbert_document_state WHERE documentId = knowledge_documents.id);
+                UPDATE knowledge_colbert_document_state SET sourceRevision = lower(hex(randomblob(16)))
+                  WHERE documentId IN (${documentIds});
+                DELETE FROM knowledge_colbert_document_state WHERE documentId IN (${documentIds}) AND NOT EXISTS (
+                  SELECT 1 FROM knowledge_documents WHERE knowledge_documents.id = knowledge_colbert_document_state.documentId
+                );
+                DELETE FROM colbert_embeddings WHERE chunkId IN (${chunkIds})
+                  OR chunkId IN (SELECT id FROM knowledge_chunks WHERE documentId IN (${documentIds}));
+                DELETE FROM indexing_jobs WHERE documentId IN (${documentIds}) AND kind = 'colbert-lite';
+              END;
+            `)
+          }
+        },
       }])
+      const legacyDocuments = await value.getAll<{ documentId: string }>(
+        'SELECT documentId FROM knowledge_colbert_document_state WHERE rebuildRequired = 1 ORDER BY documentId',
+      )
+      for (const { documentId } of legacyDocuments) {
+        const chunks = await dependencies.repository.listChunks(documentId)
+        await synchronizeDocument(value, documentId, chunks.map(snapshotKnowledgeChunk), undefined, true)
+      }
       return value
     })().catch((error: unknown) => {
       if (initialized === pending) initialized = undefined
@@ -170,50 +234,71 @@ export function createSqliteKnowledgeColbertIndex(
     options: KnowledgeRepositoryOperationOptions = {},
   ): Promise<KnowledgeColbertSynchronizationResult> {
     throwIfAborted(options.signal)
-    const byDocument = validateAndGroupChunks(chunks)
+    const sourceChunks = chunks.map(snapshotKnowledgeChunk)
+    const byDocument = validateAndGroupChunks(sourceChunks)
     if (!byDocument.size) return { documentCount: 0, chunkCount: 0, tokenCount: 0 }
     const value = await database(options.signal)
-    const now = normalizeTimestamp(clock.now())
     let tokenCount = 0
 
     for (const [documentId, documentChunks] of byDocument) {
       throwIfAborted(options.signal)
-      await value.transaction(async (transaction) => {
-        await writeJob(transaction, documentId, 'running', 0, now, options.signal)
-        await run(
-          transaction,
-          'DELETE FROM colbert_embeddings WHERE chunkId IN (SELECT id FROM knowledge_chunks WHERE documentId = ?)',
-          [documentId],
-          options.signal,
-        )
-        for (const chunk of documentChunks) {
-          throwIfAborted(options.signal)
-          const tokens = uniqueTokens(chunk.content, MAX_INDEX_TOKENS)
-          tokenCount += tokens.length
-          for (const [tokenIndex, token] of tokens.entries()) {
-            await run(
-              transaction,
-              `INSERT OR REPLACE INTO colbert_embeddings
-                (id, chunkId, tokenIndex, token, embeddingJson, model, updatedAt)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
-              [
-                `colbert-${chunk.id}-${tokenIndex}`,
-                chunk.id,
-                tokenIndex,
-                token,
-                JSON.stringify(createLocalKnowledgeEmbedding(token)),
-                MODEL_ID,
-                now,
-              ],
-              options.signal,
-            )
-          }
-        }
-        await writeJob(transaction, documentId, 'done', 1, now, options.signal)
-      })
-      throwIfAborted(options.signal)
+      tokenCount += await synchronizeDocument(value, documentId, documentChunks, options.signal)
     }
-    return { documentCount: byDocument.size, chunkCount: chunks.length, tokenCount }
+    return { documentCount: byDocument.size, chunkCount: sourceChunks.length, tokenCount }
+  }
+
+  async function synchronizeDocument(
+    value: SqliteDatabase, documentId: string, chunks: readonly KnowledgeChunkRecord[],
+    signal?: AbortSignal, restoringLegacy = false,
+  ): Promise<number> {
+    const initialState = await readDocumentState(value, documentId, signal)
+    if (restoringLegacy && !initialState?.rebuildRequired) return 0
+    if (!initialState) throw new KnowledgeRepositoryConflictError()
+    const current = await dependencies.repository.listChunks(documentId, { signal })
+    assertKnowledgeChunkSourcesUnchanged(current, chunks)
+    const now = normalizeTimestamp(clock.now())
+    const count = await value.transaction(async (transaction) => {
+      const state = await readDocumentState(transaction, documentId, signal)
+      if (restoringLegacy && !state?.rebuildRequired) return 0
+      if (initialState.sourceRevision !== state?.sourceRevision) throw new KnowledgeRepositoryConflictError()
+      await advanceIndexRevision(transaction, signal)
+      await writeJob(transaction, documentId, 'running', 0, now, signal)
+      await run(
+        transaction,
+        'DELETE FROM colbert_embeddings WHERE chunkId IN (SELECT id FROM knowledge_chunks WHERE documentId = ?)',
+        [documentId],
+        signal,
+      )
+      let tokenCount = 0
+      for (const chunk of chunks) {
+        throwIfAborted(signal)
+        const tokens = uniqueTokens(chunk.content, MAX_INDEX_TOKENS)
+        tokenCount += tokens.length
+        for (const [tokenIndex, token] of tokens.entries()) {
+          await run(
+            transaction,
+            `INSERT OR REPLACE INTO colbert_embeddings
+              (id, chunkId, tokenIndex, token, embeddingJson, model, updatedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              `colbert-${chunk.id}-${tokenIndex}`,
+              chunk.id,
+              tokenIndex,
+              token,
+              JSON.stringify(createLocalKnowledgeEmbedding(token)),
+              MODEL_ID,
+              now,
+            ],
+            signal,
+          )
+        }
+      }
+      await writeJob(transaction, documentId, 'done', 1, now, signal)
+      await run(transaction, 'UPDATE knowledge_colbert_document_state SET rebuildRequired = 0 WHERE documentId = ?', [documentId], signal)
+      return tokenCount
+    })
+    throwIfAborted(signal)
+    return count
   }
 
   async function search(input: KnowledgeColbertSearchInput): Promise<readonly KnowledgeColbertSearchHit[]> {
@@ -223,6 +308,7 @@ export function createSqliteKnowledgeColbertIndex(
     if (!tokens.length) return []
     const scope = sqliteKnowledgeScope(input.knowledgeScope)
     const value = await database(input.signal)
+    const revision = await readIndexRevision(value, input.signal)
     const placeholders = tokens.map(() => '?').join(',')
     const candidateRows = await getAll(
       value,
@@ -252,10 +338,11 @@ export function createSqliteKnowledgeColbertIndex(
       input.signal,
     )
     const matchedByChunkId = new Map(matches.map((row) => [row.chunkId, row.matched] as const))
-    return hitRows
+    const results = hitRows
       .map((row) => normalizeSearchHit(row, matchedByChunkId, tokens.length))
       .sort((left, right) => right.score - left.score)
       .slice(0, limit)
+    return value.transaction(async transaction => revision === await readIndexRevision(transaction, input.signal) ? results : [])
   }
 
   async function deleteDocument(
@@ -265,6 +352,9 @@ export function createSqliteKnowledgeColbertIndex(
     const id = normalizeIdentifier(documentId, 'document id')
     const value = await database(options.signal)
     await value.transaction(async (transaction) => {
+      await advanceIndexRevision(transaction, options.signal)
+      await run(transaction, `UPDATE knowledge_colbert_document_state
+        SET sourceRevision = lower(hex(randomblob(16))), rebuildRequired = 0 WHERE documentId = ?`, [id], options.signal)
       await run(
         transaction,
         'DELETE FROM colbert_embeddings WHERE chunkId IN (SELECT id FROM knowledge_chunks WHERE documentId = ?)',
@@ -284,6 +374,9 @@ export function createSqliteKnowledgeColbertIndex(
   async function clear(options: KnowledgeRepositoryOperationOptions = {}): Promise<void> {
     const value = await database(options.signal)
     await value.transaction(async (transaction) => {
+      await advanceIndexRevision(transaction, options.signal)
+      await run(transaction, `UPDATE knowledge_colbert_document_state
+        SET sourceRevision = lower(hex(randomblob(16))), rebuildRequired = 0`, [], options.signal)
       await run(transaction, 'DELETE FROM colbert_embeddings', [], options.signal)
       await run(transaction, "DELETE FROM indexing_jobs WHERE kind = 'colbert-lite'", [], options.signal)
     })
@@ -291,6 +384,32 @@ export function createSqliteKnowledgeColbertIndex(
   }
 
   return { synchronize, search, deleteDocument, clear }
+}
+
+async function readIndexRevision(database: SqliteExecutor, signal?: AbortSignal): Promise<string> {
+  throwIfAborted(signal)
+  const row = await database.getFirst<{ revision: string }>('SELECT revision FROM knowledge_colbert_index_state WHERE id = 1')
+  throwIfAborted(signal)
+  if (typeof row?.revision !== 'string' || !row.revision) throw new KnowledgeColbertIndexDataError()
+  return row.revision
+}
+
+async function readDocumentState(
+  database: SqliteExecutor, documentId: string, signal?: AbortSignal,
+): Promise<{ sourceRevision: string; rebuildRequired: number } | undefined> {
+  throwIfAborted(signal)
+  const row = await database.getFirst<{ sourceRevision: string; rebuildRequired: number }>(
+    'SELECT sourceRevision, rebuildRequired FROM knowledge_colbert_document_state WHERE documentId = ?', [documentId],
+  )
+  throwIfAborted(signal)
+  if (!row) return undefined
+  if (typeof row.sourceRevision !== 'string' || !row.sourceRevision
+    || (row.rebuildRequired !== 0 && row.rebuildRequired !== 1)) throw new KnowledgeColbertIndexDataError()
+  return row
+}
+
+async function advanceIndexRevision(database: SqliteExecutor, signal?: AbortSignal): Promise<void> {
+  await run(database, 'UPDATE knowledge_colbert_index_state SET revision = lower(hex(randomblob(16))) WHERE id = 1', [], signal)
 }
 
 function validateAndGroupChunks(
