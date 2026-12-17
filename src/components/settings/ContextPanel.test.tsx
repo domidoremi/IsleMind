@@ -212,6 +212,48 @@ it('exposes search and reading without opening recovery or import, retaining the
   expect(mockDocumentDelete).not.toHaveBeenCalled()
 })
 
+it('blocks other asset mutations during a pending asset write without blocking reading', async () => {
+  const first = { id: 'first-document', title: 'First notes', mimeType: 'text/plain', size: 20, chunkCount: 1,
+    status: 'ready' as const, createdAt: 1, updatedAt: 1 }
+  const second = { ...first, id: 'second-document', title: 'Second notes' }
+  mockDocuments.mockResolvedValue([first, second])
+  let finishDeletion: (() => void) | undefined
+  mockDocumentDelete.mockReturnValueOnce(new Promise<void>(resolve => { finishDeletion = resolve }))
+  const open = jest.fn()
+  const screen = await render(<ContextPanel providers={[]} section="knowledge" onOpenKnowledge={open} />)
+  try {
+    const firstCard = within(screen.getByTestId(`knowledge-item-${first.id}`))
+    await fireEvent.press(firstCard.getByLabelText('capabilityExperience.moreActions'))
+    await fireEvent.press(firstCard.getByLabelText('common.delete'))
+    expect(mockDocumentDelete).toHaveBeenCalledTimes(1)
+    const secondCard = within(screen.getByTestId(`knowledge-item-${second.id}`))
+    await fireEvent.press(secondCard.getByLabelText('capabilityExperience.moreActions'))
+    expect(secondCard.getByLabelText('common.delete')).toBeDisabled()
+    expect(screen.getByLabelText('contextPanel.clearTitle')).toBeDisabled()
+    const confirmations = mockConfirm.mock.calls.length
+    await fireEvent.press(secondCard.getByLabelText('common.delete'))
+    await fireEvent.press(screen.getByLabelText('contextPanel.clearTitle'))
+    expect(mockConfirm).toHaveBeenCalledTimes(confirmations)
+    expect(mockDocumentDelete).toHaveBeenCalledTimes(1)
+    expect(mockDocumentClear).not.toHaveBeenCalled()
+    expect(secondCard.getByLabelText('contextExperience.readDocument')).toBeEnabled()
+    await fireEvent.press(secondCard.getByLabelText('contextExperience.readDocument'))
+    expect(open).toHaveBeenCalledWith(second.id)
+    mockDocuments.mockResolvedValue([second])
+    await act(() => finishDeletion?.())
+    await waitFor(() => expect(screen.queryByText('common.loading')).toBeNull())
+    const refreshedCard = within(screen.getByTestId(`knowledge-item-${second.id}`))
+    if (!refreshedCard.queryByLabelText('common.delete')) {
+      await fireEvent.press(refreshedCard.getByLabelText('capabilityExperience.moreActions'))
+    }
+    expect(refreshedCard.getByLabelText('common.delete')).toBeEnabled()
+    expect(screen.getByLabelText('contextPanel.clearTitle')).toBeEnabled()
+  } finally {
+    finishDeletion?.()
+    await screen.unmount()
+  }
+})
+
 function Page() {
   return <SettingsEditBoundary><SettingsSectionContext.Provider value={{ target: 'local-model-mirror', register: () => undefined }}><ContextPanel providers={[]} section="context" /></SettingsSectionContext.Provider></SettingsEditBoundary>
 }

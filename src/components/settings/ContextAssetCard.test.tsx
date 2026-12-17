@@ -64,6 +64,31 @@ async function asset(kind: 'delete' | 'clear', action: () => Promise<void>) {
   }
 }
 
+it('keeps disabled asset actions unavailable while reading remains available', async () => {
+  const remove = jest.fn(async () => undefined)
+  const toggle = jest.fn(async () => undefined)
+  const open = jest.fn()
+  const element = (disabled: boolean) => <ContextAssetCard title="Saved document" description="Stored content"
+    disabled={disabled} trailing="Toggle memory" onToggle={toggle} onOpen={open} onDelete={remove} />
+  const screen = await render(element(true))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+  expect(screen.getByLabelText('Toggle memory')).toBeDisabled()
+  expect(screen.getByLabelText('common.delete')).toBeDisabled()
+  await fireEvent.press(screen.getByLabelText('Toggle memory'))
+  await fireEvent.press(screen.getByLabelText('common.delete'))
+  expect(toggle).not.toHaveBeenCalled()
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(remove).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('contextExperience.readDocument')).toBeEnabled()
+  await fireEvent.press(screen.getByLabelText('contextExperience.readDocument'))
+  expect(open).toHaveBeenCalledTimes(1)
+  await screen.rerender(element(false))
+  expect(screen.getByLabelText('Toggle memory')).toBeEnabled()
+  expect(screen.getByLabelText('common.delete')).toBeEnabled()
+  await fireEvent.press(screen.getByLabelText('Toggle memory'))
+  expect(toggle).toHaveBeenCalledTimes(1)
+})
+
 describe.each(['delete', 'clear'] as const)('%s confirmation lifetime', kind => {
   it('rejects approval after blur and requires a fresh confirmation after refocus', async () => {
     const oldApproval = deferred<boolean>()

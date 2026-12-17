@@ -49,14 +49,15 @@ function useAssetConfirmation(action: () => Promise<void>, title: string, messag
   return { busy, confirm }
 }
 
-export function ContextAssetList({ title, empty, emptyDetail, emptyVisible = false, children, onClear }: {
-  title: string; empty: string; emptyDetail?: string; emptyVisible?: boolean; children: ReactNode; onClear: () => Promise<void>
+export function ContextAssetList({ title, empty, emptyDetail, emptyVisible = false, disabled = false, children, onClear }: {
+  title: string; empty: string; emptyDetail?: string; emptyVisible?: boolean; disabled?: boolean; children: ReactNode; onClear: () => Promise<void>
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const typography = colors.design!.semantic.typography
   const clearLabel = t('contextPanel.clearTitle', { title })
   const removal = useAssetConfirmation(onClear, clearLabel, t('contextPanel.clearConfirm'), t('contextPanel.clear'))
+  const actionsDisabled = disabled || removal.busy
   return <View style={{ marginTop: 24, gap: 16 }}>
     <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{title}</Text>
     {emptyVisible ? <WorkspaceSurface role="support" style={{ gap: 8 }}>
@@ -66,7 +67,7 @@ export function ContextAssetList({ title, empty, emptyDetail, emptyVisible = fal
     {!emptyVisible ? <View style={{ borderTopWidth: 1, borderTopColor: colors.ui.section.divider, paddingTop: 12, gap: 4 }}>
       <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('contextExperience.clearScope')}</Text>
       <IslePressable accessibilityRole="button" accessibilityLabel={clearLabel}
-        disabled={removal.busy} accessibilityState={{ busy: removal.busy, disabled: removal.busy }}
+        disabled={actionsDisabled} accessibilityState={{ busy: removal.busy, disabled: actionsDisabled }}
         onPress={() => void removal.confirm()} style={{ minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' }}>
         <Text style={[typography.label, { color: colors.ui.tone.danger.foreground }]}>{clearLabel}</Text>
       </IslePressable>
@@ -76,16 +77,17 @@ export function ContextAssetList({ title, empty, emptyDetail, emptyVisible = fal
 
 export interface ContextAssetCardProps {
   title: string; description: string; statusLabel?: string; meta?: string; deleteName?: string; trailing?: string
-  testID?: string; onOpen?: () => void; onToggle?: () => Promise<void>; onDelete: () => Promise<void>
+  testID?: string; disabled?: boolean; onOpen?: () => void; onToggle?: () => Promise<void>; onDelete: () => Promise<void>
 }
 
-export function ContextAssetCard({ title, description, statusLabel, meta, deleteName, trailing, testID, onOpen, onToggle, onDelete }: ContextAssetCardProps) {
+export function ContextAssetCard({ title, description, statusLabel, meta, deleteName, trailing, testID, disabled = false, onOpen, onToggle, onDelete }: ContextAssetCardProps) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const typography = colors.design!.semantic.typography
   const [detailsOpen, setDetailsOpen] = useState(false)
   const removal = useAssetConfirmation(onDelete, t('contextPanel.deleteItemTitle'),
     t('contextPanel.deleteItemConfirm', { title: deleteName || title }), t('common.delete'))
+  const actionsDisabled = disabled || removal.busy
   return <WorkspaceSurface role="task" testID={testID} style={{ gap: 12 }}>
     <Text accessibilityRole="header" style={[onOpen ? typography.title : typography.label, { color: onOpen ? colors.text : colors.textSecondary }]}>{title}</Text>
     <Text selectable style={[typography.body, { color: colors.text }]}>{description}</Text>
@@ -104,12 +106,13 @@ export function ContextAssetCard({ title, description, statusLabel, meta, delete
         <Text style={[typography.label, { color: colors.ui.icon.accentForeground }]}>{t('contextExperience.read')}</Text>
       </IslePressable> : null}
       {trailing && onToggle ? <IslePressable accessibilityRole="button" accessibilityLabel={trailing}
+        disabled={actionsDisabled} accessibilityState={{ disabled: actionsDisabled }}
         onPress={() => void onToggle()} style={{ minHeight: 44, justifyContent: 'center' }}>
         <Text style={[typography.label, { color: colors.ui.icon.accentForeground }]}>{trailing}</Text>
       </IslePressable> : null}
     </>}>
-      <IslePressable accessibilityRole="button" accessibilityLabel={t('common.delete')} disabled={removal.busy}
-        accessibilityState={{ busy: removal.busy, disabled: removal.busy }} onPress={() => void removal.confirm()}
+      <IslePressable accessibilityRole="button" accessibilityLabel={t('common.delete')} disabled={actionsDisabled}
+        accessibilityState={{ busy: removal.busy, disabled: actionsDisabled }} onPress={() => void removal.confirm()}
         style={{ minHeight: 44, justifyContent: 'center' }}>
         <Text style={[typography.label, { color: colors.ui.tone.danger.foreground }]}>{t('common.delete')}</Text>
       </IslePressable>

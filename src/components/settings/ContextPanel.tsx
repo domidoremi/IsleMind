@@ -1951,6 +1951,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       {knowledgeImportControls}
 
       {showMemory && catalogState === 'ready' ? <ContextList
+        disabled={assetsBlocked}
         title={t('contextPanel.memoryCount', { count: memories.length })}
         empty={t('contextPanel.noMemories')}
         emptyDetail={t('contextPanel.noMemoriesDetail')}
@@ -2005,6 +2006,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
           renderItemRow={({ key, title, description, meta, deleteName, trailing, onToggle, onDelete }) => (
             <ItemRow
               key={key}
+              disabled={assetsBlocked}
               testID={`memory-item-${key}`}
               title={title}
               description={description}
@@ -2019,6 +2021,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       </ContextList> : null}
 
       {showKnowledge && catalogState === 'ready' ? <ContextList
+        disabled={assetsBlocked}
         title={t('contextPanel.knowledgeCount', { count: documents.length })}
         empty={t('contextPanel.noKnowledgeFiles')}
         emptyDetail={t('contextPanel.noKnowledgeFilesDetail')}
@@ -2167,6 +2170,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         {visibleDocuments.map((document) => (
           <ItemRow
             key={document.id}
+            disabled={assetsBlocked}
             testID={`knowledge-item-${document.id}`}
             onOpen={onOpenKnowledge ? () => onOpenKnowledge(document.id) : undefined}
             title={document.title}
