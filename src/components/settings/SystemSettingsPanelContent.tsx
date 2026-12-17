@@ -422,6 +422,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const [runtimeLogPath, setRuntimeLogPath] = useState<string | null>(null)
   const [systemStatusNotificationStatus, setSystemStatusNotificationStatus] = useState<AndroidStatusNotificationPermissionStatus | null>(null)
   const systemStatusNotificationScope = useRef<{ panel: typeof panel; controller: AbortController; busy: boolean } | null>(null)
+  const systemStatusNotificationStatusRequest = useRef<{ signal: AbortSignal } | null>(null)
   const [systemStatusNotificationBusy, setSystemStatusNotificationBusy] = useState(false)
   const controlView = 'system'
   const [portableBackupCategories, setPortableBackupCategories] = useState<PortableBackupCategory[]>(
@@ -1068,6 +1069,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         buttonNegative: t('common.cancel'),
       })
       if (signal.aborted) return
+      // A permission result supersedes older status reads in this visit.
+      systemStatusNotificationStatusRequest.current = null
       setSystemStatusNotificationStatus(permission)
       if (!permission.granted) {
         updateSettings({ systemStatusNotificationsEnabled: false })
@@ -1116,12 +1119,15 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
 
   async function refreshSystemStatusNotificationStatus(signal: AbortSignal) {
     if (signal.aborted) return
+    const request = { signal }
+    systemStatusNotificationStatusRequest.current = request
+    const isCurrent = () => !request.signal.aborted && systemStatusNotificationStatusRequest.current === request
     const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
-    if (signal.aborted) return
+    if (!isCurrent()) return
     const status = androidStatusNotification
       ? await androidStatusNotification.getAndroidStatusNotificationPermissionStatus()
       : { available: false, granted: false, backgroundReliable: false, reason: 'unavailable' as const }
-    if (signal.aborted) return
+    if (!isCurrent()) return
     setSystemStatusNotificationStatus(status)
     return status
   }
