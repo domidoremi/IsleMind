@@ -40,6 +40,7 @@ let mockUseRealSettingsDraft = false
 let mockSettingsRemove: Parameters<typeof import('expo-router/react-navigation')['usePreventRemove']>[1]
 const mockBuildDiagnostics = jest.fn()
 const mockLoadCatalog = jest.fn()
+const mockEmitCatalog = jest.fn()
 const mockClearLog = jest.fn()
 const mockRuntimeLogRead = jest.fn()
 const mockClipboardWrite = jest.fn()
@@ -58,7 +59,7 @@ jest.mock('@/platform/native/runtimeLog', () => ({
   getRuntimeLogInfo: () => mockRuntimeLogInfo(),
   clearRuntimeLog: () => mockClearLog(),
 }))
-jest.mock('@/bootstrap/pluginManifest', () => ({ loadPluginManifestCatalogSnapshot: () => mockLoadCatalog(), emitPluginManifestCatalogSnapshotEvent: jest.fn() }))
+jest.mock('@/bootstrap/pluginManifest', () => ({ loadPluginManifestCatalogSnapshot: () => mockLoadCatalog(), emitPluginManifestCatalogSnapshotEvent: (...args: unknown[]) => mockEmitCatalog(...args) }))
 jest.mock('@/bootstrap/runtimeDiagnostics', () => ({ buildRuntimeDiagnosticsSummary: (...args: unknown[]) => mockBuildDiagnostics(...args) }))
 jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ DeleteAllConversationsButton: () => null }))
 const mockAppLanguageContext = createContext('zh-CN')
@@ -230,6 +231,7 @@ beforeEach(() => {
   mockSetLanguage.mockReset().mockResolvedValue(undefined)
   mockBuildDiagnostics.mockReset()
   mockLoadCatalog.mockReset().mockResolvedValue({})
+  mockEmitCatalog.mockReset().mockResolvedValue(undefined)
   mockClearLog.mockReset().mockResolvedValue(undefined)
   mockMotion = 'full'
   mockFocused = true
@@ -2024,6 +2026,27 @@ it('labels an earlier diagnostic snapshot when refresh fails', async () => {
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' }))
   expect(screen.getByText('maintenanceExperience.diagnosticsStale')).toBeTruthy()
   expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
+})
+
+it.each(['unmounted', 'replaced'] as const)('does not start diagnostic construction after a pending catalog event is canceled by %s', async lifecycle => {
+  const emitted = deferred<void>()
+  mockEmitCatalog.mockReturnValueOnce(emitted.promise)
+  mockBuildDiagnostics.mockResolvedValue({ timeline: { repairPlan: { tasks: [] } }, log: { size: 100, maxBytes: 500, path: 'synthetic-log' } })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  let closed = false
+  try {
+    await fireEvent.press(screen.getByTestId('settings-diagnostics-run'))
+    await waitFor(() => expect(mockEmitCatalog).toHaveBeenCalledTimes(1))
+    expect(mockLoadCatalog).toHaveBeenCalledTimes(1)
+    expect(mockBuildDiagnostics).not.toHaveBeenCalled()
+    if (lifecycle === 'unmounted') { await screen.unmount(); closed = true }
+    else await screen.rerender(<SystemSettingsPanelContent panel="appearance" />)
+    await act(async () => { emitted.resolve(); await emitted.promise })
+    expect(mockBuildDiagnostics).not.toHaveBeenCalled()
+  } finally {
+    if (!closed) await screen.unmount()
+    await act(async () => { emitted.resolve(); await emitted.promise })
+  }
 })
 
 it.each([

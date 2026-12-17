@@ -1239,10 +1239,13 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   async function refreshRuntimeDiagnostics() {
     await diagnosticsOperation.run(async signal => {
       const { emitPluginManifestCatalogSnapshotEvent, loadPluginManifestCatalogSnapshot } = await import('@/bootstrap/pluginManifest')
+      if (signal.aborted) return
       const catalog = await loadPluginManifestCatalogSnapshot()
       if (signal.aborted) return
       await emitPluginManifestCatalogSnapshotEvent(catalog, 'settings-diagnostics-refresh')
+      if (signal.aborted) return
       const { buildRuntimeDiagnosticsSummary } = await import('@/bootstrap/runtimeDiagnostics')
+      if (signal.aborted) return
       const summary = await buildRuntimeDiagnosticsSummary({ providers, settings })
       if (signal.aborted) return
       setDiagnostics(summary)
@@ -1255,6 +1258,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     if (signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
     try {
       const { readRuntimeLogText } = await import('@/platform/native/runtimeLog')
+      if (signal.aborted) return
       const text = await readRuntimeLogText()
       if (signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
       if (await writeClipboardText(text || t('settings.runtimeLogEmpty')) !== true) throw new Error(t('chat.clipboardUnavailable'))
@@ -1274,6 +1278,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         import('@/platform/native/runtimeLog'),
         import('expo-sharing'),
       ])
+      if (signal.aborted) return
       const logInfo = await getRuntimeLogInfo()
       if (signal.aborted) return
       if (!logInfo.exists || logInfo.size <= 0) {
