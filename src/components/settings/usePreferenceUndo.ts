@@ -7,11 +7,12 @@ import type { Settings } from '@/types/settingsContracts'
 
 // Never offer blanket undo for permission, network, data or billing operations.
 const reversible = new Set<keyof Settings>(['theme', 'themeId', 'themeAccent', 'backgroundVariation', 'backgroundMotion', 'backgroundIntensity', 'backgroundPreset', 'hapticsEnabled', 'commandPaletteEnabled', 'assistantDisplayName', 'defaultTemperature', 'defaultMaxTokens'])
-type Undo = { previous: Partial<Settings>; versions: Map<keyof Settings, number> }
+type Undo = { operation: number; previous: Partial<Settings>; versions: Map<keyof Settings, number> }
 type FailedSave = { patch: Partial<Settings>; previous: Partial<Settings>; optimistic: Settings; write: Promise<void> }
 export function usePreferenceUndo() {
   const revisions = useRef(new Map<keyof Settings, number>())
   const sequence = useRef(0)
+  const mounted = useRef(true)
   const failedSave = useRef<FailedSave | null>(null)
   const [pending, setPending] = useState<Undo | null>(null)
   const { t } = useTranslation()
@@ -36,8 +37,12 @@ export function usePreferenceUndo() {
     }
     if (changed) setPending(current => current && [...current.versions].some(([key, version]) => (revisions.current.get(key) ?? 0) === version) ? current : null)
   }), [])
-  useEffect(() => () => { sequence.current += 1 }, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; sequence.current += 1 }
+  }, [])
   function updateSettings(patch: Partial<Settings>, options?: { reportFailure?: boolean; savedTitle?: string }) {
+    if (!mounted.current) return
     const operation = ++sequence.current
     setPending(null)
     const store = useSettingsStore.getState()
@@ -57,7 +62,7 @@ export function usePreferenceUndo() {
     const versions = new Map(undoKeys.filter(key => !Object.is(previous[key], optimistic[key]))
       .map(key => [key, revisions.current.get(key) ?? 0]))
     void write.then(() => {
-      if (operation === sequence.current && [...versions].some(([key, version]) => (revisions.current.get(key) ?? 0) === version)) setPending({ previous, versions })
+      if (operation === sequence.current && [...versions].some(([key, version]) => (revisions.current.get(key) ?? 0) === version)) setPending({ operation, previous, versions })
       if (options?.reportFailure !== false) reportSaved(operation, options?.savedTitle)
     }, () => {
       if (operation === sequence.current && versions.size) failedSave.current = { patch: intent, previous, optimistic, write }
@@ -65,7 +70,7 @@ export function usePreferenceUndo() {
     })
   }
   function undo() {
-    if (!pending) return
+    if (!pending || pending.operation !== sequence.current) return
     const keys = [...pending.versions.keys()].filter(key => (revisions.current.get(key) ?? 0) === pending.versions.get(key))
     const operation = ++sequence.current
     setPending(null)

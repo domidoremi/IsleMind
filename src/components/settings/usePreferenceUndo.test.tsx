@@ -1,9 +1,11 @@
 import { act, renderHook } from '@testing-library/react-native'
+import type { Dispatch, PropsWithChildren, SetStateAction } from 'react'
 import {
   bindSettingsStorePersistence, releaseSettingsStorePersistence, savePersistedSettings, settleSettingsWrites, type SettingsStorePersistence,
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import type { Settings } from '@/types/settingsContracts'
 import { usePreferenceUndo } from './usePreferenceUndo'
+import { SettingsSectionContext, useSettingsUndoAction, type SettingsUndoAction } from './SettingsSection'
 
 const defaults: Settings = { theme: 'light', language: 'en', defaultProvider: null, fontSize: 16, hapticsEnabled: true, commandPaletteEnabled: true }
 let mockSettings: Settings
@@ -135,7 +137,10 @@ it.each(['superseded', 'unmounted'])('ignores a late automatic-check success aft
     expect(mockToast).toHaveBeenCalledTimes(1)
     expect(mockToast).toHaveBeenLastCalledWith({ title: 'settings.autoCheckOn', tone: 'mint', replaceKey: expect.any(String) })
     expect(storedSettings.autoUpdateCheckEnabled).toBe(true)
-  } else expect(mockToast).not.toHaveBeenCalled()
+  } else {
+    expect(storedSettings.autoUpdateCheckEnabled).toBe(false)
+    expect(mockToast).not.toHaveBeenCalled()
+  }
 })
 it('undoes a retried save to the value committed before the failure', async () => {
   const hook = await renderHook(usePreferenceUndo)
@@ -227,6 +232,81 @@ it.each([{ hapticsEnabled: false }, { commandPaletteEnabled: false }])('retains 
   } finally {
     await hook.unmount()
   }
+})
+
+it.each([
+  ['another preference', { commandPaletteEnabled: false }, true],
+  ['the same value', { hapticsEnabled: false }, false],
+  ['a non-undoable preference', { autoUpdateCheckEnabled: false }, false],
+] as const)('retires an earlier undo synchronously when saving %s', async (_change, patch, canUndo) => {
+  let action: SettingsUndoAction | undefined
+  const setUndoAction: Dispatch<SetStateAction<SettingsUndoAction | undefined>> = next => { action = typeof next === 'function' ? next(action) : next }
+  const Wrapper = ({ children }: PropsWithChildren) => <SettingsSectionContext.Provider value={{ register: () => undefined, setUndoAction }}>{children}</SettingsSectionContext.Provider>
+  const hook = await renderHook(() => {
+    const preference = usePreferenceUndo()
+    useSettingsUndoAction(preference.canUndo, preference.undo)
+    return preference
+  }, { wrapper: Wrapper })
+  try {
+    await act(() => hook.result.current.updateSettings({ hapticsEnabled: false }))
+    const undo = action?.onPress
+    if (!undo) throw new Error('Settings header undo control is missing')
+    mockUpdate.mockClear()
+    await act(() => { hook.result.current.updateSettings(patch); undo() })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(storedSettings).toMatchObject({ hapticsEnabled: false, ...patch })
+    expect(hook.result.current.canUndo).toBe(canUndo)
+    if (canUndo) {
+      await act(() => hook.result.current.undo())
+      expect(storedSettings).toMatchObject({ hapticsEnabled: false, commandPaletteEnabled: true })
+    }
+  } finally {
+    await hook.unmount()
+  }
+})
+
+it('keeps failure feedback for an admitted undo when its control is pressed twice in one batch', async () => {
+  const hook = await renderHook(usePreferenceUndo)
+  try {
+    await act(() => hook.result.current.updateSettings({ hapticsEnabled: false }))
+    const undo = hook.result.current.undo
+    mockUpdate.mockClear()
+    mockSave.mockRejectedValueOnce(new Error('disk unavailable'))
+    await act(() => { undo(); undo() })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(storedSettings.hapticsEnabled).toBe(false)
+    expect(mockSettings.hapticsEnabled).toBe(true)
+    expect(hook.result.current.canUndo).toBe(false)
+    expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saveFailed', tone: 'danger', replaceKey: expect.any(String) })
+  } finally {
+    await hook.unmount()
+  }
+})
+
+it('ignores an available undo retained after its page unmounts', async () => {
+  const hook = await renderHook(usePreferenceUndo)
+  await act(() => hook.result.current.updateSettings({ hapticsEnabled: false }))
+  const undo = hook.result.current.undo
+  await hook.unmount()
+  mockUpdate.mockClear()
+  await act(() => undo())
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(storedSettings.hapticsEnabled).toBe(false)
+})
+
+it.each([
+  ['preference', { hapticsEnabled: true }],
+  ['notification permission', { systemStatusNotificationsEnabled: true }],
+] as const)('ignores a retained %s save after its page unmounts', async (_operation, patch) => {
+  const hook = await renderHook(usePreferenceUndo)
+  const update = hook.result.current.updateSettings
+  await hook.unmount()
+  await act(() => mockUpdate({ hapticsEnabled: false, systemStatusNotificationsEnabled: false }))
+  mockUpdate.mockClear()
+  await act(() => update(patch, { savedTitle: 'settingsWorkspace.saved' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(storedSettings).toMatchObject({ hapticsEnabled: false, systemStatusNotificationsEnabled: false })
+  expect(mockToast).not.toHaveBeenCalled()
 })
 
 it('never offers generic undo for permissions or after unmounting a pending operation', async () => {
