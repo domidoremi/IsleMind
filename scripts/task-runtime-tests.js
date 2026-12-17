@@ -46,6 +46,7 @@ async function main() {
     await testAtomicPersistence(core, persistence, storage)
     await testCheckpointRecoveryCoordinator(core, tasksModule)
     await testCheckpointV1ToV2Migration(core, tasksModule)
+    await testCheckpointRecoveryCancelledAfterMigrationCommit(core)
     await testCheckpointReadDuringAppend(core, tasksModule)
     await testCheckpointJournalRetention(core, tasksModule, database)
   } finally {
@@ -990,6 +991,78 @@ async function testCheckpointV1ToV2Migration(core, tasksModule) {
     assert.equal(cancelled.error.code, 'cancelled')
     assert.deepEqual(checkpointTableNames(database), legacyCheckpointTables, 'mid-migration cancellation rolls back every v2 effect')
     database.close()
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  }
+}
+
+async function testCheckpointRecoveryCancelledAfterMigrationCommit(core) {
+  const { createWorkflowCheckpointRuntime } = await import('../src/bootstrap/workflowCheckpoints.ts')
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'islemind-checkpoint-commit-cancel-'))
+  try {
+    for (const state of ['empty', 'migrated', 'missing']) {
+      const databasePath = path.join(tempRoot, `${state}.sqlite`)
+      const storedRunId = core.asAssistantRunId(`checkpoint-commit-${state}`)
+      const requestedRunId = state === 'missing'
+        ? core.asAssistantRunId('checkpoint-commit-absent')
+        : storedRunId
+      const cancellation = new AbortController()
+      let database = new Database(databasePath)
+      try {
+        if (state !== 'empty') {
+          seedLegacyCheckpointDatabase(database, storedRunId, { firstRevision: 3, lastRevision: 4 })
+        }
+        const storage = await createBunSqliteStorage(database).get()
+        let commits = 0
+        const runtime = createWorkflowCheckpointRuntime({
+          async get() {
+            return {
+              ...storage,
+              async transaction(work) {
+                const result = await storage.transaction(work)
+                commits += 1
+                cancellation.abort()
+                return result
+              },
+            }
+          },
+        })
+        const recovered = await runtime.recover(requestedRunId, cancellation.signal)
+        assert.equal(cancellation.signal.aborted, true, `${state}: cancellation follows the real commit`)
+        assert.equal(commits, 1, `${state}: recovery uses the committed initialization without another transaction`)
+        if (state === 'migrated') {
+          assert.equal(recovered.ok, true, 'cancellation after migration commit retains the committed recovery result')
+          if (!recovered.ok) throw new Error(recovered.error.message)
+          assert.equal(recovered.value.checkpoint.runId, storedRunId)
+          assert.equal(recovered.value.checkpoint.revision, 4)
+          assert.equal(recovered.value.checkpoint.goalHash, 'legacy-checkpoint-goal')
+          assert.equal(recovered.value.source, 'current')
+          assert.equal(recovered.value.disposition, 'reconcile-before-resume')
+          assert.equal(recovered.value.replaySideEffects, false)
+        } else {
+          assert.equal(recovered.ok, false, `${state}: committed storage has no requested checkpoint`)
+          if (recovered.ok) throw new Error('Expected the requested checkpoint to be absent.')
+          assert.equal(recovered.error.code, 'not_found')
+        }
+        assert.deepEqual(checkpointTableNames(database), targetCheckpointTables)
+        assert.deepEqual(
+          database.query('SELECT id, schema, version FROM workflow_checkpoint_storage').get(),
+          { id: 1, schema: 'islemind.workflow-checkpoint-storage.v2', version: 2 },
+        )
+        database.close()
+        database = new Database(databasePath)
+        const reopened = createWorkflowCheckpointRuntime(createBunSqliteStorage(database))
+        assert.deepEqual(
+          await reopened.recover(requestedRunId, new AbortController().signal),
+          recovered,
+          `${state}: reopening preserves the result reported after commit-time cancellation`,
+        )
+        const journal = database.query('SELECT sequence FROM workflow_checkpoint_journal ORDER BY sequence').all()
+        assert.deepEqual(journal.map(row => Number(row.sequence)), state === 'empty' ? [] : [3, 4])
+      } finally {
+        database.close()
+      }
+    }
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true })
   }
