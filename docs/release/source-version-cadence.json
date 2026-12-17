@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.245",
-  "sourceAndroidVersionCode": 370,
-  "includedThroughCommit": "e981b94472ca90deda414c77662b35148c10de0a",
+  "sourceVersion": "1.1.246",
+  "sourceAndroidVersionCode": 371,
+  "includedThroughCommit": "76446ae8fc8f777edabba5ff14068b57b22bb0c7",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.244",
-    "previousVersionCommit": "293dd7bb86e839eb470f9299d7d674f0b573c536",
-    "previousIncludedThroughCommit": "a73db497b4b177a8f3b64c3497685b7675e7be7b",
+    "previousVersion": "1.1.245",
+    "previousVersionCommit": "1ee4f65ff3cc0dbf3b623fe15cb1111e8a808e07",
+    "previousIncludedThroughCommit": "e981b94472ca90deda414c77662b35148c10de0a",
     "verifiedLatestPushes": [
-      "e981b94472ca90deda414c77662b35148c10de0a"
+      "00e962abec1cc81df4cc60a6cfe0747671737f5b",
+      "76446ae8fc8f777edabba5ff14068b57b22bb0c7"
     ],
-    "checkpointReason": "修复会话保存跨数据库等待读取可变输入，导致保存成功后消息行与计数不一致、会话无法再次读取的问题。保存、整库替换及条件替换在首次等待前捕获完整输入，条件替换同时固定预期基线并保留同事务比较、回调和最终验证。4项新增回归在原实现下失败，修复后10项增量保存及90项仓库真实SQLite回归、现有条件替换事务检查和限定入口严格noEmit类型检查通过，独立复核无阻断项。该问题影响持久化数据正确性，足以单独发布补丁版本。未运行全仓测试或全仓类型检查；Hermes、Expo原生SQLite和真机并发保存还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "取消内容URI导入时向底层请求传递取消信号；工作区写入锁同步抛错、异步拒绝或等待取消后失败时返回约定错误，保留可重试行为且失败不访问存储。这批修复影响导入取消与工作区持久化可靠性，适合合并发布补丁。内容URI新增回归在原实现下失败，修复后8项读取回归、48项导入消费者回归通过；锁入口3项新增回归在原实现下失败，修复后19项工作区集成回归、现有Tavern核心检查及两组限定入口严格noEmit类型检查通过。独立复核确认保留跨实例锁和提交后取消成功语义。未运行全仓测试或全仓类型检查；Android真机内容URI取消与原生工作区锁失败行为还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
