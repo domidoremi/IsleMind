@@ -18,6 +18,7 @@ import { useChatStore } from '@/store/chatStore'
 import { writeClipboardText } from '@/platform/native/clipboard'
 import { useChatMessageSelectionController } from './chatMessageSelectionState'
 import { MessageMultiSelectBar } from './MessageMultiSelectBar'
+import { ChatActiveControlsLayer } from './ChatActiveControlsLayer'
 
 const mockEdit = jest.fn()
 const mockUser = { id: 'user', role: 'user' as const, content: 'Draft', timestamp: 1, status: 'done' as const }
@@ -56,6 +57,117 @@ async function duringPausedRestore(check: () => void | Promise<void>) {
     await act(async () => { finish(); await restoring })
   }
 }
+
+describe('selection reconciliation with current messages', () => {
+  const retained: Message = { ...mockUser, id: 'retained', content: 'Retained selection' }
+  function optionsFor(conversation: Conversation) {
+    return {
+      conversation, dialog: { toast: jest.fn(), confirm: jest.fn() }, onApplyStarter: jest.fn(),
+      safeStopMessage: jest.fn(), setActiveActionMessageId: jest.fn(), updateConversation: jest.fn(),
+      t: (key: string) => key,
+    } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  }
+
+  it.each([false, true])('removes deleted selections and closes an empty toolbar (retain another: %s)', async retainAnother => {
+    const conversation = { ...mockConversation, messages: [mockUser, retained] }
+    const options = optionsFor(conversation)
+    useChatStore.setState({ conversations: [conversation] })
+    let controller!: ReturnType<typeof useChatMessageSelectionController>
+    function Toolbar({ conversation: current }: { conversation: Conversation }) {
+      controller = useChatMessageSelectionController({ ...options, conversation: current })
+      return createElement(ChatActiveControlsLayer, { messageSelectionController: controller, composerBottomInset: 0, keyboardLift: 0 })
+    }
+    const view = await render(createElement(Toolbar, { conversation }))
+    try {
+      await act(() => controller.startMessageMultiSelect(mockUser))
+      if (retainAnother) await act(() => controller.toggleSelectedMessage(retained))
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeTruthy()
+      const current = { ...conversation, messages: [retained] }
+      await act(() => useChatStore.setState({ conversations: [current] }))
+      await view.rerender(createElement(Toolbar, { conversation: current }))
+      expect(controller.selectedMessageIds).toEqual(new Set(retainAnother ? [retained.id] : []))
+      expect(controller.selectedMessages).toEqual(retainAnother ? [retained] : [])
+      expect(controller.multiSelectActive).toBe(retainAnother)
+      expect(Boolean(view.queryByRole('button', { name: 'common.copy' }))).toBe(retainAnother)
+      await act(() => useChatStore.setState({ conversations: [conversation] }))
+      await view.rerender(createElement(Toolbar, { conversation }))
+      expect(controller.selectedMessageIds.has(mockUser.id)).toBe(false)
+    } finally { await view.unmount() }
+  })
+
+  it.each((['sending', 'streaming'] as const).flatMap(status =>
+    [false, true].map(retainAnother => ({ status, retainAnother })),
+  ))('removes a selection that becomes $status (retain another: $retainAnother)', async ({ status, retainAnother }) => {
+    const changing: Message = { ...mockUser, role: status === 'sending' ? 'user' : 'assistant' }
+    const conversation = { ...mockConversation, messages: [changing, retained] }
+    const options = optionsFor(conversation)
+    useChatStore.setState({ conversations: [conversation] })
+    const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(changing))
+      if (retainAnother) await act(() => view.result.current.toggleSelectedMessage(retained))
+      const generating = { ...changing, status, content: 'Partial response' }
+      const current = { ...conversation, messages: [generating, retained] }
+      await act(() => useChatStore.setState({ conversations: [current] }))
+      await view.rerender({ ...options, conversation: current })
+      expect(view.result.current.selectedMessageIds).toEqual(new Set(retainAnother ? [retained.id] : []))
+      expect(view.result.current.selectedMessages).toEqual(retainAnother ? [retained] : [])
+      expect(view.result.current.multiSelectActive).toBe(retainAnother)
+      await act(() => view.result.current.toggleSelectedMessage(generating))
+      expect(view.result.current.selectedMessageIds.has(changing.id)).toBe(false)
+      if (retainAnother) {
+        jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+        expect(await view.result.current.copySelectedMessages()).toBe(true)
+        const copied = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0]
+        expect(copied).toContain(retained.content)
+        expect(copied).not.toContain(generating.content)
+      }
+      const completed = { ...generating, status: 'done' as const }
+      const finished = { ...conversation, messages: [completed, retained] }
+      await act(() => useChatStore.setState({ conversations: [finished] }))
+      await view.rerender({ ...options, conversation: finished })
+      expect(view.result.current.selectedMessageIds.has(changing.id)).toBe(false)
+      await act(() => view.result.current.toggleSelectedMessage(completed))
+      expect(view.result.current.selectedMessageIds.has(changing.id)).toBe(true)
+    } finally { await view.unmount() }
+  })
+
+  it('keeps source consent valid while an unselected reply continues streaming', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'android')
+    let accept!: (accepted: boolean) => void
+    const confirm = jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { accept = resolve }))
+    const selected: Message = { ...mockUser, citations: [{ id: 'source', type: 'knowledge', title: 'Selected source' }] }
+    const unselected: Message = { ...retained, status: 'streaming', content: 'Partial unselected reply' }
+    const conversation = { ...mockConversation, messages: [selected, unselected] }
+    const options = { ...optionsFor(conversation), dialog: { toast: jest.fn(), confirm } }
+    useChatStore.setState({ conversations: [conversation] })
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+    jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(false)
+    const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+    let exporting: Promise<boolean> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(selected))
+      exporting = view.result.current.exportSelectedMessages()
+      const signal = confirm.mock.calls[0][0].signal
+      expect(signal?.aborted).toBe(false)
+      const current = { ...conversation, messages: [selected, { ...unselected, content: 'More unselected text' }] }
+      await act(() => useChatStore.setState({ conversations: [current] }))
+      await view.rerender({ ...options, conversation: current })
+      expect(signal?.aborted).toBe(false)
+      expect(confirm).toHaveBeenCalledTimes(1)
+      await act(async () => { accept(true); expect(await exporting).toBe(true) })
+      const copied = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0]
+      expect(copied).toContain(selected.content)
+      expect(copied).toContain('Selected source')
+      expect(copied).not.toContain('More unselected text')
+    } finally {
+      accept?.(false)
+      await exporting
+      await view.unmount()
+      platform.restore()
+    }
+  })
+})
 
 describe('Web selected-message copy', () => {
   const secondMessage: Message = { ...mockUser, id: 'second', content: 'Second selection' }

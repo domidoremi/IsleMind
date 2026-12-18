@@ -21,6 +21,7 @@ import {
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useReadChatContextDraft } from './chatContextDraft'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
+import { isMessageSelectable } from './messageSelectionFormatting'
 import {
   getConversationStoreRestoreRevision,
   isConversationStoreRestoreBlocked,
@@ -209,6 +210,16 @@ export function useChatMessageSelectionController({
     setActiveActionMessageId(null)
     setRewindingMessageIds(new Set())
   }, [clearMessageSelection, conversation.id, selectionLifetime.revision, setActiveActionMessageId])
+
+  useLayoutEffect(() => {
+    setSelectedMessageIds(current => {
+      if (current.size === 0) return current
+      const retained = new Set(conversation.messages
+        .filter(message => current.has(message.id) && isMessageSelectable(message))
+        .map(message => message.id))
+      return retained.size === current.size ? current : retained
+    })
+  }, [conversation.messages])
 
   useEffect(() => {
     if (multiSelectActive && selectedMessageIds.size === 0) setMultiSelectActive(false)
