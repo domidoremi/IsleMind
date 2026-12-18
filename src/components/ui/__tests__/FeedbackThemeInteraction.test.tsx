@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from 'react'
+import { StrictMode, useState, type ReactElement, type ReactNode } from 'react'
 import { act, fireEvent, render, within } from '@testing-library/react-native'
 import { StyleSheet, Text, TextInput } from 'react-native'
 import { AppStatusSurface } from '../AppStatusSurface'
@@ -205,4 +205,80 @@ it('keeps the new banner when an action immediately replaces the current one', a
   expect(screen.getByText('Retrying')).toBeTruthy()
   expect(screen.queryByText('Download failed')).toBeNull()
   await screen.unmount()
+})
+
+it('ignores a late global toast action after its replacement was published', async () => {
+  const previous = jest.fn(), current = jest.fn(), dismiss = jest.fn()
+  const screen = await render(<Frame><IsleDialogProvider><Capture /></IsleDialogProvider></Frame>)
+  try {
+    await act(() => api.toast({ title: 'Download failed', replaceKey: 'download', durationMs: 0,
+      actionLabel: 'Retry toast', onAction: previous, onDismiss: dismiss }))
+    const button = screen.getByRole('button', { name: 'Retry toast' })
+    await act(async () => {
+      api.toast({ title: 'Download ready', replaceKey: 'download', durationMs: 0, actionLabel: 'Review toast', onAction: current })
+      await fireEvent.press(button)
+    })
+    expect(previous).not.toHaveBeenCalled()
+    expect(current).not.toHaveBeenCalled()
+    expect(dismiss).not.toHaveBeenCalled()
+    expect(screen.getByText('Download ready')).toBeTruthy()
+    await fireEvent.press(screen.getByRole('button', { name: 'Review toast' }))
+    expect(current).toHaveBeenCalledTimes(1)
+  } finally {
+    await screen.unmount()
+  }
+})
+
+it('runs a global toast action once on a double press and keeps the result it publishes', async () => {
+  const screen = await render(<Frame><IsleDialogProvider><Capture /></IsleDialogProvider></Frame>)
+  const action = jest.fn(() => api.toast({ title: 'Restored', durationMs: 0 }))
+  const dismiss = jest.fn()
+  try {
+    await act(() => api.toast({ title: 'Deleted', durationMs: 0, actionLabel: 'Undo toast', onAction: action, onDismiss: dismiss }))
+    const button = screen.getByRole('button', { name: 'Undo toast' })
+    await act(async () => {
+      await fireEvent.press(button)
+      await fireEvent.press(button)
+    })
+    expect(action).toHaveBeenCalledTimes(1)
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Restored')).toBeTruthy()
+    expect(screen.queryByText('Deleted')).toBeNull()
+  } finally {
+    await screen.unmount()
+  }
+})
+
+it('settles a global toast dismissal once in Strict Mode and preserves the next receipt', async () => {
+  const dismiss = jest.fn()
+  const screen = await render(<StrictMode><Frame><IsleDialogProvider><Capture /></IsleDialogProvider></Frame></StrictMode>)
+  try {
+    await act(() => {
+      api.toast({ title: 'First receipt', durationMs: 0, onDismiss: dismiss })
+      api.toast({ title: 'Next receipt', durationMs: 0 })
+    })
+    await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Next receipt')).toBeTruthy()
+    expect(screen.queryByText('First receipt')).toBeNull()
+  } finally {
+    await screen.unmount()
+  }
+})
+
+it('keeps a new global toast published by its dismissal callback', async () => {
+  const screen = await render(<Frame><IsleDialogProvider><Capture /></IsleDialogProvider></Frame>)
+  const dismiss = jest.fn(() => api.toast({ title: 'New receipt', replaceKey: 'operation', durationMs: 0 }))
+  try {
+    await act(() => api.toast({ title: 'Old receipt', replaceKey: 'operation', durationMs: 0, onDismiss: dismiss }))
+    await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('New receipt')).toBeTruthy()
+    expect(screen.queryByText('Old receipt')).toBeNull()
+    await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('New receipt')).toBeNull()
+  } finally {
+    await screen.unmount()
+  }
 })

@@ -105,6 +105,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
         : { opacity: 0, translateY: 18, scale: 0.94 }
   const [dialogQueue, setDialogQueue] = useState<DialogState[]>([])
   const [toastQueue, setToastQueue] = useState(EMPTY_APP_TOAST_QUEUE)
+  const toastQueueRef = useRef(toastQueue)
   const [banners, setBanners] = useState<BannerState[]>([])
   const bannersRef = useRef(banners)
   const toastTopOffset = 18 + insets.top
@@ -116,6 +117,11 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
   const dialog = dialogQueue[0] ?? null
   const islandDialog = canonicalThemeId === 'animal-island-ui' ? dialog : null
   const activeToast = toastQueue.active
+
+  const publishToasts = useCallback((next: typeof toastQueue) => {
+    toastQueueRef.current = next
+    setToastQueue(next)
+  }, [])
 
   const publishBanners = useCallback((next: BannerState[]) => {
     bannersRef.current = next
@@ -185,7 +191,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
     },
     toast: (options) => {
       const next: AppFeedbackItem = { ...options, position: 'top', bottomOffset: undefined, id: idRef.current++, occurrences: 1 }
-      setToastQueue((current) => enqueueAppToast(current, next))
+      publishToasts(enqueueAppToast(toastQueueRef.current, next))
     },
     banner: (options) => {
       const id = options.id?.trim() || options.dedupeKey?.trim() || `banner-${idRef.current++}`
@@ -206,15 +212,17 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
       dialogListenersRef.current.add(listener)
       return () => { dialogListenersRef.current.delete(listener) }
     },
-  }), [publishBanners, publishDialogs])
+  }), [publishBanners, publishDialogs, publishToasts])
 
-  const dismissToast = useCallback((id?: number) => {
-    setToastQueue((current) => {
-      if (!current.active || (id !== undefined && current.active.id !== id)) return current
-      current.active.onDismiss?.()
-      return dismissActiveAppToast(current)
-    })
-  }, [])
+  const dismissToast = useCallback((id: number, reason: 'action' | 'dismiss' = 'dismiss') => {
+    const current = toastQueueRef.current
+    const toast = current.active
+    if (toast?.id !== id) return
+    // Consume before callbacks so queued presses and newly published feedback keep their owners.
+    publishToasts(dismissActiveAppToast(current))
+    if (reason === 'action') toast.onAction?.()
+    toast.onDismiss?.()
+  }, [publishToasts])
 
   useEffect(() => {
     const activeToast = toastQueue.active
@@ -351,10 +359,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
             >
               <AppToastSurface
                 toast={activeToast}
-                onAction={() => {
-                  activeToast.onAction?.()
-                  dismissToast(activeToast.id)
-                }}
+                onAction={() => dismissToast(activeToast.id, 'action')}
                 onDismiss={() => dismissToast(activeToast.id)}
               />
             </MotiView>
