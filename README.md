@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.246` |
-| Source Android versionCode | `371` |
+| Current source version | `1.1.247` |
+| Source Android versionCode | `372` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Cancelling an Android file import now also cancels the pending file read request.
-- Fixed unhandled workspace save errors when the write lock could not be acquired.
-- Fixed conversations becoming unreadable after a successful save when messages changed during saving.
+- New voice recordings start their timer from zero after cancellation or a transcription failure.
+- Repeated attachment button presses are ignored while a selection is active, avoiding false failure messages.
+- Cancelling an Android file import also cancels the pending file read request.
 
-[Full update notes](docs/release/v1.1.246.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.247.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

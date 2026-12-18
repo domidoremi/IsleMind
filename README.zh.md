@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.246` |
-| 源码 Android 版本码 | `371` |
+| 当前源码版本 | `1.1.247` |
+| 源码 Android 版本码 | `372` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 取消录音或转录失败后重新录音，计时从零开始。
+- 附件选择期间忽略重复点击，避免误报选择失败。
 - 取消 Android 文件导入时，会同时取消等待中的文件读取请求。
-- 修复工作区无法获取写入锁时，保存错误未被正常处理的问题。
-- 修复保存期间消息发生变化时，会话可能保存成功却无法再次读取的问题。
 
-[完整更新说明](docs/release/v1.1.246.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.247.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
