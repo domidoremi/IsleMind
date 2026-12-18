@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.248` |
-| Source Android versionCode | `373` |
+| Current source version | `1.1.249` |
+| Source Android versionCode | `374` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Desktop questions respect selection limits and show errors for invalid or out-of-range numbers.
 - Toast buttons only take effect once, and buttons from replaced messages are ignored.
 - New voice recordings start their timer from zero after cancellation or a transcription failure.
-- Repeated attachment button presses are ignored while a selection is active, avoiding false failure messages.
 
-[Full update notes](docs/release/v1.1.248.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.249.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

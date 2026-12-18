@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.248",
-  "sourceAndroidVersionCode": 373,
-  "includedThroughCommit": "e4fbe78e06fa302a77fc0877ce72e5e73211d25e",
+  "sourceVersion": "1.1.249",
+  "sourceAndroidVersionCode": 374,
+  "includedThroughCommit": "4bbb9cfbf9e73f7632d0a486205c42288b89bab4",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.247",
-    "previousVersionCommit": "152149529a9d41fd9edab73aab7e6694ce6232b3",
-    "previousIncludedThroughCommit": "9cf29deb8ab9413ce63010f57189da7d4cbdb246",
+    "previousVersion": "1.1.248",
+    "previousVersionCommit": "e9508226e9f0c4fd351a00db3245b06b3667395e",
+    "previousIncludedThroughCommit": "e4fbe78e06fa302a77fc0877ce72e5e73211d25e",
     "verifiedLatestPushes": [
-      "e4fbe78e06fa302a77fc0877ce72e5e73211d25e"
+      "5237e43fef781b0f3ea537a690a1ae04fb1fe511",
+      "4bbb9cfbf9e73f7632d0a486205c42288b89bab4"
     ],
-    "checkpointReason": "本次修复集中在全局提示队列：同步消费当前提示后再执行操作与关闭回调，避免替换前的旧按钮、连续点击和React状态重放重复执行操作。该问题影响全局提示操作的正确性，按主要交互可靠性单独发布补丁源码版本。3条新增回归在原实现下均失败；修复后7组209项反馈相关测试通过，新增第4条覆盖关闭回调内复用替换标识发布新提示。独立源码和测试diff复核均无阻塞项。未运行全仓测试或全仓类型检查；Android/iOS真机、真实浏览器事件和动画时序还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次累计修复桌面问答的多选与数字约束：达到选项上限后仍可取消和换选，非法的可选数字不再静默丢弃，数字范围在提交前校验，整数保留完整Int64精度。两项修复共同防止答案被遗漏或提交后被拒绝，按问答交互正确性发布补丁源码版本。两轮共13条新增回归在各自原实现下失败；最终表单和会话页面2组109项测试通过，三语提示结构检查通过。独立协议核对、源码和测试diff复核无阻塞项。另有26ff3fe5工作流父级取消组合回归已验证并推送。未运行全仓测试或全仓类型检查；原生端BigInt、真实桌面连接与手机交互还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
