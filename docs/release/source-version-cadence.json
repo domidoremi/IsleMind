@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.263",
-  "sourceAndroidVersionCode": 388,
-  "includedThroughCommit": "2023349e5baec3fa2b34e190da40eb0c669ac0df",
+  "sourceVersion": "1.1.264",
+  "sourceAndroidVersionCode": 389,
+  "includedThroughCommit": "80b1bf71d2b67633868aecb44fe4ae1a83e7e02b",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.262",
-    "previousVersionCommit": "406306f283f5d514f869330c2b7eda0e6d372ffb",
-    "previousIncludedThroughCommit": "bedffdfaa1dd943120ba2f387a1c58b1ca0a2471",
+    "previousVersion": "1.1.263",
+    "previousVersionCommit": "a0be7167d8652de3343da0859f0001442525a9bb",
+    "previousIncludedThroughCommit": "2023349e5baec3fa2b34e190da40eb0c669ac0df",
     "verifiedLatestPushes": [
-      "96ce93bc8ef14a93aa08437c711408ae7934181b",
-      "2023349e5baec3fa2b34e190da40eb0c669ac0df"
+      "8bb42b9a2f4f6ce8007ab83e139af7937c0a7f6a",
+      "80b1bf71d2b67633868aecb44fe4ae1a83e7e02b"
     ],
-    "checkpointReason": "修复网页端消息多选，以及偏好设置中触感、命令面板开关和温度、最大 Token 选项的空格键操作，改善聊天与常用设置的键盘操作，形成补丁源码版本。消息 DOM 与 memo 13 项、recovery 筛选 10 项及偏好设置 27 项通过，已完成独立只读复核。未运行全仓测试或全仓类型检查，真实浏览器与原生设备还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复清空草稿后输入框被旧恢复任务阻塞，以及取消语音转写后重录被旧任务误删录音的问题，改善聊天输入与重录的可靠性，形成补丁源码版本。草稿 97 项和语音 25 项针对性检查通过，两项修复均已完成独立只读复核。未运行全仓测试或全仓类型检查，真机录音与真实存储交错还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
