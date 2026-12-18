@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.271` |
-| ソースの Android バージョンコード | `396` |
+| 現在のソースバージョン | `1.1.272` |
+| ソースの Android バージョンコード | `397` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,9 +61,10 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
+- 出典を切り替えて長い文書に戻ると、読んでいた位置より手前に戻る問題を修正しました。
 - 長い返信のローカル読み上げが先頭4,000文字で途切れる問題を修正しました。
 
-[更新内容の全文](docs/release/v1.1.271.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.272.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 
