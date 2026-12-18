@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -46,8 +46,7 @@ function fieldError(field: QuestionField, value: string): QuestionError | null {
   }
   return null
 }
-export function DesktopQuestionForm({ question, disabled, onAnswer }: { question: QuestionRequestedEvent; disabled: boolean; onAnswer(answers: ReadonlyArray<FieldAnswer>): void }) {
-  const { t } = useTranslation(); const { colors } = useAppTheme(); const [values, setValues] = useState<Record<string, string>>({})
+function evaluateQuestion(question: QuestionRequestedEvent, values: Readonly<Record<string, string>>) {
   const fields = question.fields.map(field => {
     const value = values[field.fieldId] ?? ''
     const error = fieldError(field, value)
@@ -55,11 +54,27 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
   })
   const answers = fields.map(field => field.answer).filter((v): v is FieldAnswer => v !== null)
   const complete = fields.every(({ field, error }) => !error && (!field.required || answers.some(a => a.fieldId === field.fieldId)))
+  return { fields, answers, complete }
+}
+export function DesktopQuestionForm({ question, disabled, onAnswer }: { question: QuestionRequestedEvent; disabled: boolean; onAnswer(answers: ReadonlyArray<FieldAnswer>): void }) {
+  const { t } = useTranslation(); const { colors } = useAppTheme(); const [values, setValues] = useState<Record<string, string>>({})
+  const valuesRef = useRef(values)
+  const latest = useRef({ question, disabled, onAnswer }); latest.current = { question, disabled, onAnswer }
+  const { fields, complete } = evaluateQuestion(question, values)
+  const submit = () => {
+    const current = latest.current
+    if (current.disabled) return
+    const next = evaluateQuestion(current.question, valuesRef.current)
+    if (next.complete) current.onAnswer(next.answers)
+  }
   return <View style={{ gap: 10 }}>
     <Text selectable style={{ color: colors.text }}>{question.prompt}</Text>
     {fields.map(({ field, value, error }) => {
       const input = field.input
-      const change = (next: string) => setValues(old => ({ ...old, [field.fieldId]: next }))
+      const change = (next: string) => {
+        valuesRef.current = { ...valuesRef.current, [field.fieldId]: next }
+        setValues(valuesRef.current)
+      }
       if (input && 'singleSelect' in input) return <View key={field.fieldId} style={{ gap: 6 }}>
         <Text style={{ color: colors.text }}>{field.label}</Text>
         <IsleSelect accessibilityLabel={field.label} placeholder={t('desktopAgent.chooseOption')} value={value} disabled={disabled}
@@ -92,6 +107,6 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
         {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{t(error.key, { field: field.label, limit: error.limit })}</Text> : null}
       </View>
     })}
-    <IsleButton label={t('desktopAgent.answer')} disabled={disabled || !complete} onPress={() => onAnswer(answers)} />
+    <IsleButton label={t('desktopAgent.answer')} disabled={disabled || !complete} onPress={submit} />
   </View>
 }

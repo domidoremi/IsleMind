@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react-native'
+import { act, fireEvent, render } from '@testing-library/react-native'
 import type { QuestionRequestedEvent } from '@/modules/desktop-link'
 import { DesktopQuestionForm } from './DesktopQuestionForm'
 
@@ -33,6 +33,78 @@ const question: QuestionRequestedEvent = {
     { fieldId: 'multiple', label: 'Additional options', required: false, input: { multiSelect: { options: [{ optionId: 'extra', label: 'Extra' }], maxSelections: 1 } } },
   ],
 }
+
+function retainedPress(element: ReturnType<Awaited<ReturnType<typeof render>>['getByRole']>): () => void {
+  let fiber = element.unstable_fiber
+  while (fiber !== null) {
+    const props: unknown = fiber.memoizedProps
+    if (props && typeof props === 'object' && 'onPress' in props && typeof props.onPress === 'function') {
+      const handler = props.onPress
+      return () => { handler() }
+    }
+    if (fiber.return === null || typeof fiber.return.type === 'string') break
+    fiber = fiber.return
+  }
+  throw new Error('Press handler unavailable')
+}
+
+it('submits the latest answers when typing and pressing arrive before a render', async () => {
+  const onAnswer = jest.fn()
+  const textQuestion: QuestionRequestedEvent = { ...question, fields: ['first', 'second'].map(fieldId => ({
+    fieldId, label: fieldId, required: true, input: { textInput: { maxTextBytes: 100 } },
+  })) }
+  const screen = await render(<DesktopQuestionForm question={textQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('first'), 'Earlier first answer')
+    await fireEvent.changeText(screen.getByLabelText('second'), 'Earlier second answer')
+    const first = screen.getByLabelText('first'); const second = screen.getByLabelText('second')
+    const press = retainedPress(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    await act(async () => {
+      first.props.onChangeText('Current first answer')
+      second.props.onChangeText('Current second answer')
+      press()
+    })
+    expect(onAnswer).toHaveBeenCalledTimes(1)
+    expect(onAnswer).toHaveBeenCalledWith([
+      { fieldId: 'first', value: { value: { text: 'Current first answer' } } },
+      { fieldId: 'second', value: { value: { text: 'Current second answer' } } },
+    ])
+  } finally { await screen.unmount() }
+})
+
+it.each([
+  { name: 'blank required text', input: { textInput: { maxTextBytes: 10 } }, valid: 'Valid', invalid: '   ' },
+  { name: 'text beyond its byte limit', input: { textInput: { maxTextBytes: 5 } }, valid: 'Valid', invalid: 'Too long' },
+  { name: 'an invalid integer', input: { integerInput: { minimum: null, maximum: null } }, valid: '2', invalid: '1.5' },
+  { name: 'an invalid decimal', input: { decimalInput: { minimum: null, maximum: null } }, valid: '2', invalid: 'Infinity' },
+])('does not submit the earlier answer when it changes to $name before a render', async ({ input, valid, invalid }) => {
+  const onAnswer = jest.fn()
+  const currentQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'value', label: 'Value', required: true, input },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={currentQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('Value'), valid)
+    const field = screen.getByLabelText('Value')
+    const press = retainedPress(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    await act(async () => { field.props.onChangeText(invalid); press() })
+    expect(onAnswer).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Value')).toHaveProp('value', invalid)
+    expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeDisabled()
+  } finally { await screen.unmount() }
+})
+
+it('ignores an earlier submit handler after the form becomes unavailable', async () => {
+  const onAnswer = jest.fn()
+  const currentQuestion: QuestionRequestedEvent = { ...question, fields: [] }
+  const screen = await render(<DesktopQuestionForm question={currentQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    const press = retainedPress(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    await screen.rerender(<DesktopQuestionForm question={currentQuestion} disabled onAnswer={onAnswer} />)
+    await act(async () => { press() })
+    expect(onAnswer).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
+})
 
 it('shows each select question with a localized prompt and submits the chosen answers', async () => {
   const onAnswer = jest.fn()
