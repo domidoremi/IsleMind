@@ -93,6 +93,7 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
           {input.multiSelect.options.map(option => {
             const selected = selectedOptions.includes(option.optionId)
             return <IsleButton key={option.optionId} label={`${selected ? '☑' : '☐'} ${option.label}`} disabled={disabled || (!selected && selectedOptions.length >= input.multiSelect.maxSelections)}
+              accessibilityLabel={option.label} accessibilityRole="checkbox" accessibilityState={{ checked: selected }}
               onPress={() => {
                 if (latest.current.disabled) return
                 const currentValue = valuesRef.current.get(field.fieldId) ?? ''

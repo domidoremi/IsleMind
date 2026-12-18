@@ -129,6 +129,29 @@ it.each(CANONICAL_THEME_IDS)('keeps the action label and icon slot stable throug
   expect(view.queryByTestId('save-announcement')).toBeNull()
 })
 
+it.each(['animal-island-ui', 'minimal'] as const)('preserves checkbox states through pending feedback in the %s app button', async family => {
+  setTheme(family)
+  const onPress = jest.fn()
+  const tree = (checked: boolean, pending = false) => <IsleThemeProvider>
+    <AppButton label="Extra" accessibilityRole="checkbox" accessibilityState={{ checked, busy: false }}
+      feedbackPhase={pending ? 'pending' : 'idle'} onPress={onPress} />
+  </IsleThemeProvider>
+  const screen = await render(tree(false))
+  try {
+    expect(screen.getByRole('checkbox', { name: 'Extra', checked: false, busy: false })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Extra' }))
+    expect(onPress).toHaveBeenCalledTimes(1)
+    await screen.rerender(tree(true, true))
+    expect(screen.getByRole('checkbox', { name: 'Extra', checked: true, busy: true })).toBeDisabled()
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Extra' }))
+    expect(onPress).toHaveBeenCalledTimes(1)
+    await screen.rerender(tree(true))
+    expect(screen.getByRole('checkbox', { name: 'Extra', checked: true, busy: false })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Extra' }))
+    expect(onPress).toHaveBeenCalledTimes(2)
+  } finally { await screen.unmount() }
+})
+
 it('projects Animal Island native input focus without changing its callbacks or value', async () => {
   const focus = jest.fn(), blur = jest.fn()
   const screen = await render(<IsleThemeProvider>

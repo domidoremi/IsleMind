@@ -15,6 +15,8 @@ export type IsleMotionPreset = 'none' | 'press' | 'entrance' | 'loop'
 export interface IsleButtonProps {
   label: string
   accessibilityLabel?: string
+  accessibilityRole?: PressableProps['accessibilityRole']
+  accessibilityState?: PressableProps['accessibilityState']
   testID?: string
   icon?: IsleButtonIcon
   onPress?: NonNullable<PressableProps['onPress']>
@@ -30,14 +32,15 @@ export interface IsleButtonProps {
   textStyle?: StyleProp<TextStyle>
 }
 
-export function IsleButton({ label, accessibilityLabel, testID, icon, onPress, disabled = false, busy = false, feedbackPhase, feedbackLabel, tone = 'soft', compact = false, block = false, multiline = false, style, textStyle }: IsleButtonProps) {
+export function IsleButton({ label, accessibilityLabel, accessibilityRole, accessibilityState, testID, icon, onPress, disabled = false, busy = false, feedbackPhase, feedbackLabel, tone = 'soft', compact = false, block = false, multiline = false, style, textStyle }: IsleButtonProps) {
   const pending = busy || feedbackPhase === 'pending'
   const phase = pending ? 'pending' : feedbackPhase
   return (
     <><BaseIsleButton
       label={label}
       accessibilityLabel={phase === 'success' && feedbackLabel ? `${accessibilityLabel ?? label}. ${feedbackLabel}` : accessibilityLabel}
-      accessibilityState={{ busy: pending }}
+      accessibilityRole={accessibilityRole}
+      accessibilityState={{ ...accessibilityState, busy: pending || accessibilityState?.busy === true }}
       testID={testID}
       icon={feedbackPhase === undefined ? icon : foreground => <FeedbackGlyph phase={phase} announce={false} color={foreground}
         idleIcon={typeof icon === 'function' ? icon(foreground) : icon} testID={testID ? `${testID}-status` : undefined} />}

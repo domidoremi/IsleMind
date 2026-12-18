@@ -61,7 +61,7 @@ it.each([
   try {
     const submit = () => screen.getByRole('button', { name: 'desktopAgent.answer' })
     if (kind === 'multiple') {
-      await fireEvent.press(screen.getByRole('button', { name: '☐ Extra' }))
+      await fireEvent.press(screen.getByRole('checkbox', { name: 'Extra', checked: false }))
     } else {
       expect(submit()).toBeDisabled()
       await fireEvent.press(submit())
@@ -173,9 +173,10 @@ it('shows each select question with a localized prompt and submits the chosen an
 it('disables selection, typing and submission while the form is unavailable', async () => {
   const onAnswer = jest.fn()
   const screen = await render(<DesktopQuestionForm question={question} disabled onAnswer={onAnswer} />)
-  for (const label of ['Preferred option', 'Continue?', '☐ Extra', 'desktopAgent.answer']) {
+  for (const label of ['Preferred option', 'Continue?', 'desktopAgent.answer']) {
     expect(screen.getByRole('button', { name: label })).toBeDisabled()
   }
+  expect(screen.getByRole('checkbox', { name: 'Extra', checked: false })).toBeDisabled()
   for (const label of ['Details', 'Count', 'Amount']) {
     expect(screen.getByLabelText(label)).toHaveProp('editable', false)
   }
@@ -184,6 +185,33 @@ it('disables selection, typing and submission while the form is unavailable', as
   await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
   expect(onAnswer).not.toHaveBeenCalled()
   await screen.unmount()
+})
+
+it('exposes checkbox states as selections reach the limit, are cleared and become unavailable', async () => {
+  const onAnswer = jest.fn()
+  const multiQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'choices', label: 'Choose extras', required: false, input: { multiSelect: {
+      options: [{ optionId: 'first', label: 'First' }, { optionId: 'second', label: 'Second' }], maxSelections: 1,
+    } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    expect(screen.getByRole('checkbox', { name: 'First', checked: false })).toBeEnabled()
+    expect(screen.getByRole('checkbox', { name: 'Second', checked: false })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'First' }))
+    expect(screen.getByRole('checkbox', { name: 'First', checked: true })).toBeEnabled()
+    expect(screen.getByRole('checkbox', { name: 'Second', checked: false })).toBeDisabled()
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'First' }))
+    expect(screen.getByRole('checkbox', { name: 'First', checked: false })).toBeEnabled()
+    expect(screen.getByRole('checkbox', { name: 'Second', checked: false })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Second' }))
+    await screen.rerender(<DesktopQuestionForm question={multiQuestion} disabled onAnswer={onAnswer} />)
+    expect(screen.getByRole('checkbox', { name: 'First', checked: false })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Second', checked: true })).toBeDisabled()
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Second' }))
+    expect(screen.getByRole('checkbox', { name: 'Second', checked: true })).toBeDisabled()
+    expect(onAnswer).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
 })
 
 it.each([1, 2])('keeps multiple-choice answers within the limit of %i and allows replacing a selection', async maxSelections => {
@@ -195,19 +223,19 @@ it.each([1, 2])('keeps multiple-choice answers within the limit of %i and allows
   const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
   expect(screen.getByText(`desktopAgent.questionSelectionLimit:${maxSelections}`)).toBeTruthy()
   for (const option of options.slice(0, maxSelections)) {
-    await fireEvent.press(screen.getByRole('button', { name: `☐ ${option.label}` }))
+    await fireEvent.press(screen.getByRole('checkbox', { name: option.label, checked: false }))
   }
   const remaining = options[2]
-  expect(screen.getByRole('button', { name: `☐ ${remaining.label}` })).toBeDisabled()
-  await fireEvent.press(screen.getByRole('button', { name: `☐ ${remaining.label}` }))
-  expect(screen.queryByRole('button', { name: `☑ ${remaining.label}` })).toBeNull()
+  expect(screen.getByRole('checkbox', { name: remaining.label, checked: false })).toBeDisabled()
+  await fireEvent.press(screen.getByRole('checkbox', { name: remaining.label }))
+  expect(screen.queryByRole('checkbox', { name: remaining.label, checked: true })).toBeNull()
   for (const option of options.slice(0, maxSelections)) {
-    expect(screen.getByRole('button', { name: `☑ ${option.label}` })).toBeEnabled()
+    expect(screen.getByRole('checkbox', { name: option.label, checked: true })).toBeEnabled()
   }
 
-  await fireEvent.press(screen.getByRole('button', { name: `☑ ${options[0].label}` }))
-  expect(screen.getByRole('button', { name: `☐ ${remaining.label}` })).toBeEnabled()
-  await fireEvent.press(screen.getByRole('button', { name: `☐ ${remaining.label}` }))
+  await fireEvent.press(screen.getByRole('checkbox', { name: options[0].label, checked: true }))
+  expect(screen.getByRole('checkbox', { name: remaining.label, checked: false })).toBeEnabled()
+  await fireEvent.press(screen.getByRole('checkbox', { name: remaining.label }))
   await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
   expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'choices', value: { value: { optionIds: {
     values: [...options.slice(1, maxSelections), remaining].map(option => option.optionId),
@@ -227,12 +255,13 @@ it.each([
   ] }
   const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
   try {
-    const presses = clicks.map(label => retainedPress(screen.getByRole('button', { name: `☐ ${label}` })))
+    const presses = clicks.map(label => retainedPress(screen.getByRole('checkbox', { name: label, checked: false })))
     await act(async () => { for (const press of presses) press() })
     await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
     expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'choices', value: { value: { optionIds: { values: expected } } } }])
     for (const option of options) {
-      expect(screen.getByRole('button', { name: `${expected.includes(option.optionId) ? '☑' : '☐'} ${option.label}` })).toBeTruthy()
+      expect(screen.getByRole('checkbox', { name: option.label, checked: expected.includes(option.optionId) })).toBeTruthy()
+      expect(screen.getByText(`${expected.includes(option.optionId) ? '☑' : '☐'} ${option.label}`)).toBeTruthy()
     }
   } finally { await screen.unmount() }
 })
@@ -245,7 +274,7 @@ it('leaves an optional multiple-choice field unanswered when no selections are a
     } } },
   ] }
   const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
-  expect(screen.getByRole('button', { name: '☐ Extra' })).toBeDisabled()
+  expect(screen.getByRole('checkbox', { name: 'Extra', checked: false })).toBeDisabled()
   expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
   await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
   expect(onAnswer).toHaveBeenCalledWith([])
