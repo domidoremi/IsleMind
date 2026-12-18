@@ -886,6 +886,42 @@ it('deletes the recording and restores audio mode when native stopping fails', a
   expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
 })
 
+describe('native recording stop result', () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it('rejects an Android stop failure returned as a status instead of a rejected promise', async () => {
+    jest.replaceProperty(Platform, 'OS', 'android')
+    const uri = 'file:///speech-cache/failed-android-stop.m4a'
+    const recorder = {
+      uri,
+      stop: jest.fn(async () => ({ canRecord: false, isRecording: false, durationMillis: 0 })),
+    }
+
+    await expect(stopLocalAudioRecording(recorder as unknown as Parameters<typeof stopLocalAudioRecording>[0]))
+      .rejects.toThrow('Audio recording could not be saved')
+
+    expect(mockDelete).toHaveBeenCalledWith(uri, { idempotent: true })
+    expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
+  })
+
+  it.each(['android', 'ios'] as const)('preserves a successful %s recording', async platform => {
+    jest.replaceProperty(Platform, 'OS', platform)
+    const uri = `file:///speech-cache/successful-${platform}-stop.m4a`
+    const recorder = {
+      uri,
+      stop: jest.fn(async () => platform === 'android'
+        ? { canRecord: false, isRecording: false, durationMillis: 1200, url: uri }
+        : undefined),
+    }
+
+    await expect(stopLocalAudioRecording(recorder as unknown as Parameters<typeof stopLocalAudioRecording>[0]))
+      .resolves.toBe(uri)
+
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
+  })
+})
+
 it.each(['resolved', 'rejected'] as const)('retains the recording URI when the recorder is released during a %s stop', async outcome => {
   const stopped = deferred<void>()
   const failure = new Error('Native recorder could not stop')

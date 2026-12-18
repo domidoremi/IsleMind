@@ -151,7 +151,12 @@ export function stopLocalAudioRecording(recorder: LocalAudioRecorder): Promise<s
   return trackRecorderOperation(recorder, async () => {
     const uri = recorder.uri
     try {
-      await recorder.stop()
+      const status: unknown = await recorder.stop()
+      // Android resolves with a status bundle even when stopping fails; only success includes a URL.
+      if (Platform.OS === 'android' && status !== null && typeof status === 'object' &&
+        (!('url' in status) || typeof status.url !== 'string' || status.url.length === 0)) {
+        throw new Error('Audio recording could not be saved')
+      }
       return uri
     } catch (error) {
       await deleteLocalAudioRecording(uri)

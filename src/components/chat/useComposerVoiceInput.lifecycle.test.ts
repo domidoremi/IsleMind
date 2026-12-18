@@ -8,7 +8,7 @@ const mockSetAudioMode = jest.fn(async (_mode: unknown): Promise<void> => undefi
 const mockRead = jest.fn(async () => 'AQID')
 const mockTranscribe = jest.fn(async () => 'Offline transcript')
 let mockPrepareResult: Promise<void> | undefined
-let mockStopResult: Promise<void> | undefined
+let mockStopResult: Promise<unknown> | undefined
 let mockRecorder: ReturnType<typeof createNativeRecorder>
 
 jest.mock('expo-audio', () => ({
@@ -121,6 +121,32 @@ it('cleans an in-flight stop after unmount without starting transcription', asyn
   expect(mockRead).not.toHaveBeenCalled()
   expect(mockTranscribe).not.toHaveBeenCalled()
   expect(onTranscript).not.toHaveBeenCalled()
+})
+
+it('keeps an Android stop failure out of transcription and allows a new recording', async () => {
+  mockStopResult = Promise.resolve({ canRecord: false, isRecording: false, durationMillis: 0 })
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  try {
+    await act(() => view.result.current.begin())
+    await act(() => view.result.current.stop())
+
+    expect(view.result.current.state).toMatchObject({ phase: 'error', kind: 'transcription' })
+    expect(mockFiles.has(recordingUri)).toBe(false)
+    expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockTranscribe).not.toHaveBeenCalled()
+    expect(onTranscript).not.toHaveBeenCalled()
+
+    mockStopResult = Promise.resolve({ canRecord: false, isRecording: false, durationMillis: 1200, url: recordingUri })
+    await act(() => view.result.current.retry())
+    expect(view.result.current.state.phase).toBe('recording')
+    await act(() => view.result.current.stop())
+    expect(view.result.current.state.phase).toBe('success')
+    expect(onTranscript).toHaveBeenCalledWith('Offline transcript')
+  } finally {
+    await view.unmount()
+  }
 })
 
 it.each(['resolved', 'rejected'] as const)('keeps a new recording when a cancelled transcription is %s after retry', async (outcome) => {
