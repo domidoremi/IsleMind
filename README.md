@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.282` |
-| Source Android versionCode | `407` |
+| Current source version | `1.1.283` |
+| Source Android versionCode | `408` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Added Markdown file export for selected chat messages on the web.
 - Fixed CSV multiline cells, CSV/TSV record separators, and hidden row counts.
-- Fixed missing code block content and incorrect diagram previews with some line break formats.
 
-[Full update notes](docs/release/v1.1.282.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.283.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

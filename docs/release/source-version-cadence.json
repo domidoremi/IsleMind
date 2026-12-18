@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.282",
-  "sourceAndroidVersionCode": 407,
-  "includedThroughCommit": "3aa516f4fa4b5b285a9827a52d4fc73ff3a2c503",
+  "sourceVersion": "1.1.283",
+  "sourceAndroidVersionCode": 408,
+  "includedThroughCommit": "cb7e03b3362c92b222809aa92da305afd8f9b40f",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.281",
-    "previousVersionCommit": "33fb8fb299c9e03595e7d4727aa57d50b9af473c",
-    "previousIncludedThroughCommit": "e2641392504f95c76a481439fc25452daa2b34dc",
+    "previousVersion": "1.1.282",
+    "previousVersionCommit": "6d70bb765c22ae7f9a770918544175b355bea99b",
+    "previousIncludedThroughCommit": "3aa516f4fa4b5b285a9827a52d4fc73ff3a2c503",
     "verifiedLatestPushes": [
-      "3aa516f4fa4b5b285a9827a52d4fc73ff3a2c503"
+      "cb7e03b3362c92b222809aa92da305afd8f9b40f"
     ],
-    "checkpointReason": "修复表格预览无法识别独立 CR 记录分隔符、将 CSV 引号内换行拆成记录，以及上限后的全空记录被计入隐藏行数的问题。该表格显示与计数正确性修复单独形成补丁源码版本。新增 23 项回归先确认 17 项失败、6 项通过，修复后完整剪贴板组件定向离线测试 90 项通过，独立复核未发现阻塞。覆盖三种及混合换行、CSV 多行字段与转义引号、空列、79／80／81 条记录边界、预览截断和完整原文复制。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真机表格显示还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "补全网页版所选聊天消息的 Markdown 文件导出，此前 Web 文件系统没有导出目录，只能回退到剪贴板。该渐进体验改进单独形成补丁源码版本。新增 9 项回归先确认 5 项失败、4 项通过；实现后聊天导出定向离线测试 76 项通过，原 JSON 数据传输定向测试 33 项通过，合计 109 项，实际源码独立复核未发现阻塞。覆盖公开正文与安全文件名、来源确认、剪贴板失败和取消、浏览器异常回退、锚点移除与 30 秒 Blob URL 回收，并保持原 JSON 下载 API 与原生文件分享路径。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真实浏览器的用户激活、下载接收和保存结果及真机行为还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
