@@ -181,10 +181,17 @@ it('recomputes the range after upgrading and deduplicates repeated tags', async 
 })
 
 it.each([403, 429, 503])('degrades optional history on HTTP %s without inventing notes', async status => {
-  const fetchImplementation = jest.fn(async () => response('', status))
+  const aborted = jest.fn()
+  const text = jest.fn(async () => '')
+  const fetchImplementation = jest.fn(async (_url: string | URL | Request, options?: RequestInit) => {
+    options?.signal?.addEventListener('abort', aborted, { once: true })
+    return { ...response('', status), text }
+  })
   expect(await fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation })).toEqual({
     entries: [], complete: false,
   })
+  expect(text).not.toHaveBeenCalled()
+  expect(aborted).toHaveBeenCalledTimes(1)
 })
 
 it('retains available notes when one historical metadata request fails', async () => {
@@ -222,14 +229,42 @@ it('does not parse or fetch metadata from a page exceeding the requested item bo
 })
 
 it('rejects an oversized declared history response before reading its body', async () => {
+  const aborted = jest.fn()
   const text = jest.fn(async () => '[]')
-  const fetchImplementation = jest.fn(async () => ({
-    ...response([]), headers: { get: () => String(4 * 1024 * 1024 + 1) }, text,
-  }) as unknown as Response)
+  const fetchImplementation = jest.fn(async (_url: string | URL | Request, options?: RequestInit) => {
+    options?.signal?.addEventListener('abort', aborted, { once: true })
+    return { ...response([]), headers: { get: () => String(4 * 1024 * 1024 + 1) }, text } as Response
+  })
   expect(await fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation })).toEqual({
     entries: [], complete: false,
   })
   expect(text).not.toHaveBeenCalled()
+  expect(aborted).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the request active until a successful response body has finished reading', async () => {
+  const controller = new AbortController()
+  let finishBody!: (text: string) => void
+  const body = new Promise<string>(resolve => { finishBody = resolve })
+  let beginBody!: () => void
+  const started = new Promise<void>(resolve => { beginBody = resolve })
+  const aborted = jest.fn()
+  const fetchImplementation = jest.fn(async (_url: string | URL | Request, options?: RequestInit) => {
+    options?.signal?.addEventListener('abort', aborted, { once: true })
+    return { ...response([]), text: () => { beginBody(); return body } } as Response
+  })
+  const pending = fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation, signal: controller.signal })
+  try {
+    await started
+    expect(aborted).not.toHaveBeenCalled()
+    finishBody('[]')
+    await expect(pending).resolves.toEqual({ entries: [], complete: true })
+    expect(aborted).toHaveBeenCalledTimes(1)
+    expect(controller.signal.aborted).toBe(false)
+  } finally {
+    finishBody('[]')
+    await pending
+  }
 })
 
 it('bounds parallel historical metadata requests and sorts notes independently of completion order', async () => {

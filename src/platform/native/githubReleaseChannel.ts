@@ -508,6 +508,7 @@ async function requestBoundedText(
   } finally {
     if (timer) clearTimeout(timer)
     options.signal?.removeEventListener('abort', abortFromParent)
+    controller.abort()
   }
 }
 
