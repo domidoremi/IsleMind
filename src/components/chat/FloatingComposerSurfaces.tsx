@@ -329,7 +329,7 @@ export function MessageInput({
   inputProps,
 }: {
   value: string
-  onChangeText: (value: string) => void
+  onChangeText: (value: string, selection?: ComposerTextSelection) => void
   surfaceHeight: number
   bodyHeight: number
   paddingVertical: number
@@ -363,6 +363,7 @@ export function MessageInput({
   const isLiquidGlass = colors.design?.family === 'liquid-glass'
   const ruledInput = colors.design?.family === 'minimal' || colors.design?.family === 'monet'
   const [toolMode, setToolMode] = useState<'formatting' | 'more'>('formatting')
+  const pendingTextSelection = useRef<{ text: string; selection?: ComposerTextSelection } | undefined>(undefined)
   const animatedSurfaceHeight = useSharedValue(surfaceHeight)
   const largeProgress = useSharedValue(sizeMode === 'large' ? 1 : 0)
   const focusProgress = useSharedValue(focused ? 1 : 0)
@@ -614,7 +615,17 @@ export function MessageInput({
         onSelectionChange={(event) =>
           onSelectionChange(event.nativeEvent.selection)
         }
-        onChangeText={onChangeText}
+        onChange={event => {
+          // RN sends the caret before its string-only onChangeText callback.
+          const change = event.nativeEvent as typeof event.nativeEvent & { selection?: ComposerTextSelection }
+          pendingTextSelection.current = { text: change.text, selection: change.selection }
+          inputProps?.onChange?.(event)
+        }}
+        onChangeText={text => {
+          const change = pendingTextSelection.current
+          pendingTextSelection.current = undefined
+          onChangeText(text, change?.text === text ? change.selection : undefined)
+        }}
         multiline={multiline}
         scrollEnabled={scrollEnabled}
         editable={editable}

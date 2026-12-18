@@ -111,6 +111,25 @@ const inputProps = {
 }
 
 describe('composer draft measurement', () => {
+  it('forwards each native edit once without reusing its caret for later text-only edits', async () => {
+    const changed = jest.fn()
+    const nativeChanged = jest.fn()
+    const screen = await render(<MessageInput {...inputProps} onChangeText={changed} inputProps={{ onChange: nativeChanged }} />)
+    const input = screen.getByTestId('message-input')
+    const selection = { start: 1, end: 1 }
+    await fireEvent(input, 'change', { nativeEvent: { text: 'ac', selection, eventCount: 1 } })
+    expect(changed).not.toHaveBeenCalled()
+    await fireEvent.changeText(input, 'ac')
+    expect(changed).toHaveBeenLastCalledWith('ac', selection)
+    await fireEvent.changeText(input, 'aYc')
+    expect(changed).toHaveBeenLastCalledWith('aYc', undefined)
+    await fireEvent(input, 'change', { nativeEvent: { text: 'aYZc', eventCount: 2 } })
+    await fireEvent.changeText(input, 'aYZc')
+    expect(changed).toHaveBeenLastCalledWith('aYZc', undefined)
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(nativeChanged).toHaveBeenCalledTimes(2)
+  })
+
   it('measures Android draft text outside the fixed input viewport while retaining its input', async () => {
     const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' })

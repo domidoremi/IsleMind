@@ -1003,7 +1003,7 @@ export function Composer({
         }}>
           <MessageInput
             value={content}
-            onChangeText={value => { if (!isDraftEditingLocked()) editor.changeText(value) }}
+            onChangeText={(value, selection) => { if (!isDraftEditingLocked()) editor.changeText(value, selection) }}
             surfaceHeight={composerGeometry.messageInputHeight}
             bodyHeight={composerGeometry.bodyViewportHeight}
             paddingVertical={COMPOSER_INPUT_VERTICAL_PADDING}

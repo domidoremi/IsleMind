@@ -735,6 +735,41 @@ async function openDraftCopyToolbar(screen: Awaited<ReturnType<typeof render>>) 
   return screen.getByTestId('composer-tool-copy-all')
 }
 
+it.each([
+  { edit: 'backspace', before: 'abc', text: 'ac', cursor: 1 },
+  { edit: 'insertion', before: 'abc', text: 'abXc', cursor: 3 },
+  { edit: 'backspace in repeated text', before: 'aaaa', text: 'aaa', cursor: 1 },
+  { edit: 'forward delete in repeated text', before: 'aaaa', text: 'aaa', cursor: 2 },
+].flatMap(edit => ['selection first', 'text first'].map(order => ({ ...edit, order }))))(
+  'uses the native text-event caret after $edit when $order', async ({ before, text, cursor, order }) => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' })
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      const screen = view = await render(<Composer initialDraft={before} initialDraftKey="native-caret" onSend={jest.fn()}
+        viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+      const input = () => screen.getByLabelText('chat.inputAccessibility')
+      await waitFor(() => expect(input()).toHaveProp('value', before))
+      await fireEvent(input(), 'selectionChange', { nativeEvent: { selection: { start: 2, end: 2 } } })
+      const selection = { start: cursor, end: cursor }
+      const selectionEvent = () => fireEvent(input(), 'selectionChange', { nativeEvent: { selection } })
+      if (order === 'selection first') await selectionEvent()
+      await act(async () => {
+        // RN invokes onChange before onChangeText for the same native event.
+        await fireEvent(input(), 'change', { nativeEvent: { text, selection, eventCount: 1 } })
+        await fireEvent.changeText(input(), text)
+      })
+      expect(input()).toHaveProp('value', text)
+      expect(input()).toHaveProp('selection', selection)
+      if (order === 'text first') await selectionEvent()
+      expect(input()).toHaveProp('selection', selection)
+    } finally {
+      await view?.unmount()
+      Object.defineProperty(Platform, 'OS', descriptor)
+    }
+  },
+)
+
 it.each([true, false])('only clears an unchanged draft when its confirmation returns %s', async confirmed => {
   let finishConfirmation!: (confirmed: boolean) => void
   const pendingConfirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve })

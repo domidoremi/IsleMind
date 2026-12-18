@@ -224,11 +224,11 @@ export function useComposerLongDraftEditor({
   );
 
   const changeText = useCallback(
-    (nextText: string) => {
+    (nextText: string, nextSelection?: ComposerTextSelection) => {
       const previousText = valueRef.current;
       commitSnapshot(
         nextText,
-        readWebInputSelection(inputRef.current, nextText) ??
+        nextSelection ?? readWebInputSelection(inputRef.current, nextText) ??
           nextTypingSelection(previousText, nextText, selectionRef.current),
         editKind(previousText, nextText, selectionRef.current),
         false,
