@@ -201,6 +201,26 @@ describe("useComposerLongDraftEditor", () => {
     expect(onValueChange).toHaveBeenLastCalledWith("alpha");
   });
 
+  it("keeps the selection boundary through a multiline list edit and undo or redo", async () => {
+    const original = "- alpha\n- beta";
+    const originalSelection = { start: 0, end: 9 };
+    const { result } = await renderHook(() => useHarness(original));
+    await act(() => result.current.editor.changeSelection(originalSelection));
+
+    await act(() => result.current.editor.applyMarkdown("unordered-list"));
+    expect(result.current.value).toBe("alpha\nbeta");
+    expect(result.current.editor.selection).toEqual({ start: 0, end: 6 });
+    expect(result.current.value.slice(result.current.editor.selection.start, result.current.editor.selection.end)).toBe("alpha\n");
+
+    await act(() => result.current.editor.undo());
+    expect(result.current.value).toBe(original);
+    expect(result.current.editor.selection).toEqual(originalSelection);
+
+    await act(() => result.current.editor.redo());
+    expect(result.current.value).toBe("alpha\nbeta");
+    expect(result.current.editor.selection).toEqual({ start: 0, end: 6 });
+  });
+
   it("records a tool edit against the latest external draft without writing an intermediate value", async () => {
     const onValueChange = jest.fn();
     const { result } = await renderHook(() => useHarness("Original draft", onValueChange));

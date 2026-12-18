@@ -80,15 +80,15 @@ function canonicalPrefix(
 }
 
 function mapPosition(position: number, replacements: TextReplacement[]): number {
-  let mapped = position
+  let offset = 0
   for (const edit of replacements) {
     if (position < edit.start) break
     if (position <= edit.end) {
-      return edit.start + edit.replacement.length
+      return edit.start + offset + edit.replacement.length
     }
-    mapped += edit.replacement.length - (edit.end - edit.start)
+    offset += edit.replacement.length - (edit.end - edit.start)
   }
-  return mapped
+  return position + offset
 }
 
 function applyReplacements(text: string, replacements: TextReplacement[]): string {

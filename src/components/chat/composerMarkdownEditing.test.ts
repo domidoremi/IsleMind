@@ -39,6 +39,57 @@ describe('applyComposerMarkdownAction', () => {
     expect(result.text).toBe('one\ntwo')
   })
 
+  it.each([
+    ['inside the marker', 9],
+    ['at the content boundary', 10],
+  ])('keeps the selection before the next item when removing list prefixes ends %s', (_label, end) => {
+    const result = applyComposerMarkdownAction(
+      '- alpha\n- beta',
+      { start: 0, end },
+      'unordered-list',
+    )
+
+    expect(result.text).toBe('alpha\nbeta')
+    expect(result.selection).toEqual({ start: 0, end: 6 })
+    expect(result.text.slice(result.selection.start, result.selection.end)).toBe('alpha\n')
+  })
+
+  it('accumulates earlier removals when a quote selection ends inside the third marker', () => {
+    const source = '  > alpha\r\n\t> beta\r\n> gamma'
+    const result = applyComposerMarkdownAction(
+      source,
+      { start: 0, end: source.indexOf('> gamma') + 1 },
+      'quote',
+    )
+
+    expect(result.text).toBe('  alpha\r\n\tbeta\r\ngamma')
+    expect(result.text.slice(result.selection.start, result.selection.end)).toBe('  alpha\r\n\tbeta\r\n')
+  })
+
+  it('keeps the selected marker boundary when converting numbered items to bullets', () => {
+    const result = applyComposerMarkdownAction(
+      '1. alpha\n20. beta',
+      { start: 0, end: 12 },
+      'unordered-list',
+    )
+
+    expect(result.text).toBe('- alpha\n- beta')
+    expect(result.selection).toEqual({ start: 2, end: 10 })
+    expect(result.text.slice(result.selection.start, result.selection.end)).toBe('alpha\n- ')
+  })
+
+  it('accumulates added prefixes when a selection ends inside an existing quote marker', () => {
+    const result = applyComposerMarkdownAction(
+      'alpha\n> beta',
+      { start: 0, end: 7 },
+      'quote',
+    )
+
+    expect(result.text).toBe('> alpha\n> beta')
+    expect(result.selection).toEqual({ start: 2, end: 10 })
+    expect(result.text.slice(result.selection.start, result.selection.end)).toBe('alpha\n> ')
+  })
+
   it('toggles quote on the cursor line without touching neighbors', () => {
     const quoted = applyComposerMarkdownAction(
       'first\n中🙂文\nlast',
