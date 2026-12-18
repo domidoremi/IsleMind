@@ -72,7 +72,7 @@ export function useComposerVoiceInput({
   }, [])
 
   const begin = useCallback(async () => {
-    if (!enabled || activeRecordingRef.current || composerVoiceIsBusy(stateRef.current) || stateRef.current.phase === 'recording') return
+    if (!mountedRef.current || !enabled || activeRecordingRef.current || composerVoiceIsBusy(stateRef.current) || stateRef.current.phase === 'recording') return
 
     const operation = operationRef.current + 1
     operationRef.current = operation
@@ -156,7 +156,7 @@ export function useComposerVoiceInput({
   }, [isCurrentOperation, onTranscript, recorder, transition])
 
   const stop = useCallback(async () => {
-    if (stateRef.current.phase !== 'recording') return
+    if (!mountedRef.current || stateRef.current.phase !== 'recording') return
     transition({ type: 'stop' })
     const completion = stopAndTranscribe(operationRef.current)
     stopCompletionRef.current = completion
@@ -165,6 +165,7 @@ export function useComposerVoiceInput({
   }, [stopAndTranscribe, transition])
 
   const cancel = useCallback(async () => {
+    if (!mountedRef.current) return
     const previousState = stateRef.current
     if (previousState.phase === 'idle' || previousState.phase === 'cancelling') return
 

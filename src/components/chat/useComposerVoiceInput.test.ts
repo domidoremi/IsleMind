@@ -40,6 +40,25 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks())
 
+it.each(['begin', 'retry', 'stop', 'cancel'] as const)('ignores a late %s callback after the voice input owner unmounts', async action => {
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  if (action === 'stop' || action === 'cancel') await act(() => view.result.current.begin())
+  const callback = view.result.current[action]
+  await view.unmount()
+  jest.clearAllMocks()
+
+  await act(() => callback())
+
+  expect(mockPermission).not.toHaveBeenCalled()
+  expect(mockStart).not.toHaveBeenCalled()
+  expect(mockStop).not.toHaveBeenCalled()
+  expect(mockCancel).not.toHaveBeenCalled()
+  expect(mockTranscribe).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(onTranscript).not.toHaveBeenCalled()
+})
+
 it('keeps microphone permission recovery available when system settings fails to open', async () => {
   mockPermission.mockResolvedValueOnce({ granted: false, canAskAgain: false })
   const openSettings = jest.spyOn(Linking, 'openSettings').mockRejectedValueOnce(new Error('Cannot open settings'))
