@@ -651,14 +651,14 @@ export function useChatMessageListScrollController({
   }, [conversationId, commitMessageScrollViewport, requestMessageLayoutScroll])
 
   const handleMessageViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<Message>[] }) => {
-    if (!active) return
+    if (!canScroll()) return
     if (!messageFocusScroll.pending()) readingPosition.record(lastScrollOffset.current)
     if (assistantNavigationGestureActive.current || globalThis.performance.now() < assistantNavigationProgrammaticLockUntil.current) return
     const firstAssistant = viewableItems
       .filter((token) => token.isViewable && token.item?.role === 'assistant' && typeof token.index === 'number')
       .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))[0]
     if (firstAssistant?.item?.id) setActiveAssistantNavigationId(firstAssistant.item.id)
-  }, [active, lastScrollOffset, messageFocusScroll.pending, readingPosition.record])
+  }, [canScroll, lastScrollOffset, messageFocusScroll.pending, readingPosition.record])
 
   const scrollToAssistantNavigationItem = useCallback((item: AssistantNavigationItem, options?: AssistantNavigationScrollOptions) => {
     if (!canScroll()) return

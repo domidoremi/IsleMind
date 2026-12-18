@@ -1,6 +1,8 @@
 import { act, renderHook } from '@testing-library/react-native'
 import type { FlashListRef } from '@shopify/flash-list'
 import { useRecyclerViewController } from '@shopify/flash-list/dist/recyclerview/hooks/useRecyclerViewController'
+import type { RecyclerViewManager } from '@shopify/flash-list/dist/recyclerview/RecyclerViewManager'
+import ViewabilityManager from '@shopify/flash-list/dist/recyclerview/viewability/ViewabilityManager'
 import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import type { Conversation, Message } from '@/types/chatContracts'
 import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
@@ -635,6 +637,45 @@ it('rejects a previous conversation callback after the controller receives a new
   await act(() => previous(false, 0, { force: true }))
   await advance()
   expect(scroll).toHaveBeenCalledTimes(calls)
+})
+
+it('ignores a retained Web list viewability report while covered and accepts reports after reveal', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const { props } = fixture()
+  props.messages = longFeed(props.messages[0]).slice(0, 3)
+  const { result, rerender, unmount } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  let listProps = {
+    data: props.messages,
+    keyExtractor: (message: Message) => message.id,
+    viewabilityConfig: result.current.messageListViewabilityConfig,
+    onViewableItemsChanged: result.current.handleMessageViewableItemsChanged,
+  }
+  const viewability = new ViewabilityManager<Message>({
+    get props() { return listProps },
+    firstItemOffset: 0,
+    getWindowSize: () => ({ width: 360, height: viewportHeight }),
+    getAbsoluteLastScrollOffset: () => 0,
+    getLayout: (index: number) => ({ x: 0, y: index * 120, width: 360, height: 120 }),
+  } as unknown as RecyclerViewManager<Message>)
+  try {
+    expect(result.current.activeAssistantNavigationIndex).toBe(2)
+    viewability.onVisibleIndicesChanged([0])
+    // RetainedWebContent suspends this list, so it keeps the old props while
+    // the controller outside its Suspense boundary receives active=false.
+    await rerender({ ...props, active: false })
+    await advance(result.current.messageListViewabilityConfig.minimumViewTime)
+    expect(result.current.activeAssistantNavigationIndex).toBe(2)
+
+    await rerender(props)
+    listProps = { ...listProps, onViewableItemsChanged: result.current.handleMessageViewableItemsChanged }
+    viewability.onVisibleIndicesChanged([1])
+    await advance(result.current.messageListViewabilityConfig.minimumViewTime)
+    expect(result.current.activeAssistantNavigationIndex).toBe(1)
+  } finally {
+    viewability.dispose()
+    await unmount()
+    platform.restore()
+  }
 })
 
 it.each([-3_600_000, 3_600_000])('tracks the visible reply after the navigation lock despite a %i ms clock change', async shift => {
