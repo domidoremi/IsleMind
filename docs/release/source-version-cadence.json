@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.255",
-  "sourceAndroidVersionCode": 380,
-  "includedThroughCommit": "effa2b64973bf979b641c401023c83672973c8f9",
+  "sourceVersion": "1.1.256",
+  "sourceAndroidVersionCode": 381,
+  "includedThroughCommit": "6e6e86c93d6e51545f397928ccd41d97f1267a70",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.254",
-    "previousVersionCommit": "eac83431bf487f0ba5893f76c4ab97580151d83d",
-    "previousIncludedThroughCommit": "8a464bd585bde42d36a1b267541240a2a24e1e79",
+    "previousVersion": "1.1.255",
+    "previousVersionCommit": "dfdd50fdaaacaf243ce1b6f1e3c415b8673cc27f",
+    "previousIncludedThroughCommit": "effa2b64973bf979b641c401023c83672973c8f9",
     "verifiedLatestPushes": [
-      "b8458044048005e72083455da3b9e02e978cca15",
-      "effa2b64973bf979b641c401023c83672973c8f9"
+      "12c6587c6c33e58d7ca102f4831edec41a2e0313",
+      "6e6e86c93d6e51545f397928ccd41d97f1267a70"
     ],
-    "checkpointReason": "本次修复手动打开电脑会话在等待期间断连或更换配对后仍进入旧会话，以及同轮读取失败后被新轮询恢复却残留错误提示的问题；同时隔离详情页重连前的旧请求，避免覆盖模型列表、误报错误、占用或错误释放新操作的忙碌状态，并停止断连后尚未提交的写入准备。已提交到原生持久队列的发送和停止仍等待原始回执恢复，保留停止操作并发语义。这两项修复直接影响会话状态一致性和操作可靠性，合并为补丁源码版本。手动打开六项新增回归在旧实现上四项失败，补充的错误恢复用例修复前失败；详情页十项新增回归在旧实现上九项失败。修复后三个相关组件共205项测试通过，独立只读复核无阻塞，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备和真实 Bridge 的响应顺序还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复电脑会话重连后，终态查询的旧回调再次读取历史并收起已展开内容的问题；同时修复提问表单使用普通对象保存答案，使合法字段名读取到对象继承属性而无法渲染、误判必填状态或提交错误答案的问题。字段名沿用原生契约，答案改用 Map 保存，并保留同步输入与提交及多选空数组的既有行为。这两项修复影响会话阅读和提问回答的可靠性，合并为补丁源码版本。重连三项新增回归在旧实现上一项失败，字段名四项新增回归在旧实现上全部失败；修复后表单与会话详情页共145项测试通过，独立只读复核无阻塞，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备及原生回调时序还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
