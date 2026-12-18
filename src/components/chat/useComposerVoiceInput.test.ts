@@ -82,16 +82,16 @@ it('ignores a late Settings result after dismissing the old permission error and
 
 it.each(['error', 'success'] as const)('waits for %s cancellation cleanup before retrying the recorder', async (phase) => {
   jest.useFakeTimers()
-  if (phase === 'error') mockStart.mockRejectedValueOnce(new Error('Recorder preparation failed'))
-  else mockTranscribe.mockResolvedValueOnce('Dictated text')
+  mockTranscribe.mockResolvedValueOnce(phase === 'error' ? '' : 'Dictated text')
   const cleanup = deferred<void>()
-  mockCancel.mockReturnValueOnce(cleanup.promise)
+  mockDelete.mockReturnValueOnce(cleanup.promise)
+  let stopping: Promise<void> | undefined
   try {
     const view = await renderHook(({ enabled }: { enabled: boolean }) => useComposerVoiceInput({ enabled, onTranscript: jest.fn() }), {
       initialProps: { enabled: true },
     })
     await act(() => view.result.current.begin())
-    if (phase === 'success') await act(() => view.result.current.stop())
+    await act(() => { stopping = view.result.current.stop() })
     expect(view.result.current.state.phase).toBe(phase)
 
     let cancelling: Promise<void> | undefined
@@ -103,17 +103,18 @@ it.each(['error', 'success'] as const)('waits for %s cancellation cleanup before
     }
     await act(() => { jest.advanceTimersByTime(1200) })
     await act(() => view.result.current.retry())
-    expect(mockCancel).toHaveBeenCalledTimes(1)
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(mockCancel).not.toHaveBeenCalled()
     expect(mockStart).toHaveBeenCalledTimes(1)
     expect(mockPermission).toHaveBeenCalledTimes(1)
 
-    await act(async () => { cleanup.resolve(undefined); await cancelling })
+    await act(async () => { cleanup.resolve(undefined); await Promise.all([stopping, cancelling]) })
     expect(view.result.current.state.phase).toBe('idle')
     await act(() => view.result.current.retry())
     expect(mockStart).toHaveBeenCalledTimes(2)
     expect(view.result.current.state.phase).toBe('recording')
   } finally {
-    await act(async () => { cleanup.resolve(undefined); await cleanup.promise })
+    await act(async () => { cleanup.resolve(undefined); await stopping })
     jest.useRealTimers()
   }
 })

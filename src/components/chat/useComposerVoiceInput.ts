@@ -20,6 +20,13 @@ import {
   type ComposerVoiceFailureKind,
 } from './composerVoiceState'
 
+type RecordingCleanup = { uri: string; completion?: Promise<void> }
+
+function cleanupRecording(recording: RecordingCleanup): Promise<void> {
+  recording.completion ??= deleteLocalAudioRecording(recording.uri)
+  return recording.completion
+}
+
 export function useComposerVoiceInput({
   enabled,
   onTranscript,
@@ -33,7 +40,7 @@ export function useComposerVoiceInput({
   const mountedRef = useRef(true)
   const operationRef = useRef(0)
   const appendedOperationRef = useRef<number | null>(null)
-  const activeUriRef = useRef<string | null>(null)
+  const activeRecordingRef = useRef<RecordingCleanup | null>(null)
   const transcriptionAbortRef = useRef<AbortController | null>(null)
   const preparationRef = useRef<{ controller: AbortController; settled: Promise<void> } | null>(null)
   const stopCompletionRef = useRef<Promise<void> | null>(null)
@@ -65,7 +72,7 @@ export function useComposerVoiceInput({
   }, [])
 
   const begin = useCallback(async () => {
-    if (!enabled || composerVoiceIsBusy(stateRef.current) || stateRef.current.phase === 'recording') return
+    if (!enabled || activeRecordingRef.current || composerVoiceIsBusy(stateRef.current) || stateRef.current.phase === 'recording') return
 
     const operation = operationRef.current + 1
     operationRef.current = operation
@@ -107,12 +114,14 @@ export function useComposerVoiceInput({
 
   const stopAndTranscribe = useCallback(async (operation: number) => {
     let uri: string | null = null
+    let recording: RecordingCleanup | null = null
     try {
       uri = await stopLocalAudioRecording(recorder)
       if (!isCurrentOperation(operation)) return
       if (!uri) throw new Error('Audio recorder returned no local URI')
 
-      activeUriRef.current = uri
+      recording = { uri }
+      activeRecordingRef.current = recording
       transition({ type: 'transcribe' })
       const abortController = new AbortController()
       transcriptionAbortRef.current = abortController
@@ -135,9 +144,14 @@ export function useComposerVoiceInput({
     } finally {
       if (operationRef.current === operation) {
         transcriptionAbortRef.current = null
-        activeUriRef.current = null
       }
-      await deleteLocalAudioRecording(uri)
+      if (!recording) {
+        await deleteLocalAudioRecording(uri)
+      } else if (activeRecordingRef.current === recording) {
+        // Cancellation can take ownership before a newer recording reuses this URI.
+        try { await cleanupRecording(recording) }
+        finally { if (activeRecordingRef.current === recording) activeRecordingRef.current = null }
+      }
     }
   }, [isCurrentOperation, onTranscript, recorder, transition])
 
@@ -161,19 +175,20 @@ export function useComposerVoiceInput({
     transition({ type: 'cancel' })
 
     const shouldStopRecorder = previousState.phase === 'recording'
-    const cleanupUri = activeUriRef.current
-    activeUriRef.current = null
+    const recording = activeRecordingRef.current
+    activeRecordingRef.current = null
     const preparation = previousState.phase === 'permission-request' ? preparationRef.current : null
-    if (preparation) {
+    if (recording) {
+      await cleanupRecording(recording)
+    } else if (preparation) {
       preparation.controller.abort()
       await preparation.settled.catch(() => undefined)
     } else if (previousState.phase === 'stopping' && stopCompletionRef.current) {
       // The invalidated stop will clean up locally without starting transcription.
       await stopCompletionRef.current
-    } else {
-      await cancelLocalAudioRecording(recorder, shouldStopRecorder)
+    } else if (shouldStopRecorder) {
+      await cancelLocalAudioRecording(recorder, true)
     }
-    await deleteLocalAudioRecording(cleanupUri)
     if (isCurrentOperation(operation)) transition({ type: 'reset' })
   }, [isCurrentOperation, recorder, transition])
 
@@ -205,14 +220,13 @@ export function useComposerVoiceInput({
       transcriptionAbortRef.current?.abort()
       preparationRef.current?.controller.abort()
       const shouldStopRecorder = stateRef.current.phase === 'recording'
-      const cleanupUri = activeUriRef.current
-      activeUriRef.current = null
+      const recording = activeRecordingRef.current
+      activeRecordingRef.current = null
       if (shouldStopRecorder) {
         void cancelLocalAudioRecording(recorder, true)
-          .then(() => deleteLocalAudioRecording(cleanupUri))
-        return
+      } else if (recording) {
+        void cleanupRecording(recording)
       }
-      void deleteLocalAudioRecording(cleanupUri)
     }
   }, [recorder])
 

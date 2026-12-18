@@ -74,7 +74,9 @@ function deferred() {
 beforeEach(() => {
   jest.clearAllMocks()
   mockFiles.clear()
+  mockDelete.mockReset().mockImplementation(async (uri: string) => { mockFiles.delete(uri) })
   mockSetAudioMode.mockReset().mockResolvedValue(undefined)
+  mockTranscribe.mockReset().mockResolvedValue('Offline transcript')
   mockPrepareResult = undefined
   mockStopResult = undefined
   mockRecorder = createNativeRecorder()
@@ -119,6 +121,174 @@ it('cleans an in-flight stop after unmount without starting transcription', asyn
   expect(mockRead).not.toHaveBeenCalled()
   expect(mockTranscribe).not.toHaveBeenCalled()
   expect(onTranscript).not.toHaveBeenCalled()
+})
+
+it.each(['resolved', 'rejected'] as const)('keeps a new recording when a cancelled transcription is %s after retry', async (outcome) => {
+  let finishTranscription!: (transcript: string) => void
+  let failTranscription!: (error: Error) => void
+  mockTranscribe.mockReturnValueOnce(new Promise<string>((resolve, reject) => {
+    finishTranscription = resolve
+    failTranscription = reject
+  }))
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  await act(() => view.result.current.begin())
+  let stopping!: Promise<void>
+  await act(() => { stopping = view.result.current.stop() })
+  expect(view.result.current.state.phase).toBe('transcribing')
+
+  try {
+    await act(() => view.result.current.cancel())
+    expect(mockFiles.has(recordingUri)).toBe(false)
+    await act(() => view.result.current.retry())
+    expect(view.result.current.state.phase).toBe('recording')
+    expect(mockFiles.has(recordingUri)).toBe(true)
+
+    await act(async () => {
+      if (outcome === 'resolved') finishTranscription('Cancelled transcript')
+      else failTranscription(new Error('Cancelled transcription failed'))
+      await stopping
+    })
+    expect(view.result.current.state.phase).toBe('recording')
+    expect(mockFiles.has(recordingUri)).toBe(true)
+    expect(mockRecorder.stop).toHaveBeenCalledTimes(1)
+    expect(mockRecorder.release).not.toHaveBeenCalled()
+    expect(onTranscript).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { finishTranscription('Cancelled transcript'); await stopping })
+    await view.unmount()
+  }
+})
+
+it.each(['success', 'error'] as const)('waits for the %s recording file to be deleted before retrying', async (phase) => {
+  const deletion = deferred()
+  mockDelete.mockImplementationOnce(async (uri: string) => {
+    await deletion.promise
+    mockFiles.delete(uri)
+  })
+  if (phase === 'error') mockTranscribe.mockRejectedValueOnce(new Error('Transcription unavailable'))
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+  await act(() => view.result.current.begin())
+  let stopping!: Promise<void>
+  await act(() => { stopping = view.result.current.stop() })
+
+  try {
+    expect(view.result.current.state.phase).toBe(phase)
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    await act(() => view.result.current.retry())
+    expect(mockRecorder.prepareToRecordAsync).toHaveBeenCalledTimes(1)
+    expect(mockFiles.has(recordingUri)).toBe(true)
+
+    await act(async () => { deletion.resolve(); await stopping })
+    expect(mockFiles.has(recordingUri)).toBe(false)
+    await act(() => view.result.current.retry())
+    expect(view.result.current.state.phase).toBe('recording')
+    expect(mockRecorder.prepareToRecordAsync).toHaveBeenCalledTimes(2)
+    expect(mockFiles.has(recordingUri)).toBe(true)
+  } finally {
+    await act(async () => { deletion.resolve(); await stopping })
+    await view.unmount()
+  }
+})
+
+it.each(['resolved', 'rejected'] as const)('keeps a replacement recording when an unmounted transcription is %s', async (outcome) => {
+  let finishTranscription!: (transcript: string) => void
+  let failTranscription!: (error: Error) => void
+  mockTranscribe.mockReturnValueOnce(new Promise<string>((resolve, reject) => {
+    finishTranscription = resolve
+    failTranscription = reject
+  }))
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  await act(() => view.result.current.begin())
+  let stopping!: Promise<void>
+  await act(() => { stopping = view.result.current.stop() })
+  const previousRecorder = mockRecorder
+  await view.unmount()
+
+  mockRecorder = createNativeRecorder()
+  const replacement = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+  try {
+    expect(previousRecorder.release).toHaveBeenCalledTimes(1)
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(mockFiles.has(recordingUri)).toBe(false)
+    await act(() => replacement.result.current.begin())
+    expect(mockFiles.has(recordingUri)).toBe(true)
+
+    await act(async () => {
+      if (outcome === 'resolved') finishTranscription('Unmounted transcript')
+      else failTranscription(new Error('Unmounted transcription failed'))
+      await stopping
+    })
+    expect(replacement.result.current.state.phase).toBe('recording')
+    expect(mockFiles.has(recordingUri)).toBe(true)
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(onTranscript).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { finishTranscription('Unmounted transcript'); await stopping })
+    await replacement.unmount()
+  }
+})
+
+it.each(['cancel', 'unmount'] as const)('reuses an in-flight recording deletion on %s', async (action) => {
+  const deletion = deferred()
+  mockDelete.mockImplementationOnce(async (uri: string) => {
+    await deletion.promise
+    mockFiles.delete(uri)
+  })
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+  await act(() => view.result.current.begin())
+  let stopping!: Promise<void>
+  await act(() => { stopping = view.result.current.stop() })
+  expect(view.result.current.state.phase).toBe('success')
+
+  let cancelling: Promise<void> | undefined
+  let unmounted = false
+  try {
+    if (action === 'cancel') {
+      await act(() => { cancelling = view.result.current.cancel() })
+      expect(view.result.current.state.phase).toBe('cancelling')
+      await act(() => view.result.current.retry())
+      expect(mockRecorder.prepareToRecordAsync).toHaveBeenCalledTimes(1)
+    } else {
+      await view.unmount()
+      unmounted = true
+    }
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(mockRecorder.stop).toHaveBeenCalledTimes(1)
+    expect(mockSetAudioMode).toHaveBeenCalledTimes(2)
+
+    await act(async () => { deletion.resolve(); await Promise.all([stopping, cancelling]) })
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(mockFiles.has(recordingUri)).toBe(false)
+    if (!unmounted) {
+      expect(view.result.current.state.phase).toBe('idle')
+      await act(() => view.result.current.retry())
+      expect(view.result.current.state.phase).toBe('recording')
+      expect(mockFiles.has(recordingUri)).toBe(true)
+    }
+  } finally {
+    await act(async () => { deletion.resolve(); await Promise.all([stopping, cancelling]) })
+    if (!unmounted) await view.unmount()
+  }
+})
+
+it('allows another recording after native file deletion fails', async () => {
+  mockDelete.mockRejectedValueOnce(new Error('Audio cache unavailable'))
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+  try {
+    await act(() => view.result.current.begin())
+    await act(() => view.result.current.stop())
+    expect(view.result.current.state.phase).toBe('success')
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+
+    await act(() => view.result.current.retry())
+    expect(view.result.current.state.phase).toBe('recording')
+    expect(mockRecorder.prepareToRecordAsync).toHaveBeenCalledTimes(2)
+    expect(mockFiles.has(recordingUri)).toBe(true)
+  } finally {
+    await view.unmount()
+  }
 })
 
 it('cleans a native preparation that finishes after unmount without starting recording', async () => {
