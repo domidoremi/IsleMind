@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.260",
-  "sourceAndroidVersionCode": 385,
-  "includedThroughCommit": "e2f6c59a3e7c864537a5d0e69178493cba85f166",
+  "sourceVersion": "1.1.261",
+  "sourceAndroidVersionCode": 386,
+  "includedThroughCommit": "ccf0575e08d7b7a9af458cafefd935aabf43cc29",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.259",
-    "previousVersionCommit": "51fe251de7e1752ffe04a08b1f8ba4f4022bfe4a",
-    "previousIncludedThroughCommit": "2bbb0003c3ed1ff603e569bb7c81a719afb966d0",
+    "previousVersion": "1.1.260",
+    "previousVersionCommit": "1ed750f4992d1e3d49f2c527436a95dac5c50ce7",
+    "previousIncludedThroughCommit": "e2f6c59a3e7c864537a5d0e69178493cba85f166",
     "verifiedLatestPushes": [
-      "e2f6c59a3e7c864537a5d0e69178493cba85f166"
+      "87d8d82e5e87898e174ad7dfdde09a3dab264ca4",
+      "1956c65d97770a95d17aee37f2f2d25beab5730c",
+      "ccf0575e08d7b7a9af458cafefd935aabf43cc29"
     ],
-    "checkpointReason": "本次修复清空草稿确认期间输入或语音转写更新内容后，旧确认仍会删除新草稿的数据丢失问题，单独形成补丁源码版本。原实现中，确认期间编辑、编辑后恢复原文、语音转写追加三个回归均明确失败；修复后7项定向回归通过，覆盖未修改草稿的确认与取消、文本变更、变更后还原、挂起语音转写及重新确认清空。独立只读复核未发现阻塞问题，定向差异检查通过。未运行全仓测试或全仓类型检查，真机行为还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布Release，不构建、上传包或触发Actions。"
+    "checkpointReason": "本次服务商导入草稿保护修复避免旧丢弃确认误删尚未渲染的新输入，并补上首次输入后快速关闭的确认，涉及输入数据保护，形成补丁源码版本，同时纳入此前已验证并推送的聊天草稿光标同步和版本检查请求资源清理。导入框原实现4项新增回归均失败；修复后整份80项测试通过，覆盖编辑后恢复、首次输入、拒绝和批准、相同文本事件及恢复为空。导入测试隔离了其他工作正在修改的模块；此前更新请求24项和输入框189项相关测试已通过。各修复的独立只读复核未发现阻塞问题，定向差异检查通过。未运行全仓测试或全仓类型检查，Android真机键盘与事件时序、请求资源释放的设备效果还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布Release，不构建、上传包或触发Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
