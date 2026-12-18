@@ -153,7 +153,9 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     const current = inputsRef.current
     const selectedTarget = current.selectedTarget
     const target = selectedTarget && current.targets.find((item) => sameDocumentRevisionTarget(item, selectedTarget))
-    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || latest.current.disabled || operation.current || sourceRead.current || !target || !current.instruction.trim()) return
+    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || latest.current.disabled
+      || latest.current.draft !== draft || latest.current.saved !== saved
+      || operation.current || sourceRead.current || !target || !current.instruction.trim()) return
     const controller = new AbortController()
     operation.current = controller
     const base = { draft, saved }

@@ -2712,6 +2712,32 @@ it('cancels a revision when leaving its context and rejects its late result', as
   expect(f.save).not.toHaveBeenCalled()
 })
 
+it.each(['body', 'title'] as const)('ignores a generation press from a retired document draft after its %s changes', async field => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const earlier = retainedPress(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const value = field === 'body' ? 'Latest document body.' : 'Latest document title'
+    await fireEvent.changeText(view.getByTestId(`document-${field}`), value)
+
+    await act(() => earlier())
+    expect(f.port.propose).not.toHaveBeenCalled()
+    expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+    expect(view.queryByText('documents.revision.generating')).toBeNull()
+    expect(view.queryByRole('alert')).toBeNull()
+    expect(view.getByTestId(`document-${field}`)).toHaveProp('value', value)
+
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({
+      draft: expect.objectContaining({ [field]: value }), instruction: revisionInstruction,
+    }), expect.any(AbortSignal))
+    expect(view.getByTestId('document-revision-proposed')).toHaveTextContent('Proposed body')
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('invalidates in-flight proposals when the user edits, even if the old text is later restored', async () => {
   const f = fixture()
   const gate = deferred<string>()
