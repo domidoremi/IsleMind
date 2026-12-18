@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.256",
-  "sourceAndroidVersionCode": 381,
-  "includedThroughCommit": "6e6e86c93d6e51545f397928ccd41d97f1267a70",
+  "sourceVersion": "1.1.257",
+  "sourceAndroidVersionCode": 382,
+  "includedThroughCommit": "39c5825c8759b5101543baa2dee0965baf3852f6",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.255",
-    "previousVersionCommit": "dfdd50fdaaacaf243ce1b6f1e3c415b8673cc27f",
-    "previousIncludedThroughCommit": "effa2b64973bf979b641c401023c83672973c8f9",
+    "previousVersion": "1.1.256",
+    "previousVersionCommit": "cf3880832eadb3a148610d1b8cfc4015b38c4891",
+    "previousIncludedThroughCommit": "6e6e86c93d6e51545f397928ccd41d97f1267a70",
     "verifiedLatestPushes": [
-      "12c6587c6c33e58d7ca102f4831edec41a2e0313",
-      "6e6e86c93d6e51545f397928ccd41d97f1267a70"
+      "56e3439ad7b2280e60c4ccd992284a4be1b1b4b1",
+      "39c5825c8759b5101543baa2dee0965baf3852f6"
     ],
-    "checkpointReason": "本次修复电脑会话重连后，终态查询的旧回调再次读取历史并收起已展开内容的问题；同时修复提问表单使用普通对象保存答案，使合法字段名读取到对象继承属性而无法渲染、误判必填状态或提交错误答案的问题。字段名沿用原生契约，答案改用 Map 保存，并保留同步输入与提交及多选空数组的既有行为。这两项修复影响会话阅读和提问回答的可靠性，合并为补丁源码版本。重连三项新增回归在旧实现上一项失败，字段名四项新增回归在旧实现上全部失败；修复后表单与会话详情页共145项测试通过，独立只读复核无阻塞，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备及原生回调时序还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复电脑状态读取恢复后仍显示旧错误提示的问题，并隔离重连或重新配对前发出的状态查询，防止旧回调显示错误或释放新查询的占用状态。后台查询错误独立保存，查询恢复、断连、配对变化或待处理命令结束后清除；配对等用户操作失败继续保留。这两项修复影响电脑会话状态展示与后续查询的可靠性，合并为补丁源码版本。页面全部83项测试通过，新增命令结束回归在补全清除路径前失败、修复后通过，独立只读复核未发现阻塞缺陷，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备、原生回调时序以及页面未观察到断连的同配对重连边界还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
