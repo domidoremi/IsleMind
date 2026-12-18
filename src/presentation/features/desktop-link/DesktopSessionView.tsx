@@ -399,6 +399,7 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
         }
         if (status && 'found' in status && status.found.commandId === action.commandId && status.found.status >= 5) {
           await port.execute({ type: 'session', sessionId: requestedSessionId })
+          if (!stillHere()) return
           void readHistory()
         }
       }

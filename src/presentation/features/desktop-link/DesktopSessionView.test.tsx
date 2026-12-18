@@ -243,6 +243,74 @@ it.each(['late page', 'late error'])('reads from the reconnected Bridge and igno
   await screen.unmount()
 })
 
+it.each(['same connection', 'disconnected', 'reconnected'] as const)(
+  'keeps status follow-up history in the original connection (%s)', async boundary => {
+    const f = fixture()
+    const receipt = { commandId: 'message-a', sessionId: f.session.sessionId, operation: 2, status: 1 }
+    f.state = { ...f.state, pendingCommands: [receipt.commandId], receipts: [receipt] as unknown as DesktopNativeView['receipts'] }
+    const execute = f.execute.getMockImplementation()!
+    let deliver!: () => void
+    const delivery = new Promise<void>(resolve => { deliver = resolve })
+    let nativeSessionCompleted = false
+    let historyReads = 0
+    let prefix = 'Original prefix'
+    f.execute.mockImplementation(async action => {
+      if (action.type === 'status') return { message: { commandStatus: { result: { found: { ...receipt, status: 5 } } } } }
+      if (action.type === 'session') {
+        const completed = await execute(action)
+        nativeSessionCompleted = true
+        // Native has completed; delivery of its result to JavaScript is still pending.
+        await delivery
+        return completed
+      }
+      if (action.type === 'history') {
+        historyReads += 1
+        return { message: { sessionHistory: {
+          historyViewId: `view-${historyReads}`, nextBeforePageCursor: '', items: [{
+            itemId: 'long-message', content: { message: { role: 2, contentAvailable: true,
+              utf8Prefix: Array.from(new TextEncoder().encode(prefix)), nextContentCursor: 'more-text' } },
+          }],
+        } } }
+      }
+      if (action.type === 'content') return { message: { itemContentPage: {
+        sessionId: f.session.sessionId, itemId: 'long-message',
+        utf8Content: Array.from(new TextEncoder().encode(' and expanded text')), nextContentCursor: '',
+      } } }
+      return execute(action)
+    })
+    const view = (connected: boolean) => <DesktopSessionView session={f.session} state={{ ...f.state, connected }} port={f.port} refresh={f.refresh} back={() => {}} />
+    const screen = await render(view(true))
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.checkAction' }))
+      expect(nativeSessionCompleted).toBe(true)
+      expect(historyReads).toBe(1)
+      f.state = { ...f.state, pendingCommands: [], receipts: [{ ...receipt, status: 5 }] as unknown as DesktopNativeView['receipts'] }
+      prefix = 'Current prefix'
+      if (boundary !== 'same connection') await screen.rerender(view(false))
+      if (boundary === 'reconnected') {
+        await screen.rerender(view(true))
+        await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.moreText' }))
+        expect(screen.getByText('Current prefix and expanded text')).toBeTruthy()
+      }
+      const readsBeforeDelivery = historyReads
+      await act(async () => { deliver() })
+
+      if (boundary === 'same connection') {
+        expect(historyReads).toBe(readsBeforeDelivery + 1)
+        expect(screen.getByText('Current prefix')).toBeTruthy()
+      } else {
+        if (boundary === 'reconnected') expect(screen.getByText('Current prefix and expanded text')).toBeTruthy()
+        else expect(screen.getByText('Original prefix')).toBeTruthy()
+        expect(historyReads).toBe(readsBeforeDelivery)
+      }
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      await act(async () => { deliver() })
+      await screen.unmount()
+    }
+  },
+)
+
 it.each(['page', 'error'] as const)('ignores an old model %s after reconnecting', async outcome => {
   const f = fixture()
   const execute = f.execute.getMockImplementation()!
