@@ -11,7 +11,7 @@ import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import type { BridgeMessage, DesktopAction, DesktopLinkPort, DesktopNativeView, SessionSummary } from '@/modules/desktop-link'
 import { DesktopSessionView } from './DesktopSessionView'
 
-type PollCycle = { port: DesktopLinkPort; reading: boolean; checkingStatus: boolean; statusIndex: number; readId: number; publishedReadId: number; latest?: DesktopNativeView }
+type PollCycle = { port: DesktopLinkPort; reading: boolean; checkingStatus: { commandId: string } | null; statusIndex: number; readId: number; publishedReadId: number; latest?: DesktopNativeView }
 
 function pairingKey(view: DesktopNativeView) {
   const bootstrap = view.bootstrap
@@ -30,6 +30,7 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
   const [available, setAvailable] = useState<boolean>(); const [state, setState] = useState<DesktopNativeView>()
   const [selected, setSelected] = useState(''); const [sas, setSas] = useState('')
   const [busy, setBusy] = useState(false); const [error, setError] = useState(false); const [nextSessions, setNextSessions] = useState('')
+  const [statusReadFailed, setStatusReadFailed] = useState(false)
   const [stateReadFailed, setStateReadFailed] = useState(false)
   const [optionsOpen, setOptionsOpen] = useState(false); const [newSessionOpen, setNewSessionOpen] = useState(false); const [catalogIndex, setCatalogIndex] = useState('')
   const [creating, setCreating] = useState<{ commandId: string; pairing: string }>()
@@ -44,6 +45,9 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
       if (poll.current !== cycle) return readId
       if (readId > cycle.publishedReadId) {
         cycle.publishedReadId = readId
+        const connectionChanged = !next.connected || (cycle.latest && pairingKey(cycle.latest) !== pairingKey(next))
+        if (connectionChanged) cycle.checkingStatus = null
+        if (connectionChanged || !next.pendingCommands.length) setStatusReadFailed(false)
         cycle.latest = next
         setState(next); setStateReadFailed(false)
         if (!next.connected) createLease.current = undefined
@@ -67,23 +71,26 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
       const commands = next.pendingCommands.filter(id => !absentStops.has(id))
       if (!commands.length) return
       const commandId = commands[cycle.statusIndex++ % commands.length]
-      cycle.checkingStatus = true
+      const statusRequest = { commandId }
+      cycle.checkingStatus = statusRequest
       // An outstanding network lookup must not hold back local pushes or new controls.
       void (async () => {
-        try { await port.execute({ type: 'status', commandId }) }
-        catch {
+        try {
+          await port.execute({ type: 'status', commandId })
+          if (poll.current === cycle && cycle.checkingStatus === statusRequest) setStatusReadFailed(false)
+        } catch {
           const latest = cycle.latest
-          if (poll.current === cycle && latest?.connected && latest.pendingCommands.includes(commandId)
-            && pairingKey(latest) === pairingKey(next)) setError(true)
-        } finally { cycle.checkingStatus = false }
+          if (poll.current === cycle && cycle.checkingStatus === statusRequest && latest?.connected && latest.pendingCommands.includes(commandId)
+            && pairingKey(latest) === pairingKey(next)) setStatusReadFailed(true)
+        } finally { if (cycle.checkingStatus === statusRequest) cycle.checkingStatus = null }
       })()
     } catch { if (poll.current === cycle) setError(true) } finally { cycle.reading = false }
   }, [port, readState])
   useEffect(() => {
-    const cycle: PollCycle = { port, reading: false, checkingStatus: false, statusIndex: 0, readId: 0, publishedReadId: 0 }
+    const cycle: PollCycle = { port, reading: false, checkingStatus: null, statusIndex: 0, readId: 0, publishedReadId: 0 }
     poll.current = cycle
     actionInFlight.current = false; opening.current = false; createLease.current = undefined
-    setAvailable(undefined); setState(undefined); setSelected(''); setSas(''); setBusy(false); setError(false); setStateReadFailed(false); setNextSessions('')
+    setAvailable(undefined); setState(undefined); setSelected(''); setSas(''); setBusy(false); setError(false); setStateReadFailed(false); setStatusReadFailed(false); setNextSessions('')
     setOptionsOpen(false); setNewSessionOpen(false); setCatalogIndex(''); setCreating(undefined); setCreated(undefined)
     let timer: ReturnType<typeof setInterval> | undefined
     void port.available().then(value => {
@@ -256,7 +263,7 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     contentContainerStyle={{ width: '100%', alignSelf: 'center', maxWidth: layout.maxWidth, padding: layout.gutter, gap: 12, paddingBottom: 40 }}
     ListHeaderComponent={<View style={{ gap: 16 }}>
       {available === false ? <Text accessibilityRole="alert" style={body}>{t('desktopAgent.unavailable')}</Text> : null}
-      {error || stateReadFailed ? <Text accessibilityRole="alert" style={body}>{t('desktopAgent.error')}</Text> : null}
+      {error || stateReadFailed || statusReadFailed ? <Text accessibilityRole="alert" style={body}>{t('desktopAgent.error')}</Text> : null}
       {available !== false ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <Text accessibilityLiveRegion="polite" style={body}>{t(!state ? 'desktopAgent.loading' : state.connected ? 'desktopAgent.online' : 'desktopAgent.offline')}</Text>
         {available && state ? <Pressable accessibilityRole="button" accessibilityLabel={optionsLabel} accessibilityState={{ expanded: optionsOpen }} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }} onPress={() => setOptionsOpen(open => !open)}>

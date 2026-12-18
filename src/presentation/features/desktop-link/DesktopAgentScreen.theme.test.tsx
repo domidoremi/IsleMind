@@ -292,6 +292,116 @@ it('keeps reading session snapshots while an earlier command receipt is delayed'
   } finally { jest.useRealTimers() }
 })
 
+it.each(['unchanged', 'disconnected', 'reconnected', 'different pairing'] as const)(
+  'only reports a status lookup failure for its current connection (%s)', async boundary => {
+    jest.useFakeTimers()
+    let view = { ...connectedView(), pendingCommands: ['waiting-command'] }
+    let failLookup!: (error: Error) => void
+    const lookup = new Promise<unknown>((_resolve, reject) => { failLookup = reject })
+    let lookupCount = 0
+    const execute = jest.fn(async (action: DesktopAction) => {
+      if (action.type === 'status' && ++lookupCount === 1) return lookup
+      return {}
+    })
+    const screen = await render(<DesktopAgentScreen port={{ ...port(true), state: async () => view, execute }} />)
+    try {
+      expect(execute).toHaveBeenCalledWith({ type: 'status', commandId: 'waiting-command' })
+      if (boundary === 'disconnected' || boundary === 'reconnected') {
+        view = { ...view, connected: false }
+        await act(() => { jest.advanceTimersByTime(750) })
+      }
+      if (boundary === 'reconnected') view = { ...view, connected: true }
+      if (boundary === 'different pairing') view = { ...view, bootstrap: { ...view.bootstrap!, bridgeIdentityEpoch: 'epoch-b' } }
+      if (boundary === 'reconnected' || boundary === 'different pairing') await act(() => { jest.advanceTimersByTime(750) })
+      await act(async () => { failLookup(new Error('Previous status response failed')) })
+      if (boundary === 'unchanged') expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+      else expect(screen.queryByText('desktopAgent.error')).toBeNull()
+    } finally { await screen.unmount(); jest.useRealTimers() }
+  },
+)
+
+it.each((['reconnected', 'different pairing'] as const).flatMap(boundary =>
+  (['success', 'failure'] as const).map(outcome => ({ boundary, outcome }))))(
+  'keeps status lookups active after $boundary when the old lookup completes with $outcome', async ({ boundary, outcome }) => {
+    jest.useFakeTimers()
+    let view = { ...connectedView(), pendingCommands: ['old-command'] }
+    let finishOld!: (value: unknown) => void; let failOld!: (error: Error) => void; let finishCurrent!: (value: unknown) => void
+    const oldLookup = new Promise<unknown>((resolve, reject) => { finishOld = resolve; failOld = reject })
+    const currentLookup = new Promise<unknown>(resolve => { finishCurrent = resolve })
+    const execute = jest.fn(async (action: DesktopAction) => {
+      if (action.type === 'status') return action.commandId === 'old-command' ? oldLookup : currentLookup
+      return {}
+    })
+    const screen = await render(<DesktopAgentScreen port={{ ...port(true), state: async () => view, execute }} />)
+    try {
+      expect(execute).toHaveBeenCalledTimes(1)
+      if (boundary === 'reconnected') {
+        view = { ...view, connected: false }
+        await act(() => { jest.advanceTimersByTime(750) })
+      }
+      view = { ...connectedView(), pendingCommands: ['current-command'],
+        ...(boundary === 'different pairing' ? { bootstrap: { ...view.bootstrap!, bridgeIdentityEpoch: 'epoch-b' } } : {}),
+      }
+      await act(() => { jest.advanceTimersByTime(750) })
+      expect(execute.mock.calls.map(([action]) => action)).toEqual([
+        { type: 'status', commandId: 'old-command' }, { type: 'status', commandId: 'current-command' },
+      ])
+      await act(async () => { if (outcome === 'success') finishOld({}); else failOld(new Error('Old lookup failed')) })
+      await act(() => { jest.advanceTimersByTime(750) })
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(screen.queryByText('desktopAgent.error')).toBeNull()
+      await act(async () => { finishCurrent({}) })
+      await act(() => { jest.advanceTimersByTime(750) })
+      expect(execute).toHaveBeenCalledTimes(3)
+      expect(execute.mock.calls[2][0]).toEqual({ type: 'status', commandId: 'current-command' })
+    } finally {
+      await act(async () => { finishOld({}); finishCurrent({}) })
+      await screen.unmount(); jest.useRealTimers()
+    }
+  },
+)
+
+it.each([false, true])('clears a recovered status lookup failure while preserving a pairing failure (%s)', async pairingFailed => {
+  jest.useFakeTimers()
+  let failLookup = true
+  const execute = jest.fn(async () => {
+    if (failLookup) throw new Error('Status temporarily unavailable')
+    return {}
+  })
+  const scanPairing = jest.fn(async () => { throw new Error('Pairing failed') })
+  const screen = await render(<DesktopAgentScreen port={{ ...port(true, { ...connectedView(), pendingCommands: ['waiting-command'] }), execute, scanPairing }} />)
+  try {
+    expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+    if (pairingFailed) {
+      await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.connectionOptions' }))
+      await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.pair' }))
+      expect(scanPairing).toHaveBeenCalledTimes(1)
+    }
+    failLookup = false
+    await act(() => { jest.advanceTimersByTime(750) })
+    expect(execute).toHaveBeenCalledTimes(2)
+    if (pairingFailed) expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+    else expect(screen.queryByText('desktopAgent.error')).toBeNull()
+  } finally { await screen.unmount(); jest.useRealTimers() }
+})
+
+it.each(['disconnected', 'different pairing', 'pending commands finish'] as const)('clears a previous status lookup failure when %s', async boundary => {
+  jest.useFakeTimers()
+  let view = { ...connectedView(), pendingCommands: ['waiting-command'] }
+  const execute = jest.fn(async () => { throw new Error('Previous lookup failed') })
+  const screen = await render(<DesktopAgentScreen port={{ ...port(true), state: async () => view, execute }} />)
+  try {
+    expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+    view = { ...view, pendingCommands: [],
+      ...(boundary === 'disconnected' ? { connected: false } : {}),
+      ...(boundary === 'different pairing' ? { bootstrap: { ...view.bootstrap!, bridgeIdentityEpoch: 'epoch-b' } } : {}),
+    }
+    await act(() => { jest.advanceTimersByTime(750) })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('desktopAgent.error')).toBeNull()
+  } finally { await screen.unmount(); jest.useRealTimers() }
+})
+
 it.each(['initial', 'later'] as const)('clears a failed %s state read after polling recovers', async phase => {
   jest.useFakeTimers()
   let failRead = phase === 'initial'
