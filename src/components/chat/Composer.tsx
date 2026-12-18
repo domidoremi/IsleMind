@@ -772,13 +772,13 @@ export function Composer({
 
   function insertWorkspacePath(path: string) {
     if (isDraftEditingLocked()) return
-    const next = content + (content && !content.endsWith('\n') ? '\n' : '') + path
+    const current = editor.currentText()
+    const next = current + (current && !current.endsWith('\n') ? '\n' : '') + path
     if (next.length > COMPOSER_MAX_LENGTH) {
       dialog.toast({ title: t('chat.workspaceDraftFull'), tone: 'amber' })
       return
     }
-    markDraftChanged()
-    setContent(next)
+    editor.applyToolText(next)
     setWorkspaceOpen(false)
     onRequestCloseUtilities?.()
     editor.refocus()

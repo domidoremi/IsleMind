@@ -104,7 +104,11 @@ jest.mock('./useComposerVoiceInput', () => ({
     ? jest.requireActual<typeof import('./useComposerVoiceInput')>('./useComposerVoiceInput').useComposerVoiceInput(options)
     : mockIdleVoiceInput,
 }))
-jest.mock('./CodeWorkspaceSheet', () => ({ CodeWorkspaceSheet: () => null }))
+jest.mock('./CodeWorkspaceSheet', () => {
+  const { Pressable } = require('react-native')
+  return { CodeWorkspaceSheet: ({ onInsertPath }: { onInsertPath: (path: string) => void }) =>
+    <Pressable accessibilityRole="button" accessibilityLabel="Insert workspace path" onPress={() => onInsertPath('workspace/qa.txt')} /> }
+})
 jest.mock('@/platform/native/restoreAccessibilityFocus', () => ({ restoreAccessibilityFocus: jest.fn() }))
 jest.mock('./SavedDocumentPicker', () => {
   const { Pressable } = require('react-native')
@@ -171,6 +175,44 @@ it.each(['command', 'reference'] as const)('preserves Markdown and undo history 
     await fireEvent.press(screen.getByRole('button', { name: 'chat.composerExpandDraft' }))
     await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
     expect(input()).toHaveProp('value', original)
+  } finally { await screen.unmount() }
+})
+
+it.each(['without newline', 'with newline'] as const)('preserves undo history when inserting a workspace path %s', async ending => {
+  const original = 'Keep this break  \nKeep this tab\t' + (ending === 'with newline' ? '\n' : '')
+  const screen = await render(<Composer onSend={jest.fn()} utilitiesOpen viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  const input = () => screen.getByLabelText('chat.inputAccessibility')
+  try {
+    await fireEvent.changeText(input(), original)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.codeWorkspace' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'Insert workspace path' }))
+    const inserted = original + (ending === 'with newline' ? '' : '\n') + 'workspace/qa.txt'
+    expect(input()).toHaveProp('value', inserted)
+    await fireEvent(input(), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } } })
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerExpandDraft' }))
+    expect(screen.getByRole('button', { name: 'chat.composerUndo' })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+    expect(input()).toHaveProp('value', original)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerRedo' }))
+    expect(input()).toHaveProp('value', inserted)
+  } finally { await screen.unmount() }
+})
+
+it('keeps native text entered before the workspace path selection commits', async () => {
+  const screen = await render(<Composer onSend={jest.fn()} utilitiesOpen viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  const input = () => screen.getByLabelText('chat.inputAccessibility')
+  try {
+    await fireEvent.changeText(input(), 'Original draft')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.codeWorkspace' }))
+    const insert = screen.getByRole('button', { name: 'Insert workspace path' })
+    await act(async () => {
+      await fireEvent.changeText(input(), 'Newer draft')
+      expect(input()).toHaveProp('value', 'Original draft')
+      await fireEvent.press(insert)
+    })
+    expect(input()).toHaveProp('value', 'Newer draft\nworkspace/qa.txt')
   } finally { await screen.unmount() }
 })
 
