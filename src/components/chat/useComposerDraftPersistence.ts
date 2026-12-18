@@ -73,6 +73,7 @@ interface ComposerDraftPersistenceState {
   captureOwner(): () => boolean
   captureUnchangedDraft(): () => boolean
   captureOwnerSignal(): AbortSignal
+  readCurrentContent(): string
   setCurrentContent(update: SetStateAction<string>): void
   readCurrentAttachments(): Attachment[]
   setCurrentAttachments(update: SetStateAction<Attachment[]>): void
@@ -192,6 +193,7 @@ export function useComposerDraftPersistence({
   useLayoutEffect(() => { attachmentsRef.current = attachments }, [attachments])
   sendingRef.current = sending
 
+  const readCurrentContent = useCallback(() => contentRef.current, [])
   const setCurrentContent = useCallback((update: SetStateAction<string>) => {
     // Async inserts can share a batch with an excerpt appended by another screen.
     const next = typeof update === 'function' ? update(contentRef.current) : update
@@ -935,5 +937,5 @@ export function useComposerDraftPersistence({
     webDraftSaveFailed: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'failed',
     webDraftConflict: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'conflict',
     deferredDraftWaiting: !!deferredDraft?.submissionId, restoringDeferredDraft, pendingDeferredRestore,
-    retryRestore, captureOwner, captureUnchangedDraft, captureOwnerSignal, setCurrentContent, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }
+    retryRestore, captureOwner, captureUnchangedDraft, captureOwnerSignal, readCurrentContent, setCurrentContent, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }
 }

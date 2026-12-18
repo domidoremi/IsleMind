@@ -201,14 +201,24 @@ export function useComposerLongDraftEditor({
       nextSelection: ComposerTextSelection,
       kind: ComposerEditKind,
       refocus: boolean,
+      baseText = valueRef.current,
     ) => {
+      let baseline = historyRef.current;
+      if (baseText !== valueRef.current) {
+        // An external append can precede this tool action in the same commit.
+        const base = { text: baseText, selection: { start: baseText.length, end: baseText.length } };
+        baseline = sendPendingRef.current
+          ? { ...baseline, present: base }
+          : resetComposerEditHistory(baseline, base);
+        if (baseText.length === 0) updateSize(createComposerSizeState());
+      }
       if (sendPendingRef.current && !newDraftDuringSendRef.current) {
         updateSize(createComposerSizeState());
         newDraftDuringSendRef.current = true;
       }
       const normalized = normalizeComposerSelection(nextSelection, text.length);
       const nextHistory = recordComposerEdit(
-        historyRef.current,
+        baseline,
         { text, selection: normalized },
         { kind, timestamp: now() },
       );
@@ -320,8 +330,8 @@ export function useComposerLongDraftEditor({
     notifyKeyboardHide: () => resolveSize("keyboard-hide"),
     expandLarge: () => resolveSize("manual-expand"),
     collapseLarge: () => resolveSize("manual-collapse"),
-    applyToolText: (text: string) => {
-      commitSnapshot(text, { start: text.length, end: text.length }, "tool", false);
+    applyToolText: (text: string, baseText?: string) => {
+      commitSnapshot(text, { start: text.length, end: text.length }, "tool", false, baseText);
     },
     applyMarkdown: (action: ComposerMarkdownAction) => {
       const edit = applyComposerMarkdownAction(

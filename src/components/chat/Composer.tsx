@@ -225,6 +225,7 @@ export function Composer({
     captureOwner: captureDraftOwner,
     captureUnchangedDraft,
     captureOwnerSignal: captureDraftOwnerSignal,
+    readCurrentContent,
     setCurrentContent: setContent,
     readCurrentAttachments,
     setCurrentAttachments: setAttachments,
@@ -772,13 +773,13 @@ export function Composer({
 
   function insertWorkspacePath(path: string) {
     if (isDraftEditingLocked()) return
-    const current = editor.currentText()
+    const current = readCurrentContent()
     const next = current + (current && !current.endsWith('\n') ? '\n' : '') + path
     if (next.length > COMPOSER_MAX_LENGTH) {
       dialog.toast({ title: t('chat.workspaceDraftFull'), tone: 'amber' })
       return
     }
-    editor.applyToolText(next)
+    editor.applyToolText(next, current)
     setWorkspaceOpen(false)
     onRequestCloseUtilities?.()
     editor.refocus()

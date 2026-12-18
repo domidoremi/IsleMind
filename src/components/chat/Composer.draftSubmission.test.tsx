@@ -216,6 +216,48 @@ it('keeps native text entered before the workspace path selection commits', asyn
   } finally { await screen.unmount() }
 })
 
+it('keeps a source excerpt appended before the workspace path selection commits', async () => {
+  const key = 'workspace-path-with-source-excerpt'
+  let stored: unknown = null
+  const persistence = createConversationComposerDraftPersistence({ storage: {
+    read: async () => stored,
+    write: async value => { stored = value },
+    remove: async () => { stored = null },
+  } })
+  await persistence.save(key, 'Original draft')
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()} utilitiesOpen viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.codeWorkspace' }))
+    const insert = screen.getByRole('button', { name: 'Insert workspace path' })
+    await act(async () => {
+      await appendToConversationComposerDraft(key, '> Selected source')
+      expect(input()).toHaveProp('value', 'Original draft')
+      await fireEvent.press(insert)
+    })
+    const withExcerpt = 'Original draft\n\n> Selected source'
+    expect(input()).toHaveProp('value', withExcerpt + '\nworkspace/qa.txt')
+    await fireEvent(input(), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } } })
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerExpandDraft' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+    expect(input()).toHaveProp('value', withExcerpt)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerRedo' }))
+    expect(input()).toHaveProp('value', withExcerpt + '\nworkspace/qa.txt')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+    expect(input()).toHaveProp('value', withExcerpt)
+    await screen.unmount()
+    view = undefined
+    await expect(persistence.load(key)).resolves.toMatchObject({ content: withExcerpt })
+  } finally {
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
 it.each(['command', 'reference'] as const)('ignores a stale %s when native input has already changed', async kind => {
   const run = jest.fn()
   const onReferenceSelected = jest.fn()

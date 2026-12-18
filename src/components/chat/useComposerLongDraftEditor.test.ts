@@ -201,6 +201,50 @@ describe("useComposerLongDraftEditor", () => {
     expect(onValueChange).toHaveBeenLastCalledWith("alpha");
   });
 
+  it("records a tool edit against the latest external draft without writing an intermediate value", async () => {
+    const onValueChange = jest.fn();
+    const { result } = await renderHook(() => useHarness("Original draft", onValueChange));
+    const baseline = "Original draft\n\n> Selected source";
+    const inserted = baseline + "\nworkspace/qa.txt";
+
+    await act(() => result.current.editor.applyToolText(inserted, baseline));
+    expect(onValueChange).toHaveBeenCalledTimes(1);
+    expect(onValueChange).toHaveBeenLastCalledWith(inserted);
+    await act(() => result.current.editor.undo());
+    expect(result.current.value).toBe(baseline);
+    expect(result.current.editor.selection).toEqual({ start: baseline.length, end: baseline.length });
+    await act(() => result.current.editor.redo());
+    expect(result.current.value).toBe(inserted);
+  });
+
+  it.each(["accepted", "rejected"] as const)("keeps an external draft and tool history when an earlier send is %s", async outcome => {
+    const { result } = await renderHook(() => useHarness("Submitted draft"));
+    const recovery = result.current.editor.captureSendRecovery();
+    await act(() => result.current.editor.beginOptimisticSend());
+    const baseline = "> Next source";
+    const inserted = baseline + "\nworkspace/qa.txt";
+    await act(() => result.current.editor.applyToolText(inserted, baseline));
+
+    await act(() => outcome === "accepted"
+      ? result.current.editor.completeSuccessfulSend()
+      : result.current.editor.restoreRejectedSend(recovery, inserted));
+    expect(result.current.value).toBe(inserted);
+    await act(() => result.current.editor.undo());
+    expect(result.current.value).toBe(baseline);
+    await act(() => result.current.editor.redo());
+    expect(result.current.value).toBe(inserted);
+  });
+
+  it("drops the old draft geometry when a tool follows an external clear before commit", async () => {
+    const { result } = await renderHook(() => useHarness("Old large draft"));
+    await act(() => result.current.editor.measureContentHeight(8 * 22 + 16));
+    expect(result.current.editor.sizeMode).toBe("large");
+    await act(() => result.current.editor.applyToolText("workspace/qa.txt", ""));
+    expect(result.current.editor.sizeMode).toBe("compact");
+    await act(() => result.current.editor.undo());
+    expect(result.current.value).toBe("");
+  });
+
   it("restores the prior Large geometry after a rejected optimistic send", async () => {
     const onValueChange = jest.fn();
     const { result } = await renderHook(() =>
