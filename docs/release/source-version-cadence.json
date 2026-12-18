@@ -17,22 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.262",
-  "sourceAndroidVersionCode": 387,
-  "includedThroughCommit": "bedffdfaa1dd943120ba2f387a1c58b1ca0a2471",
+  "sourceVersion": "1.1.263",
+  "sourceAndroidVersionCode": 388,
+  "includedThroughCommit": "2023349e5baec3fa2b34e190da40eb0c669ac0df",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.261",
-    "previousVersionCommit": "856f0c9ff82f5e148f4d2dce78b3290ff2cbe73a",
-    "previousIncludedThroughCommit": "ccf0575e08d7b7a9af458cafefd935aabf43cc29",
+    "previousVersion": "1.1.262",
+    "previousVersionCommit": "406306f283f5d514f869330c2b7eda0e6d372ffb",
+    "previousIncludedThroughCommit": "bedffdfaa1dd943120ba2f387a1c58b1ca0a2471",
     "verifiedLatestPushes": [
-      "f86968282fa26ce8ae0e114365995e1bc096ec8c",
-      "32ff2a51f973153880c070e72f918d3206978510",
-      "70894256a2268b33b50d7390f20d9d3a40df58b9",
-      "be089b734663503e3fbe875d17a2dfad7487db1d",
-      "bedffdfaa1dd943120ba2f387a1c58b1ca0a2471"
+      "96ce93bc8ef14a93aa08437c711408ae7934181b",
+      "2023349e5baec3fa2b34e190da40eb0c669ac0df"
     ],
-    "checkpointReason": "累计修复 Agent 输出缩短后的阅读页码同步，以及网页端桌面问题多选、服务商批量选择、模型能力和检索选项的键盘操作与辅助技术选中状态，覆盖阅读和设置的常用路径，形成补丁源码版本。各项修复已分别通过定向回归及独立只读复核；桌面表单一次超时用例已原样复跑通过，两个设置面板共549项通过。未运行全仓测试或全仓类型检查，真实浏览器和原生设备操作还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复网页端消息多选，以及偏好设置中触感、命令面板开关和温度、最大 Token 选项的空格键操作，改善聊天与常用设置的键盘操作，形成补丁源码版本。消息 DOM 与 memo 13 项、recovery 筛选 10 项及偏好设置 27 项通过，已完成独立只读复核。未运行全仓测试或全仓类型检查，真实浏览器与原生设备还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

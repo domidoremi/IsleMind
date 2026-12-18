@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.262` |
-| Source Android versionCode | `387` |
+| Current source version | `1.1.263` |
+| Source Android versionCode | `388` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Fixed reading page numbers staying out of date when Agent output becomes shorter.
-- Fixed Space-key operation for provider bulk selection and settings in the Web app.
-- Fixed keyboard operation and selection announcements for desktop question forms with multiple selections.
+- Fixed Space-key operation for message selection in the Web app.
+- Fixed Space-key operation for haptics, the command palette, temperature, and maximum token options in Web preferences.
 
-[Full update notes](docs/release/v1.1.262.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.263.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

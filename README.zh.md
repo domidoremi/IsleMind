@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.262` |
-| 源码 Android 版本码 | `387` |
+| 当前源码版本 | `1.1.263` |
+| 源码 Android 版本码 | `388` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复 Agent 输出变短后，阅读页码未同步的问题。
-- 修复网页端服务商批量选择及设置选项的空格键操作。
-- 修复桌面问题表单多选的键盘操作和辅助技术选中状态。
+- 修复网页端消息多选无法用空格键切换的问题。
+- 修复网页端偏好设置中触感、命令面板开关及温度、最大 Token 选项的空格键操作。
 
-[完整更新说明](docs/release/v1.1.262.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.263.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
