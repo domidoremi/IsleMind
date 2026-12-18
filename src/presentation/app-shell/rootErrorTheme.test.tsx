@@ -3,6 +3,7 @@ import { act, fireEvent, render } from '@testing-library/react-native'
 import { AppState, Platform, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { useTheme as useIslandTheme } from 'animal-island-ui-rn'
+import { Try } from 'expo-router/build/views/Try'
 import { AppFontContext, AppTextThemeContext, Text } from '@/components/ui/AppText'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
 import { IsleButton } from '@/components/ui/isle/Controls'
@@ -12,7 +13,9 @@ import { getColors } from '@/theme/colors'
 import { resolveBackgroundEnvironment } from '@/theme/backgroundEnvironment'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { isWebClipboardWritePending, writeClipboardText } from './clipboardRuntime'
+import { createLazyComponent, resetFailedLazyComponents } from '@/utils/lazyLoad'
 
+jest.mock('expo-router/build/views/Splash', () => ({ hideAsync: jest.fn() }))
 jest.unmock('./clipboardRuntime')
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 let mockFamily: CanonicalThemeId = 'minimal'
@@ -106,6 +109,7 @@ const imports: Record<string, unknown> = {
   '@/platform/native/androidCompatibilityPolicy': { resolveAndroidNetworkRecovery: () => ({}) },
   '@/store/chatStreamingStore': {},
   '@/bootstrap/assistantExecutionHostRuntime': {},
+  '@/utils/lazyLoad': { resetFailedLazyComponents },
 }
 const rootModule = { exports: {} as typeof import('../../../app/_layout') }
 new Function('require', 'module', 'exports', transformTypeScriptModule(
@@ -122,9 +126,27 @@ beforeEach(() => {
   mockMotion = 'none'; mockAccent = '#7B41AD'; mockFontsLoaded = true; canGoBack.mockReturnValue(true)
 })
 afterEach(() => {
+  resetFailedLazyComponents()
   jest.restoreAllMocks()
   if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
   else Reflect.deleteProperty(globalThis, 'document')
+})
+
+it('reloads a failed lazy page from the real root recovery button', async () => {
+  mockFamily = 'minimal'; mockMode = 'light'; mockLanguage = 'en'; appearance()
+  const Content = () => <Text>Restored page</Text>
+  let rejectImport!: (error: Error) => void
+  const pending = new Promise<{ default: typeof Content }>((_resolve, reject) => { rejectImport = reject })
+  const importComponent = jest.fn().mockReturnValueOnce(pending).mockResolvedValue({ default: Content })
+  const Page = createLazyComponent(importComponent, { renderFallback: () => <Text>Loading page</Text> })
+  const screen = await render(<Try catch={RootErrorBoundary}><Page /></Try>)
+  expect(screen.getByText('Loading page')).toBeTruthy()
+  await act(async () => rejectImport(new Error('Module unavailable')))
+  expect(screen.getByText(translate('app.pageUnavailable'))).toBeTruthy()
+  expect(importComponent).toHaveBeenCalledTimes(1)
+  await fireEvent.press(screen.getByRole('button', { name: translate('common.retry') }))
+  expect(await screen.findByText('Restored page')).toBeTruthy()
+  expect(importComponent).toHaveBeenCalledTimes(2)
 })
 const appearances = CANONICAL_THEME_IDS.flatMap(family => (['light', 'dark'] as const).flatMap(mode =>
   (['en', 'ja', 'zh-CN'] as const).map(language => ({ family, mode, language }))))

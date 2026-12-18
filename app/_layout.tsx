@@ -42,6 +42,7 @@ import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import { assistantExecutionHost } from '@/bootstrap/assistantExecutionHostRuntime'
 import { initializeClipboardRuntime } from '@/bootstrap/clipboardRuntime'
 import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/presentation/app-shell/clipboardRuntime'
+import { resetFailedLazyComponents } from '@/utils/lazyLoad'
 
 // The root error boundary can render before application bootstrap completes.
 initializeClipboardRuntime()
@@ -573,7 +574,10 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
               {t('app.pageUnavailableDetails', { details: errorDetails })}
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 16 }}>
-              <IsleButton label={t('common.retry')} tone="primary" icon={foreground => <AppIcon name="retry" color={foreground} size={15} strokeWidth={appIconStroke.strong} />} onPress={() => void retry()} />
+              <IsleButton label={t('common.retry')} tone="primary" icon={foreground => <AppIcon name="retry" color={foreground} size={15} strokeWidth={appIconStroke.strong} />} onPress={() => {
+                resetFailedLazyComponents()
+                void retry()
+              }} />
               <IsleButton label={t('common.back')} icon={foreground => <AnimatedNavigationIcon glyph="back" active={backNavigation.active} color={foreground} size={18} />} onPress={backNavigation.trigger} />
               <IsleButton label={copied ? t('common.copied') : t('app.copyPageError')} busy={copyPending} disabled={copyPending}
                 icon={foreground => <AppIcon name={copied ? 'check' : 'copy'} color={foreground} size={15} strokeWidth={appIconStroke.strong} />} onPress={() => {

@@ -77,6 +77,15 @@ interface LazyComponentOptions<T extends ComponentType<any>> {
   renderFallback?: (props: ComponentProps<T>) => ReactNode
 }
 
+const failedLazyComponents = new Set<() => void>()
+
+/** Clear failed imports only when the error boundary explicitly retries. */
+export function resetFailedLazyComponents(): void {
+  const resetCallbacks = [...failedLazyComponents]
+  failedLazyComponents.clear()
+  for (const reset of resetCallbacks) reset()
+}
+
 /**
  * 创建懒加载组件包装器
  *
@@ -94,7 +103,22 @@ export function createLazyComponent<T extends ComponentType<any>>(
   importFn: () => Promise<{ default: T }>,
   options: LazyComponentOptions<T> = {},
 ): T {
-  const LazyComponent = lazy(importFn)
+  function loadComponent() {
+    return lazy(async () => {
+      try {
+        return await importFn()
+      } catch (error) {
+        // Keep the rejection cached until an explicit retry, including React's
+        // own attempts to render the failed tree again.
+        failedLazyComponents.add(reset)
+        throw error
+      }
+    })
+  }
+  function reset() {
+    LazyComponent = loadComponent()
+  }
+  let LazyComponent = loadComponent()
 
   return ((props: any) => (
     <Suspense fallback={options.renderFallback?.(props) ?? <LazyLoadingFallback />}>
