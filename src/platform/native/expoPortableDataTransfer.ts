@@ -11,6 +11,7 @@ import {
   readUtf8ImportFile,
 } from './boundedImportFile'
 import { publishPortableJsonFileToDownloads } from './androidDownloadsPublisher'
+import { downloadBrowserTextFile } from './browserFileDownload'
 
 export type ExpoPortableDataTransferSelectionResult =
   | { ok: true; json: string }
@@ -39,21 +40,7 @@ export interface ExpoPortableDataTransferPort {
 }
 
 export function downloadBrowserJsonFile(json: string, filename: string): string {
-  const uri = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
-  let link: HTMLAnchorElement | undefined
-  try {
-    link = document.createElement('a')
-    link.href = uri
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    return uri
-  } finally {
-    try { link?.remove() } finally {
-      // Download dispatch is synchronous; the browser consumes the URL later.
-      setTimeout(() => URL.revokeObjectURL(uri), 30_000)
-    }
-  }
+  return downloadBrowserTextFile(json, filename, 'application/json')
 }
 
 export function createExpoPortableDataTransferPort(

@@ -2124,6 +2124,7 @@
     "multiSelectNone": "未选择消息。",
     "multiSelectCopied": "已复制 {{count}} 条消息。",
     "multiSelectShareClosed": "已复制 {{count}} 条消息。分享窗口已关闭，保存结果未确认。",
+    "multiSelectExportDownloadPrepared": "已发起 Markdown 下载。请在浏览器下载列表中确认保存结果。",
     "multiSelectExportClipboardFallback": "设备不支持文件分享，已复制到剪贴板。",
     "multiSelectExportFailed": "导出失败",
     "exportSourcesConfirmTitle": "包含来源信息导出？",

@@ -7,6 +7,7 @@ import * as Sharing from 'expo-sharing'
 import { Platform } from 'react-native'
 
 import en from '@/i18n/resources/en.json'
+import * as BrowserFileDownload from '@/platform/native/browserFileDownload'
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import type { Conversation, Message } from '@/types/chatContracts'
 
@@ -151,13 +152,17 @@ describe('Shared clipboard ownership for links and Markdown exports', () => {
     return { promise, resolve, reject }
   }
   function expectNoExportEffects() {
+    expect(BrowserFileDownload.downloadBrowserTextFile).not.toHaveBeenCalled()
     expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
     expect(FileSystem.makeDirectoryAsync).not.toHaveBeenCalled()
     expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
     expect(Sharing.shareAsync).not.toHaveBeenCalled()
     expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   }
-  beforeEach(() => jest.replaceProperty(Platform, 'OS', 'web'))
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    jest.spyOn(BrowserFileDownload, 'downloadBrowserTextFile').mockReturnValue('blob:shared-export')
+  })
   afterEach(() => jest.restoreAllMocks())
 
   it.each(actions)('silently skips a Web %s while an external writer owns the clipboard, then permits an explicit retry', async action => {
@@ -475,6 +480,124 @@ it('cleans an export file when its owner departs while the write succeeds', asyn
     finishWrite()
     await exporting
   }
+})
+
+describe('Web Markdown download', () => {
+  const descriptors = [
+    [globalThis, 'document', Object.getOwnPropertyDescriptor(globalThis, 'document')],
+    [globalThis, 'Blob', Object.getOwnPropertyDescriptor(globalThis, 'Blob')],
+    [URL, 'createObjectURL', Object.getOwnPropertyDescriptor(URL, 'createObjectURL')],
+    [URL, 'revokeObjectURL', Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')],
+  ] as const
+  let link: { href: string; download: string; click: jest.Mock; remove: jest.Mock }
+  const createObjectURL = jest.fn<string, [Blob]>()
+  const revokeObjectURL = jest.fn()
+  const createElement = jest.fn()
+  const appendChild = jest.fn()
+  function expectNoNativeFileEffects() {
+    expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+    expect(Sharing.shareAsync).not.toHaveBeenCalled()
+    expect(FileSystem.makeDirectoryAsync).not.toHaveBeenCalled()
+    expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  }
+  beforeEach(() => {
+    jest.useFakeTimers()
+    jest.replaceProperty(Platform, 'OS', 'web')
+    Object.assign(FileSystem, { cacheDirectory: null, documentDirectory: null })
+    link = { href: '', download: '', click: jest.fn(), remove: jest.fn() }
+    createObjectURL.mockReturnValue('blob:markdown-download')
+    createElement.mockReturnValue(link)
+    Object.defineProperty(globalThis, 'Blob', { configurable: true, value: jest.requireActual('node:buffer').Blob })
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement, body: { appendChild } } })
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL })
+  })
+  afterEach(() => {
+    jest.runOnlyPendingTimers()
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+    for (const [target, key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(target, key, descriptor)
+      else Reflect.deleteProperty(target, key)
+    }
+  })
+
+  it('downloads the same public Markdown that was copied, with a safe filename and delayed URL cleanup', async () => {
+    const before = JSON.stringify(selectedMessages)
+    expect(await exportSelectedMessagesMarkdown({ conversation: { ...conversation, title: '计划/Atlas' }, selectedMessages, dialog, t })).toBe(true)
+    const copied = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0]
+    expect(dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    const blob = createObjectURL.mock.calls[0][0]
+    expect(blob.type).toBe('text/markdown;charset=utf-8')
+    expect(await blob.text()).toBe(copied)
+    expect(copied).toContain(userProtocolExample)
+    expect(copied).toContain('Atlas pilot policy')
+    expect(copied).not.toContain('Private outer')
+    expect(copied).not.toContain('private source content')
+    expect(link.download).toBe('计划-Atlas-messages.md')
+    expect(link.href).toBe('blob:markdown-download')
+    expect(appendChild).toHaveBeenCalledWith(link)
+    expect(link.click).toHaveBeenCalledTimes(1)
+    expect(link.remove).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    jest.advanceTimersByTime(29_999)
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    jest.advanceTimersByTime(1)
+    expect(revokeObjectURL.mock.calls).toEqual([['blob:markdown-download']])
+    expect(dialog.toast).toHaveBeenLastCalledWith({ title: t('common.copied'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'mint' })
+    expect(JSON.stringify(selectedMessages)).toBe(before)
+    expectNoNativeFileEffects()
+  })
+
+  it.each(['element', 'append', 'click', 'remove'])('keeps the clipboard fallback and releases the download URL after a browser %s failure', async phase => {
+    const failure = new Error('Browser download failed')
+    if (phase === 'element') createElement.mockImplementationOnce(() => { throw failure })
+    if (phase === 'append') appendChild.mockImplementationOnce(() => { throw failure })
+    if (phase === 'click') link.click.mockImplementationOnce(() => { throw failure })
+    if (phase === 'remove') link.remove.mockImplementationOnce(() => { throw failure })
+    expect(await exportMessages()).toBe(true)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(dialog.toast).toHaveBeenLastCalledWith({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
+    jest.advanceTimersByTime(30_000)
+    expect(revokeObjectURL.mock.calls).toEqual([['blob:markdown-download']])
+    expectNoNativeFileEffects()
+  })
+
+  it.each(['false', 'rejected'])('does not start a browser download after a %s clipboard result', async outcome => {
+    if (outcome === 'false') jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false)
+    else jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    expect(await exportMessages()).toBe(false)
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(createElement).not.toHaveBeenCalled()
+    expectNoNativeFileEffects()
+  })
+
+  it('does not start a download after cancellation while copying', async () => {
+    let complete!: (value: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise<boolean>(resolve => { complete = resolve }))
+    const controller = new AbortController()
+    const operation = exportSelectedMessagesMarkdown({ conversation, selectedMessages: [{ ...message, citations: undefined }], dialog, t, signal: controller.signal })
+    controller.abort()
+    complete(true)
+    expect(await operation).toBe(false)
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(createElement).not.toHaveBeenCalled()
+    expect(dialog.toast).not.toHaveBeenCalled()
+    expectNoNativeFileEffects()
+  })
+
+  it('does not copy or download when source export is declined', async () => {
+    dialog.confirm.mockResolvedValueOnce(false)
+    expect(await exportMessages()).toBe(false)
+    expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(createElement).not.toHaveBeenCalled()
+    expect(dialog.toast).not.toHaveBeenCalled()
+    expectNoNativeFileEffects()
+  })
 })
 
 it('exports identical public Markdown to clipboard and file with consent, without changing the conversation', async () => {

@@ -2107,6 +2107,7 @@
     "multiSelectNone": "メッセージが選択されていません。",
     "multiSelectCopied": "{{count}}件のメッセージをコピーしました。",
     "multiSelectShareClosed": "{{count}}件のメッセージをコピーしました。共有画面は閉じられました。保存結果は未確認です。",
+    "multiSelectExportDownloadPrepared": "Markdown のダウンロードを開始しました。ブラウザーのダウンロード一覧で保存結果をご確認ください。",
     "multiSelectExportClipboardFallback": "ファイル共有を利用できないため、クリップボードにコピーしました。",
     "multiSelectExportFailed": "エクスポートに失敗しました",
     "exportSourcesConfirmTitle": "出典情報を含めてエクスポートしますか？",

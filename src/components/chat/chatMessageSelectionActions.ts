@@ -6,6 +6,7 @@ import * as Sharing from 'expo-sharing'
 import { Platform } from 'react-native'
 
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
+import { downloadBrowserTextFile } from '@/platform/native/browserFileDownload'
 import { buildConversationDeepLink } from '@/presentation/app-shell/conversationDeepLink'
 import { getConversationStoreRestoreRevision, isConversationStoreRestoreBlocked } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Conversation, Message } from '@/types/chatContracts'
@@ -119,6 +120,17 @@ export async function exportSelectedMessagesMarkdown({
     return false
   }
   const exportFileName = buildSelectedMessagesExportFileName(conversation.title, conversation.id)
+  if (Platform.OS === 'web') {
+    try {
+      downloadBrowserTextFile(text, exportFileName, 'text/markdown;charset=utf-8')
+      if (signal?.aborted) return false
+      dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'mint' })
+    } catch {
+      if (signal?.aborted) return false
+      dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
+    }
+    return true
+  }
   const exportDirectory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory
   const sharingAvailable = exportDirectory && await Sharing.isAvailableAsync().catch(() => false)
   if (signal?.aborted) return false

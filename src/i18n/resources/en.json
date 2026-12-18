@@ -2117,6 +2117,7 @@
     "multiSelectNone": "No messages selected.",
     "multiSelectCopied": "{{count}} messages copied.",
     "multiSelectShareClosed": "Copied {{count}} messages. The share sheet closed without confirming a save.",
+    "multiSelectExportDownloadPrepared": "Markdown download started. Check your browser's downloads to confirm it was saved.",
     "multiSelectExportClipboardFallback": "File sharing is unavailable; copied to clipboard.",
     "multiSelectExportFailed": "Export failed",
     "exportSourcesConfirmTitle": "Export with source references?",
