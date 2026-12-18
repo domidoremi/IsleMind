@@ -243,6 +243,145 @@ it.each(['late page', 'late error'])('reads from the reconnected Bridge and igno
   await screen.unmount()
 })
 
+it.each(['page', 'error'] as const)('ignores an old model %s after reconnecting', async outcome => {
+  const f = fixture()
+  const execute = f.execute.getMockImplementation()!
+  let finishOld!: () => void
+  const old = new Promise<unknown>((resolve, reject) => {
+    finishOld = () => outcome === 'page'
+      ? resolve(execute({ type: 'models', sessionId: f.session.sessionId, kind: 1, cursor: '' }))
+      : reject(new Error('Old model request failed'))
+  })
+  f.execute.mockImplementation(action => action.type === 'models' ? old : execute(action))
+  const view = (connected: boolean) => <DesktopSessionView session={f.session} state={{ ...f.state, connected }} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(view(true))
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.modelSettings' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.models' }))
+    await screen.rerender(view(false))
+    await screen.rerender(view(true))
+    await act(async () => { finishOld() })
+
+    expect(screen.queryByRole('button', { name: 'desktopAgent.applyModel' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  } finally {
+    await act(async () => { finishOld() })
+    await screen.unmount()
+  }
+})
+
+it.each(['page', 'error'] as const)('keeps a new model lookup busy when an old %s arrives after reconnecting', async outcome => {
+  const f = fixture()
+  const execute = f.execute.getMockImplementation()!
+  let finishOld!: () => void
+  let finishNew!: () => void
+  const response = () => execute({ type: 'models', sessionId: f.session.sessionId, kind: 1, cursor: '' })
+  const old = new Promise<unknown>((resolve, reject) => {
+    finishOld = () => outcome === 'page' ? resolve(response()) : reject(new Error('Old model request failed'))
+  })
+  const current = new Promise<unknown>(resolve => { finishNew = () => resolve(response()) })
+  let modelReads = 0
+  f.execute.mockImplementation(action => action.type === 'models' ? ++modelReads === 1 ? old : current : execute(action))
+  const view = (connected: boolean) => <DesktopSessionView session={f.session} state={{ ...f.state, connected }} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(view(true))
+  const modelsButton = () => screen.getByRole('button', { name: 'desktopAgent.models' })
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.modelSettings' }))
+    await fireEvent.press(modelsButton())
+    await screen.rerender(view(false))
+    await screen.rerender(view(true))
+    expect(modelsButton()).toBeEnabled()
+    await fireEvent.press(modelsButton())
+    expect(modelReads).toBe(2)
+    expect(modelsButton()).toBeDisabled()
+
+    await act(async () => { finishOld() })
+    expect(modelsButton()).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'desktopAgent.applyModel' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await act(async () => { finishNew() })
+    screen.getAllByRole('button', { name: 'desktopAgent.models' }).forEach(button => expect(button).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'desktopAgent.applyModel' })).toBeTruthy()
+  } finally {
+    await act(async () => { finishOld(); finishNew() })
+    await screen.unmount()
+  }
+})
+
+it.each((['session snapshot', 'session access'] as const).flatMap(phase =>
+  (['disconnected', 'reconnected'] as const).map(boundary => ({ phase, boundary }))))(
+  'does not continue preparing a write after becoming $boundary while awaiting $phase', async ({ phase, boundary }) => {
+    const f = fixture()
+    const execute = f.execute.getMockImplementation()!
+    const readState = jest.fn(f.port.state)
+    f.port.state = readState
+    let resume!: () => void
+    const delayed = new Promise<void>(resolve => { resume = resolve })
+    f.execute.mockImplementation(async action => {
+      if (action.type === (phase === 'session snapshot' ? 'session' : 'renewSession')) await delayed
+      return execute(action)
+    })
+    const view = (connected: boolean) => <DesktopSessionView session={f.session} state={{ ...f.state, connected }} port={f.port} refresh={f.refresh} back={() => {}} />
+    const screen = await render(view(true))
+    const preparation = () => f.execute.mock.calls.map(([action]) => action).filter(action => ['session', 'renewSession', 'acquireSession', 'send'].includes(action.type))
+    try {
+      await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Keep this message')
+      await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.send' }))
+      expect(preparation().at(-1)?.type).toBe(phase === 'session snapshot' ? 'session' : 'renewSession')
+      const before = preparation()
+      const readsBefore = readState.mock.calls.length
+      await screen.rerender(view(false))
+      if (boundary === 'reconnected') await screen.rerender(view(true))
+      await act(async () => { resume() })
+
+      expect(preparation()).toEqual(before)
+      expect(readState).toHaveBeenCalledTimes(readsBefore)
+      expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Keep this message')
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      await act(async () => { resume() })
+      await screen.unmount()
+    }
+  },
+)
+
+it.each(['send', 'stop'] as const)('retains the durable outbox for %s when an old acknowledgement fails after reconnecting', async operation => {
+  const f = fixture()
+  if (operation === 'stop') f.session = { ...f.session, state: 3, activeTurnId: 'remote-turn' }
+  const execute = f.execute.getMockImplementation()!
+  let failOld!: () => void
+  const old = new Promise<unknown>((_, reject) => { failOld = () => reject(new Error('Connection lost after outbox commit')) })
+  f.execute.mockImplementation(action => action.type === operation ? old : execute(action))
+  const view = (connected: boolean) => <DesktopSessionView session={f.session} state={{ ...f.state, connected }} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(view(true))
+  const actionButton = () => screen.getByRole('button', { name: `desktopAgent.${operation}` })
+  const receipt = { commandId: 'original-command', sessionId: f.session.sessionId, operation: operation === 'stop' ? 4 : 2, status: 1 }
+  try {
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Submitted text')
+    await fireEvent.press(actionButton())
+    f.state = { ...f.state, pendingCommands: [receipt.commandId], receipts: [receipt] as unknown as DesktopNativeView['receipts'], stopTargets: operation === 'stop'
+      ? [{ commandId: receipt.commandId, sessionId: f.session.sessionId, runtimeEpoch: f.session.runtimeEpoch, turnId: f.session.activeTurnId! }] : [] }
+    await screen.rerender(view(false))
+    await screen.rerender(view(true))
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Next message')
+    await act(async () => { failOld() })
+
+    expect(actionButton()).toBeDisabled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Next message')
+    expect(f.execute.mock.calls.filter(([action]) => action.type === operation)).toHaveLength(1)
+    expect(f.refresh).toHaveBeenCalled()
+    f.state = { ...f.state, pendingCommands: [], receipts: [{ ...receipt, status: 5, interruptOutcome: 2 }] as unknown as DesktopNativeView['receipts'] }
+    await screen.rerender(view(true))
+    if (operation === 'send') expect(actionButton()).toBeEnabled()
+    else expect(screen.getByText('desktopAgent.stopped')).toBeTruthy()
+  } finally {
+    await act(async () => { failOld() })
+    await screen.unmount()
+  }
+})
+
 it.each([
   ['after refresh', 'old content'], ['after refresh', 'old error'],
   ['while reconnecting history', 'old content'], ['while reconnecting history', 'old error'],

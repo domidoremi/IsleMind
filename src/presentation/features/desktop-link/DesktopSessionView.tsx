@@ -210,7 +210,10 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
     }
   }
   useEffect(() => {
-    mounted.current = true; void readHistory()
+    mounted.current = true
+    runningActions.current = 0; stopInFlight.current = false; renewing.current = null; unusableLease.current = undefined
+    setBusy(false); setStopping(false)
+    void readHistory()
     const timer = setInterval(() => { if (mounted.current && [3, 4].includes(latest.current.state) && Object.keys(expandedRef.current).length === 0) void readHistory() }, 1500)
     return () => { mounted.current = false; historyConnection.current += 1; pendingHistoryRead.current = null; clearInterval(timer) }
   }, [session.sessionId, state.connected]) // An issued history view stays fixed while new events continue.
@@ -245,11 +248,15 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
       if (runningActions.current || renewing.current || s.unresolvedUnknownCount > 0
         || (unusableLease.current?.sessionId === s.sessionId && unusableLease.current.sessionRevision === s.sessionRevision)) return
       // A background renewal can race a session update. Show access errors only for an explicit action.
-      renewing.current = requestSessionAccess(port, 'renewSession', s).catch(() => {}).finally(() => { renewing.current = null })
+      const renewal = requestSessionAccess(port, 'renewSession', s).catch(() => {}).finally(() => {
+        if (renewing.current === renewal) renewing.current = null
+      })
+      renewing.current = renewal
     }, 5000)
     return () => clearInterval(timer)
   }, [leased, active, port])
   const run = async (requestedAction: DesktopAction) => {
+    if (!mounted.current || !connected.current || latest.current.sessionId !== session.sessionId) return
     const action = requestedAction.type === 'send' || requestedAction.type === 'steer' || requestedAction.type === 'saveDraft'
       ? { ...requestedAction, text: textRef.current } : requestedAction
     if ((action.type === 'send' || action.type === 'steer' || action.type === 'saveDraft') && !action.text.trim()) return
@@ -268,8 +275,9 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
     runningActions.current += 1
     setBusy(true); setError('')
     const requestedSessionId = session.sessionId
+    const actionConnection = historyConnection.current
     const stopAtStart = stopVersion.current
-    const stillHere = () => mounted.current && latest.current.sessionId === requestedSessionId
+    const stillHere = () => mounted.current && connected.current && historyConnection.current === actionConnection && latest.current.sessionId === requestedSessionId
       && (!checkingStop || (latest.current.runtimeEpoch === checkingStop.runtimeEpoch && latest.current.activeTurnId === checkingStop.turnId))
     const currentContentView = () => action.type !== 'content' || canReadContent()
     const canPrepareWrite = () => stillHere() && stopVersion.current === stopAtStart
@@ -301,7 +309,6 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
         const renew = local.leasedSessions.includes(requestedSessionId) && !(failedLease?.sessionId === requestedSessionId && failedLease.sessionRevision === snapshot.sessionRevision)
         try {
           await requestSessionAccess(port, renew ? 'renewSession' : 'acquireSession', snapshot)
-          unusableLease.current = undefined
         } catch (failure) {
           if (!canPrepareWrite()) return
           unusableLease.current = { sessionId: requestedSessionId, sessionRevision: snapshot.sessionRevision }
@@ -309,6 +316,7 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
           throw failure
         }
         if (!canPrepareWrite()) return
+        unusableLease.current = undefined
         const current = await port.state()
         if (!canPrepareWrite()) return
         const displayedWrite = sending ? { ...write, sessionRevision: latest.current.sessionRevision } : write
@@ -424,9 +432,11 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
       }
       if (writing || stop) await refresh().catch(() => {})
     } finally {
-      if (stop) { stopInFlight.current = false; if (stillHere()) setStopping(false) }
-      runningActions.current -= 1
-      if (mounted.current) setBusy(runningActions.current > 0)
+      if (historyConnection.current === actionConnection) {
+        if (stop) { stopInFlight.current = false; if (stillHere()) setStopping(false) }
+        runningActions.current -= 1
+        if (mounted.current) setBusy(runningActions.current > 0)
+      }
     }
   }
   const lastReceipt = state.receipts.find(r => r.sessionId === session.sessionId)
