@@ -296,10 +296,20 @@ export function speakTextLocally(text: string): void {
 }
 
 function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
+  const requestId = speechRequestId
+  let finished = false
+  const isCurrent = () => !finished && requestId === speechRequestId &&
+    (!request || (activeSpeechRequest === request && isSpeechRequestCurrent(request)))
   const finish = () => {
+    finished = true
     if (!request || activeSpeechRequest !== request) return
     activeSpeechRequest = null
     releaseSpeechRequest(request)
+  }
+  const fail = (error: unknown) => {
+    const current = request && isCurrent()
+    finish()
+    if (current) reportSpeechPlaybackError(request, error)
   }
   try {
     if (Platform.OS === 'web' && (
@@ -308,15 +318,37 @@ function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
     )) {
       throw new Error('Local speech synthesis is unavailable in this browser.')
     }
-    Speech.speak(text.slice(0, 4000), {
-      language: useSettingsStore.getState().settings.language, rate: 0.96, pitch: 1,
-      onDone: finish, onStopped: finish,
-      onError: (error) => {
-        const current = request && activeSpeechRequest === request && isSpeechRequestCurrent(request)
-        finish()
-        if (current) reportSpeechPlaybackError(request, error)
-      },
-    })
+    const language = useSettingsStore.getState().settings.language
+    const maxLength = Math.min(4000, Speech.maxSpeechInputLength)
+    let offset = 0
+    const speakNext = () => {
+      let end = Math.min(text.length, offset + maxLength)
+      // Native limits count UTF-16 units; keep surrogate pairs in the same segment.
+      if (end < text.length && (text.codePointAt(end - 1) ?? 0) > 0xffff) end -= 1
+      const segment = text.slice(offset, end)
+      offset = end
+      let settled = false
+      Speech.speak(segment, {
+        language, rate: 0.96, pitch: 1,
+        onDone: () => {
+          if (settled) return
+          settled = true
+          if (offset >= text.length || !isCurrent()) { finish(); return }
+          try { speakNext() } catch (error) { fail(error) }
+        },
+        onStopped: () => {
+          if (settled) return
+          settled = true
+          finish()
+        },
+        onError: (error) => {
+          if (settled) return
+          settled = true
+          fail(error)
+        },
+      })
+    }
+    speakNext()
   } catch (error) {
     finish()
     throw error

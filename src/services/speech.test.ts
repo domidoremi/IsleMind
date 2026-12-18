@@ -28,6 +28,7 @@ jest.mock('expo-file-system/legacy', () => ({
   deleteAsync: (...args: unknown[]) => mockDelete(...args),
 }))
 jest.mock('expo-speech', () => ({
+  maxSpeechInputLength: 4000,
   speak: (...args: unknown[]) => mockSpeak(...args), stop: () => mockStop(),
   getAvailableVoicesAsync: () => mockGetVoices(),
 }))
@@ -504,6 +505,114 @@ it.each(['en', 'ja', 'zh-CN'] as const)('uses the effective %s app language for 
   await speakText('Read this answer', provider)
 
   expect(mockSpeak).toHaveBeenCalledWith('Read this answer', expect.objectContaining({ language }))
+})
+
+describe('long local speech', () => {
+  it('reads the whole answer in sequence without splitting a Unicode character or releasing its owner early', async () => {
+    const controller = new AbortController()
+    const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    const text = 'a'.repeat(3999) + '😀' + '文'.repeat(4001)
+    mockSynthesizeSpeech.mockResolvedValueOnce('')
+
+    await speakText(text, provider, controller.signal)
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+    expect(removeListener).not.toHaveBeenCalled()
+    const first = mockSpeak.mock.calls[0][1]
+    first.onDone()
+    expect(mockSpeak).toHaveBeenCalledTimes(2)
+    expect(removeListener).not.toHaveBeenCalled()
+    // A repeated completion from the earlier segment cannot skip the current one.
+    first.onDone()
+    expect(mockSpeak).toHaveBeenCalledTimes(2)
+    mockSpeak.mock.calls[1][1].onDone()
+    expect(mockSpeak).toHaveBeenCalledTimes(3)
+    const segments = mockSpeak.mock.calls.map(([segment]) => segment as string)
+    expect(segments.join('')).toBe(text)
+    expect(segments.every(segment => segment.length <= 4000)).toBe(true)
+    expect(segments[0]).toBe('a'.repeat(3999))
+    expect(segments[1].startsWith('😀')).toBe(true)
+    expect(removeListener).not.toHaveBeenCalled()
+    mockSpeak.mock.calls[2][1].onDone()
+    expect(removeListener).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads every segment through the public local speech entry', async () => {
+    const text = '文'.repeat(4001)
+    expect(speakTextLocally(text)).toBeUndefined()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+    mockSpeak.mock.calls[0][1].onDone()
+    expect(mockSpeak.mock.calls.map(([segment]) => segment).join('')).toBe(text)
+  })
+
+  it.each(['stop', 'local replacement', 'provider lookup'] as const)('does not continue public Web speech after %s without waiting for a stop event', async action => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const restoreApis = installWebSpeechApis({ speak: jest.fn() }, function () {})
+    const lookup = deferred<AIProvider | null>()
+    let replacement: Promise<void> | undefined
+    try {
+      speakTextLocally('文'.repeat(4001))
+      const first = mockSpeak.mock.calls[0][1]
+      if (action === 'stop') stopSpeaking()
+      else if (action === 'local replacement') speakTextLocally('New local answer')
+      else {
+        mockGetPrimaryConfiguredProvider.mockReturnValueOnce(lookup.promise)
+        replacement = speakText('New answer awaiting a provider')
+      }
+      const calls = mockSpeak.mock.calls.length
+      first.onDone()
+      expect(mockSpeak).toHaveBeenCalledTimes(calls)
+    } finally {
+      lookup.resolve(null)
+      await replacement
+      restoreApis()
+      platform.restore()
+    }
+  })
+
+  it.each(['stop', 'cancel', 'supersede'] as const)('does not continue an old segment after %s', async action => {
+    const controller = new AbortController()
+    const onPlaybackError = jest.fn()
+    mockSynthesizeSpeech.mockResolvedValue('')
+    await speakText('文'.repeat(4001), provider, controller.signal, onPlaybackError)
+    const first = mockSpeak.mock.calls[0][1]
+    if (action === 'stop') stopSpeaking()
+    else if (action === 'cancel') controller.abort()
+    else await speakText('New answer', provider)
+    const calls = mockSpeak.mock.calls.length
+    first.onDone()
+    first.onError(new Error('Late segment failure'))
+    expect(mockSpeak).toHaveBeenCalledTimes(calls)
+    expect(onPlaybackError).not.toHaveBeenCalled()
+  })
+
+  it.each(['onStopped', 'onError'] as const)('does not continue after %s and ignores a later completion', async event => {
+    const controller = new AbortController()
+    const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    const onPlaybackError = jest.fn()
+    const failure = new Error('Local segment failed')
+    mockSynthesizeSpeech.mockResolvedValueOnce('')
+    await speakText('文'.repeat(4001), provider, controller.signal, onPlaybackError)
+    const first = mockSpeak.mock.calls[0][1]
+    first[event](failure)
+    first.onDone()
+    first.onError(failure)
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+    expect(removeListener).toHaveBeenCalledTimes(1)
+    expect(onPlaybackError).toHaveBeenCalledTimes(event === 'onError' ? 1 : 0)
+  })
+
+  it('reports a failed later segment and permits another reading', async () => {
+    const onPlaybackError = jest.fn()
+    const failure = new Error('Cannot start the next segment')
+    mockSynthesizeSpeech.mockResolvedValue('')
+    mockSpeak.mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw failure })
+    await speakText('文'.repeat(4001), provider, undefined, onPlaybackError)
+    expect(() => mockSpeak.mock.calls[0][1].onDone()).not.toThrow()
+    expect(onPlaybackError).toHaveBeenCalledWith(failure)
+    await speakText('Retry answer', provider)
+    expect(mockSpeak).toHaveBeenLastCalledWith('Retry answer', expect.any(Object))
+  })
 })
 
 it.each(['ios', 'android'] as const)('uses the updated app language for subsequent public local speech on %s', async runtime => {
