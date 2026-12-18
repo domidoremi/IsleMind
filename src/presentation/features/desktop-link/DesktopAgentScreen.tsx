@@ -30,6 +30,7 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
   const [available, setAvailable] = useState<boolean>(); const [state, setState] = useState<DesktopNativeView>()
   const [selected, setSelected] = useState(''); const [sas, setSas] = useState('')
   const [busy, setBusy] = useState(false); const [error, setError] = useState(false); const [nextSessions, setNextSessions] = useState('')
+  const [stateReadFailed, setStateReadFailed] = useState(false)
   const [optionsOpen, setOptionsOpen] = useState(false); const [newSessionOpen, setNewSessionOpen] = useState(false); const [catalogIndex, setCatalogIndex] = useState('')
   const [creating, setCreating] = useState<{ commandId: string; pairing: string }>()
   const [created, setCreated] = useState<{ sessionId: string; pairing: string; unknown: boolean }>()
@@ -44,11 +45,11 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
       if (readId > cycle.publishedReadId) {
         cycle.publishedReadId = readId
         cycle.latest = next
-        setState(next)
+        setState(next); setStateReadFailed(false)
         if (!next.connected) createLease.current = undefined
       }
     } catch {
-      if (poll.current === cycle && readId > cycle.publishedReadId) setError(true)
+      if (poll.current === cycle && readId > cycle.publishedReadId) setStateReadFailed(true)
     }
     return readId
   }, [])
@@ -82,7 +83,7 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     const cycle: PollCycle = { port, reading: false, checkingStatus: false, statusIndex: 0, readId: 0, publishedReadId: 0 }
     poll.current = cycle
     actionInFlight.current = false; opening.current = false; createLease.current = undefined
-    setAvailable(undefined); setState(undefined); setSelected(''); setSas(''); setBusy(false); setError(false); setNextSessions('')
+    setAvailable(undefined); setState(undefined); setSelected(''); setSas(''); setBusy(false); setError(false); setStateReadFailed(false); setNextSessions('')
     setOptionsOpen(false); setNewSessionOpen(false); setCatalogIndex(''); setCreating(undefined); setCreated(undefined)
     let timer: ReturnType<typeof setInterval> | undefined
     void port.available().then(value => {
@@ -255,7 +256,7 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     contentContainerStyle={{ width: '100%', alignSelf: 'center', maxWidth: layout.maxWidth, padding: layout.gutter, gap: 12, paddingBottom: 40 }}
     ListHeaderComponent={<View style={{ gap: 16 }}>
       {available === false ? <Text accessibilityRole="alert" style={body}>{t('desktopAgent.unavailable')}</Text> : null}
-      {error ? <Text accessibilityRole="alert" style={body}>{t('desktopAgent.error')}</Text> : null}
+      {error || stateReadFailed ? <Text accessibilityRole="alert" style={body}>{t('desktopAgent.error')}</Text> : null}
       {available !== false ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <Text accessibilityLiveRegion="polite" style={body}>{t(!state ? 'desktopAgent.loading' : state.connected ? 'desktopAgent.online' : 'desktopAgent.offline')}</Text>
         {available && state ? <Pressable accessibilityRole="button" accessibilityLabel={optionsLabel} accessibilityState={{ expanded: optionsOpen }} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }} onPress={() => setOptionsOpen(open => !open)}>

@@ -292,6 +292,52 @@ it('keeps reading session snapshots while an earlier command receipt is delayed'
   } finally { jest.useRealTimers() }
 })
 
+it.each(['initial', 'later'] as const)('clears a failed %s state read after polling recovers', async phase => {
+  jest.useFakeTimers()
+  let failRead = phase === 'initial'
+  const state = jest.fn(async () => {
+    if (failRead) throw new Error('State temporarily unavailable')
+    return connectedView()
+  })
+  const screen = await render(<DesktopAgentScreen port={{ ...port(true), state }} />)
+  try {
+    if (phase === 'later') {
+      expect(screen.getByText('desktopAgent.online')).toBeTruthy()
+      failRead = true
+      await act(() => { jest.advanceTimersByTime(750) })
+    }
+    expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+    failRead = false
+    await act(() => { jest.advanceTimersByTime(750) })
+    expect(screen.getByText('desktopAgent.online')).toBeTruthy()
+    expect(screen.queryByText('desktopAgent.error')).toBeNull()
+  } finally { await screen.unmount(); jest.useRealTimers() }
+})
+
+it('keeps a pairing failure visible when background state reads recover', async () => {
+  jest.useFakeTimers()
+  let failRead = false
+  const native = port(true)
+  const state = jest.fn(async () => {
+    if (failRead) throw new Error('State temporarily unavailable')
+    return native.state()
+  })
+  const scanPairing = jest.fn(async () => { throw new Error('Pairing failed') })
+  const screen = await render(<DesktopAgentScreen port={{ ...native, state, scanPairing }} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.pair' }))
+    expect(scanPairing).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+    failRead = true
+    await act(() => { jest.advanceTimersByTime(750) })
+    failRead = false
+    await act(() => { jest.advanceTimersByTime(750) })
+    expect(state).toHaveBeenCalledTimes(3)
+    expect(screen.getByText('desktopAgent.offline')).toBeTruthy()
+    expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+  } finally { await screen.unmount(); jest.useRealTimers() }
+})
+
 it('reads from a replacement port and ignores a late old snapshot', async () => {
   let finishOld!: (value: DesktopNativeView) => void
   const oldRead = new Promise<DesktopNativeView>(resolve => { finishOld = resolve })
