@@ -38,6 +38,14 @@ async function main() {
     knowledgeModule,
     taskModule,
   })
+  await testChatWorkflowCheckpointCancellation({
+    core,
+    runtimeModule,
+    runStoreModule,
+    providerModule,
+    knowledgeModule,
+    taskModule,
+  })
   await testHandledChatWorkflowToolCancellation({
     core,
     runtimeModule,
@@ -1939,6 +1947,126 @@ async function testChatWorkflowRunCancellation(input) {
   assert.equal(result.error.code, 'cancelled')
   assert.equal((await fixture.runStore.get(handle.runId))?.kind, 'chat')
   assert.equal((await fixture.runStore.get(handle.runId))?.status, 'cancelled')
+}
+
+async function testChatWorkflowCheckpointCancellation(input) {
+  const { completeWorkflowRun } = await import('../src/bootstrap/workflowCompletion.ts')
+  for (const cancellation of ['signal', 'runtime']) {
+    const fixture = createFixture(input)
+    const checkpoints = createCheckpointStoreFixture(input)
+    const controller = new AbortController()
+    const started = Promise.withResolvers()
+    const aborted = Promise.withResolvers()
+    const lateTool = Promise.withResolvers()
+    const deadline = Promise.withResolvers()
+    const executed = []
+    let executorSignal
+    let checkpointFailure
+    const steps = ['completed-read', 'pending-read', 'unstarted-read'].map(id => ({
+      id, title: id, toolRequest: { toolId: 'fixture.read', source: 'builtin' },
+    }))
+    const trace = { id: 'cancel-plan', type: 'planning', title: 'Read fixtures', status: 'done', startedAt: fixture.clock.now() }
+    const observation = stepId => ({
+      ok: true, status: 'done', output: `Read ${stepId}.`,
+      diagnostic: { id: `read-${stepId}`, type: 'tool', title: stepId, status: 'done', startedAt: fixture.clock.now() },
+    })
+    const lateObservation = observation(steps[1].id)
+    const continuation = input.taskModule.createWorkflowContinuationPolicy({ clock: fixture.clock, redactText: redactFixtureText })
+    const unexpectedOutcome = () => { throw new Error('Checkpoint cancellation must stop before another outcome or tool.') }
+    const outcome = input.taskModule.createWorkflowStepOutcomePolicy({
+      cancel: continuation.cancel,
+      buildPendingAction: unexpectedOutcome, formatPendingActionOutput: unexpectedOutcome,
+      formatToolFailureDetails: unexpectedOutcome, projectFailureMetadata: unexpectedOutcome,
+      extractRuntimeState: () => ({}), mergeRuntimeState: (state) => state,
+    })
+    const orchestrator = input.taskModule.createWorkflowOrchestrator({
+      clock: fixture.clock,
+      validateWorkflowDefinition: unexpectedOutcome,
+      createPlan: ({ goal }) => ({
+        id: 'checkpoint-cancel-plan', goal, intent: 'tool_task', shouldRunWorkflow: true, steps, trace,
+        classification: { intent: 'tool_task', shouldRunWorkflow: true, confidence: 1, reasons: [], trace },
+      }),
+      buildStepRuntimeOptions: options => options,
+      executeStep: input.taskModule.createWorkflowStepExecutor({
+        clock: fixture.clock, redactText: redactFixtureText, projectTrace: input.core.projectProcessTrace,
+        async executeTool({ stepId, assistantRunId, options }) {
+          assert.equal(assistantRunId, handle.runId)
+          assert.equal(options.signal, executorSignal)
+          executed.push(stepId)
+          if (stepId === steps[0].id) return observation(stepId)
+          assert.equal(stepId, steps[1].id, 'cancellation never dispatches the third tool')
+          options.signal.addEventListener('abort', () => aborted.resolve(), { once: true })
+          started.resolve()
+          return lateTool.promise
+        },
+      }),
+      createCheckpointSession: options => input.taskModule.createWorkflowCheckpointProjectionSession({
+        ...options, now: fixture.clock.now, redactText: redactFixtureText,
+      }),
+      continuationPolicy: continuation, resolveStepOutcome: outcome.resolve,
+      buildPermissionEvidence: () => ({ sources: ['user-intent'], summary: 'Read local fixtures.' }),
+      projectWorkflowTraceMetadata: () => ({}), resolveRagEvidencePause: () => undefined,
+      completeRun: completeWorkflowRun,
+    })
+    const handle = fixture.chatWorkflows.start({
+      conversationId: `checkpoint-cancel-${cancellation}`,
+      conversationMessageIds: ['checkpoint-cancel-user'],
+      requestText: 'Read three fixtures.',
+      cancellationSignal: controller.signal,
+      executor: {
+        async execute({ run, signal }) {
+          executorSignal = signal
+          try {
+            const result = await orchestrator.run({
+              goal: 'Read three fixtures.', assistantRunId: run.id,
+              workflowCheckpointStore: checkpoints.store, signal, now: fixture.clock.now(),
+            })
+            return { outputText: result.finalOutput }
+          } catch (error) {
+            checkpointFailure = error
+            throw error
+          }
+        },
+      },
+    })
+    const timeout = setTimeout(() => deadline.reject(new Error('Checkpoint cancellation did not settle.')), 5_000)
+    try {
+      await Promise.race([started.promise, deadline.promise, handle.completion.then(() => assert.fail('Workflow ended before the pending tool started.'))])
+      const committed = structuredClone(checkpoints.records.get(handle.runId))
+      const journal = structuredClone(checkpoints.journal.get(handle.runId))
+      assert.deepEqual(committed.completedSteps.map(step => step.id), [steps[0].id])
+      assert.notEqual(executorSignal, controller.signal, 'the parent owns the internal cancellation signal')
+      const requested = cancellation === 'runtime' ? fixture.chatWorkflows.cancel(handle.runId) : undefined
+      if (cancellation === 'signal') controller.abort('user_stopped')
+      await Promise.race([aborted.promise, deadline.promise])
+      assert.equal(executorSignal.aborted, true)
+      // An uninterruptible tool can still return success after the user stopped it.
+      lateTool.resolve(lateObservation)
+      const [result, cancellationResult] = await Promise.race([Promise.all([handle.completion, requested]), deadline.promise])
+      if (requested) assert.equal(cancellationResult.ok, true)
+      assert.equal(result.ok, false)
+      assert.equal(result.error.code, 'cancelled', 'checkpoint cancellation stays a cancelled parent activity')
+      assert.ok(checkpointFailure instanceof input.taskModule.WorkflowCheckpointProjectionError)
+      assert.equal(checkpointFailure.code, 'cancelled')
+      assert.equal(checkpointFailure.phase, 'step')
+      assert.equal((await fixture.runStore.get(handle.runId)).status, 'cancelled')
+      const parentJournal = await fixture.runStore.list(handle.runId)
+      assert.deepEqual(parentJournal.filter(entry => ['run.cancelled', 'run.failed', 'run.succeeded'].includes(entry.type)).map(entry => entry.type), ['run.cancelled'])
+      assert.deepEqual(checkpoints.records.get(handle.runId), committed, 'a late tool result cannot change the last committed checkpoint')
+      assert.deepEqual(checkpoints.journal.get(handle.runId), journal, 'cancellation adds no child checkpoint events')
+      const recovered = await checkpoints.store.recover(handle.runId, new AbortController().signal)
+      assert.equal(recovered.ok, true)
+      assert.deepEqual(recovered.value.checkpoint, committed)
+      assert.equal(recovered.value.checkpoint.status, 'running')
+      assert.equal(recovered.value.disposition, 'reconcile-before-resume')
+      assert.equal(recovered.value.replaySideEffects, false)
+      assert.deepEqual(executed, [steps[0].id, steps[1].id])
+    } finally {
+      clearTimeout(timeout)
+      controller.abort()
+      lateTool.resolve(lateObservation)
+    }
+  }
 }
 
 async function testHandledChatWorkflowToolCancellation(input) {
