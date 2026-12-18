@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.261` |
-| Source Android versionCode | `386` |
+| Current source version | `1.1.262` |
+| Source Android versionCode | `387` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Fixed provider import discard confirmation clearing new input or being skipped immediately after the first edit.
-- Improved cursor-position synchronization while editing chat drafts.
-- Improved cleanup when version-check requests finish or stop early.
+- Fixed reading page numbers staying out of date when Agent output becomes shorter.
+- Fixed Space-key operation for provider bulk selection and settings in the Web app.
+- Fixed keyboard operation and selection announcements for desktop question forms with multiple selections.
 
-[Full update notes](docs/release/v1.1.261.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.262.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

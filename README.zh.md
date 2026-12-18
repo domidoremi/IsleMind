@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.261` |
-| 源码 Android 版本码 | `386` |
+| 当前源码版本 | `1.1.262` |
+| 源码 Android 版本码 | `387` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复服务商导入框旧确认误删新输入、首次输入后快速关闭跳过确认的问题。
-- 改善聊天草稿编辑时的光标位置同步。
-- 完善版本检查请求结束或提前退出时的资源清理。
+- 修复 Agent 输出变短后，阅读页码未同步的问题。
+- 修复网页端服务商批量选择及设置选项的空格键操作。
+- 修复桌面问题表单多选的键盘操作和辅助技术选中状态。
 
-[完整更新说明](docs/release/v1.1.261.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.262.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
