@@ -48,6 +48,7 @@ import { ChatWorkspaceDraftContext, useChatWorkspaceDraftSession } from './useCh
 import { COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS } from './useComposerDraftPersistence'
 
 const mockToast = jest.fn()
+const mockConfirm = jest.fn<Promise<boolean>, []>()
 const mockGetDocument = jest.fn<ReturnType<DocumentRepository['get']>, Parameters<DocumentRepository['get']>>()
 const mockListDocuments = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
 let mockUseActualSavedDocumentPicker = false
@@ -78,7 +79,7 @@ jest.mock('@/components/ui/isle', () => {
     IslePressable: Pressable,
     IsleSheet: View,
     ISLE_MIN_TOUCH_TARGET: 44,
-    useIsleDialog: () => ({ toast: mockToast }),
+    useIsleDialog: () => ({ toast: mockToast, confirm: mockConfirm }),
   }
 })
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
@@ -733,6 +734,92 @@ async function openDraftCopyToolbar(screen: Awaited<ReturnType<typeof render>>) 
   await fireEvent.press(screen.getByRole('button', { name: 'chat.composerMoreTools' }))
   return screen.getByTestId('composer-tool-copy-all')
 }
+
+it.each([true, false])('only clears an unchanged draft when its confirmation returns %s', async confirmed => {
+  let finishConfirmation!: (confirmed: boolean) => void
+  const pendingConfirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve })
+  mockConfirm.mockReset().mockReturnValueOnce(pendingConfirmation)
+  const text = 'A draft to review before clearing.'
+  const screen = await render(<Composer initialDraft={text} initialDraftKey="clear-draft" onSend={jest.fn()}
+    viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  const input = () => screen.getByLabelText('chat.inputAccessibility')
+  try {
+    await openDraftCopyToolbar(screen)
+    await fireEvent.press(screen.getByTestId('composer-tool-clear-text'))
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(input()).toHaveProp('value', text)
+    await act(async () => { finishConfirmation(confirmed); await pendingConfirmation })
+    expect(input()).toHaveProp('value', confirmed ? '' : text)
+  } finally {
+    await act(async () => { finishConfirmation(false); await pendingConfirmation })
+    await screen.unmount()
+    mockConfirm.mockReset()
+  }
+})
+
+it.each(['edit', 'edit and restore'] as const)('keeps the draft after a pending clear confirmation and %s', async change => {
+  let finishConfirmation!: (confirmed: boolean) => void
+  const pendingConfirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve })
+  mockConfirm.mockReset().mockReturnValueOnce(pendingConfirmation)
+  const text = 'A draft to review before clearing.'
+  const screen = await render(<Composer initialDraft={text} initialDraftKey="clear-draft" onSend={jest.fn()}
+    viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  const input = () => screen.getByLabelText('chat.inputAccessibility')
+  try {
+    await openDraftCopyToolbar(screen)
+    await fireEvent.press(screen.getByTestId('composer-tool-clear-text'))
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await fireEvent.changeText(input(), 'Newer draft')
+      if (change === 'edit and restore') await fireEvent.changeText(input(), text)
+      finishConfirmation(true)
+      await pendingConfirmation
+    })
+    expect(input()).toHaveProp('value', change === 'edit' ? 'Newer draft' : text)
+  } finally {
+    await act(async () => { finishConfirmation(false); await pendingConfirmation })
+    await screen.unmount()
+    mockConfirm.mockReset()
+  }
+})
+
+it('keeps speech received during a pending clear confirmation and allows a fresh confirmation', async () => {
+  let finishConfirmation!: (confirmed: boolean) => void
+  const pendingConfirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve })
+  let finishTranscription!: (text: string) => void
+  const pendingTranscription = new Promise<string>(resolve => { finishTranscription = resolve })
+  mockConfirm.mockReset().mockReturnValueOnce(pendingConfirmation).mockResolvedValueOnce(true)
+  mockTranscribeLocalAudio.mockReset().mockReturnValueOnce(pendingTranscription)
+  mockUseActualVoiceInput = true
+  const text = 'A draft to review before clearing.'
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer initialDraft={text} initialDraftKey="clear-draft" onSend={jest.fn()}
+      viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.voiceInput' }))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled())
+    await fireEvent.press(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+    await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+    await openDraftCopyToolbar(screen)
+    await fireEvent.press(screen.getByTestId('composer-tool-clear-text'))
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    await act(async () => { finishTranscription('New speech to keep'); await pendingTranscription })
+    const updatedText = `${text}\nNew speech to keep`
+    expect(input()).toHaveProp('value', updatedText)
+    await act(async () => { finishConfirmation(true); await pendingConfirmation })
+    expect(input()).toHaveProp('value', updatedText)
+    await fireEvent.press(screen.getByTestId('composer-tool-clear-text'))
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(input()).toHaveProp('value', '')
+  } finally {
+    await act(async () => { finishTranscription(''); finishConfirmation(false); await pendingTranscription; await pendingConfirmation })
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    mockTranscribeLocalAudio.mockReset()
+    mockConfirm.mockReset()
+  }
+}, 15000)
 
 function observeDraftCopyFocus() {
   const native = require('react-native') as typeof import('react-native')

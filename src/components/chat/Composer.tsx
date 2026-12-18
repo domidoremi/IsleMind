@@ -733,7 +733,7 @@ export function Composer({
 
   async function confirmClearDraftText() {
     if (isDraftEditingLocked()) return
-    const isCurrent = captureDraftOwner()
+    const isCurrent = captureUnchangedDraft()
     const confirmed = await dialog.confirm({
       title: t('chat.composerClearTextTitle'),
       message: t('chat.composerClearTextMessage'),
