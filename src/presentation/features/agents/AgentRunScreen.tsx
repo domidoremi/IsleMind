@@ -159,6 +159,10 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const totals = budget ? runBudgetTotals(budget, Date.now()) : undefined
   const rawOutput = run?.result?.outputText ?? run?.checkpoint?.outputText ?? ''
   const output = useMemo(() => stripPrivateProtocolText(rawOutput), [rawOutput])
+  const lastOutputPage = Math.max(0, Math.ceil(output.length / PAGE) - 1)
+  useEffect(() => {
+    setPage(current => Math.min(current, lastOutputPage))
+  }, [lastOutputPage])
   const hasOutput = Boolean(output.trim())
   const canSaveOutput = run?.status === 'succeeded' && run.result !== undefined && hasOutput
   const controlsAvailable = !!run && !legacy && !terminal && !run.parentRunId
@@ -170,7 +174,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
     tone={needsConversation ? 'primary' : 'soft'}
     onPress={() => onOpenConversation(run.conversationId, run.responseMessageId)} /> : null
   const refreshRun = <IsleButton label={t('agentTasks.refresh')} onPress={() => setRefresh(n => n + 1)} busy={loading} disabled={busy || loading} />
-  const offset = Math.min(page * PAGE, Math.max(0, Math.floor((output.length - 1) / PAGE) * PAGE))
+  const offset = Math.min(page, lastOutputPage) * PAGE
   const outputPage = output.slice(outputPageBoundary(output, offset), outputPageBoundary(output, offset + PAGE))
   const feedbackTarget = feedback?.target === 'confirmation' && (!controlsAvailable || !pending)
     || feedback?.target === 'output' && !hasOutput

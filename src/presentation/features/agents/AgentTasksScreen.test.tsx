@@ -1877,6 +1877,55 @@ it('an expired confirmation offers only non-executing actions and surfaces the f
   await view.unmount()
 })
 
+it('moves back one visible output page after a review shortens the current draft', async () => {
+  const outputText = ['first-page', 'second-page', 'third-page', 'fourth-page'].map(label => label.padEnd(6_000, '.')).join('')
+  const fx = fixture({ status: 'running', taskKind: 'research', checkpoint: { outputText, streamEventCount: 4 } })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByTestId('agent-run-output')
+  for (let index = 0; index < 3; index++) await fireEvent.press(view.getByRole('button', { name: 'agentTasks.nextPage' }))
+  expect(within(view.getByTestId('agent-run-output')).queryByText(/^fourth-page/)).toBeTruthy()
+
+  await act(() => fx.emit({ ...fx.run, journalSequence: 3,
+    checkpoint: { outputText: outputText.slice(0, 12_000), streamEventCount: 4 } }, { type: 'run.checkpointed', data: { rework: true } }))
+  expect(within(view.getByTestId('agent-run-output')).queryByText(/^second-page/)).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.previousPage' }))
+  expect(within(view.getByTestId('agent-run-output')).queryByText(/^first-page/)).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'agentTasks.previousPage' })).toBeNull()
+  await view.unmount()
+})
+
+it.each([0, 6_000])('retains the first output page when a reworked draft grows again after shrinking to %i characters', async retained => {
+  const outputText = ['first-page', 'second-page', 'third-page', 'fourth-page'].map(label => label.padEnd(6_000, '.')).join('')
+  const fx = fixture({ status: 'running', taskKind: 'research', checkpoint: { outputText, streamEventCount: 4 } })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByTestId('agent-run-output')
+  for (let index = 0; index < 3; index++) await fireEvent.press(view.getByRole('button', { name: 'agentTasks.nextPage' }))
+  await act(() => fx.emit({ ...fx.run, journalSequence: 3,
+    checkpoint: { outputText: outputText.slice(0, retained), streamEventCount: 4 } }, { type: 'run.checkpointed', data: { rework: true } }))
+  expect(view.queryByRole('button', { name: 'agentTasks.previousPage' })).toBeNull()
+  if (retained === 0) expect(view.queryByTestId('agent-run-output')).toBeNull()
+  else expect(within(view.getByTestId('agent-run-output')).queryByText(/^first-page/)).toBeTruthy()
+
+  await act(() => fx.emit({ ...fx.run, journalSequence: 4,
+    checkpoint: { outputText: outputText.slice(0, 18_000), streamEventCount: 5 } }, { type: 'stream.event', data: { eventType: 'text_delta' } }))
+  expect(within(view.getByTestId('agent-run-output')).queryByText(/^first-page/)).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'agentTasks.previousPage' })).toBeNull()
+  await view.unmount()
+})
+
+it('keeps the selected output page while the current draft grows', async () => {
+  const outputText = ['first-page', 'second-page', 'third-page', 'fourth-page'].map(label => label.padEnd(6_000, '.')).join('')
+  const fx = fixture({ status: 'running', checkpoint: { outputText: outputText.slice(0, 12_000), streamEventCount: 2 } })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByTestId('agent-run-output')
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.nextPage' }))
+  await act(() => fx.emit({ ...fx.run, journalSequence: 3,
+    checkpoint: { outputText, streamEventCount: 4 } }, { type: 'stream.event', data: { eventType: 'text_delta' } }))
+  expect(within(view.getByTestId('agent-run-output')).queryByText(/^second-page/)).toBeTruthy()
+  expect(view.getByRole('button', { name: 'agentTasks.nextPage' })).toBeTruthy()
+  await view.unmount()
+})
+
 it('keeps a failed result save with its original title and replaces the output feedback after retry', async () => {
   const fx = fixture({ status: 'succeeded', result: { outputText: 'Reviewed task output', streamEventCount: 1 } })
   fx.mocks.saveDocument.mockRejectedValueOnce(new Error('Synthetic storage unavailable'))
