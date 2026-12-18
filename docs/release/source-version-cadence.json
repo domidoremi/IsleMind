@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.253",
-  "sourceAndroidVersionCode": 378,
-  "includedThroughCommit": "ebfdbdce650dfab37558c7b9f87e3fde0bca8dd0",
+  "sourceVersion": "1.1.254",
+  "sourceAndroidVersionCode": 379,
+  "includedThroughCommit": "8a464bd585bde42d36a1b267541240a2a24e1e79",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.252",
-    "previousVersionCommit": "ca5d35ea92ca821498b05c34c72fda0c892d81c3",
-    "previousIncludedThroughCommit": "4fc8f4f0b9cd3281b20fd22bfb77d65b577c1993",
+    "previousVersion": "1.1.253",
+    "previousVersionCommit": "01d9475dd3bcbdbaaa7c582b95ba55083fec0de4",
+    "previousIncludedThroughCommit": "ebfdbdce650dfab37558c7b9f87e3fde0bca8dd0",
     "verifiedLatestPushes": [
-      "ebfdbdce650dfab37558c7b9f87e3fde0bca8dd0"
+      "8a464bd585bde42d36a1b267541240a2a24e1e79"
     ],
-    "checkpointReason": "本次修复电脑问答连续多选仍使用上次渲染的选项集合，导致前一次选择被覆盖、重复点击无法取消，以及达到上限后排队点击替换已选项的问题。每次切换读取最新选项集合，并在新增前检查当前上限；取消操作仍然可用。该改动影响回答内容正确性，按补丁源码版本发布。三项新增回归均在旧实现上失败；修复后两个组件128项测试通过，覆盖快速选择不同选项、重复取消、上限为1的排队点击及既有各题型。独立根因确认和改动复核均无阻塞。未运行全仓测试或全仓类型检查；真实设备连续点击及真实 Bridge 还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复电脑会话轮询与创建后自动打开的状态读取逆序完成时，旧快照覆盖新状态，导致刚打开的会话退回列表，或在断连、更换配对后打开旧会话的问题。两条读取路径仅发布最新成功结果，调用方恢复执行后再校验读取编号及最新配对和会话。该改动影响会话页面与连接状态一致性，按补丁源码版本发布。最初四项回归在旧实现上三项失败；复核发现的失败恢复窗口也在定向回归中复现。修复后三个组件188项测试通过，新增14项覆盖逆序完成、旧错误、断连、换配对、微任务顺序及双失败；最终只读复核无阻塞。未运行全仓测试或全仓类型检查；真实设备和真实 Bridge 的响应顺序还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

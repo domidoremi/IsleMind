@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.253` |
-| 源码 Android 版本码 | `378` |
+| 当前源码版本 | `1.1.254` |
+| 源码 Android 版本码 | `379` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 修复新建电脑会话意外退回列表，以及断连或更换配对后仍自动打开旧会话的问题。
 - 修复电脑问答快速多选时丢失选择、无法取消或覆盖已选项的问题。
 - 修复电脑会话快速输入后，发送、继续提示或保存草稿仍使用旧文字的问题。
-- 修复电脑问答提交旧答案的问题。无效答案和已停用表单不会提交。
 
-[完整更新说明](docs/release/v1.1.253.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.254.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
