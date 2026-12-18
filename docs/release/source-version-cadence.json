@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.247",
-  "sourceAndroidVersionCode": 372,
-  "includedThroughCommit": "9cf29deb8ab9413ce63010f57189da7d4cbdb246",
+  "sourceVersion": "1.1.248",
+  "sourceAndroidVersionCode": 373,
+  "includedThroughCommit": "e4fbe78e06fa302a77fc0877ce72e5e73211d25e",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.246",
-    "previousVersionCommit": "50d67101e69e45e974b869edec5d589a2a9ae6be",
-    "previousIncludedThroughCommit": "76446ae8fc8f777edabba5ff14068b57b22bb0c7",
+    "previousVersion": "1.1.247",
+    "previousVersionCommit": "152149529a9d41fd9edab73aab7e6694ce6232b3",
+    "previousIncludedThroughCommit": "9cf29deb8ab9413ce63010f57189da7d4cbdb246",
     "verifiedLatestPushes": [
-      "cd2db622db869a440257e55150cd04903f5ed38b",
-      "9cf29deb8ab9413ce63010f57189da7d4cbdb246"
+      "e4fbe78e06fa302a77fc0877ce72e5e73211d25e"
     ],
-    "checkpointReason": "本次修改集中在聊天输入：快速取消录音或转录失败后重录不再沿用上次时长，附件选择期间避免重复请求与误报。两项均影响日常输入的正确反馈，合并发布补丁源码版本。录音新增2条回归在原实现下失败，修复后5组104项相关测试通过；附件新增3条回归在原实现下失败，修复后输入框提交与草稿持久化2组227项测试通过，覆盖成功、取消、失败后的重试，以及重置、切换和卸载时旧请求不解锁新选择。两项独立复核均无阻塞项。未运行全仓测试或全仓类型检查；Android/iOS真机录音计时与系统选择器行为还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复集中在全局提示队列：同步消费当前提示后再执行操作与关闭回调，避免替换前的旧按钮、连续点击和React状态重放重复执行操作。该问题影响全局提示操作的正确性，按主要交互可靠性单独发布补丁源码版本。3条新增回归在原实现下均失败；修复后7组209项反馈相关测试通过，新增第4条覆盖关闭回调内复用替换标识发布新提示。独立源码和测试diff复核均无阻塞项。未运行全仓测试或全仓类型检查；Android/iOS真机、真实浏览器事件和动画时序还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
