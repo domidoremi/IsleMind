@@ -3,6 +3,7 @@ import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IsleInput, IsleSelect } from '@/components/ui/isle'
+import { switchKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { FieldAnswer, QuestionField, QuestionRequestedEvent } from '@/modules/desktop-link'
 
@@ -92,16 +93,20 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
           <Text style={{ color: colors.textSecondary }}>{t('desktopAgent.questionSelectionLimit', { count: input.multiSelect.maxSelections })}</Text>
           {input.multiSelect.options.map(option => {
             const selected = selectedOptions.includes(option.optionId)
-            return <IsleButton key={option.optionId} label={`${selected ? '☑' : '☐'} ${option.label}`} disabled={disabled || (!selected && selectedOptions.length >= input.multiSelect.maxSelections)}
-              accessibilityLabel={option.label} accessibilityRole="checkbox" accessibilityState={{ checked: selected }}
-              onPress={() => {
-                if (latest.current.disabled) return
-                const currentValue = valuesRef.current.get(field.fieldId) ?? ''
-                const currentOptions = currentValue ? currentValue.split('\n') : []
-                const currentSelected = currentOptions.includes(option.optionId)
-                if (!currentSelected && currentOptions.length >= input.multiSelect.maxSelections) return
-                change((currentSelected ? currentOptions.filter(v => v !== option.optionId) : [...currentOptions, option.optionId]).join('\n'))
-              }} />
+            const toggle = () => {
+              if (latest.current.disabled) return
+              const currentValue = valuesRef.current.get(field.fieldId) ?? ''
+              const currentOptions = currentValue ? currentValue.split('\n') : []
+              const currentSelected = currentOptions.includes(option.optionId)
+              if (!currentSelected && currentOptions.length >= input.multiSelect.maxSelections) return
+              change((currentSelected ? currentOptions.filter(v => v !== option.optionId) : [...currentOptions, option.optionId]).join('\n'))
+            }
+            const optionDisabled = disabled || (!selected && selectedOptions.length >= input.multiSelect.maxSelections)
+            return <View key={option.optionId} {...switchKeyboardProps(toggle, optionDisabled)}>
+              <IsleButton label={`${selected ? '☑' : '☐'} ${option.label}`} disabled={optionDisabled}
+                accessibilityLabel={option.label} accessibilityRole="checkbox" accessibilityState={{ checked: selected }}
+                onPress={toggle} />
+            </View>
           })}
         </View>
       }
