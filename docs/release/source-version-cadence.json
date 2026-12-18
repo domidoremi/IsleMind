@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.259",
-  "sourceAndroidVersionCode": 384,
-  "includedThroughCommit": "2bbb0003c3ed1ff603e569bb7c81a719afb966d0",
+  "sourceVersion": "1.1.260",
+  "sourceAndroidVersionCode": 385,
+  "includedThroughCommit": "e2f6c59a3e7c864537a5d0e69178493cba85f166",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.258",
-    "previousVersionCommit": "62720e2733a4a76f2882b7ae3be8f41b1bfa4402",
-    "previousIncludedThroughCommit": "dc0d967d17f865451c49991834ab3675bb21e990",
+    "previousVersion": "1.1.259",
+    "previousVersionCommit": "51fe251de7e1752ffe04a08b1f8ba4f4022bfe4a",
+    "previousIncludedThroughCommit": "2bbb0003c3ed1ff603e569bb7c81a719afb966d0",
     "verifiedLatestPushes": [
-      "2bbb0003c3ed1ff603e569bb7c81a719afb966d0"
+      "e2f6c59a3e7c864537a5d0e69178493cba85f166"
     ],
-    "checkpointReason": "本次修复页面首次懒加载失败后，根错误页的重试仍复用失败缓存，无法再次尝试导入的问题；影响多个功能页面的恢复入口，单独形成补丁源码版本。实际Expo路由边界的最小回归在原实现中证明点击重试后导入仍仅调用一次，修复后根错误页与懒加载共87项测试通过，覆盖连续失败、StrictMode与父级重渲染不自动重试、待处理与成功导入不重置、组件局部状态保留、多实例共享及渲染错误不重新导入。独立只读复核未发现阻塞问题，定向差异检查通过。未运行全仓测试或全仓类型检查；真机与浏览器实际模块下载失败后的恢复还没验证。按用户更新后的目标仅同步源码版本及说明、提交推送，不创建标签或正式发布Release，不构建、上传包或触发Actions。"
+    "checkpointReason": "本次修复清空草稿确认期间输入或语音转写更新内容后，旧确认仍会删除新草稿的数据丢失问题，单独形成补丁源码版本。原实现中，确认期间编辑、编辑后恢复原文、语音转写追加三个回归均明确失败；修复后7项定向回归通过，覆盖未修改草稿的确认与取消、文本变更、变更后还原、挂起语音转写及重新确认清空。独立只读复核未发现阻塞问题，定向差异检查通过。未运行全仓测试或全仓类型检查，真机行为还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布Release，不构建、上传包或触发Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

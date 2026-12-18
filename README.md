@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.259` |
-| Source Android versionCode | `384` |
+| Current source version | `1.1.260` |
+| Source Android versionCode | `385` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed an earlier clear-draft confirmation deleting text typed or transcribed while it was open.
 - Fixed the retry button failing to reload a page after its initial load failed.
 - Fixed stale errors remaining or an empty list briefly appearing when switching document libraries.
-- Fixed the saving indicator ending too soon and results not appearing when saving again after the first save or saving a copy.
 
-[Full update notes](docs/release/v1.1.259.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.260.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
