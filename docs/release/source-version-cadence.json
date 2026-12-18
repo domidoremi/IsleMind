@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.272",
-  "sourceAndroidVersionCode": 397,
-  "includedThroughCommit": "d9e1f7dcfbe27362b941309539f5becc10685b2d",
+  "sourceVersion": "1.1.273",
+  "sourceAndroidVersionCode": 398,
+  "includedThroughCommit": "18ce2b54debff90f0227bf4ec718afa2e08e497c",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.271",
-    "previousVersionCommit": "b9378940ec71775acd99b23f9272fff828a1f932",
-    "previousIncludedThroughCommit": "6199213e2c8ac4f255c7bb16c3398e38248ee5b1",
+    "previousVersion": "1.1.272",
+    "previousVersionCommit": "3e5e26315aac5adc48816f56d03be6a18a5824da",
+    "previousIncludedThroughCommit": "d9e1f7dcfbe27362b941309539f5becc10685b2d",
     "verifiedLatestPushes": [
-      "d9e1f7dcfbe27362b941309539f5becc10685b2d"
+      "18ce2b54debff90f0227bf4ec718afa2e08e497c"
     ],
-    "checkpointReason": "修复切换来源后返回长文时，首批虚拟列表测量将深处阅读位置截小并覆盖保存值的问题。列表随内容测量继续恢复，等待实际滚动确认目标或用户主动接管；迟到滚动事件不覆盖新的内容尺寸。普通 ScrollView 保留短内容裁剪行为，两个 FlatList 阅读入口同步启用渐进恢复。该问题影响来源阅读的连续性，单独形成补丁源码版本。三组定向离线回归共 54 项通过，hook 及其测试的定向严格 TypeScript 检查通过；新增回归已分别确认原有截小问题及首次修复中迟到事件窗口失败。独立复核依据安装版 RN/RNW 的事件与节流实现核实了接线和异步窗口。未运行全仓测试或全仓类型检查，Android、iOS 和浏览器的真实布局与滚动时序还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复语音转写和来源摘录在同一 React 批次追加时，摘录读取旧草稿并覆盖转写内容的问题。文本更新通过同步当前值的入口合并，保留原有编辑标记、发送快照与会话归属语义。该问题会丢失用户输入，单独形成补丁源码版本。新增回归已在修复前复现转写先完成时的丢失问题；修复后四组定向离线回归共 277 项通过，包含两种追加顺序。保存断言改为新建持久化实例读取后，两项新增回归复测通过。独立复核无阻塞问题。未运行全仓测试、全仓类型检查或定向严格 TypeScript 检查，真机同时操作的时序还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

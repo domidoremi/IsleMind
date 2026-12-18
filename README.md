@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.272` |
-| Source Android versionCode | `397` |
+| Current source version | `1.1.273` |
+| Source Android versionCode | `398` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed speech transcripts being lost when a source excerpt was added at the same time.
 - Fixed long documents returning to an earlier reading position after switching sources.
-- Fixed local read-aloud stopping after the first 4,000 characters of long replies.
 
-[Full update notes](docs/release/v1.1.272.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.273.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
