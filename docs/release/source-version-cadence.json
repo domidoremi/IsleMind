@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.280",
-  "sourceAndroidVersionCode": 405,
-  "includedThroughCommit": "e4dc28b2864f4bf55a6539fc9cde210a9bd0fa7b",
+  "sourceVersion": "1.1.281",
+  "sourceAndroidVersionCode": 406,
+  "includedThroughCommit": "e2641392504f95c76a481439fc25452daa2b34dc",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.279",
-    "previousVersionCommit": "e9459aedc2a8260a76f93e903bc3972751805609",
-    "previousIncludedThroughCommit": "34870047d52d044fa803376ef16167a240e75716",
+    "previousVersion": "1.1.280",
+    "previousVersionCommit": "f92ec04c7a78fc8161806166db8d95331619f518",
+    "previousIncludedThroughCommit": "e4dc28b2864f4bf55a6539fc9cde210a9bd0fa7b",
     "verifiedLatestPushes": [
-      "e4dc28b2864f4bf55a6539fc9cde210a9bd0fa7b"
+      "e2641392504f95c76a481439fc25452daa2b34dc"
     ],
-    "checkpointReason": "修复聊天导航在 CRLF、CR 及含空格或 Tab 的空白行下少算回复段落的问题，统一换行后按空白行分段，保留单次软换行、空回复和缓存行为。该用户可见统计修复单独形成补丁源码版本。新增回归先确认普通和缓存入口共 10 项失败，修复后三组定向离线测试共 127 项通过，独立复核未发现阻塞。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真机显示还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复 CR 换行围栏代码块将正文吞入语言字段的问题，同时让代码源行、行数和图表预览识别 CRLF、CR、LF，原始正文及复制内容保持不变。该内容显示和复制正确性修复单独形成补丁源码版本。新增 15 项回归先确认 9 项失败，修复后完整剪贴板组件定向离线测试 67 项通过，独立复核未发现阻塞；标题行数由只读复核确认，翻译 mock 未直接断言其数值。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真机显示还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
