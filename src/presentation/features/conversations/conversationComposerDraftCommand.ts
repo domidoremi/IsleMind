@@ -53,10 +53,11 @@ let stopDetachedDraftUnloadWarning: (() => void) | undefined
 let detachedDraftsForReset: Map<string, DetachedDraft> | undefined
 const pendingColdAppends = new WeakMap<ConversationDraftRecovery, { count: number; retire: boolean }>()
 const deferredDraftListeners = new Set<(key: string) => void>()
+type DeferredDraftOperation = { adoptionId?: string; accepted: boolean; held?: boolean; promotion?: Promise<unknown> }
 interface DeferredDraftScope {
   retirement?: { cleanup: Promise<boolean>; adoptions: ReadonlySet<string>; reopened: boolean }
   temporary: Map<string, Attachment[]>
-  operations: Map<string, { adoptionId?: string; accepted: boolean; held?: boolean }>
+  operations: Map<string, DeferredDraftOperation>
   promoted?: string
 }
 const deferredDraftScopes = new Map<string, DeferredDraftScope>()
@@ -597,40 +598,51 @@ export async function promoteDeferredConversationComposerDraft(rawKey: string, s
   const owner = persistence
   if (!key || !owner?.promoteDeferred || resetStatus.pending || isConversationStoreRestoreBlocked()
     || !adoptionId || adoptionId === submissionId) return null
+  const promoteDeferred = owner.promoteDeferred
   const scope = deferredDraftScope(key)
   const epoch = resetEpoch
   const restoreRevision = getConversationStoreRestoreRevision()
-  if (scope.retirement || scope.operations.has(submissionId)) return null
-  const operation = { adoptionId, accepted: false }
-  scope.operations.set(submissionId, operation)
-  try {
-    if (!await hasDeferredDraftConversation(key)) return null
-    if (operation.accepted || !isDeferredDraftCurrent(owner, key, scope, epoch) || resetStatus.pending
-      || restoreRevision !== getConversationStoreRestoreRevision() || isConversationStoreRestoreBlocked()
-      || snapshotAcceptedIds(owner, key, true)?.has(submissionId)) return null
-    const record = await owner.promoteDeferred(key, submissionId, snapshotAcceptedIds(owner, key), adoptionId)
-    while (resetBarrier) await resetBarrier
-    if (operation.accepted || !isDeferredDraftCurrent(owner, key, scope, epoch)
-      || record?.submissionId !== adoptionId) return null
-    // The durable move may already have finished, but its old editor can no
-    // longer publish that result after the portable restore barrier changes.
-    scope.promoted = adoptionId
-    const temporary = scope.temporary.get(submissionId) ?? []
-    scope.temporary.delete(submissionId)
-    // The durable promotion can outlive its editor. Preserve only its local files;
-    // the next editor reads the durable text and document selections normally.
-    const existingRecovery = readConversationDraftRecovery(key)
-    if (temporary.length && !existingRecovery) retainConversationDraftRecovery(key, { attachments: temporary, submissionId: adoptionId })
-    notifyListeners(deferredDraftListeners, key)
-    if (restoreRevision !== getConversationStoreRestoreRevision() || isConversationStoreRestoreBlocked()) return null
-    return { record, attachments: [...restoreDraftDocumentSelections(record.documents), ...temporary] }
-  } catch (error) {
-    while (resetBarrier) await resetBarrier
-    if (!isDeferredDraftCurrent(owner, key, scope, epoch)) return null
-    throw error
-  } finally {
-    scope.operations.delete(submissionId)
+  if (scope.retirement) return null
+  const existing = scope.operations.get(submissionId)
+  if (existing) {
+    // A new editor must read the committed result before retrying this submission.
+    if (existing.promotion) await existing.promotion
+    return null
   }
+  const operation: DeferredDraftOperation = { adoptionId, accepted: false }
+  scope.operations.set(submissionId, operation)
+  const promotion = Promise.resolve().then(async () => {
+    try {
+      if (!await hasDeferredDraftConversation(key)) return null
+      if (operation.accepted || !isDeferredDraftCurrent(owner, key, scope, epoch) || resetStatus.pending
+        || restoreRevision !== getConversationStoreRestoreRevision() || isConversationStoreRestoreBlocked()
+        || snapshotAcceptedIds(owner, key, true)?.has(submissionId)) return null
+      const record = await promoteDeferred.call(owner, key, submissionId, snapshotAcceptedIds(owner, key), adoptionId)
+      while (resetBarrier) await resetBarrier
+      if (operation.accepted || !isDeferredDraftCurrent(owner, key, scope, epoch)
+        || record?.submissionId !== adoptionId) return null
+      // The durable move may already have finished, but its old editor can no
+      // longer publish that result after the portable restore barrier changes.
+      scope.promoted = adoptionId
+      const temporary = scope.temporary.get(submissionId) ?? []
+      scope.temporary.delete(submissionId)
+      // The durable promotion can outlive its editor. Preserve only its local files;
+      // the next editor reads the durable text and document selections normally.
+      const existingRecovery = readConversationDraftRecovery(key)
+      if (temporary.length && !existingRecovery) retainConversationDraftRecovery(key, { attachments: temporary, submissionId: adoptionId })
+      notifyListeners(deferredDraftListeners, key)
+      if (restoreRevision !== getConversationStoreRestoreRevision() || isConversationStoreRestoreBlocked()) return null
+      return { record, attachments: [...restoreDraftDocumentSelections(record.documents), ...temporary] }
+    } catch (error) {
+      while (resetBarrier) await resetBarrier
+      if (!isDeferredDraftCurrent(owner, key, scope, epoch)) return null
+      throw error
+    } finally {
+      scope.operations.delete(submissionId)
+    }
+  })
+  operation.promotion = promotion
+  return promotion
 }
 
 export async function loadConversationComposerDraft(

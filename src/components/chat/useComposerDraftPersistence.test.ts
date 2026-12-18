@@ -1290,6 +1290,94 @@ describe('useComposerDraftPersistence', () => {
     expect(remove).not.toHaveBeenCalled()
   })
 
+  it('reopens a revisited editor before its previous deferred promotion settles', async () => {
+    type DraftRecord = Awaited<ReturnType<ConversationComposerDraftPersistence['load']>>
+    const pending = deferred<DraftRecord>()
+    let saved: DraftRecord = null
+    load.mockImplementation(async key => key === 'revisited-promotion' ? saved : null)
+    persistence.loadDeferred = jest.fn(async key => key === 'revisited-promotion'
+      ? { key, content: 'Old queued question', updatedAt: 1, submissionId: 'composer-old' } : null)
+    const promote = jest.fn<ReturnType<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>,
+      Parameters<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>>(() => pending.promise)
+    persistence.promoteDeferred = promote
+    const screen = await renderHook(({ draftKey }: { draftKey: string }) => useHarness(draftKey),
+      { initialProps: { draftKey: 'revisited-promotion' } })
+    try {
+      expect(promote).toHaveBeenCalledTimes(1)
+      expect(screen.result.current.draft.ready).toBe(false)
+      await screen.rerender({ draftKey: 'other-promotion' })
+      expect(screen.result.current.draft.ready).toBe(true)
+      saved = { key: 'revisited-promotion', content: 'Current saved question', updatedAt: 2 }
+      await screen.rerender({ draftKey: 'revisited-promotion' })
+      expect(screen.result.current.content).toBe('Current saved question')
+      expect(screen.result.current.draft.pendingDeferredRestore()).toBeUndefined()
+      expect(screen.result.current.draft.restoringDeferredDraft).toBe(false)
+      expect(screen.result.current.draft.ready).toBe(true)
+      await act(async () => screen.result.current.setDraft('New question after returning'))
+      await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(save.mock.calls[0].slice(0, 2)).toEqual(['revisited-promotion', 'New question after returning'])
+      await act(async () => pending.resolve({ key: 'revisited-promotion', content: 'Old queued question', updatedAt: 3,
+        submissionId: promote.mock.calls[0][3] }))
+      expect(screen.result.current.content).toBe('New question after returning')
+      expect(screen.result.current.draft.ready).toBe(true)
+      expect(save).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => pending.resolve(null))
+      await screen.unmount()
+    }
+  })
+
+  it('waits for the revisited empty draft without confusing another conversation promotion', async () => {
+    type DraftRecord = Awaited<ReturnType<ConversationComposerDraftPersistence['load']>>
+    const previous = deferred<DraftRecord>(), other = deferred<DraftRecord>()
+    const saved = new Map<string, NonNullable<DraftRecord>>()
+    const queued = new Map([
+      ['revisited-empty', { key: 'revisited-empty', content: 'First queued question', updatedAt: 1, submissionId: 'composer-first' }],
+      ['other-empty', { key: 'other-empty', content: 'Other queued question', updatedAt: 1, submissionId: 'composer-other' }],
+    ])
+    load.mockImplementation(async key => saved.get(key) ?? null)
+    persistence.loadDeferred = jest.fn(async key => queued.get(key) ?? null)
+    const promote = jest.fn<ReturnType<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>,
+      Parameters<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>>(async key => {
+      const record = await (key === 'revisited-empty' ? previous : other).promise
+      if (record) { saved.set(key, record); queued.delete(key) }
+      return record
+    })
+    persistence.promoteDeferred = promote
+    const screen = await renderHook(({ draftKey }: { draftKey: string }) => useHarness(draftKey),
+      { initialProps: { draftKey: 'revisited-empty' } })
+    try {
+      expect(promote).toHaveBeenCalledTimes(1)
+      const originalRestore = screen.result.current.draft.pendingDeferredRestore()
+      await screen.rerender({ draftKey: 'other-empty' })
+      expect(promote).toHaveBeenCalledTimes(2)
+      await screen.rerender({ draftKey: 'revisited-empty' })
+      const currentRestore = screen.result.current.draft.pendingDeferredRestore()
+      expect(currentRestore).toBeDefined()
+      expect(currentRestore).not.toBe(originalRestore)
+      expect(screen.result.current.draft.ready).toBe(false)
+      await act(async () => other.resolve({ key: 'other-empty', content: 'Other queued question', updatedAt: 2,
+        submissionId: promote.mock.calls[1][3] }))
+      expect(screen.result.current.content).toBe('')
+      expect(screen.result.current.draft.pendingDeferredRestore()).toBe(currentRestore)
+      expect(screen.result.current.draft.restoringDeferredDraft).toBe(true)
+      expect(screen.result.current.draft.ready).toBe(false)
+      expect(promote).toHaveBeenCalledTimes(2)
+      await act(async () => previous.resolve({ key: 'revisited-empty', content: 'First queued question', updatedAt: 3,
+        submissionId: promote.mock.calls[0][3] }))
+      expect(screen.result.current.content).toBe('First queued question')
+      expect(screen.result.current.draft.pendingDeferredRestore()).toBeUndefined()
+      expect(screen.result.current.draft.restoringDeferredDraft).toBe(false)
+      expect(screen.result.current.draft.ready).toBe(true)
+      expect(promote).toHaveBeenCalledTimes(2)
+    } finally {
+      queued.clear()
+      await act(async () => { previous.resolve(null); other.resolve(null) })
+      await screen.unmount()
+    }
+  })
+
   it('reopens the reset editor before an obsolete deferred promotion settles', async () => {
     type DraftRecord = Awaited<ReturnType<ConversationComposerDraftPersistence['load']>>
     const pending = deferred<DraftRecord>()

@@ -220,6 +220,53 @@ describe('composer draft append ownership', () => {
     expect(listener.mock.calls).toEqual([[key], ['other'], [key], [key], ['other']])
   })
 
+  it.each(['success', 'failure'] as const)('waits for an existing promotion before another owner handles its %s', async outcome => {
+    const key = 'concurrent-promotion'
+    await deferConversationComposerDraft(key, 'parked-id', 'Queued question', [], () => true)
+    const writing = deferred<void>(), finish = deferred<void>()
+    const failure = new Error('promotion write failed')
+    write.mockClear()
+    write.mockImplementationOnce(async value => {
+      writing.resolve()
+      await finish.promise
+      if (outcome === 'failure') throw failure
+      stored = value
+    })
+    const first = promoteDeferredConversationComposerDraft(key, 'parked-id', 'first-adoption')
+    const firstResult = first.then(value => ({ value }), error => ({ error }))
+    await writing.promise
+    let repeatedSettled = false
+    const repeated = promoteDeferredConversationComposerDraft(key, 'parked-id', 'second-adoption')
+    const repeatedResult = repeated.then(
+      value => { repeatedSettled = true; return { value } },
+      error => { repeatedSettled = true; return { error } },
+    )
+    try {
+      await Promise.resolve()
+      expect(repeatedSettled).toBe(false)
+      expect(write).toHaveBeenCalledTimes(1)
+      finish.resolve()
+      if (outcome === 'success') {
+        await expect(firstResult).resolves.toMatchObject({ value: { record: { content: 'Queued question', submissionId: 'first-adoption' } } })
+        await expect(repeatedResult).resolves.toEqual({ value: null })
+        await expect(owner.load(key)).resolves.toMatchObject({ content: 'Queued question', submissionId: 'first-adoption' })
+        expect(write).toHaveBeenCalledTimes(1)
+      } else {
+        await expect(firstResult).resolves.toEqual({ error: failure })
+        await expect(repeatedResult).resolves.toEqual({ error: failure })
+        await expect(loadDeferredConversationComposerDraft(key)).resolves.toMatchObject({ submissionId: 'parked-id' })
+        await expect(promoteDeferredConversationComposerDraft(key, 'parked-id', 'retry-adoption')).resolves.toMatchObject({
+          record: { content: 'Queued question', submissionId: 'retry-adoption' },
+        })
+        await expect(owner.load(key)).resolves.toMatchObject({ content: 'Queued question', submissionId: 'retry-adoption' })
+        expect(write).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      finish.resolve()
+      await Promise.all([firstResult, repeatedResult])
+    }
+  })
+
   it('promotes over an accepted primary residue even when its exact deletion failed', async () => {
     const key = 'chat'
     await owner.save(key, 'Already sent', undefined, [], 'accepted-id')
@@ -293,6 +340,7 @@ describe('composer draft append ownership', () => {
     write.mockImplementationOnce(async value => { writing.resolve(); await finish.promise; stored = value })
     const promotion = promoteDeferredConversationComposerDraft(key, 'parked-id', 'adopted-id')
     await writing.promise
+    const repeated = promoteDeferredConversationComposerDraft(key, 'parked-id', 'waiting-adopted-id')
     const retirement = action === 'reset' ? resetConversationComposerDrafts(() => owner.clear())
       : action === 'delete' ? deleteConversationRecord(key) : replaceConversationRecords([])
     if (action !== 'reset') await retirement
@@ -300,6 +348,7 @@ describe('composer draft append ownership', () => {
     await retirement
 
     await expect(promotion).resolves.toBeNull()
+    await expect(repeated).resolves.toBeNull()
     await expect(loadDeferredConversationComposerDraft(key)).resolves.toBeNull()
     await expect(loadConversationComposerDraft(key)).resolves.toBeNull()
     await expect(owner.load(key)).resolves.toBeNull()

@@ -642,6 +642,8 @@ export function useComposerDraftPersistence({
     const key = persistenceKey
     const previousKey = activeKeyRef.current
     invalidateOwner()
+    promotionRef.current = undefined
+    setPromotingKey(undefined)
     clearPersistTimer()
 
     activeKeyRef.current = key
