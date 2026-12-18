@@ -7,6 +7,7 @@ import type { Message } from '@/types/chatContracts'
 import { collectMessageTraces } from './tracePresentation'
 
 export interface CompressionSummary {
+  messageId: string
   titleKey: string
   messageKey: string
   messageParams?: Record<string, string | number | undefined>
@@ -92,6 +93,7 @@ function findCompressionSummaryFromMessage(message: Message): CompressionSummary
     }
   }
   return {
+    messageId: message.id,
     titleKey,
     messageKey,
     messageParams,

@@ -9,11 +9,13 @@ type ChatCompressionToastDialog = {
 
 export function useChatCompressionToast({
   active,
+  conversationId,
   compression,
   dialog,
   t,
 }: {
   active: boolean
+  conversationId: string | undefined
   compression: CompressionSummary | null
   dialog: ChatCompressionToastDialog
   t: TFunction
@@ -23,7 +25,8 @@ export function useChatCompressionToast({
   useEffect(() => {
     if (!active) return
     if (!compression?.metadata) return
-    const signature = `${compression.mode}:${compression.metadata.strategy}:${compression.metadata.sourceMessageCount}:${compression.metadata.keptMessageCount}:${compression.savedTokens}`
+    const signature = JSON.stringify([conversationId, compression.messageId, compression.mode, compression.metadata.strategy,
+      compression.metadata.sourceMessageCount, compression.metadata.keptMessageCount, compression.savedTokens])
     if (lastCompressionToastSignature.current === signature) return
     lastCompressionToastSignature.current = signature
     dialog.toast({
@@ -31,5 +34,5 @@ export function useChatCompressionToast({
       message: renderCompressionMessage(compression, t),
       tone: compression.mode === 'remote' ? 'mint' : 'amber',
     })
-  }, [active, compression, dialog, t])
+  }, [active, conversationId, compression, dialog, t])
 }

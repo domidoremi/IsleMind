@@ -18,7 +18,7 @@ function summary(messages: Message[], answerVersionSelections?: Conversation['an
 it('uses only the selected completed answer, even after producing a different compressed version', () => {
   const messages = [message('question', { role: 'user' }), message('answer'), compressed('alternate', undefined, { answerVersionOf: 'answer' })]
   expect(summary(messages, { answer: 'answer' })).toBeNull()
-  expect(summary(messages, { answer: 'alternate' })).toMatchObject({ mode: 'application', messageParams: { kept: 6 } })
+  expect(summary(messages, { answer: 'alternate' })).toMatchObject({ messageId: 'alternate', mode: 'application', messageParams: { kept: 6 } })
 })
 
 it("does not borrow the previous turn's compression while waiting for or reading a newer reply", () => {
@@ -32,8 +32,8 @@ it("shows the currently regenerating version's own compression and restores the 
   const original = compressed('answer')
   const candidate = compressed('alternate', 'structured-v2', { answerVersionOf: 'answer', status: 'streaming' })
   expect(summary([original, { ...candidate, reasoning: undefined }])).toBeNull()
-  expect(summary([original, candidate])).toMatchObject({ mode: 'local' })
-  expect(summary([original, { ...candidate, status: 'cancelled' }])).toMatchObject({ mode: 'application' })
+  expect(summary([original, candidate])).toMatchObject({ messageId: 'alternate', mode: 'local' })
+  expect(summary([original, { ...candidate, status: 'cancelled' }])).toMatchObject({ messageId: 'answer', mode: 'application' })
 })
 
 it('does not announce an application summary while the compression trace is still running', () => {

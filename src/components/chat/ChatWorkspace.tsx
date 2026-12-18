@@ -331,7 +331,7 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
   }, [goSettings])
   const pendingNotice = buildPendingStreamingNotice(pendingStreamingMessage, t)
 
-  useChatCompressionToast({ active, compression: latestCompression, dialog, t })
+  useChatCompressionToast({ active, conversationId: runtimeConversationId, compression: latestCompression, dialog, t })
 
   function applyChatStarter(starter: ChatStarterDefinition) {
     applyQuickStartDraft(t(starter.promptKey), [], true)
