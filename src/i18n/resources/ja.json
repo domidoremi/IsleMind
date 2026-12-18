@@ -1428,6 +1428,7 @@
     "fileTooLarge20": "ファイルは 20MB 以下にしてください。",
     "attachmentReadFailed": "この添付ファイルを読み取れません。別のファイルを試してください。",
     "attachmentPickerFailed": "添付に失敗しました",
+    "attachmentPickerPending": "添付ファイルを選択・読み込み中…",
     "attachmentPickerFailedMessage": "選択した項目を開けないか読み取れませんでした。権限を確認して再試行してください。",
     "removeAttachment": "添付 {{name}} を削除",
     "removeAttachmentAccessibilityHint": "保留中のメッセージから {{name}} を削除します。",

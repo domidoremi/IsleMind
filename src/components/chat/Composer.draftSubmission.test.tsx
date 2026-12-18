@@ -23,6 +23,7 @@ import { createSqliteDocumentRepository, readSavedDocumentAttachment, type Docum
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { restoreAccessibilityFocus } from '@/platform/native/restoreAccessibilityFocus'
 import { createAsyncStorageApplicationRecordStorage, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from '@/platform/storage'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import {
   bindConversationComposerDraftPersistence,
   notifyConversationComposerDraftReset,
@@ -3084,13 +3085,25 @@ it.each(['selected', 'cancelled', 'failed'] as const)('opens only one attachment
   jest.mocked(pickImage).mockClear()
   jest.mocked(takePhoto).mockClear()
   const toastCount = mockToast.mock.calls.length
-  const view = await render(<Composer onSend={jest.fn()} utilitiesOpen viewportHeight={800}
-    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  const composer = (utilitiesOpen = true) => <Composer onSend={jest.fn()} utilitiesOpen={utilitiesOpen} viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  const view = await render(composer())
   let pressingPicker: ReturnType<typeof fireEvent.press> | undefined
 
   try {
     const attachFile = () => view.getByRole('button', { name: 'chat.attachFile' })
+    const progress = () => view.queryByRole('progressbar', { name: 'chat.attachmentPickerPending' })
+    expect(progress()).toBeNull()
     await act(async () => { pressingPicker = fireEvent.press(attachFile()) })
+    expect(progress()).toBeVisible()
+    for (const name of ['chat.attachFile', 'chat.attachImage', 'chat.attachCamera']) {
+      expect(view.getByRole('button', { name })).toBeDisabled()
+    }
+    await view.rerender(composer(false))
+    expect(view.queryByRole('button', { name: 'chat.attachFile' })).toBeNull()
+    expect(progress()).toBeVisible()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    await view.rerender(composer())
     await fireEvent.press(attachFile())
     await fireEvent.press(view.getByRole('button', { name: 'chat.attachImage' }))
     await fireEvent.press(view.getByRole('button', { name: 'chat.attachCamera' }))
@@ -3104,6 +3117,13 @@ it.each(['selected', 'cancelled', 'failed'] as const)('opens only one attachment
       else finishPick(outcome === 'selected' ? selected : null)
       await pressingPicker
     })
+    expect(progress()).toBeNull()
+    for (const name of ['chat.attachFile', 'chat.attachImage', 'chat.attachCamera']) {
+      expect(view.getByRole('button', { name })).not.toBeDisabled()
+    }
+    await view.rerender(composer(false))
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(outcome === 'selected')
+    await view.rerender(composer())
     expect(view.queryAllByText(selected.name)).toHaveLength(outcome === 'selected' ? 1 : 0)
     expect(mockToast).toHaveBeenCalledTimes(toastCount + (outcome === 'failed' ? 1 : 0))
     jest.mocked(pickDocument).mockResolvedValueOnce(next)
@@ -3149,6 +3169,7 @@ it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s 
     expect(signal?.aborted).toBe(true)
 
     if (exit === 'unmount') screen = view = await render(composer())
+    expect(screen.queryByRole('progressbar', { name: 'chat.attachmentPickerPending' })).toBeNull()
     const current = { ...selected, id: 'current', name: 'Current file.txt' }
     const currentPicking = new Promise<typeof current>(resolve => { finishCurrentPick = () => resolve(current) })
     const currentPick = jest.fn((_signal?: AbortSignal) => currentPicking)
@@ -3164,9 +3185,12 @@ it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s 
     await act(async () => { finishPick(); await pressingPicker })
 
     expect(screen.queryByText(selected.name)).toBeNull()
+    expect(screen.getByRole('progressbar', { name: 'chat.attachmentPickerPending' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'chat.attachFile' })).toBeDisabled()
     await fireEvent.press(screen.getByRole('button', { name: 'chat.attachFile' }))
     expect(pickDocument).toHaveBeenCalledTimes(pickerCallCount)
     await act(async () => { finishCurrentPick(); await pressingCurrentPicker })
+    expect(screen.queryByRole('progressbar', { name: 'chat.attachmentPickerPending' })).toBeNull()
     expect(screen.getByText(current.name)).toBeTruthy()
     expect(currentSignal?.aborted).toBe(false)
     expect(mockToast).toHaveBeenCalledTimes(toastCount)

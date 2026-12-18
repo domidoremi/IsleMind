@@ -197,6 +197,8 @@ export function Composer({
   const sending = sendingDraft || sendingReplay
   const sendingRef = useRef(false)
   const attachmentPickerOwnerRef = useRef<(() => boolean) | null>(null)
+  const [ownsAttachmentPicker, setAttachmentPickerOwner] = useState<() => boolean>()
+  const pickingAttachment = ownsAttachmentPicker?.() === true
   const documentAdmissionRef = useRef<{ files: readonly Attachment[]; isCurrent: () => boolean; transcripts: string[] } | null>(null)
   const currentDocumentAdmission = useCallback(() => {
     const pending = documentAdmissionRef.current
@@ -369,7 +371,7 @@ export function Composer({
   const showCommandPanel = !documentAdmission && !!trigger && (
     trigger.type === 'command' ? hasCommands : referenceMatches.length > 0 || trigger.query.length === 0
   )
-  useAppUpdateBlocker(hasSendableDraft || focused || controlActive || sending || streaming || recording || voiceBusy
+  useAppUpdateBlocker(hasSendableDraft || focused || controlActive || sending || streaming || recording || voiceBusy || pickingAttachment
     || workspaceOpen || attachmentsOpen || utilitiesOpen || showCommandPanel, 'composer')
   const activityState: ComposerActivityState =
     sending || showStopAction
@@ -549,12 +551,16 @@ export function Composer({
     if (!isMultimodalEntryAvailable(entry) || attachmentPickerOwnerRef.current?.()) return
     const isCurrent = captureDraftOwner()
     attachmentPickerOwnerRef.current = isCurrent
+    setAttachmentPickerOwner(() => isCurrent)
     try {
       let attachment: Attachment | null
       try {
         attachment = await picker(captureDraftOwnerSignal())
       } finally {
-        if (attachmentPickerOwnerRef.current === isCurrent) attachmentPickerOwnerRef.current = null
+        if (attachmentPickerOwnerRef.current === isCurrent) {
+          attachmentPickerOwnerRef.current = null
+          if (isCurrent()) setAttachmentPickerOwner(undefined)
+        }
       }
       const restoring = pendingDeferredRestore()
       if (restoring) await restoring
@@ -839,6 +845,12 @@ export function Composer({
       {hasTemporaryDraftAttachments(attachments) ? <Text testID="composer-temporary-attachments" style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, paddingHorizontal: 12, paddingTop: 6 }}>
         {t('chat.composerTemporaryAttachments')}
       </Text> : null}
+      {pickingAttachment ? <View accessible accessibilityRole="progressbar" accessibilityLabel={t('chat.attachmentPickerPending')}
+        accessibilityState={{ busy: true }} accessibilityLiveRegion="polite"
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 6 }}>
+        <HighFrameSpinner color={colors.textSecondary} size={14} />
+        <Text style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, flexShrink: 1 }}>{t('chat.attachmentPickerPending')}</Text>
+      </View> : null}
       {(attachmentsOpen || utilitiesOpen) ? (
         <View
           style={{ gap: 10, paddingHorizontal: toolsLayout.panelHorizontalPadding, paddingTop: 10 }}
@@ -851,14 +863,14 @@ export function Composer({
               onPress={openSavedDocuments}>
               <AppIcon name="prompt" color={colors.textSecondary} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
-            <AttachmentChip label={t('chat.attachImage')} accessibilityHint={multimodalAccessibilityHint('image', 'chat.attachImageAccessibilityHint')} disabled={!isMultimodalEntryAvailable('image')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={() => addAttachment('image', pickImage)}>
-              <AppIcon name="image" color={isMultimodalEntryAvailable('image') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
+            <AttachmentChip label={t('chat.attachImage')} accessibilityHint={multimodalAccessibilityHint('image', 'chat.attachImageAccessibilityHint')} disabled={pickingAttachment || !isMultimodalEntryAvailable('image')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={() => addAttachment('image', pickImage)}>
+              <AppIcon name="image" color={!pickingAttachment && isMultimodalEntryAvailable('image') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
-            <AttachmentChip label={t('chat.attachCamera')} accessibilityHint={multimodalAccessibilityHint('camera', 'chat.attachCameraAccessibilityHint')} disabled={!isMultimodalEntryAvailable('camera')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={() => addAttachment('camera', takePhoto)}>
-              <AppIcon name="camera" color={isMultimodalEntryAvailable('camera') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
+            <AttachmentChip label={t('chat.attachCamera')} accessibilityHint={multimodalAccessibilityHint('camera', 'chat.attachCameraAccessibilityHint')} disabled={pickingAttachment || !isMultimodalEntryAvailable('camera')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={() => addAttachment('camera', takePhoto)}>
+              <AppIcon name="camera" color={!pickingAttachment && isMultimodalEntryAvailable('camera') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
-            <AttachmentChip label={t('chat.attachFile')} accessibilityHint={multimodalAccessibilityHint('file', 'chat.attachFileAccessibilityHint')} disabled={!isMultimodalEntryAvailable('file')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={() => addAttachment('file', pickDocument)}>
-              <AppIcon name="attachment" color={isMultimodalEntryAvailable('file') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
+            <AttachmentChip label={t('chat.attachFile')} accessibilityHint={multimodalAccessibilityHint('file', 'chat.attachFileAccessibilityHint')} disabled={pickingAttachment || !isMultimodalEntryAvailable('file')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={() => addAttachment('file', pickDocument)}>
+              <AppIcon name="attachment" color={!pickingAttachment && isMultimodalEntryAvailable('file') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
             <AttachmentChip
               label={recording ? t('chat.stopRecording') : t('chat.voiceInput')}
