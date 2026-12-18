@@ -65,6 +65,29 @@ describe('message list navigation', () => {
     expect(question.content).toBe(internal)
   })
 
+  describe.each([
+    ['uncached', () => buildAssistantNavigationItems],
+    ['cached', createAssistantNavigationItemsBuilder],
+  ] as const)('%s paragraph counts', (_label, createBuilder) => {
+    it.each([
+      ['LF blank line', 'first\n\nsecond', 2],
+      ['CRLF blank line', 'first\r\n\r\nsecond', 2],
+      ['CR blank line', 'first\r\rsecond', 2],
+      ['spaces in a blank line', 'first\n  \nsecond', 2],
+      ['tabs in a blank line', 'first\r\n\t\r\nsecond', 2],
+      ['mixed blank lines', 'first\r\n \n\t\rsecond\r\rthird', 3],
+      ['LF soft break', 'first\nsecond', 1],
+      ['CRLF soft break', 'first\r\nsecond', 1],
+      ['CR soft break', 'first\rsecond', 1],
+      ['blank reply', ' \r\n\t\r\n ', 0],
+    ])('handles %s', (_description, content, expected) => {
+      const build = createBuilder()
+      const reply = message('reply', 'assistant', content)
+      expect(build([reply])[0].paragraphCount).toBe(expected)
+      expect(build([reply])[0].paragraphCount).toBe(expected)
+    })
+  })
+
   it('keeps the first, last, and active markers while bounding long tracks', () => {
     const markers = sampleAssistantNavigationIndices(500, 317, 12)
 

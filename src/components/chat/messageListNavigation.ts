@@ -167,7 +167,8 @@ function countMessageParagraphs(message: Message): number {
   const text = readVisibleChatMessageText(message).trim()
   if (!text) return 0
   return text
-    .split(/\n{2,}/)
+    .replace(/\r\n?/g, '\n')
+    .split(/\n[ \t]*\n/)
     .map((paragraph) => paragraph.trim())
     .filter(Boolean)
     .length || 1
