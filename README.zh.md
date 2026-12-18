@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.249` |
-| 源码 Android 版本码 | `374` |
+| 当前源码版本 | `1.1.250` |
+| 源码 Android 版本码 | `375` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 修复文档退出失败后，草稿重试按钮无响应的问题。
 - 电脑问答按题目限制多选数量，并提示数字格式和范围错误。
 - 提示按钮只生效一次，更新后的提示会忽略旧按钮。
-- 取消录音或转录失败后重新录音，计时从零开始。
 
-[完整更新说明](docs/release/v1.1.249.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.250.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
