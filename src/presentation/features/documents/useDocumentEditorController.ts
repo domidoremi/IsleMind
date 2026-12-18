@@ -175,13 +175,13 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (session?.recovery === recovery) update(session, { recoveryError })
   }
 
-  function requestRecovery(session: EditorSession, snapshot: EditorContent = latestState.current): Promise<boolean> {
+  function requestRecovery(session: EditorSession, snapshot: EditorContent = latestState.current, forceWrite = false): Promise<boolean> {
     const recovery = session.recovery
     const store = session.scope.repository.draftRecovery
     if (!recovery || !store || recovery.retired || recovery.paused || recovery.conflicted) return recovery?.tail ?? Promise.resolve(true)
     const content = recoveryContent(snapshot)
     if (content === undefined) return recovery.tail
-    if (!recovery.writing && recovery.pending === undefined && sameRecoveryContent(recovery.content, content)) return recovery.tail
+    if (!forceWrite && !recovery.writing && recovery.pending === undefined && sameRecoveryContent(recovery.content, content)) return recovery.tail
     recovery.pending = content
     if (recovery.writing) return recovery.tail
     recovery.writing = true
@@ -640,6 +640,6 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
     save, reload, remove, copyText, acceptRevision, removeReview, returnFromEditor, retryRead,
-    retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session) },
+    retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session, latestState.current, true) },
   }
 }
