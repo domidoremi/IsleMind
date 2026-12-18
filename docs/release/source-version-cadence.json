@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.267",
-  "sourceAndroidVersionCode": 392,
-  "includedThroughCommit": "2c8922ccb0c48b8214e87222f4751c841a1f87c7",
+  "sourceVersion": "1.1.268",
+  "sourceAndroidVersionCode": 393,
+  "includedThroughCommit": "e8ade18f58106b1928aba8acaa265b40a298ca29",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.266",
-    "previousVersionCommit": "18666f6e4b7f033ff73a5c5e764edad4fb5caef7",
-    "previousIncludedThroughCommit": "c190b2731a2d302221534361ad9648cb1f67eae5",
+    "previousVersion": "1.1.267",
+    "previousVersionCommit": "d90e0991a67340fddf3138a47f206ccc36043ee5",
+    "previousIncludedThroughCommit": "2c8922ccb0c48b8214e87222f4751c841a1f87c7",
     "verifiedLatestPushes": [
-      "37cfc23d5d092c571de994233fcd73b89a2b8b55",
-      "2c8922ccb0c48b8214e87222f4751c841a1f87c7"
+      "7112f345f5da00aed1201364678234b4692c98dc",
+      "e8ade18f58106b1928aba8acaa265b40a298ca29"
     ],
-    "checkpointReason": "修复首次来源加载期间创建默认技能后遗漏其他已保存技能的问题，并保留其后成功显式刷新的优先级；同时阻止隐藏 Web 消息列表的延迟可见性回调改变导航高亮。两项均影响主要聊天功能可靠性，累计形成补丁源码版本。来源状态 Hook 44 项、来源缓存 11 项及消息列表滚动状态 64 项定向离线检查通过，新增回归均确认修改前失败、修改后通过；来源重载时序已完成独立只读复核。未运行全仓测试或全仓类型检查，浏览器实际交互、真机与真实原生存储回调顺序还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "Markdown 导出文件名支持多语言标题，并限制长度和替换路径分隔符；选择或读取附件时显示加载提示、禁用重复入口，并在工具面板收起后继续阻止空闲更新提示。两项直接改善聊天导出与附件操作体验，累计形成补丁源码版本。导出相关 97 项及 Composer 145 项定向离线检查通过，加载提示和更新阻止断言均确认修改前失败、修改后通过；文件名边界、草稿操作归属及布局测量已完成独立只读复核。未运行全仓测试或全仓类型检查，原生实际写入与分享、系统选择器、浏览器交互、真机布局及读屏效果还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
