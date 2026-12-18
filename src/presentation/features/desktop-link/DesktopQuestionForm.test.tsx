@@ -48,6 +48,53 @@ function retainedPress(element: ReturnType<Awaited<ReturnType<typeof render>>['g
   throw new Error('Press handler unavailable')
 }
 
+it.each([
+  { fieldId: 'constructor', kind: 'text', input: { textInput: { maxTextBytes: 100 } }, expected: { text: 'Proceed' } },
+  { fieldId: 'hasOwnProperty', kind: 'single', input: { singleSelect: { options: [{ optionId: 'first', label: 'First' }] } }, expected: { optionId: 'first' } },
+  { fieldId: 'toString', kind: 'multiple', input: { multiSelect: { options: [{ optionId: 'extra', label: 'Extra' }], maxSelections: 1 } }, expected: { optionIds: { values: ['extra'] } } },
+])('starts the $kind field $fieldId unanswered and submits the chosen value', async ({ fieldId, kind, input, expected }) => {
+  const onAnswer = jest.fn()
+  const currentQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId, label: 'Response', required: true, input },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={currentQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    const submit = () => screen.getByRole('button', { name: 'desktopAgent.answer' })
+    if (kind === 'multiple') {
+      await fireEvent.press(screen.getByRole('button', { name: '☐ Extra' }))
+    } else {
+      expect(submit()).toBeDisabled()
+      await fireEvent.press(submit())
+      expect(onAnswer).not.toHaveBeenCalled()
+      if (kind === 'text') {
+        expect(screen.getByLabelText('Response')).toHaveProp('value', '')
+        await fireEvent.changeText(screen.getByLabelText('Response'), 'Proceed')
+      } else {
+        expect(screen.getByText('desktopAgent.chooseOption')).toBeTruthy()
+        await fireEvent.press(screen.getByRole('button', { name: 'Response' }))
+      }
+    }
+    await fireEvent.press(submit())
+    expect(onAnswer).toHaveBeenCalledWith([{ fieldId, value: { value: expected } }])
+  } finally { await screen.unmount() }
+})
+
+it('keeps an optional field named toString empty until an answer is entered', async () => {
+  const onAnswer = jest.fn()
+  const currentQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'toString', label: 'Details', required: false, input: { textInput: { maxTextBytes: 100 } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={currentQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    expect(screen.getByLabelText('Details')).toHaveProp('value', '')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    expect(onAnswer).toHaveBeenLastCalledWith([])
+    await fireEvent.changeText(screen.getByLabelText('Details'), 'More details')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    expect(onAnswer).toHaveBeenLastCalledWith([{ fieldId: 'toString', value: { value: { text: 'More details' } } }])
+  } finally { await screen.unmount() }
+})
+
 it('submits the latest answers when typing and pressing arrive before a render', async () => {
   const onAnswer = jest.fn()
   const textQuestion: QuestionRequestedEvent = { ...question, fields: ['first', 'second'].map(fieldId => ({

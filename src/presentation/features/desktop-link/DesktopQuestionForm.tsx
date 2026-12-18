@@ -46,9 +46,9 @@ function fieldError(field: QuestionField, value: string): QuestionError | null {
   }
   return null
 }
-function evaluateQuestion(question: QuestionRequestedEvent, values: Readonly<Record<string, string>>) {
+function evaluateQuestion(question: QuestionRequestedEvent, values: ReadonlyMap<string, string>) {
   const fields = question.fields.map(field => {
-    const value = values[field.fieldId] ?? ''
+    const value = values.get(field.fieldId) ?? ''
     const error = fieldError(field, value)
     return { field, value, error, answer: error ? null : answer(field, value) }
   })
@@ -57,7 +57,7 @@ function evaluateQuestion(question: QuestionRequestedEvent, values: Readonly<Rec
   return { fields, answers, complete }
 }
 export function DesktopQuestionForm({ question, disabled, onAnswer }: { question: QuestionRequestedEvent; disabled: boolean; onAnswer(answers: ReadonlyArray<FieldAnswer>): void }) {
-  const { t } = useTranslation(); const { colors } = useAppTheme(); const [values, setValues] = useState<Record<string, string>>({})
+  const { t } = useTranslation(); const { colors } = useAppTheme(); const [values, setValues] = useState(() => new Map<string, string>())
   const valuesRef = useRef(values)
   const latest = useRef({ question, disabled, onAnswer }); latest.current = { question, disabled, onAnswer }
   const { fields, complete } = evaluateQuestion(question, values)
@@ -72,7 +72,7 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
     {fields.map(({ field, value, error }) => {
       const input = field.input
       const change = (next: string) => {
-        valuesRef.current = { ...valuesRef.current, [field.fieldId]: next }
+        valuesRef.current = new Map(valuesRef.current).set(field.fieldId, next)
         setValues(valuesRef.current)
       }
       if (input && 'singleSelect' in input) return <View key={field.fieldId} style={{ gap: 6 }}>
@@ -95,7 +95,7 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
             return <IsleButton key={option.optionId} label={`${selected ? '☑' : '☐'} ${option.label}`} disabled={disabled || (!selected && selectedOptions.length >= input.multiSelect.maxSelections)}
               onPress={() => {
                 if (latest.current.disabled) return
-                const currentValue = valuesRef.current[field.fieldId] ?? ''
+                const currentValue = valuesRef.current.get(field.fieldId) ?? ''
                 const currentOptions = currentValue ? currentValue.split('\n') : []
                 const currentSelected = currentOptions.includes(option.optionId)
                 if (!currentSelected && currentOptions.length >= input.multiSelect.maxSelections) return
