@@ -47,14 +47,18 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
         <IsleSelect accessibilityLabel={field.label} placeholder={t('desktopAgent.chooseOption')} value={value} disabled={disabled}
           options={[{ value: 'true', label: t('desktopAgent.yes') }, { value: 'false', label: t('desktopAgent.no') }]} onChange={change} />
       </View>
-      if (input && 'multiSelect' in input) return <View key={field.fieldId} style={{ gap: 6 }}>
-        <Text style={{ color: colors.text }}>{field.label}</Text>
-        {input.multiSelect.options.map(option => {
-          const selected = value.split('\n').includes(option.optionId)
-          return <IsleButton key={option.optionId} label={`${selected ? '☑' : '☐'} ${option.label}`} disabled={disabled}
-            onPress={() => change((selected ? value.split('\n').filter(v => v !== option.optionId) : [...value.split('\n').filter(Boolean), option.optionId]).join('\n'))} />
-        })}
-      </View>
+      if (input && 'multiSelect' in input) {
+        const selectedOptions = value ? value.split('\n') : []
+        return <View key={field.fieldId} style={{ gap: 6 }}>
+          <Text style={{ color: colors.text }}>{field.label}</Text>
+          <Text style={{ color: colors.textSecondary }}>{t('desktopAgent.questionSelectionLimit', { count: input.multiSelect.maxSelections })}</Text>
+          {input.multiSelect.options.map(option => {
+            const selected = selectedOptions.includes(option.optionId)
+            return <IsleButton key={option.optionId} label={`${selected ? '☑' : '☐'} ${option.label}`} disabled={disabled || (!selected && selectedOptions.length >= input.multiSelect.maxSelections)}
+              onPress={() => change((selected ? selectedOptions.filter(v => v !== option.optionId) : [...selectedOptions, option.optionId]).join('\n'))} />
+          })}
+        </View>
+      }
       if (input && 'textInput' in input) return <View key={field.fieldId} style={{ gap: 6 }}>
         <IsleInput label={field.label} accessibilityLabel={field.label} value={value} onChangeText={change} editable={!disabled} status={error ? 'error' : undefined} />
         {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{t(error, { field: field.label })}</Text> : null}

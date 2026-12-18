@@ -5,6 +5,7 @@
     "newSession": "新しいセッション", "cancelNewSession": "キャンセル", "project": "プロジェクトとアシスタント", "chooseOption": "選択してください",
     "questionTextRequired": "「{{field}}」への回答を入力してください。",
     "questionTextTooLong": "「{{field}}」への回答が長すぎます。短くしてから送信してください。",
+    "questionSelectionLimit": "最大 {{count}} 件まで選択できます。",
     "emptySessions": "セッションはまだありません。", "emptySessionsReadOnly": "表示できるセッションはありません。", "untitledSession": "無題のセッション", "numberedSession": "{{title}}（{{number}}）",
     "creatingSession": "セッションを作成中…", "checkCreation": "作成状況を確認", "createUnknown": "セッションが作成された可能性があります。まず PC で確認してください。", "openCreatedSession": "新しいセッションを開く",
     "modelSettings": "モデル設定", "hideModelSettings": "モデル設定を閉じる", "sessionDetails": "セッションの詳細", "hideDetails": "詳細を閉じる",

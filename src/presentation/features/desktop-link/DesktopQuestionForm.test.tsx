@@ -2,8 +2,9 @@ import { fireEvent, render } from '@testing-library/react-native'
 import type { QuestionRequestedEvent } from '@/modules/desktop-link'
 import { DesktopQuestionForm } from './DesktopQuestionForm'
 
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { field: string }) =>
-  key === 'desktopAgent.questionTextRequired' || key === 'desktopAgent.questionTextTooLong' ? `${key}:${values?.field}` : key,
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { field?: string; count?: number }) =>
+  key === 'desktopAgent.questionSelectionLimit' ? `${key}:${values?.count}`
+    : key === 'desktopAgent.questionTextRequired' || key === 'desktopAgent.questionTextTooLong' ? `${key}:${values?.field}` : key,
 }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('@/components/ui/AppText', () => ({ Text: require('react-native').Text }))
@@ -62,6 +63,50 @@ it('disables selection, typing and submission while the form is unavailable', as
   await fireEvent.press(screen.getByRole('button', { name: 'Continue?' }))
   await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
   expect(onAnswer).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it.each([1, 2])('keeps multiple-choice answers within the limit of %i and allows replacing a selection', async maxSelections => {
+  const onAnswer = jest.fn()
+  const options = ['First', 'Second', 'Third'].map(label => ({ optionId: label.toLowerCase(), label }))
+  const multiQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'choices', label: 'Choose extras', required: true, input: { multiSelect: { options, maxSelections } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
+  expect(screen.getByText(`desktopAgent.questionSelectionLimit:${maxSelections}`)).toBeTruthy()
+  for (const option of options.slice(0, maxSelections)) {
+    await fireEvent.press(screen.getByRole('button', { name: `☐ ${option.label}` }))
+  }
+  const remaining = options[2]
+  expect(screen.getByRole('button', { name: `☐ ${remaining.label}` })).toBeDisabled()
+  await fireEvent.press(screen.getByRole('button', { name: `☐ ${remaining.label}` }))
+  expect(screen.queryByRole('button', { name: `☑ ${remaining.label}` })).toBeNull()
+  for (const option of options.slice(0, maxSelections)) {
+    expect(screen.getByRole('button', { name: `☑ ${option.label}` })).toBeEnabled()
+  }
+
+  await fireEvent.press(screen.getByRole('button', { name: `☑ ${options[0].label}` }))
+  expect(screen.getByRole('button', { name: `☐ ${remaining.label}` })).toBeEnabled()
+  await fireEvent.press(screen.getByRole('button', { name: `☐ ${remaining.label}` }))
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'choices', value: { value: { optionIds: {
+    values: [...options.slice(1, maxSelections), remaining].map(option => option.optionId),
+  } } } }])
+  await screen.unmount()
+})
+
+it('leaves an optional multiple-choice field unanswered when no selections are allowed', async () => {
+  const onAnswer = jest.fn()
+  const multiQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'choices', label: 'Choose extras', required: false, input: { multiSelect: {
+      options: [{ optionId: 'extra', label: 'Extra' }], maxSelections: 0,
+    } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
+  expect(screen.getByRole('button', { name: '☐ Extra' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).toHaveBeenCalledWith([])
   await screen.unmount()
 })
 
