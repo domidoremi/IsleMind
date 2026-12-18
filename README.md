@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.275` |
-| Source Android versionCode | `400` |
+| Current source version | `1.1.276` |
+| Source Android versionCode | `401` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed inserting a workspace path clearing undo history or replacing text entered just before the selection.
 - Fixed delayed voice actions requesting microphone access or stopping the recorder again after leaving a chat.
-- Fixed the document library returning to an earlier position while its list was still loading.
 
-[Full update notes](docs/release/v1.1.275.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.276.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
