@@ -1290,6 +1290,80 @@ describe('useComposerDraftPersistence', () => {
     expect(remove).not.toHaveBeenCalled()
   })
 
+  it('reopens the reset editor before an obsolete deferred promotion settles', async () => {
+    type DraftRecord = Awaited<ReturnType<ConversationComposerDraftPersistence['load']>>
+    const pending = deferred<DraftRecord>()
+    let recovered: DraftRecord = { key: 'reset-promotion', content: 'Old queued question', updatedAt: 1, submissionId: 'composer-old' }
+    persistence.loadDeferred = jest.fn(async () => recovered)
+    const promote = jest.fn<ReturnType<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>,
+      Parameters<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>>(() => pending.promise)
+    persistence.promoteDeferred = promote
+    const screen = await renderHook(() => useHarness('reset-promotion'))
+    try {
+      expect(promote).toHaveBeenCalledTimes(1)
+      expect(screen.result.current.draft.restoringDeferredDraft).toBe(true)
+      expect(screen.result.current.draft.ready).toBe(false)
+      await act(async () => { recovered = null; notifyConversationComposerDraftReset() })
+      expect(screen.result.current.draft.pendingDeferredRestore()).toBeUndefined()
+      expect(screen.result.current.draft.restoringDeferredDraft).toBe(false)
+      expect(screen.result.current.draft.ready).toBe(true)
+      await act(async () => screen.result.current.setDraft('New question after reset'))
+      await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(save.mock.calls[0].slice(0, 2)).toEqual(['reset-promotion', 'New question after reset'])
+      await act(async () => pending.resolve({ key: 'reset-promotion', content: 'Old queued question', updatedAt: 2,
+        submissionId: promote.mock.calls[0][3] }))
+      expect(screen.result.current.content).toBe('New question after reset')
+      expect(screen.result.current.draft.ready).toBe(true)
+      expect(save).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => pending.resolve(null))
+      await screen.unmount()
+    }
+  })
+
+  it('keeps a new deferred promotion pending when the reset owner finishes late', async () => {
+    type DraftRecord = Awaited<ReturnType<ConversationComposerDraftPersistence['load']>>
+    const previous = deferred<DraftRecord>()
+    const current = deferred<DraftRecord>()
+    let recovered: DraftRecord = { key: 'reset-promotion-owner', content: 'Old queued question', updatedAt: 1, submissionId: 'composer-old' }
+    persistence.loadDeferred = jest.fn(async () => recovered)
+    const promote = jest.fn<ReturnType<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>,
+      Parameters<NonNullable<ConversationComposerDraftPersistence['promoteDeferred']>>>()
+      .mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    persistence.promoteDeferred = promote
+    const screen = await renderHook(() => useHarness('reset-promotion-owner'))
+    try {
+      expect(promote).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        recovered = null
+        notifyConversationComposerDraftReset()
+      })
+      expect(screen.result.current.draft.ready).toBe(true)
+      await act(async () => {
+        recovered = { key: 'reset-promotion-owner', content: 'New queued question', updatedAt: 2, submissionId: 'composer-new' }
+        screen.result.current.draft.retryRestore()
+      })
+      expect(promote).toHaveBeenCalledTimes(2)
+      const pendingRestore = screen.result.current.draft.pendingDeferredRestore()
+      expect(pendingRestore).toBeDefined()
+      await act(async () => previous.resolve({ key: 'reset-promotion-owner', content: 'Old queued question', updatedAt: 3,
+        submissionId: promote.mock.calls[0][3] }))
+      expect(screen.result.current.content).toBe('')
+      expect(screen.result.current.draft.pendingDeferredRestore()).toBe(pendingRestore)
+      expect(screen.result.current.draft.restoringDeferredDraft).toBe(true)
+      expect(screen.result.current.draft.ready).toBe(false)
+      await act(async () => current.resolve({ key: 'reset-promotion-owner', content: 'New queued question', updatedAt: 4,
+        submissionId: promote.mock.calls[1][3] }))
+      expect(screen.result.current.content).toBe('New queued question')
+      expect(screen.result.current.draft.restoringDeferredDraft).toBe(false)
+      expect(screen.result.current.draft.ready).toBe(true)
+    } finally {
+      await act(async () => { previous.resolve(null); current.resolve(null) })
+      await screen.unmount()
+    }
+  })
+
   it('hydrates an untouched composer', async () => {
     load.mockResolvedValue({ key: 'conversation-1', content: 'Recovered text', updatedAt: 1 })
     const { result, unmount } = await renderHook(() => useHarness('conversation-1'))

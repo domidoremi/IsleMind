@@ -611,6 +611,8 @@ export function useComposerDraftPersistence({
     const lifecycle = androidResumeRef.current
     const remainsBackgrounded = lifecycle?.epoch === ownerEpochRef.current && !lifecycle.active
     invalidateOwner()
+    promotionRef.current = undefined
+    setPromotingKey(undefined)
     clearEditorDraft()
     setDeferredState(undefined)
     // Reset owns the empty editor. An in-flight read must never restore the old data.
