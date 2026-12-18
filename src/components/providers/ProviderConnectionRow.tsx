@@ -2,6 +2,7 @@ import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { IslePressable } from '@/components/ui/isle'
+import { switchKeyboardProps as toggleKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { useAppTheme } from '@/hooks/useAppTheme'
 
 export interface ProviderConnectionRowProps {
@@ -31,7 +32,8 @@ export function ProviderConnectionRow(props: ProviderConnectionRowProps) {
     backgroundColor: props.selected ? colors.ui.semantic.surface.muted : 'transparent',
   }]}>
     {props.batchMode ? <IslePressable accessibilityRole="checkbox" accessibilityLabel={props.selectLabel}
-      accessibilityState={{ checked: props.selected }} onPress={props.onToggleSelected} style={styles.iconAction}>
+      accessibilityState={{ checked: props.selected }} onPress={props.onToggleSelected}
+      {...toggleKeyboardProps(props.onToggleSelected)} style={styles.iconAction}>
       <AppIcon name={props.selected ? 'check' : 'list-check'} color={colors.textSecondary} size={18} />
     </IslePressable> : null}
     <IslePressable testID={`provider-open-${props.id}`} accessibilityRole="button"
