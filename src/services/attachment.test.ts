@@ -217,6 +217,7 @@ describe.each([
   const imageUri = 'blob:chat-image'
   const mimeType = 'image/png'
   const fileName = 'screenshot.png'
+  beforeEach(() => { jest.replaceProperty(Platform, 'OS', 'web') })
 
   function selectImage(file: Pick<File, 'size' | 'arrayBuffer'>) {
     jest.mocked(select).mockResolvedValueOnce({ canceled: false, assets: [{

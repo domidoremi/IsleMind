@@ -1,7 +1,8 @@
 import * as FileSystem from 'expo-file-system/legacy'
 import * as ImagePicker from 'expo-image-picker'
 import * as ImageManipulator from 'expo-image-manipulator'
-import { Image } from 'react-native'
+import { PermissionStatus } from 'expo'
+import { Image, Platform } from 'react-native'
 import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import {
   buildAnthropicAttachmentPart,
@@ -12,7 +13,9 @@ import {
 import { pickImage, takePhoto } from './attachment'
 
 jest.mock('expo-document-picker', () => ({}))
-jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), launchCameraAsync: jest.fn() }))
+jest.mock('expo-image-picker', () => ({
+  launchImageLibraryAsync: jest.fn(), launchCameraAsync: jest.fn(), requestCameraPermissionsAsync: jest.fn(),
+}))
 jest.mock('expo-image-manipulator', () => ({ manipulateAsync: jest.fn(), SaveFormat: { JPEG: 'jpeg' } }))
 jest.mock('expo-file-system/legacy', () => ({
   getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(), deleteAsync: jest.fn(),
@@ -26,6 +29,10 @@ const jpegBase64 = '/9j/2Q=='
 const originalBase64 = 'AQIDBA=='
 const libraryPicker = jest.mocked(ImagePicker.launchImageLibraryAsync)
 const cameraPicker = jest.mocked(ImagePicker.launchCameraAsync)
+const cameraPermission = jest.mocked(ImagePicker.requestCameraPermissionsAsync)
+const grantedCameraPermission: ImagePicker.CameraPermissionResponse = {
+  granted: true, status: PermissionStatus.GRANTED, canAskAgain: true, expires: 'never',
+}
 const manipulate = jest.mocked(ImageManipulator.manipulateAsync)
 let originalSize: number
 let compressedSize: number
@@ -46,6 +53,7 @@ function selectImage(fileName: string | null, mimeType: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  cameraPermission.mockReset().mockResolvedValue(grantedCameraPermission)
   jest.spyOn(console, 'log').mockImplementation(() => undefined)
   originalSize = 6 * MiB
   compressedSize = MiB
@@ -58,6 +66,72 @@ beforeEach(() => {
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
 })
 afterEach(() => jest.restoreAllMocks())
+
+it('opens the iOS camera only after permission is granted', async () => {
+  jest.replaceProperty(Platform, 'OS', 'ios')
+  selectImage('photo.jpg', 'image/jpeg')
+  const permission = deferred<ImagePicker.CameraPermissionResponse>()
+  cameraPermission.mockReturnValueOnce(permission.promise)
+  const picking = takePhoto()
+  try {
+    expect(cameraPermission).toHaveBeenCalledTimes(1)
+    expect(cameraPicker).not.toHaveBeenCalled()
+  } finally { permission.resolve(grantedCameraPermission); await picking }
+
+  await expect(picking).resolves.toMatchObject({ name: 'photo.jpg', mimeType: 'image/jpeg', base64: jpegBase64 })
+  expect(cameraPicker).toHaveBeenCalledTimes(1)
+})
+
+it.each([true, false])('rejects denied iOS camera permission when asking again is %s', async canAskAgain => {
+  jest.replaceProperty(Platform, 'OS', 'ios')
+  selectImage('photo.jpg', 'image/jpeg')
+  cameraPermission.mockResolvedValueOnce({
+    ...grantedCameraPermission, granted: false, status: PermissionStatus.DENIED, canAskAgain,
+  })
+
+  await expect(takePhoto()).rejects.toThrow('Camera permission')
+  expect(cameraPicker).not.toHaveBeenCalled()
+  expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('does not open the iOS camera for a cancelled permission request resolving with granted=%s', async granted => {
+  jest.replaceProperty(Platform, 'OS', 'ios')
+  selectImage('photo.jpg', 'image/jpeg')
+  const permission = deferred<ImagePicker.CameraPermissionResponse>()
+  cameraPermission.mockReturnValueOnce(permission.promise)
+  const controller = new AbortController()
+  const outcome = takePhoto(controller.signal).then(value => value, error => error)
+  controller.abort()
+  permission.resolve({ ...grantedCameraPermission, granted, status: granted ? PermissionStatus.GRANTED : PermissionStatus.DENIED })
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(cameraPicker).not.toHaveBeenCalled()
+  expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+})
+
+it('preserves an iOS camera permission request failure without opening the camera', async () => {
+  jest.replaceProperty(Platform, 'OS', 'ios')
+  selectImage('photo.jpg', 'image/jpeg')
+  const failure = new Error('Permission service unavailable')
+  cameraPermission.mockRejectedValueOnce(failure)
+
+  await expect(takePhoto()).rejects.toBe(failure)
+  expect(cameraPicker).not.toHaveBeenCalled()
+})
+
+it.each(['android', 'web'] as const)('opens the %s camera directly from the user action', async platform => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  cameraPicker.mockResolvedValueOnce({ canceled: true, assets: null })
+  const picking = takePhoto()
+
+  expect(cameraPicker).toHaveBeenCalledTimes(1)
+  expect(cameraPermission).not.toHaveBeenCalled()
+  await expect(picking).resolves.toBeNull()
+})
 
 it.each([
   { source: 'library', pick: pickImage, fileName: 'screenshot.png', mimeType: 'image/png' },
@@ -307,6 +381,7 @@ it.each([
 
   await expect(pick(controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
   expect(picker).not.toHaveBeenCalled()
+  expect(cameraPermission).not.toHaveBeenCalled()
   expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
   expect(manipulate).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
@@ -318,9 +393,11 @@ it.each([
 ])('cleans a late $source selection without processing a cancelled draft', async ({ picker, pick }) => {
   const selection = selectImage('photo.png', 'image/png')
   const selected = deferred<typeof selection>()
-  picker.mockReturnValueOnce(selected.promise)
+  const opened = deferred<void>()
+  picker.mockImplementationOnce(() => { opened.resolve(); return selected.promise })
   const controller = new AbortController()
   const outcome = pick(controller.signal).then(value => value, error => error)
+  await opened.promise
   expect(picker).toHaveBeenCalledTimes(1)
 
   controller.abort()

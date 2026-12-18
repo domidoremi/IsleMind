@@ -56,6 +56,12 @@ export async function pickImage(signal?: AbortSignal): Promise<Attachment | null
 
 export async function takePhoto(signal?: AbortSignal): Promise<Attachment | null> {
   throwIfAborted(signal)
+  // iOS checks existing permission when launching; Android requests it itself.
+  if (Platform.OS === 'ios') {
+    const permission = await ImagePicker.requestCameraPermissionsAsync()
+    throwIfAborted(signal)
+    if (!permission.granted) throw new Error('Camera permission is required to take a photo.')
+  }
   const result = await ImagePicker.launchCameraAsync({
     quality: 1,
     base64: false,
