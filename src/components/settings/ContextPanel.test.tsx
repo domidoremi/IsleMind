@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
+import { Platform } from 'react-native'
 import { ContextPanel } from './ContextPanel'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext } from './SettingsSection'
@@ -295,6 +296,62 @@ beforeEach(() => {
   mockRagEvaluation.mockReset().mockResolvedValue(ragRun)
   mockCacheClear.mockReset().mockResolvedValue(undefined)
   mockDiagnosticsProps = undefined
+})
+
+it.each([
+  ['ragQueryRewriteEnabled', 'queryRewrite'],
+  ['ragHydeEnabled', 'hyde'],
+  ['ragFlareEnabled', 'flare'],
+  ['ragCrossEncoderEnabled', 'crossEncoder'],
+  ['ragLlmlinguaEnabled', 'llmlingua'],
+  ['ragRaptorEnabled', 'raptor'],
+  ['ragGraphEnabled', 'graph'],
+  ['ragColbertEnabled', 'colbert'],
+] as const)('supports web keyboard and pointer changes for %s without toggling on repeated or handled keys', async (settingKey, technique) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  Object.assign(mockSettings, {
+    ragQueryRewriteEnabled: true, ragHydeEnabled: true, ragFlareEnabled: true, ragCrossEncoderEnabled: true,
+    ragLlmlinguaEnabled: true, ragRaptorEnabled: true, ragGraphEnabled: true, ragColbertEnabled: true,
+  })
+  function TechniquesPage() {
+    return <SettingsEditBoundary><SettingsSectionContext.Provider value={{ target: 'rag-profile', register: () => undefined }}><ContextPanel providers={[]} section="context" /></SettingsSectionContext.Provider></SettingsEditBoundary>
+  }
+  const checkboxName = `contextPanel.techniques.${technique}`
+  const screen = await render(<TechniquesPage />)
+  try {
+    expect(screen.queryByRole('checkbox', { name: checkboxName })).toBeNull()
+    await fireEvent.press(screen.getByRole('button', { name: /^contextPanel[.]agenticTechniques[.]/ }))
+    expect(screen.getAllByRole('checkbox')).toHaveLength(8)
+    const checkbox = () => screen.getByRole('checkbox', { name: checkboxName })
+    expect(checkbox().props.accessibilityState.checked).toBe(true)
+    for (const event of [
+      { key: ' ', repeat: true }, { key: 'Spacebar', repeat: true },
+      { key: ' ', defaultPrevented: true }, { key: 'Spacebar', defaultPrevented: true },
+      { key: 'Enter' }, { key: 'a' },
+    ]) {
+      await fireEvent(checkbox(), 'keyDown', { ...event, preventDefault: jest.fn(), stopPropagation: jest.fn() })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    }
+    for (const [key, checked] of [[' ', false], ['Spacebar', true]] as const) {
+      const event = { key, preventDefault: jest.fn(), stopPropagation: jest.fn() }
+      await fireEvent(checkbox(), 'keyDown', event)
+      expect(event.preventDefault).toHaveBeenCalledTimes(1)
+      expect(event.stopPropagation).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenLastCalledWith({ [settingKey]: checked })
+      await screen.rerender(<TechniquesPage />)
+      expect(checkbox().props.accessibilityState.checked).toBe(checked)
+    }
+    await fireEvent.press(checkbox())
+    expect(mockUpdate.mock.calls).toEqual([[{ [settingKey]: false }], [{ [settingKey]: true }], [{ [settingKey]: false }]])
+    await screen.rerender(<TechniquesPage />)
+    expect(checkbox().props.accessibilityState.checked).toBe(false)
+    for (const other of screen.getAllByRole('checkbox').filter(option => option.props.accessibilityLabel !== checkboxName)) {
+      expect(other.props.accessibilityState.checked).toBe(true)
+    }
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
 })
 
 it('uses the app language for knowledge metadata while retaining the query and open details', async () => {

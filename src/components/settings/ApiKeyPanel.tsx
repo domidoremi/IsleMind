@@ -30,6 +30,7 @@ import { IsleChip } from '@/components/ui/isle'
 import { IsleButton } from '@/components/ui/isle'
 import { IsleField, IsleSearchField, IsleToggle } from '@/components/ui/isle'
 import { useIsleDialog } from '@/components/ui/isle'
+import { switchKeyboardProps as toggleKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { parseModels } from '@/utils/text'
 import { createProviderModelDisplay, getProviderManualModels, summarizeProviderModelInventory } from '@/utils/providerModels'
 import { groupProviderModelsBySource } from '@/utils/providerModelSources'
@@ -2334,6 +2335,7 @@ function CapabilityToggle({ label, active, onPress }: { label: string; active: b
       accessibilityLabel={label}
       accessibilityState={{ checked: active }}
       onPress={onPress}
+      {...toggleKeyboardProps(onPress)}
       style={{
         minHeight: ISLE_MIN_TOUCH_TARGET,
         borderRadius: Math.min(colors.ui.radius.controlMiddle, 8),

@@ -2407,6 +2407,49 @@ it('stages compatibility changes and persists the shown configuration only after
   expect(mockProbe).not.toHaveBeenCalled()
 })
 
+it('toggles capability declarations with Web Space and mouse while ignoring repeated or prevented keys', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const screen = await render(<Panel />)
+  try {
+    await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+    await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+    await fireEvent.press(screen.getByRole('button', { name: /apiKeyPanel.capabilityMatrix\./ }))
+    const capability = () => screen.getByRole('checkbox', { name: 'apiKeyPanel.capability.nativeTools' })
+    const preventDefault = jest.fn()
+    const stopPropagation = jest.fn()
+    expect(capability()).not.toBeChecked()
+
+    await fireEvent(capability(), 'keyDown', { key: ' ', preventDefault, stopPropagation })
+    expect(capability()).toBeChecked()
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(stopPropagation).toHaveBeenCalledTimes(1)
+
+    await fireEvent(capability(), 'keyDown', { key: ' ', repeat: true, preventDefault, stopPropagation })
+    expect(capability()).toBeChecked()
+    expect(preventDefault).toHaveBeenCalledTimes(2)
+    expect(stopPropagation).toHaveBeenCalledTimes(2)
+
+    await fireEvent(capability(), 'keyDown', { key: ' ', defaultPrevented: true, preventDefault, stopPropagation })
+    expect(capability()).toBeChecked()
+    expect(preventDefault).toHaveBeenCalledTimes(2)
+    expect(stopPropagation).toHaveBeenCalledTimes(2)
+
+    await fireEvent(capability(), 'keyDown', { key: 'Spacebar', preventDefault, stopPropagation })
+    expect(capability()).not.toBeChecked()
+    expect(preventDefault).toHaveBeenCalledTimes(3)
+    expect(stopPropagation).toHaveBeenCalledTimes(3)
+
+    await fireEvent.press(capability())
+    expect(capability()).toBeChecked()
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockFlushProviders).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().providers[0].capabilities?.nativeTools).not.toBe(true)
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
+})
+
 it('stages capability declarations without tool grants and acknowledges only the durable save', async () => {
   let durable!: () => void
   mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))

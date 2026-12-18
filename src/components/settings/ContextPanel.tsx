@@ -57,6 +57,7 @@ import { SEARCH_PROVIDER_CREDENTIAL_FIELDS, searchProviderCredentialPresentation
 import { filterAndSortKnowledgeDocuments, filterAndSortMemories, hasKnowledgeAssetFilters, hasMemoryAssetFilters, knowledgeAssetEmptyMessage, memoryAssetEmptyMessage, type KnowledgeSortMode, type KnowledgeStatusFocus, type MemorySortMode, type MemoryStatusFocus } from '@/services/contextAssetFilters'
 import { capabilityLabel, formatKnowledgeMeta } from '@/services/contextAssetFormatters'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IsleField, IslePressable, IsleProgress, IsleToggle, useIsleDialog } from '@/components/ui/isle'
+import { switchKeyboardProps as toggleKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import { filterPendingMemoriesForReview, buildMemoryReviewSummary, type MemoryReviewQueueFocus } from '@/utils/memoryReview'
 import { buildKnowledgeRecoverySummary } from '@/utils/knowledgeRecovery'
@@ -1806,8 +1807,9 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
               ].map(([key, label]) => {
                 const settingKey = key as keyof Pick<Settings, 'ragQueryRewriteEnabled' | 'ragHydeEnabled' | 'ragFlareEnabled' | 'ragCrossEncoderEnabled' | 'ragLlmlinguaEnabled' | 'ragRaptorEnabled' | 'ragGraphEnabled' | 'ragColbertEnabled'>
                 const active = settings[settingKey] !== false
+                const toggle = () => updateSettings({ [settingKey]: !settings[settingKey] })
                 return (
-                <IslePressable key={key} haptic accessibilityRole="checkbox" accessibilityLabel={t(`contextPanel.techniques.${label}`)} accessibilityState={{ checked: active }} onPress={() => updateSettings({ [settingKey]: !settings[settingKey] })} style={contextChipPressableStyle}>
+                <IslePressable key={key} haptic accessibilityRole="checkbox" accessibilityLabel={t(`contextPanel.techniques.${label}`)} accessibilityState={{ checked: active }} onPress={toggle} {...toggleKeyboardProps(toggle)} style={contextChipPressableStyle}>
                   <IsleChip active={active}>{t(`contextPanel.techniques.${label}`)}</IsleChip>
                 </IslePressable>
                 )
