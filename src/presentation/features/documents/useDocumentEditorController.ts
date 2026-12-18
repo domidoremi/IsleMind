@@ -118,7 +118,6 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     resetCopyFeedback({ preservePendingOperation: true })
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
-  const promotedRecovery = useRef<{ repository: DocumentRepository; id: string; recovery: RecoverySession } | null>(null)
   const [view, dispatchView] = useReducer(documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW)
   const preview = view.mode === 'preview'
   const [writingFocused, setWritingFocused] = useState(false)
@@ -134,17 +133,20 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }, [draft?.reviewContext, view.panel, view.sourceTab])
 
   useLayoutEffect(() => {
-    const session: EditorSession = { scope, lifetime: new AbortController(), allowLeave: false }
-    sessionRef.current = session
     const previous = latestState.current
     const promoted = isPromotion(previous, scope)
-    const recovery = promotedRecovery.current
-    promotedRecovery.current = null
-    if (promoted && recovery?.repository === repository && recovery.id === scope.id) {
-      // Edits may already be writing under the saved ID before the route adopts it.
-      session.recovery = recovery.recovery
+    let session = sessionRef.current
+    if (promoted && session) {
+      // Adopting our saved ID keeps any command already started on this document.
+      session.scope = scope
+    } else {
+      sessionRef.current = null
+      cancelConfirmation(session)
+      session?.lifetime.abort()
+      session = { scope, lifetime: new AbortController(), allowLeave: false }
     }
-    if (previous.scope !== scope) publishState(promoted ? { ...previous, scope, promotedId: undefined, operation: null } : { scope, ...emptyContent })
+    sessionRef.current = session
+    if (previous.scope !== scope) publishState(promoted ? { ...previous, scope, promotedId: undefined } : { scope, ...emptyContent })
     if (!promoted) {
       dispatchView({ type: 'reset' })
       setWritingFocused(false)
@@ -152,12 +154,14 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       bodySelection.current = { start: 0, end: 0 }
       bodyScroll.current = 0
     }
-    return () => {
-      sessionRef.current = null
-      cancelConfirmation(session)
-      session.lifetime.abort()
-    }
   }, [scope, publishState])
+
+  useLayoutEffect(() => () => {
+    const session = sessionRef.current
+    sessionRef.current = null
+    cancelConfirmation(session)
+    session?.lifetime.abort()
+  }, [])
 
   function isCurrent(session: EditorSession) { return sessionRef.current === session }
   function currentSession() { return sessionRef.current?.scope === scope ? sessionRef.current : null }
@@ -537,7 +541,6 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       if (isCurrent(session) && (!saved || asCopy) && generation) {
         // Retain further edits immediately, even while setParams is still pending.
         session.recovery = recoverySession(new DocumentRecoveryCursor(documentRecoveryKey({ id: result.id }), generation, null), null)
-        promotedRecovery.current = { repository, id: result.id, recovery: session.recovery }
       }
       update(session, { saved: result, draft: result, error: null, recoveryError: null, ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}) })
     } catch (reason) {

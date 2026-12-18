@@ -444,6 +444,55 @@ async function saveBeforeRoutePromotion(kind: 'first save' | 'save copy') {
   return { f, recovery, originalKey, editor }
 }
 
+it.each([
+  { kind: 'first save', outcome: 'success' },
+  { kind: 'first save', outcome: 'conflict' },
+  { kind: 'save copy', outcome: 'success' },
+  { kind: 'save copy', outcome: 'conflict' },
+] as const)('keeps an in-flight save through adoption of its $kind ID ($outcome)', async ({ kind, outcome }) => {
+  const { f, editor } = await saveBeforeRoutePromotion(kind)
+  const gate = deferred<void>()
+  const saved = editor.result.current.saved!
+  const body = 'Second save started before route adoption.'
+  f.save.mockClear()
+  f.save.mockImplementationOnce(async (_id, _revision, edit) => {
+    await gate.promise
+    if (outcome === 'conflict') throw new DocumentConflictError()
+    const result = parseSavedDocument({ ...saved, ...edit, reviewContext: edit.reviewContext ?? undefined, revision: 'promoted-r2' })
+    f.get.mockResolvedValue(result)
+    return result
+  })
+  let saving: Promise<void> | undefined
+  try {
+    await act(() => editor.result.current.editDraft({ body }))
+    await act(() => { saving = editor.result.current.save() })
+    expect(f.save).toHaveBeenCalledTimes(1)
+    expect(editor.result.current.busy).toBe(true)
+
+    mockRoute.id = 'promoted'
+    await editor.rerender(undefined)
+    expect(editor.result.current.busy).toBe(true)
+    await act(() => editor.result.current.editDraft({ body: 'An edit while the save is pending.' }))
+    expect(editor.result.current.draft?.body).toBe(body)
+
+    await act(async () => { gate.resolve(); await saving })
+    expect(editor.result.current.busy).toBe(false)
+    expect(editor.result.current.error).toBe(outcome === 'conflict' ? 'conflict' : null)
+    expect(editor.result.current.saved?.revision).toBe(outcome === 'conflict' ? saved.revision : 'promoted-r2')
+    expect(editor.result.current.draft?.body).toBe(body)
+    await act(() => editor.result.current.editDraft({ body: 'Latest edit after route adoption.' }))
+  } finally {
+    await act(async () => { gate.resolve(); await saving })
+    await editor.unmount()
+  }
+
+  const reopened = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    expect(reopened.result.current.draft?.body).toBe('Latest edit after route adoption.')
+    expect(reopened.result.current.dirty).toBe(true)
+  } finally { await reopened.unmount() }
+})
+
 it.each(['first save', 'save copy'] as const)('cold-restores an edit made before the route adopts its %s ID', async kind => {
   const { f, recovery, originalKey, editor } = await saveBeforeRoutePromotion(kind)
   const latest = 'Unsaved edit after save acknowledgement, before route adoption.\n'
