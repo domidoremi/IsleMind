@@ -25,6 +25,7 @@ import { restoreAccessibilityFocus } from '@/platform/native/restoreAccessibilit
 import { createAsyncStorageApplicationRecordStorage, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from '@/platform/storage'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import {
+  appendToConversationComposerDraft,
   bindConversationComposerDraftPersistence,
   notifyConversationComposerDraftReset,
   releaseConversationComposerDraftPersistence,
@@ -310,6 +311,60 @@ it.each(['attachment chip', 'context review'] as const)('preserves the draft aft
     notifyConversationComposerDraftReset()
     releaseConversationComposerDraftPersistence(persistence)
     platform.restore()
+  }
+})
+
+it.each(['transcript first', 'excerpt first'] as const)('keeps speech and a source excerpt added before the same commit: %s', async order => {
+  const key = 'voice-and-source-excerpt'
+  let stored: unknown = null
+  const storage = {
+    read: async () => stored,
+    write: async (value: unknown) => { stored = value },
+    remove: async () => { stored = null },
+  }
+  const persistence = createConversationComposerDraftPersistence({ storage })
+  await persistence.save(key, 'Original draft')
+  let finishTranscription!: (text: string) => void
+  const pendingTranscription = new Promise<string>(resolve => { finishTranscription = resolve })
+  mockTranscribeLocalAudio.mockReset().mockReturnValueOnce(pendingTranscription)
+  mockUseActualVoiceInput = true
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    expect(input()).toHaveProp('value', 'Original draft')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.voiceInput' }))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled())
+    await fireEvent.press(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+    await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      if (order === 'excerpt first') await appendToConversationComposerDraft(key, '> Selected source')
+      finishTranscription('New speech')
+      await pendingTranscription
+      if (order === 'transcript first') await appendToConversationComposerDraft(key, '> Selected source')
+    })
+    const expected = order === 'transcript first'
+      ? 'Original draft\nNew speech\n\n> Selected source'
+      : 'Original draft\n\n> Selected source\nNew speech'
+    expect(input()).toHaveProp('value', expected)
+    await screen.unmount()
+    view = undefined
+    await persistence.load(key)
+    expect(await createConversationComposerDraftPersistence({ storage }).load(key)).toMatchObject({ content: expected })
+  } finally {
+    try {
+      await act(async () => { finishTranscription(''); await pendingTranscription })
+      await view?.unmount()
+    } finally {
+      mockUseActualVoiceInput = false
+      mockTranscribeLocalAudio.mockReset()
+      notifyConversationComposerDraftReset()
+      releaseConversationComposerDraftPersistence(persistence)
+    }
   }
 })
 

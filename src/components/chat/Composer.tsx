@@ -178,7 +178,7 @@ export function Composer({
     composerFontScale,
     Platform.OS === 'android' ? composerPixelRatio : undefined,
   )
-  const [content, setContent] = useState('')
+  const [content, setRenderedContent] = useState('')
   const [attachments, setRenderedAttachments] = useState<Attachment[]>([])
   const [missingDocument, setMissingDocument] = useState<Attachment>()
   const [ownsSavedDocumentPicker, setSavedDocumentPickerOwner] = useState<() => boolean>()
@@ -225,6 +225,7 @@ export function Composer({
     captureOwner: captureDraftOwner,
     captureUnchangedDraft,
     captureOwnerSignal: captureDraftOwnerSignal,
+    setCurrentContent: setContent,
     readCurrentAttachments,
     setCurrentAttachments: setAttachments,
     markChanged: markDraftChanged,
@@ -237,7 +238,7 @@ export function Composer({
     content,
     attachments,
     sending: sendingDraft,
-    setContent,
+    setContent: setRenderedContent,
     setAttachments: setRenderedAttachments,
   })
   const persistSavedDocumentEditsImmediately = (Platform.OS === 'android' || Platform.OS === 'web') && !!draftPersistenceKey
