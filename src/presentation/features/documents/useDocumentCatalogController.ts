@@ -1,16 +1,19 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
-import { AppState, type FlatList } from 'react-native'
+import { AppState, Platform, type FlatList, type PointerEvent } from 'react-native'
 import type { DocumentRepository } from '@/modules/documents'
 import { buildDocumentCatalogRows, createDocumentSummarySelector, type DocumentCatalogRow } from './documentLibraryPresentation'
 import { useDocumentLibraryViewState } from './useDocumentLibraryViewState'
 
 interface ScrollRestoration {
   restoreOffset: number | null
+  requestedOffset: number | null
+  offset: number
   viewportHeight: number
   contentHeight: number
 }
+type WebScrollIntent = { defaultPrevented: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }
 
 interface CatalogReadState {
   repository: DocumentRepository
@@ -26,7 +29,7 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
   const state = useDocumentLibraryViewState(repository)
   const { documents, query, sort, hasSnapshot, refreshDocuments, getScrollOffset, setScrollOffset } = state
   const list = useRef<FlatList<DocumentCatalogRow>>(null)
-  const scroll = useMemo<ScrollRestoration>(() => ({ restoreOffset: getScrollOffset(), viewportHeight: 0, contentHeight: 0 }), [getScrollOffset])
+  const scroll = useMemo<ScrollRestoration>(() => ({ restoreOffset: getScrollOffset(), requestedOffset: null, offset: 0, viewportHeight: 0, contentHeight: 0 }), [getScrollOffset])
   const activeScroll = useRef<ScrollRestoration | null>(null)
   const [readState, setReadState] = useState<CatalogReadState>(() => ({ repository, status: 'loading' }))
   const status = readState.repository === repository ? readState.status : 'loading'
@@ -84,14 +87,24 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
 
   function resetScroll() {
     scroll.restoreOffset = null
+    scroll.requestedOffset = null
+    scroll.offset = 0
     setScrollOffset(0)
     list.current?.scrollToOffset({ offset: 0, animated: false })
   }
   function restoreScroll() {
     if (!retainingRows || scroll.restoreOffset === null || scroll.viewportHeight <= 0 || scroll.contentHeight <= 0) return
     const offset = Math.min(scroll.restoreOffset, Math.max(0, scroll.contentHeight - scroll.viewportHeight))
+    // FlatList measures more rows after each batch; a command does not confirm arrival.
+    if (list.current && scroll.requestedOffset !== offset) {
+      scroll.requestedOffset = offset
+      list.current.scrollToOffset({ offset, animated: false })
+    }
+  }
+  function cancelRestoration() {
+    if (activeScroll.current !== scroll || scroll.restoreOffset === null) return
     scroll.restoreOffset = null
-    list.current?.scrollToOffset({ offset, animated: false })
+    setScrollOffset(scroll.offset)
   }
 
   return {
@@ -115,6 +128,31 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
       if (activeScroll.current !== scroll) return
       scroll.contentHeight = height; restoreScroll()
     },
-    onScroll: (offset: number) => { if (activeScroll.current === scroll && scroll.restoreOffset === null) setScrollOffset(offset) },
+    onScroll: (offset: number) => {
+      if (activeScroll.current !== scroll) return
+      scroll.offset = offset
+      if (scroll.restoreOffset !== null) {
+        if (offset < scroll.restoreOffset) return
+        scroll.restoreOffset = null
+      }
+      setScrollOffset(offset)
+    },
+    scrollIntentProps: {
+      onScrollBeginDrag: cancelRestoration,
+      ...(Platform.OS === 'web' ? {
+        onWheel: (event: WebScrollIntent & { deltaY: number }) => {
+          if (!event.defaultPrevented && event.deltaY && !event.ctrlKey && !event.shiftKey) cancelRestoration()
+        },
+        onKeyDown: (event: WebScrollIntent & { key: string; target: unknown }) => {
+          if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+          const target = event.target as HTMLElement | null
+          if (target?.closest('input, textarea, select, button, a, [contenteditable="true"], [role="button"], [role="slider"], [role="tab"], [role="radio"]')) return
+          if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancelRestoration()
+        },
+        onPointerDown: (event: PointerEvent) => {
+          if (event.nativeEvent.isPrimary && event.nativeEvent.button === 0) cancelRestoration()
+        },
+      } : {}),
+    },
   }
 }

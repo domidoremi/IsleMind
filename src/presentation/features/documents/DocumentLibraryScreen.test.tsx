@@ -1151,3 +1151,39 @@ it.each(['viewport-first', 'content-first'] as const)('restores cached scroll wi
     expect(scroll).toHaveBeenLastCalledWith({ offset: 0, animated: false })
   } finally { scroll.mockRestore() }
 })
+
+it.each(['drag', 'wheel', 'keyboard'] as const)('lets %s take over while the library list is still restoring', async intent => {
+  const platform = jest.replaceProperty(Platform, 'OS', intent === 'drag' ? 'android' : 'web')
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined)
+  const repo = repository(jest.fn().mockResolvedValue(summaries()))
+  let view: LibraryRender | undefined
+  try {
+    view = await render(<DocumentLibraryScreen repository={repo} />)
+    const first = view.getByTestId('document-library-list')
+    await fireEvent(first, 'layout', { nativeEvent: { layout: { width: 390, height: 400, x: 0, y: 0 } } })
+    await fireEvent(first, 'contentSizeChange', 390, 2400)
+    await fireEvent.scroll(first, { nativeEvent: { contentOffset: { x: 0, y: 900 } } })
+    await view.unmount()
+
+    view = await render(<DocumentLibraryScreen repository={repo} />)
+    const list = view.getByTestId('document-library-list')
+    await fireEvent(list, 'layout', { nativeEvent: { layout: { width: 390, height: 400, x: 0, y: 0 } } })
+    await fireEvent(list, 'contentSizeChange', 390, 650)
+    expect(scroll).toHaveBeenLastCalledWith({ offset: 250, animated: false })
+    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 250 } } })
+    if (intent === 'drag') await fireEvent(list, 'scrollBeginDrag', { nativeEvent: { contentOffset: { x: 0, y: 250 } } })
+    if (intent === 'wheel') await fireEvent(list, 'wheel', { defaultPrevented: false, deltaY: 100 })
+    if (intent === 'keyboard') await fireEvent(list, 'keyDown', { defaultPrevented: false, key: 'PageDown', target: null })
+    scroll.mockClear()
+    await fireEvent(list, 'contentSizeChange', 390, 2400)
+    expect(scroll).not.toHaveBeenCalled()
+    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 300 } } })
+    await view.unmount()
+
+    view = await render(<DocumentLibraryScreen repository={repo} />)
+    const returned = view.getByTestId('document-library-list')
+    await fireEvent(returned, 'layout', { nativeEvent: { layout: { width: 390, height: 400, x: 0, y: 0 } } })
+    await fireEvent(returned, 'contentSizeChange', 390, 2400)
+    expect(scroll).toHaveBeenLastCalledWith({ offset: 300, animated: false })
+  } finally { await view?.unmount(); scroll.mockRestore(); platform.restore() }
+})

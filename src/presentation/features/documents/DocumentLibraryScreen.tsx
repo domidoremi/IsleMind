@@ -88,6 +88,7 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
           keyExtractor={row => row.id} initialNumToRender={16} maxToRenderPerBatch={16} windowSize={7}
           style={{ flex: 1 }} contentContainerStyle={styles.canvas}
           contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled"
+          {...controller.scrollIntentProps}
           onLayout={event => controller.onViewport(event.nativeEvent.layout.height)}
           onContentSizeChange={(_width, height) => controller.onContent(height)}
           onScroll={event => controller.onScroll(event.nativeEvent.contentOffset.y)} scrollEventThrottle={64}
