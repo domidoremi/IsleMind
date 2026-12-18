@@ -85,6 +85,7 @@ export function useChatComposerSourceState({
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([])
   const sourceLoadPromiseRef = useRef<Promise<ComposerSourceSnapshot> | null>(null)
   const skillsCommitRevisionRef = useRef(0)
+  const skillsRefreshRevisionRef = useRef(0)
   const creatingDefaultSkillRef = useRef(false)
   const skillsEnabled = settings.skillsEnabled ?? true
   const lifetime = useChatMessageLifetime(active && skillsEnabled, runtimeConversation?.id ?? '__setup__')
@@ -189,9 +190,16 @@ export function useChatComposerSourceState({
   const refreshSkills = useCallback(async () => {
     // The workflow is already saved. Reopening must retry even if this read fails.
     invalidateComposerSourceCache()
-    const nextSkills = await listSkills()
-    skillsCommitRevisionRef.current += 1
-    setSkills(nextSkills)
+    const refreshRevision = ++skillsRefreshRevisionRef.current
+    while (true) {
+      const skillsRevisionAtLoadStart = skillsCommitRevisionRef.current
+      const nextSkills = await listSkills()
+      if (refreshRevision !== skillsRefreshRevisionRef.current) return
+      if (skillsRevisionAtLoadStart !== skillsCommitRevisionRef.current) continue
+      skillsCommitRevisionRef.current += 1
+      setSkills(nextSkills)
+      return
+    }
   }, [])
 
   const composerCommands = useMemo(

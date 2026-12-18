@@ -49,7 +49,7 @@ beforeEach(() => {
   }])
   jest.mocked(createBaseSkill).mockReturnValue(skill)
   jest.mocked(upsertSkill).mockResolvedValue(skill)
-  jest.mocked(listSkills).mockResolvedValueOnce([]).mockResolvedValue([skill])
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce([]).mockResolvedValue([skill])
   jest.mocked(extractSkillVariables).mockImplementation(item => item.variables?.map(variable => variable.name) ?? [])
   jest.mocked(applySkillStack).mockImplementation(({ skills: [item], variables }) => ({
     snapshot: { skillIds: [item.id], names: [item.name], systemPrompt: item.systemPrompt, variables: variables ?? {}, firstUserMessage: item.firstUserMessage },
@@ -296,6 +296,100 @@ it.each([
     expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(accepted ? 1 : 0)
     if (accepted) expect(props.applyQuickStartDraft).toHaveBeenCalledWith(boundSkill.firstUserMessage)
     expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: accepted ? 'skills.applied' : 'skills.applyFailed' }))
+  } finally { await view.unmount() }
+})
+
+it.each(['earlier', 'later'] as const)('keeps the latest skill refresh when the %s read finishes first', async first => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const earlier = Promise.withResolvers<SkillDefinition[]>()
+  const later = Promise.withResolvers<SkillDefinition[]>()
+  const newerSkill = { ...skill, id: 'newer', name: 'Newer skill' }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  try {
+    jest.mocked(listSkills).mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise)
+    const earlierRefresh = view.result.current.refreshSkills()
+    const laterRefresh = view.result.current.refreshSkills()
+    if (first === 'earlier') {
+      await act(async () => { earlier.resolve([skill]); await earlierRefresh })
+      expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['memo'])
+    }
+    await act(async () => { later.resolve([newerSkill]); await laterRefresh })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['newer', 'memo'])
+    await act(async () => { earlier.resolve([skill]); await earlierRefresh })
+    expect(view.result.current.composerCommands.map(item => item.id)).toContain('skill-newer')
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['newer', 'memo'])
+  } finally { await view.unmount() }
+})
+
+it.each(['empty', 'saved', 'complete'] as const)('keeps saved skills and a new default skill after an earlier %s refresh result', async result => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const earlier = Promise.withResolvers<SkillDefinition[]>()
+  const savedSkill = { ...skill, id: 'saved', name: 'Saved workflow' }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  try {
+    jest.mocked(listSkills).mockReturnValueOnce(earlier.promise).mockResolvedValueOnce([skill, savedSkill])
+    const refresh = view.result.current.refreshSkills()
+    await act(async () => { view.result.current.composerCommands.find(item => item.id === 'create-skill')?.run?.() })
+    expect(upsertSkill).toHaveBeenCalledTimes(1)
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
+    await act(async () => {
+      earlier.resolve(result === 'empty' ? [] : result === 'saved' ? [savedSkill] : [skill, savedSkill])
+      await refresh
+    })
+    expect(view.result.current.composerCommands.map(item => item.id)).toContain(`skill-${skill.id}`)
+    expect(view.result.current.composerCommands.map(item => item.id)).toContain(`skill-${savedSkill.id}`)
+    expect(view.result.current.composerCommands.map(item => item.id)).not.toContain('create-skill')
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, savedSkill.id, 'memo'])
+    expect(listSkills).toHaveBeenCalledTimes(3)
+  } finally { await view.unmount() }
+})
+
+it('keeps a new default skill and reports a failed refresh retry', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const earlier = Promise.withResolvers<SkillDefinition[]>()
+  const savedSkill = { ...skill, id: 'saved', name: 'Saved workflow' }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  try {
+    jest.mocked(listSkills).mockReturnValueOnce(earlier.promise).mockRejectedValueOnce(new Error('Retry failed'))
+    const refresh = view.result.current.refreshSkills()
+    await act(async () => { view.result.current.composerCommands.find(item => item.id === 'create-skill')?.run?.() })
+    const failedRefresh = expect(refresh).rejects.toThrow('Retry failed')
+    await act(async () => { earlier.resolve([savedSkill]); await failedRefresh })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
+    jest.mocked(listSkills).mockResolvedValueOnce([skill, savedSkill])
+    await act(async () => { await view.result.current.refreshSkills() })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, savedSkill.id, 'memo'])
+  } finally { await view.unmount() }
+})
+
+it('does not let an older refresh replace skills after the latest refresh fails', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const earlier = Promise.withResolvers<SkillDefinition[]>()
+  const later = Promise.withResolvers<SkillDefinition[]>()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  try {
+    jest.mocked(listSkills).mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise)
+    const earlierRefresh = view.result.current.refreshSkills()
+    const laterRefresh = view.result.current.refreshSkills()
+    const failedRefresh = expect(laterRefresh).rejects.toThrow('Latest read failed')
+    await act(async () => { later.reject(new Error('Latest read failed')); await failedRefresh })
+    await act(async () => { earlier.resolve([skill]); await earlierRefresh })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['memo'])
+    await act(async () => { await view.result.current.refreshSkills() })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
+  } finally { await view.unmount() }
+})
+
+it('keeps initial sources available when a newer skill refresh fails', async () => {
+  const documents = Promise.withResolvers<void>()
+  jest.mocked(knowledgeRepository.listDocuments).mockImplementation(async () => { await documents.promise; return [] })
+  jest.mocked(listSkills).mockReset().mockResolvedValue([skill])
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  try {
+    jest.mocked(listSkills).mockRejectedValueOnce(new Error('Refresh failed'))
+    await act(async () => { await expect(view.result.current.refreshSkills()).rejects.toThrow('Refresh failed') })
+    await act(async () => { documents.resolve() })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
   } finally { await view.unmount() }
 })
 
