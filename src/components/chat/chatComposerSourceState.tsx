@@ -83,7 +83,9 @@ export function useChatComposerSourceState({
   const [skills, setSkills] = useState<SkillDefinition[]>([])
   const [knowledgeDocuments, setKnowledgeDocuments] = useState<Awaited<ReturnType<typeof listComposerKnowledgeDocuments>>>([])
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([])
+  const [sourceLoadRevision, setSourceLoadRevision] = useState(0)
   const sourceLoadPromiseRef = useRef<Promise<ComposerSourceSnapshot> | null>(null)
+  const pendingSourceSkillsRevisionRef = useRef<number | null>(null)
   const skillsCommitRevisionRef = useRef(0)
   const skillsRefreshRevisionRef = useRef(0)
   const creatingDefaultSkillRef = useRef(false)
@@ -183,6 +185,10 @@ export function useChatComposerSourceState({
     skillsCommitRevisionRef.current += 1
     invalidateComposerSourceCache()
     setSkills((items) => [skill, ...items.filter((item) => item.id !== skill.id)])
+    if (sourceLoadPromiseRef.current) {
+      pendingSourceSkillsRevisionRef.current = skillsCommitRevisionRef.current
+      setSourceLoadRevision((revision) => revision + 1)
+    }
     // The saved skill is shared. Only the originating chat may apply it.
     await applySkillToActiveConversation([skill], signal)
   }, [applySkillToActiveConversation, dialog, lifetime, t])
@@ -242,10 +248,15 @@ export function useChatComposerSourceState({
   )
 
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      pendingSourceSkillsRevisionRef.current = null
+      return
+    }
     let cancelled = false
     const controller = new AbortController()
-    const skillsRevisionAtLoadStart = skillsCommitRevisionRef.current
+    // A refresh completed after saving must still take priority over this reload.
+    const skillsRevisionAtLoadStart = pendingSourceSkillsRevisionRef.current ?? skillsCommitRevisionRef.current
+    pendingSourceSkillsRevisionRef.current = null
     const loadPromise = sourceLoadPromiseRef.current ??= loadComposerSourceSnapshot({
       loadSkills: listSkills,
       loadDocuments: listComposerKnowledgeDocuments,
@@ -253,6 +264,7 @@ export function useChatComposerSourceState({
     }, controller.signal, 'reload')
     void loadPromise.then(({ skills, documents, memories }) => {
       if (cancelled || controller.signal.aborted) return
+      if (sourceLoadPromiseRef.current === loadPromise) sourceLoadPromiseRef.current = null
       if (skillsCommitRevisionRef.current === skillsRevisionAtLoadStart) setSkills(skills)
       setKnowledgeDocuments(documents)
       setMemoryItems(memories)
@@ -266,7 +278,7 @@ export function useChatComposerSourceState({
         sourceLoadPromiseRef.current = null
       }
     }
-  }, [active])
+  }, [active, sourceLoadRevision])
 
   return {
     composerCommands,

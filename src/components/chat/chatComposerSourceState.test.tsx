@@ -408,6 +408,69 @@ it('reloads a saved skill when reopening the chat after a failed list refresh', 
   } finally { await view.unmount() }
 })
 
+it('keeps other saved skills after creating a default skill during source loading', async () => {
+  const documents = Promise.withResolvers<void>()
+  jest.mocked(knowledgeRepository.listDocuments).mockImplementation(async () => {
+    await documents.promise
+    return [{ schema: 'islemind.knowledge-document-record.v1', id: 'doc', title: 'Notes',
+      status: 'ready', mimeType: 'text/plain', size: 32, chunkCount: 1, createdAt: 1, updatedAt: 1 }]
+  })
+  const savedSkill = { ...skill, id: 'saved', name: 'Saved workflow' }
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce([savedSkill]).mockResolvedValue([skill, savedSkill])
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  try {
+    expect(view.result.current.composerReferences).toEqual([])
+    const create = view.result.current.composerCommands.find(item => item.id === 'create-skill')
+    expect(create).toBeDefined()
+    await act(async () => { create?.run?.() })
+    expect(upsertSkill).toHaveBeenCalledTimes(1)
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id])
+    await act(async () => { documents.resolve() })
+    expect(view.result.current.composerCommands.map(item => item.id)).toContain(`skill-${savedSkill.id}`)
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, savedSkill.id, 'doc', 'memo'])
+  } finally {
+    await act(async () => { documents.resolve() })
+    await view.unmount()
+  }
+})
+
+it('keeps a newer explicit skill refresh after a default skill restarts pending sources', async () => {
+  const documents = Promise.withResolvers<void>()
+  const write = Promise.withResolvers<SkillDefinition>()
+  const earlier = Promise.withResolvers<SkillDefinition[]>()
+  const savedSkill = { ...skill, id: 'saved', name: 'Saved workflow' }
+  const sourceRead = Promise.withResolvers<void>()
+  jest.mocked(knowledgeRepository.listDocuments).mockImplementation(async () => {
+    await documents.promise
+    return []
+  })
+  jest.mocked(upsertSkill).mockReturnValueOnce(write.promise)
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce([savedSkill])
+    .mockReturnValueOnce(earlier.promise)
+    .mockImplementationOnce(async () => { sourceRead.resolve(); return [skill, savedSkill] })
+    .mockResolvedValue([skill])
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  try {
+    await act(async () => {
+      view.result.current.composerCommands.find(item => item.id === 'create-skill')?.run?.()
+      const refresh = view.result.current.refreshSkills()
+      write.resolve(skill)
+      await sourceRead.promise
+      earlier.resolve([savedSkill])
+      await refresh
+    })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id])
+    await act(async () => { documents.resolve() })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
+    expect(view.result.current.composerCommands.map(item => item.id)).not.toContain(`skill-${savedSkill.id}`)
+  } finally {
+    write.resolve(skill)
+    earlier.resolve([savedSkill])
+    await act(async () => { documents.resolve() })
+    await view.unmount()
+  }
+})
+
 it.each(['create', 'refresh'] as const)('keeps references for active readers when skills change during loading (%s)', async action => {
   const gate = Promise.withResolvers<void>()
   jest.mocked(knowledgeRepository.listDocuments).mockImplementation(async () => {
