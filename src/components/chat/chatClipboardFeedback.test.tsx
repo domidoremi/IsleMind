@@ -239,6 +239,39 @@ afterEach(async () => {
   jest.useRealTimers()
 })
 
+describe.each([
+  { label: 'LF', opening: '\n', separator: '\n' },
+  { label: 'CRLF', opening: '\r\n', separator: '\r\n' },
+  { label: 'CR', opening: '\r', separator: '\r' },
+  { label: 'CR opening with CRLF body', opening: '\r', separator: '\r\n' },
+  { label: 'LF opening with CR body', opening: '\n', separator: '\r' },
+])('$label fenced blocks', ({ opening, separator }) => {
+  it.each(['js', ''])('renders all %s code lines and copies their original separators', async language => {
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    const source = ['const first = 1', 'const second = 2', ''].join(separator)
+    const fence = '```'
+    const view = await render(<MessageContent content={fence + language + opening + source + fence} />)
+    expect(view.getByText('const first = 1')).toBeTruthy()
+    expect(view.getByText('const second = 2')).toBeTruthy()
+    expect(view.getByText('2')).toBeTruthy()
+    expect(view.queryByText('3')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(source)
+  })
+
+  it('keeps diagram source lines, preview edges and the original copied source', async () => {
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    const source = ['graph TD', 'A --> B', 'B --> C', ''].join(separator)
+    const fence = '```'
+    const view = await render(<MessageContent content={fence + 'mermaid' + opening + source + fence} />)
+    for (const line of ['graph TD', 'A --> B', 'B --> C']) expect(view.getByText(line)).toBeTruthy()
+    expect(view.getAllByText('A')).toHaveLength(2)
+    expect(view.getAllByText('C')).toHaveLength(2)
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(source)
+  })
+})
+
 it.each(cases)('rich code copy reports %s instead of assuming a resolved promise means success', async (outcome) => {
   clipboardOutcome(outcome)
   const view = await render(<MessageContent content={'```js\nconst answer = 42\n```'} />)

@@ -990,7 +990,7 @@ function DiagramNodePill({ label, foreground, surface, border, borderWidth }: { 
 function countContentLines(content: string): number {
   const trimmed = content.trimEnd()
   if (!trimmed) return 1
-  return trimmed.split(/\r?\n/).length
+  return trimmed.split(/\r\n?|\n/).length
 }
 
 function normalizeFormulaContent(content: string): string {
@@ -1005,7 +1005,7 @@ function normalizeFormulaContent(content: string): string {
 
 function splitSourceLines(content: string): string[] {
   const trimmed = content.trimEnd()
-  return (trimmed || content || ' ').split(/\r?\n/)
+  return (trimmed || content || ' ').split(/\r\n?|\n/)
 }
 
 function tokenizeFormula(formula: string): FormulaToken[] {
@@ -1038,7 +1038,7 @@ function buildDiagramPreview(content: string): DiagramPreview {
     return normalized
   }
 
-  for (const rawLine of content.split(/\r?\n/)) {
+  for (const rawLine of content.split(/\r\n?|\n/)) {
     const line = stripDiagramLine(rawLine)
     if (!line) continue
     const edge = parseDiagramEdge(line)
@@ -1278,7 +1278,7 @@ function CardHeader({
 
 function parseRichContent(content: string, t: TFunction): RichSegment[] {
   const segments: RichSegment[] = []
-  const fenceRegex = /```([^\n`]*)\n?([\s\S]*?)```/g
+  const fenceRegex = /```([^\r\n`]*)(?:\r\n?|\n)?([\s\S]*?)```/g
   let lastIndex = 0
   let match: RegExpExecArray | null
   let index = 0
