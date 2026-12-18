@@ -105,6 +105,8 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
   const { t } = useTranslation(); const { colors } = useAppTheme(); const layout = useWorkspaceLayout()
   const draft = state.drafts.find(d => d.sessionId === session.sessionId || (d.binding.destination.type === 'existing' && d.binding.destination.target.sessionId === session.sessionId))
   const [text, setText] = useState(draft?.text ?? '')
+  const textRef = useRef(text)
+  const updateText = (value: string) => { textRef.current = value; setText(value) }
   const [history, setHistory] = useState<{ viewId: string; connection: number; items: ReadonlyArray<MaterializedItem> }>({ viewId: '', connection: 0, items: [] })
   const { items } = history
   const [cursor, setCursor] = useState(''); const [models, setModels] = useState<ModelOptionsPage>(); const [unknowns, setUnknowns] = useState<UnknownCommandsPage>()
@@ -247,7 +249,10 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
     }, 5000)
     return () => clearInterval(timer)
   }, [leased, active, port])
-  const run = async (action: DesktopAction) => {
+  const run = async (requestedAction: DesktopAction) => {
+    const action = requestedAction.type === 'send' || requestedAction.type === 'steer' || requestedAction.type === 'saveDraft'
+      ? { ...requestedAction, text: textRef.current } : requestedAction
+    if ((action.type === 'send' || action.type === 'steer' || action.type === 'saveDraft') && !action.text.trim()) return
     const sending = action.type === 'send' || action.type === 'sendDraft'
     const writing = isSessionWrite(action)
     const stop = action.type === 'stop'
@@ -373,7 +378,7 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
         if (receipt.status < 1 || receipt.status > 5) throw new Error('Action was not accepted')
         if (stillHere()) {
           if (pending(receipt.status)) track({ sessionId: requestedSessionId, commandId: receipt.commandId })
-          if (sending || action.type === 'steer') setText(current => 'text' in action && current !== action.text ? current : '')
+          if ((sending || action.type === 'steer') && (!('text' in action) || textRef.current === action.text)) updateText('')
           if (sending) messageList.current?.scrollToOffset({ offset: 0, animated: true })
         }
         if (sending) void readHistory('', true)
@@ -576,7 +581,7 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
       {checkingMessage ? <Text accessibilityLiveRegion="polite" style={style}>{t('desktopAgent.messagePending')}</Text> : null}
       {showModelBlocker && (!model || model.status !== 1 || modelNeedsConfirmation) ? <Text accessibilityRole="alert" style={style}>{t(!model || model.status !== 1 ? 'desktopAgent.modelUnconfirmed' : 'desktopAgent.reconfirmDependent')}</Text> : null}
       {steering && steerAccess === 'conformance' ? <Text style={style}>{t('desktopAgent.steerUnverified')}</Text> : null}
-      {draft?.createCommandId ? <Text selectable numberOfLines={3} style={style}>{draft.text}</Text> : <IsleInput accessibilityLabel={t('desktopAgent.message')} placeholder={t('desktopAgent.message')} value={text} onChangeText={setText} multiline numberOfLines={2} inputStyle={{ maxHeight: 96 }} maxLength={48000} />}
+      {draft?.createCommandId ? <Text selectable numberOfLines={3} style={style}>{draft.text}</Text> : <IsleInput accessibilityLabel={t('desktopAgent.message')} placeholder={t('desktopAgent.message')} value={text} onChangeText={updateText} multiline numberOfLines={2} inputStyle={{ maxHeight: 96 }} maxLength={48000} />}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
         {steering ? <IsleButton tone="primary" label={t('desktopAgent.steer')} disabled={writesDisabled || !text.trim()}
           onPress={() => { void run({ type: 'steer', ...intent, text, turnId: session.activeTurnId! }) }} /> : <IsleButton tone="primary" label={t('desktopAgent.send')} disabled={writesDisabled || session.state !== 2 || !!pendingMessage || waitingForUser || model?.status !== 1 || modelNeedsConfirmation || !text.trim()}

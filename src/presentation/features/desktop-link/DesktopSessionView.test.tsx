@@ -33,6 +33,20 @@ jest.mock('@/components/ui/isle', () => {
 
 const leaseGranted = { message: { leaseResponse: { result: { granted: { remainingTtlMs: 15000 } } } } }
 
+function retainedPress(element: ReturnType<Awaited<ReturnType<typeof render>>['getByRole']>): () => void {
+  let fiber = element.unstable_fiber
+  while (fiber !== null) {
+    const props: unknown = fiber.memoizedProps
+    if (props && typeof props === 'object' && 'onPress' in props && typeof props.onPress === 'function') {
+      const handler = props.onPress
+      return () => { handler() }
+    }
+    if (fiber.return === null || typeof fiber.return.type === 'string') break
+    fiber = fiber.return
+  }
+  throw new Error('Press handler unavailable')
+}
+
 function fixture() {
   const session = {
     sessionId: 'remote-session', runtimeEpoch: 'runtime-a', environmentId: 'local', projectId: 'project', agentProfileId: 'profile',
@@ -770,6 +784,86 @@ it('gets access, waits for the submitted message, and shows a reply that arrives
   await screen.findByText('Calendar updated.')
   await waitFor(() => expect(screen.getByRole('button', { name: 'desktopAgent.send' })).toBeEnabled())
   await screen.unmount()
+})
+
+it.each(['send', 'steer', 'saveDraft'] as const)('uses the current message for %s when typing and pressing arrive before a render', async operation => {
+  const f = operation === 'steer' ? steeringFixture().f : fixture()
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Earlier text')
+    const input = screen.getByLabelText('desktopAgent.message')
+    const press = retainedPress(screen.getByRole('button', { name: `desktopAgent.${operation}` }))
+    await act(async () => {
+      input.props.onChangeText('Current text')
+      press()
+    })
+    expect(f.execute.mock.calls.flatMap(([action]) => action.type === operation ? [action] : [])).toEqual([
+      expect.objectContaining({ type: operation, text: 'Current text' }),
+    ])
+  } finally { await screen.unmount() }
+})
+
+it.each(['send', 'steer', 'saveDraft'] as const)('does not %s an earlier message when it is cleared before a render', async operation => {
+  const f = operation === 'steer' ? steeringFixture().f : fixture()
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Earlier text')
+    const input = screen.getByLabelText('desktopAgent.message')
+    const press = retainedPress(screen.getByRole('button', { name: `desktopAgent.${operation}` }))
+    await act(async () => {
+      input.props.onChangeText('   ')
+      press()
+    })
+    expect(f.execute.mock.calls.some(([action]) => action.type === operation)).toBe(false)
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', '   ')
+    if (operation === 'saveDraft') expect(screen.queryByRole('button', { name: 'desktopAgent.saveDraft' })).toBeNull()
+    else expect(screen.getByRole('button', { name: `desktopAgent.${operation}` })).toBeDisabled()
+  } finally { await screen.unmount() }
+})
+
+it.each(['send', 'steer'] as const)('keeps the submitted message fixed while %s waits for session access', async operation => {
+  const f = operation === 'steer' ? steeringFixture().f : fixture()
+  const accessType = f.state.leasedSessions.includes(f.session.sessionId) ? 'renewSession' : 'acquireSession'
+  let grant!: (value: unknown) => void
+  const pending = new Promise(resolve => { grant = resolve })
+  const execute = f.execute.getMockImplementation()!
+  f.execute.mockImplementation(action => action.type === accessType ? pending : execute(action))
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Submitted text')
+    await fireEvent.press(screen.getByRole('button', { name: `desktopAgent.${operation}` }))
+    expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ type: accessType }))
+    expect(f.execute.mock.calls.some(([action]) => action.type === operation)).toBe(false)
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Next message')
+    await act(async () => grant(leaseGranted))
+    expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ type: operation, text: 'Submitted text' }))
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Next message')
+  } finally {
+    await act(async () => grant(leaseGranted))
+    await screen.unmount()
+  }
+})
+
+it.each(['send', 'steer'] as const)('keeps the next message typed while %s is awaiting its acknowledgement', async operation => {
+  const f = operation === 'steer' ? steeringFixture().f : fixture()
+  let acknowledge!: (value: unknown) => void
+  const pending = new Promise(resolve => { acknowledge = resolve })
+  const execute = f.execute.getMockImplementation()!
+  f.execute.mockImplementation(action => action.type === operation ? pending : execute(action))
+  const screen = await render(<DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Submitted text')
+    await fireEvent.press(screen.getByRole('button', { name: `desktopAgent.${operation}` }))
+    expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ type: operation, text: 'Submitted text' }))
+    await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Next message')
+    await act(async () => acknowledge({ message: { submitResponse: { result: { durableReceipt: {
+      commandId: `${operation}-a`, sessionId: f.session.sessionId, status: 1,
+    } } } } }))
+    expect(screen.getByLabelText('desktopAgent.message')).toHaveProp('value', 'Next message')
+  } finally {
+    await act(async () => acknowledge({}))
+    await screen.unmount()
+  }
 })
 
 it.each(['lease denied', 'not admitted'] as const)('keeps the message when sending is %s', async failure => {
