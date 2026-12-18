@@ -11,6 +11,12 @@ const MarkdownIt = require('markdown-it')
 const i18n = createInstance()
 let t: TFunction
 
+interface ExportBlock {
+  type: string
+  tag: string
+  content: string
+}
+
 const message: Message = {
   id: 'answer', role: 'assistant', timestamp: 1788854500366, status: 'done',
   content: 'Legacy content', responseText: '  Answer [1].  ',
@@ -168,4 +174,77 @@ it('provides source disclosure and fallback labels in every supported language',
     }
     expect(localT('messageBubble.exportSourcesConfirmMessage')).not.toBe('messageBubble.exportSourcesConfirmMessage')
   }
+})
+
+describe('message boundaries after unfinished code fences', () => {
+  const parser = new MarkdownIt()
+  const following: Message = { id: 'following', role: 'assistant', timestamp: 1788854500366, status: 'done', content: 'Following answer.' }
+  const retainedMessage = (content: string): Message => ({ ...message, role: 'user', content, responseText: undefined, citations: undefined })
+  const blocks = (text: string): ExportBlock[] => parser.parse(text, {})
+
+  it.each([
+    ['backticks', '```js\nconst value = 1'],
+    ['tildes', '~~~text\nFirst code'],
+    ['long fence', '`````markdown\n```\nFirst code'],
+    ['opening only', '```'],
+    ['opening with info only', '~~~text'],
+    ['a new opening after a closed block', '```text\nEarlier code\n```\n\n```js'],
+    ['short closing', '````js\nFirst code\n```'],
+    ['other closing character', '```js\nFirst code\n~~~'],
+    ['closing with text', '```js\nFirst code\n``` extra'],
+    ['four-space closing', '```js\nFirst code\n    ```'],
+    ['non-ASCII closing indentation', '```js\nFirst code\n\u00a0```'],
+  ])('keeps the next message outside %s', (_label, content) => {
+    const messages = [retainedMessage(content), following]
+    const before = JSON.stringify(messages)
+    const text = formatSelectedMessagesForExport(messages, t)
+    const tokens = blocks(text)
+    expect(tokens.filter(token => token.type === 'heading_open' && token.tag === 'h2')).toHaveLength(2)
+    expect(tokens.find(token => token.type === 'fence')?.content).not.toContain('Following answer.')
+    expect(tokens.some(token => token.type === 'inline' && token.content === 'Following answer.')).toBe(true)
+    expect(text).toContain(content)
+    expect(JSON.stringify(messages)).toBe(before)
+  })
+
+  it.each(['\n', '\r\n', '\r'])('keeps original body line breaks %j while separating source notes and the next message', separator => {
+    const content = ['Introduction.', '', '   ~~~~text', 'First code'].join(separator)
+    const original = { ...retainedMessage(content), citations: message.citations }
+    const text = formatSelectedMessagesForExport([original, following], t, { includeSources: true })
+    const tokens = blocks(text)
+    expect(tokens.filter(token => token.type === 'heading_open' && token.tag === 'h2')).toHaveLength(2)
+    expect(tokens.filter(token => token.type === 'heading_open' && token.tag === 'h3')).toHaveLength(1)
+    expect(tokens.find(token => token.type === 'fence')?.content).toBe('First code\n')
+    expect(text).toContain(content)
+  })
+
+  it.each(['```', '~~~'])('separates the source section of the final message after %s', fence => {
+    const content = fence + 'text\nFirst code'
+    const original = { ...retainedMessage(content), citations: message.citations }
+    const text = formatSelectedMessagesForExport([original], t, { includeSources: true })
+    const tokens = blocks(text)
+    expect(tokens.filter(token => token.type === 'heading_open' && token.tag === 'h3')).toHaveLength(1)
+    expect(tokens.find(token => token.type === 'fence')?.content).toBe('First code\n')
+    expect(tokens.some(token => token.type === 'inline' && token.content === t('messageBubble.exportSourcesTitle'))).toBe(true)
+  })
+
+  it.each([
+    '```js\nFirst code\n```',
+    '~~~text\nFirst code\n~~~~~',
+    '```js\nFirst code\n  ```\t',
+    '> ```js\n> First code',
+    '- ```js\n  First code',
+    'Paragraph.\n\n    ```\n    First code',
+    '```bad`info\nNot a fence.',
+    'Ordinary text with `inline code`.',
+  ])('preserves bodies that already end before the next message: %j', content => {
+    const text = formatSelectedMessagesForExport([retainedMessage(content), following], t)
+    expect(text).toContain('\n\n' + content.trim() + '\n\n---\n\n')
+    expect(blocks(text).filter(token => token.type === 'heading_open' && token.tag === 'h2')).toHaveLength(2)
+  })
+
+  it.each([{}, { includeSources: false }, { includeSources: true }])('keeps an unfinished final body without sources unchanged: %j', options => {
+    const content = '```js\nFirst code'
+    const text = formatSelectedMessagesForExport([retainedMessage(content)], t, options)
+    expect(text.endsWith('\n\n' + content)).toBe(true)
+  })
 })

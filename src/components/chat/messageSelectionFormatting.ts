@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next'
+import { MarkdownIt } from 'react-native-markdown-display'
 
 import { containsSensitiveText, redactSensitiveText } from '@/core'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
@@ -6,6 +7,14 @@ import type { Message } from '@/types/chatContracts'
 import { safeHttpUrl } from '@/utils/sourceUrlSafety'
 
 const MESSAGE_QUOTE_DRAFT_LIMIT = 6000
+const exportMarkdownParser = new MarkdownIt()
+
+interface ExportMarkdownBlock {
+  type: string
+  level: number
+  markup: string
+  map: [number, number] | null
+}
 
 export function isMessageSelectable(message: Message): boolean {
   return message.status !== 'sending' && message.status !== 'streaming'
@@ -69,6 +78,21 @@ function formatMessageSources(message: Message, t: TFunction): string {
   return `\n\n### ${t('messageBubble.exportSourcesTitle')}\n\n${t('messageBubble.exportSourcesNotice')}\n\n${sources.join('\n')}`
 }
 
+function closeMessageCodeFence(body: string): string {
+  if (!/`{3}|~{3}/.test(body)) return body
+  const blocks: ExportMarkdownBlock[] = exportMarkdownParser.parse(body, {})
+  const last = blocks[blocks.length - 1]
+  if (last?.type !== 'fence' || last.level !== 0 || !last.map) return body
+  // Inspect normalized line numbers without changing the exported body. A fence
+  // ending at EOF may already have a closing line, including a longer delimiter.
+  const lines = body.replace(/\r\n?/g, '\n').split('\n')
+  const [start, end] = last.map
+  if (end !== lines.length) return body
+  const closing = new RegExp(`^ {0,3}${last.markup[0]}{${last.markup.length},}[ \t]*$`)
+  if (end > start + 1 && closing.test(lines[end - 1])) return body
+  return `${body}\n${last.markup}`
+}
+
 export function formatSelectedMessagesForExport(
   messages: Message[],
   t: TFunction,
@@ -79,6 +103,8 @@ export function formatSelectedMessagesForExport(
     const date = new Date(message.timestamp)
     const timestamp = Number.isFinite(date.getTime()) ? date.toLocaleString(language) : '—'
     const body = readVisibleChatMessageText(message, t).trim() || t('messageBubble.emptyResponse')
-    return `## ${index + 1}. ${role} · ${timestamp}\n\n${body}${includeSources ? formatMessageSources(message, t) : ''}`
+    const sources = includeSources ? formatMessageSources(message, t) : ''
+    const boundedBody = sources || index < messages.length - 1 ? closeMessageCodeFence(body) : body
+    return `## ${index + 1}. ${role} · ${timestamp}\n\n${boundedBody}${sources}`
   }).join('\n\n---\n\n')
 }

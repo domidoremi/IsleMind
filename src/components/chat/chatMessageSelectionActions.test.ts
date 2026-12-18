@@ -70,6 +70,34 @@ it('copies the user example and public assistant answer without internal text, s
   expect(JSON.stringify(selectedMessages)).toBe(before)
 })
 
+it.each(['native', 'web'] as const)('keeps message boundaries in identical copied and %s exported Markdown', async target => {
+  const platform = jest.replaceProperty(Platform, 'OS', target === 'web' ? 'web' : 'android')
+  const download = jest.spyOn(BrowserFileDownload, 'downloadBrowserTextFile').mockReturnValue('blob:message-boundaries')
+  const messages: Message[] = [
+    { ...message, role: 'user', content: '```text\nFirst code', citations: undefined },
+    { ...message, id: 'following', content: 'Following answer.', citations: undefined },
+  ]
+  const before = JSON.stringify(messages)
+  try {
+    expect(await copySelectedMessagesToClipboard({ selectedMessages: messages, dialog, t })).toBe(true)
+    const copied = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0]
+    expect(copied).toContain('First code\n```\n\n---\n\n## 2. Assistant')
+    expect(await exportSelectedMessagesMarkdown({ conversation, selectedMessages: messages, dialog, t })).toBe(true)
+    expect(jest.mocked(Clipboard.setStringAsync).mock.calls[1][0]).toBe(copied)
+    if (target === 'web') {
+      expect(download).toHaveBeenCalledWith(copied, 'Atlas-messages.md', 'text/markdown;charset=utf-8')
+      expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+    } else {
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(expect.any(String), copied, { encoding: 'utf8' })
+      expect(download).not.toHaveBeenCalled()
+    }
+    expect(JSON.stringify(messages)).toBe(before)
+  } finally {
+    download.mockRestore()
+    platform.restore()
+  }
+})
+
 it.each(['false', 'rejection'])('does not claim an ordinary copy when the clipboard reports %s', async (failure) => {
   if (failure === 'false') jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false)
   else jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Unavailable'))
