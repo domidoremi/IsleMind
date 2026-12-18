@@ -1599,21 +1599,36 @@ function parseDelimitedTablePreview(text: string, delimiter: ',' | '\t', rowLimi
   const rows: string[][] = []
   let totalRowCount = 0
   let lineStart = 0
+  let quoted = false
+  let hasCellContent = false
   for (let index = 0; index <= trimmed.length; index += 1) {
-    const isLineEnd = index === trimmed.length || trimmed[index] === '\n'
-    if (!isLineEnd) continue
-
-    const rawLine = trimmed.slice(lineStart, index).replace(/\r$/, '')
-    lineStart = index + 1
-    if (!rawLine.trim()) continue
-
-    if (rows.length < rowLimit) {
-      const row = delimiter === ',' ? parseCsvLine(rawLine) : rawLine.split('\t').map((cell) => cell.trim())
-      if (!row.some(Boolean)) continue
-      rows.push(row)
+    const char = trimmed[index]
+    if (delimiter === ',' && char === '"') {
+      if (quoted && trimmed[index + 1] === '"') {
+        hasCellContent = true
+        index += 1
+      } else {
+        quoted = !quoted
+      }
+      continue
+    }
+    const isLineEnd = index === trimmed.length || (!quoted && (char === '\n' || char === '\r'))
+    if (!isLineEnd) {
+      if ((quoted || char !== delimiter) && char?.trim()) hasCellContent = true
+      continue
     }
 
-    totalRowCount += 1
+    // Apply the same empty-cell rule before and after the preview limit.
+    if (hasCellContent) {
+      if (rows.length < rowLimit) {
+        const rawLine = trimmed.slice(lineStart, index)
+        rows.push(delimiter === ',' ? parseCsvLine(rawLine) : rawLine.split('\t').map((cell) => cell.trim()))
+      }
+      totalRowCount += 1
+    }
+    if (char === '\r' && trimmed[index + 1] === '\n') index += 1
+    lineStart = index + 1
+    hasCellContent = false
   }
 
   return totalRowCount > 0

@@ -112,7 +112,9 @@ it.each(['monet', 'animal-island-ui'])('uses %s body typography in the editable 
 })
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, options?: { count?: number }) => key === 'messageContent.truncatedTableRows' ? `${key}:${options?.count}` : key,
+}) }))
 jest.mock('@/hooks/useAppTheme', () => ({
   useAppTheme: () => ({ colors: jest.requireActual('@/theme/colors').getColors(mockMode, mockFamily), canonicalThemeId: mockFamily }),
 }))
@@ -468,6 +470,86 @@ it.each([
   await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
   expect(Clipboard.setStringAsync).toHaveBeenCalledWith(original)
   expect(view.getByRole('button', { name: 'common.copy. common.copied' })).toBeTruthy()
+})
+
+describe.each([
+  { label: 'LF', separator: '\n' },
+  { label: 'CRLF', separator: '\r\n' },
+  { label: 'CR', separator: '\r' },
+])('$label delimited records', ({ separator }) => {
+  it.each(['csv', 'tsv'])('renders every %s record and copies the original source', async language => {
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    const delimiter = language === 'csv' ? ',' : '\t'
+    const firstName = language === 'csv' ? '"Alpha, one"' : '"Alpha'
+    const source = [['name', 'value'], [firstName, '42'], ['Beta', '99']]
+      .map(row => row.join(delimiter)).join(separator) + separator
+    const fence = '```'
+    const view = await render(<MessageContent content={fence + language + '\n' + source + fence} />)
+    for (const cell of ['name', 'value', language === 'csv' ? 'Alpha, one' : firstName, '42', 'Beta', '99']) {
+      expect(view.getByText(cell, { normalizer: text => text })).toBeTruthy()
+    }
+    expect(view.queryByText(/^messageContent.truncatedTableRows/)).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(source)
+  })
+
+  it('keeps quoted CSV newlines, commas and escaped quotes in one cell', async () => {
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    const note = `First "quoted", line${separator}${separator}Second line`
+    const source = `name,note,value${separator}Alpha,"First ""quoted"", line${separator}${separator}Second line",42${separator}Beta,plain,99${separator}`
+    const fence = '```'
+    const view = await render(<MessageContent content={fence + 'csv\n' + source + fence} />)
+    for (const cell of ['name', 'note', 'value', 'Alpha', note, '42', 'Beta', 'plain', '99']) {
+      expect(view.getByText(cell, { normalizer: text => text }).props.children).toBe(cell)
+    }
+    expect(view.queryByText(/^messageContent.truncatedTableRows/)).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(source)
+  })
+
+  it('limits the preview by CSV records while copying every original record', async () => {
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    const records = Array.from({ length: 81 }, (_, index) => `row${index},"note${index}${separator}continued"`)
+    const source = ['name,note', '', ...records, ''].join(separator)
+    const fence = '```'
+    const view = await render(<MessageContent content={fence + 'csv\n' + source + fence} />)
+    expect(view.getByText('row78')).toBeTruthy()
+    expect(view.getByText(`note78${separator}continued`, { normalizer: text => text })).toBeTruthy()
+    expect(view.queryByText('row79')).toBeNull()
+    expect(view.queryByText('row80')).toBeNull()
+    expect(view.getByText('messageContent.truncatedTableRows:2')).toBeTruthy()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(source)
+  })
+
+  it.each([79, 80, 81])('skips empty CSV records on both sides of the %s-record boundary', async count => {
+    const records = Array.from({ length: count - 1 }, (_, index) => `item-${index},value`)
+    records.splice(78, 0, ',,', '"",""', '   ')
+    const source = ['', ',,', '"",""', 'name,value', ...records, ',,', '"",""', ''].join(separator)
+    const fence = '```'
+    const view = await render(<MessageContent content={fence + 'csv\n' + source + fence} />)
+    expect(view.getAllByText(/^item-\d+$/)).toHaveLength(Math.min(count, 80) - 1)
+    if (count > 80) expect(view.getByText('messageContent.truncatedTableRows:1')).toBeTruthy()
+    else expect(view.queryByText(/^messageContent.truncatedTableRows/)).toBeNull()
+  })
+})
+
+it.each(['csv', 'tsv'])('renders mixed record separators in %s without changing empty fields or copied text', async language => {
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+  const delimiter = language === 'csv' ? ',' : '\t'
+  const source = ['name', 'note', 'value'].join(delimiter) + '\r'
+    + ['Alpha', '', '42'].join(delimiter) + '\r\n'
+    + ['', 'Beta', '99'].join(delimiter) + '\n'
+    + ['Gamma', 'plain', ''].join(delimiter) + '\r'
+  const fence = '```'
+  const view = await render(<MessageContent content={fence + language + '\n' + source + fence} />)
+  for (const cell of ['name', 'note', 'value', 'Alpha', '42', 'Beta', '99', 'Gamma', 'plain']) {
+    expect(view.getByText(cell)).toBeTruthy()
+  }
+  expect(view.getAllByText(' ', { normalizer: text => text })).toHaveLength(3)
+  expect(view.queryByText(/^messageContent.truncatedTableRows/)).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+  expect(Clipboard.setStringAsync).toHaveBeenCalledWith(source)
 })
 
 it.each(cases)('draft copy reports %s and preserves the full editable draft', async (outcome) => {
