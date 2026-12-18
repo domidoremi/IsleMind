@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.284` |
-| 源码 Android 版本码 | `409` |
+| 当前源码版本 | `1.1.285` |
+| 源码 Android 版本码 | `410` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 修复聊天中已删除或重新生成的消息仍被选中的问题，选区清空后自动退出多选。
 - 修复复制或导出聊天消息时，未闭合代码块吞入后续消息或来源说明的问题。
-- 网页版支持将所选聊天消息导出为 Markdown 文件。
 
-[完整更新说明](docs/release/v1.1.284.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.285.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

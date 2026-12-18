@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.284` |
-| Source Android versionCode | `409` |
+| Current source version | `1.1.285` |
+| Source Android versionCode | `410` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed deleted messages or messages that resume generating staying selected in chat. Multi-select now closes when no selection remains.
 - Fixed unclosed code blocks swallowing later messages or source notes when copying or exporting chats.
-- Added Markdown file export for selected chat messages on the web.
 
-[Full update notes](docs/release/v1.1.284.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.285.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

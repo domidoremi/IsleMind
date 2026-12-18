@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.284",
-  "sourceAndroidVersionCode": 409,
-  "includedThroughCommit": "ff86fc8011515bf62e8097d1f0d77b9ae2691a1b",
+  "sourceVersion": "1.1.285",
+  "sourceAndroidVersionCode": 410,
+  "includedThroughCommit": "3b40323e1291f5a16e1241fbc9a8808fcc4edca6",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.283",
-    "previousVersionCommit": "f564eb66f0b3a544bddcdefbf88f3aae51053ea4",
-    "previousIncludedThroughCommit": "cb7e03b3362c92b222809aa92da305afd8f9b40f",
+    "previousVersion": "1.1.284",
+    "previousVersionCommit": "7580b7664171269f91c8ca7df11f0d50c3739c5c",
+    "previousIncludedThroughCommit": "ff86fc8011515bf62e8097d1f0d77b9ae2691a1b",
     "verifiedLatestPushes": [
-      "ff86fc8011515bf62e8097d1f0d77b9ae2691a1b"
+      "3b40323e1291f5a16e1241fbc9a8808fcc4edca6"
     ],
-    "checkpointReason": "修复复制或导出聊天消息时，顶层未闭合代码围栏吞入后续消息及来源说明的问题。该修复影响复制和导出内容的可读性与消息边界，单独形成补丁源码版本。新增 29 项回归，其中先写的 26 项在修复前有 15 项失败、11 项通过；实现后格式化定向测试 57 项、操作层定向测试 78 项通过，合计 135 项，实际源码独立复核未发现阻塞。覆盖反引号与波浪号、围栏长度与有效闭合、多代码块、三种换行、嵌套容器、来源独立解析，以及普通复制与 Web／原生导出内容一致；原消息和末尾无来源正文保持不变。临时测试配置隔离三个无关的用户未提交模块并保留读取保护，测试辅助文件已删除。未运行全仓测试或任何 TypeScript 检查，真实浏览器和真机行为还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复聊天多选中已删除或重新进入生成状态的消息仍占据选区、空选区工具栏未退出的问题。该修复影响消息批量操作的状态一致性，单独形成补丁源码版本。新增 7 项回归，修复前 6 项复现问题、1 项兼容性检查通过；实现后多选状态与导航两组定向测试共 175 项通过，实际源码独立复核未发现阻塞。覆盖全部或部分删除、sending／streaming 状态、复制排除生成中正文、完成后显式重选，以及未选回复更新期间保持来源确认与导出有效。测试使用临时配置隔离三个无关的用户未提交模块并保留读取保护，三份临时辅助文件已删除。未运行全仓测试或 TypeScript 检查，真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
