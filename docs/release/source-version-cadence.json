@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.264",
-  "sourceAndroidVersionCode": 389,
-  "includedThroughCommit": "80b1bf71d2b67633868aecb44fe4ae1a83e7e02b",
+  "sourceVersion": "1.1.265",
+  "sourceAndroidVersionCode": 390,
+  "includedThroughCommit": "015ea9344ef242a781e3ea1d34458b8a47fec187",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.263",
-    "previousVersionCommit": "a0be7167d8652de3343da0859f0001442525a9bb",
-    "previousIncludedThroughCommit": "2023349e5baec3fa2b34e190da40eb0c669ac0df",
+    "previousVersion": "1.1.264",
+    "previousVersionCommit": "68fd1be98141c99bed2bfe13795cb670929957e6",
+    "previousIncludedThroughCommit": "80b1bf71d2b67633868aecb44fe4ae1a83e7e02b",
     "verifiedLatestPushes": [
-      "8bb42b9a2f4f6ce8007ab83e139af7937c0a7f6a",
-      "80b1bf71d2b67633868aecb44fe4ae1a83e7e02b"
+      "015ea9344ef242a781e3ea1d34458b8a47fec187"
     ],
-    "checkpointReason": "修复清空草稿后输入框被旧恢复任务阻塞，以及取消语音转写后重录被旧任务误删录音的问题，改善聊天输入与重录的可靠性，形成补丁源码版本。草稿 97 项和语音 25 项针对性检查通过，两项修复均已完成独立只读复核。未运行全仓测试或全仓类型检查，真机录音与真实存储交错还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复切换会话再返回后输入框被旧草稿恢复任务阻塞，并让同一排队草稿的重复恢复请求等待原操作，避免在存储操作挂起时反复恢复，形成补丁源码版本。受影响的草稿 Hook 99 项和命令层 28 项离线检查通过，补充失败后重试及删除、替换、reset 的 5 项边界检查复跑通过；已完成独立只读复核。未运行全仓测试或全仓类型检查，真机与真实持久化存储交错还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
