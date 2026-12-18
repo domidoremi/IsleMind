@@ -125,6 +125,7 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     const cycle = poll.current
     if (!cycle || cycle.port !== port || actionInFlight.current || opening.current) return
     actionInFlight.current = true; setBusy(true); setError(false)
+    const requestedPairing = state ? pairingKey(state) : ''
     try {
       const result = await port.execute(action) as BridgeMessage
       if (poll.current !== cycle) return
@@ -132,8 +133,13 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
       if (result?.message && 'sessionsPage' in result.message) setNextSessions(result.message.sessionsPage.nextPageCursor)
       if (action.type === 'session') {
         if (!result?.message || !('sessionSnapshot' in result.message) || result.message.sessionSnapshot.sessionId !== action.sessionId) throw new Error('Session unavailable')
-        setSelected(action.sessionId)
+        const readId = await readState(cycle)
+        if (poll.current !== cycle || readId > cycle.publishedReadId) return
+        const next = cycle.latest
+        if (!next?.connected || pairingKey(next) !== requestedPairing || !next.sessions.some(s => s.sessionId === action.sessionId)) throw new Error('Session unavailable')
+        setSelected(action.sessionId); setError(false)
         if (created?.sessionId === action.sessionId) setCreated(undefined)
+        return
       }
       if (action.type === 'status' && state && result?.message && 'commandStatus' in result.message) {
         const status = result.message.commandStatus.result

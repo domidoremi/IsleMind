@@ -133,6 +133,88 @@ it('never renders an old session with a replacement port', async () => {
   await screen.unmount()
 })
 
+it.each((['same pairing', 'disconnected', 'different pairing'] as const).flatMap(outcome =>
+  (['session response', 'state read'] as const).map(phase => ({ outcome, phase }))))(
+  'checks the current pairing before manually opening a session ($outcome, $phase)', async ({ outcome, phase }) => {
+    jest.useFakeTimers()
+    let resume!: () => void
+    const delayed = new Promise<void>(resolve => { resume = resolve })
+    try {
+      const session = { sessionId: 'opened-session', state: 2 } as DesktopNativeView['sessions'][number]
+      let view = { ...connectedView(), sessions: [session] }
+      let opening = false
+      let openingReadStarted = false
+      const state = jest.fn(async () => {
+        const snapshot = view
+        if (opening && phase === 'state read' && !openingReadStarted) {
+          openingReadStarted = true; await delayed
+        }
+        return snapshot
+      })
+      const execute = jest.fn(async (action: DesktopAction) => {
+        if (action.type === 'session') {
+          opening = true
+          if (phase === 'session response') await delayed
+          return { message: { sessionSnapshot: session } }
+        }
+        return {}
+      })
+      const screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+      await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.untitledSession' }))
+      expect(opening).toBe(true)
+      expect(openingReadStarted).toBe(phase === 'state read')
+      if (outcome === 'disconnected') view = { ...view, connected: false }
+      if (outcome === 'different pairing') view = { ...view, bootstrap: { ...view.bootstrap!, bridgeIdentityEpoch: 'epoch-b' } }
+      await act(() => { jest.advanceTimersByTime(750) })
+      await act(async () => { resume() })
+
+      if (outcome === 'same pairing') expect(screen.getByText('session:opened-session')).toBeTruthy()
+      else {
+        expect(screen.queryByText('session:opened-session')).toBeNull()
+        expect(screen.getByText(outcome === 'disconnected' ? 'desktopAgent.offline' : 'desktopAgent.online')).toBeTruthy()
+      }
+      await screen.unmount()
+    } finally { resume(); jest.useRealTimers() }
+  },
+)
+
+it('clears a failed manual state read when a newer poll permits opening', async () => {
+  jest.useFakeTimers()
+  let finishOpening!: () => void
+  let finishPoll!: () => void
+  const openingResponse = new Promise<void>(resolve => { finishOpening = resolve })
+  const pollResponse = new Promise<void>(resolve => { finishPoll = resolve })
+  try {
+    const session = { sessionId: 'opened-session', state: 2 } as DesktopNativeView['sessions'][number]
+    const view = { ...connectedView(), sessions: [session] }
+    let opening = false
+    let openingReadStarted = false
+    const state = jest.fn(async () => {
+      if (opening && !openingReadStarted) {
+        openingReadStarted = true; await openingResponse
+        throw new Error('Opening read failed')
+      }
+      if (opening) await pollResponse
+      return view
+    })
+    const execute = jest.fn(async (action: DesktopAction) => {
+      if (action.type === 'session') { opening = true; return { message: { sessionSnapshot: session } } }
+      return {}
+    })
+    const screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+    await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.untitledSession' }))
+    expect(openingReadStarted).toBe(true)
+    const readsBeforePoll = state.mock.calls.length
+    await act(() => { jest.advanceTimersByTime(750) })
+    expect(state).toHaveBeenCalledTimes(readsBeforePoll + 1)
+    await act(async () => { finishOpening(); finishPoll() })
+
+    await fireEvent.press(screen.getByText('session:opened-session'))
+    expect(screen.queryByText('desktopAgent.error')).toBeNull()
+    await screen.unmount()
+  } finally { finishOpening(); finishPoll(); jest.useRealTimers() }
+})
+
 it.each(['resolved', 'rejected'] as const)('retires a %s scan when the port changes and permits a new scan', async outcome => {
   let finishScan!: (code: string) => void
   let failScan!: (error: Error) => void
