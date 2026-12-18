@@ -107,6 +107,67 @@ it('carries the selected plan to a newly created conversation and clears it for 
   expect(screen.result.current.setupConversation.routingPlan).toBeUndefined()
 })
 
+describe('setup selection reconciliation', () => {
+  beforeEach(() => {
+    const modelSelection = jest.requireMock<typeof import('./chatModelSelection')>('./chatModelSelection')
+    const actualSelection = jest.requireActual<typeof import('./chatModelSelection')>('./chatModelSelection')
+    jest.spyOn(modelSelection, 'pickReadyProviderForNewConversation').mockImplementation(actualSelection.pickReadyProviderForNewConversation)
+    jest.spyOn(useSettingsStore.getState(), 'rememberPreferredModel').mockResolvedValue(undefined)
+  })
+
+  it.each((['fixed', 'fallback'] as const).flatMap(mode =>
+    (['removed model', 'disabled provider', 'removed provider'] as const).map(change => ({ mode, change })),
+  ))('preserves routing-plan targets when availability changes: $mode / $change', async ({ mode, change }) => {
+    const alternate = { ...provider, id: 'two', models: ['model-c'] }
+    const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'selected-plan', name: 'Selected plan',
+      mode, primary: { providerId: provider.id, model: 'model-a' }, crossProvider: 'ask',
+      ...(mode === 'fallback' ? { backup: { providerId: alternate.id, model: 'model-c' } } : {}) }
+    const input = options([provider, alternate])
+    const screen = await renderHook(useChatSetupWorkspaceState, { initialProps: input })
+    try {
+      await act(() => { expect(screen.result.current.switchSetupProviderModel(provider, 'model-a', plan)).toBe(true) })
+      const providers = change === 'removed provider' ? [alternate]
+        : [{ ...provider, ...(change === 'removed model' ? { models: ['model-b'] } : { enabled: false }) }, alternate]
+      jest.spyOn(useSettingsStore, 'getState').mockReturnValue({ ...useSettingsStore.getState(), providers })
+      await screen.rerender({ ...input, providers })
+      expect(screen.result.current.setupConversation).toMatchObject({ ...plan.primary, routingPlan: plan })
+      expect(screen.result.current.homeProvider?.id).toBe(change === 'removed provider' ? undefined : provider.id)
+      await act(async () => { expect(await screen.result.current.submitSetup('Keep this draft', [])).toBe(false) })
+      expect(input.createConversation).not.toHaveBeenCalled()
+      expect(sendConversationMessage).not.toHaveBeenCalled()
+      expect(input.applyQuickStartDraft).toHaveBeenCalledWith('Keep this draft', [], true)
+      expect(input.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'chat.modelUnavailable', message: 'chat.chooseAvailableModel', actionLabel: 'chat.selectModel',
+      }))
+      const availableProvider = change === 'removed model' ? providers[0] : alternate
+      const availableModel = availableProvider.models[0]
+      await act(() => { expect(screen.result.current.switchSetupProviderModel(availableProvider, availableModel)).toBe(true) })
+      expect(screen.result.current.setupConversation).toMatchObject({ providerId: availableProvider.id, model: availableModel })
+      expect(screen.result.current.setupConversation.routingPlan).toBeUndefined()
+    } finally { await screen.unmount() }
+  })
+
+  it.each(['removed model', 'disabled provider', 'removed provider'] as const)(
+    'still reconciles a regular model selection after %s', async change => {
+      const alternate = { ...provider, id: 'two', models: ['model-c'] }
+      const input = options([provider, alternate])
+      const screen = await renderHook(useChatSetupWorkspaceState, { initialProps: input })
+      try {
+        await act(() => { expect(screen.result.current.switchSetupProviderModel(provider, 'model-a')).toBe(true) })
+        const providers = change === 'removed provider' ? [alternate]
+          : [{ ...provider, ...(change === 'removed model' ? { models: ['model-b'] } : { enabled: false }) }, alternate]
+        jest.spyOn(useSettingsStore, 'getState').mockReturnValue({ ...useSettingsStore.getState(), providers })
+        await screen.rerender({ ...input, providers })
+        const availableProvider = change === 'removed model' ? providers[0] : alternate
+        expect(screen.result.current.setupConversation).toMatchObject({
+          providerId: availableProvider.id, model: availableProvider.models[0],
+        })
+        expect(screen.result.current.setupConversation.routingPlan).toBeUndefined()
+      } finally { await screen.unmount() }
+    },
+  )
+})
+
 it.each([
   'decline B', 'confirm B', 'explicitly select B', 'decline B after strategy edit', 'decline B after consent edit',
   'reselect group with B after strategy edit', 'confirm B after A is deleted', 'exclude text-only B for an image after A is deleted',

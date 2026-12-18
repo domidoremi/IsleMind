@@ -126,14 +126,14 @@ export function useChatSetupWorkspaceState({
   const defaultHomeProvider = useMemo(() => pickReadyProviderForNewConversation(providers, settings.defaultProvider, modelAccessSettings, modelAccessHasRules), [modelAccessHasRules, modelAccessSettings, providers, settings.defaultProvider])
   const setupSelectedProvider = setupSelectedProviderId ? quickModelProviders.find((item) => item.id === setupSelectedProviderId) : undefined
   const groupPlan = setupRoutingPlan?.mode === 'group' ? setupRoutingPlan : undefined
-  const groupPreferenceId = groupPlan ? setupSelectedProviderId : null
-  const groupPreferenceModel = groupPlan ? setupSelectedModel : null
-  const homeProvider = groupPlan ? providers.find(item => item.id === groupPreferenceId)
+  const planProviderId = setupRoutingPlan ? setupSelectedProviderId : null
+  const planModel = setupRoutingPlan ? setupSelectedModel : null
+  const homeProvider = setupRoutingPlan ? providers.find(item => item.id === planProviderId)
     : (setupSelectionExplicit ? setupSelectedProvider : undefined) ?? (rememberedModel ? rememberedProvider : undefined) ?? defaultHomeProvider ?? quickModelProviders[0]
   const homeProviderModels = useMemo(() => homeProvider ? getPolicyAllowedProviderModels(homeProvider, modelAccessSettings, { limit: CHAT_MODEL_QUICK_OPTION_PROVIDER_LIMIT }) : [], [homeProvider, modelAccessSettings])
   const preferredSetupModel = homeProvider?.id === rememberedProvider?.id && rememberedModel
     ? rememberedModel : homeProvider ? getPolicyPreferredProviderModel(homeProvider, modelAccessSettings) ?? homeProviderModels[0] : undefined
-  const setupModel = groupPreferenceModel ?? (setupSelectionExplicit && homeProvider && setupSelectedModel
+  const setupModel = planModel ?? (setupSelectionExplicit && homeProvider && setupSelectedModel
     && resolveProviderModelAliasAccess({ provider: homeProvider, model: setupSelectedModel, settings: modelAccessSettings }).allowed
     ? setupSelectedModel!
     : preferredSetupModel ?? 'setup-model')
@@ -144,8 +144,8 @@ export function useChatSetupWorkspaceState({
     return {
       ...shell,
       ...setupSkillUpdates,
-      providerId: groupPreferenceId && groupPreferenceModel ? groupPreferenceId : homeProvider?.id ?? null,
-      model: groupPreferenceId && groupPreferenceModel ? groupPreferenceModel : homeProvider ? setupModel : null,
+      providerId: planProviderId && planModel ? planProviderId : homeProvider?.id ?? null,
+      model: planProviderId && planModel ? planModel : homeProvider ? setupModel : null,
       systemPrompt: setupSystemPrompt,
       temperature: shell.temperature,
       topP: shell.topP,
@@ -159,7 +159,7 @@ export function useChatSetupWorkspaceState({
       providerModelMode: setupSelectionExplicit ? 'manual' : 'inherited',
     }
   }, [homeProvider, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides,
-    setupSkillUpdates, setupSelectionExplicit, setupRoutingPlan, groupPreferenceId, groupPreferenceModel])
+    setupSkillUpdates, setupSelectionExplicit, setupRoutingPlan, planProviderId, planModel])
   const supportsSetupReasoningQuick = getConversationReasoningEffortOptions(homeProvider, setupModel).length > 0
   const setupMultimodalPolicy = useMemo(
     () => resolveChatMultimodalPolicy({
@@ -190,8 +190,8 @@ export function useChatSetupWorkspaceState({
   }, [conversationId, clearSetup])
 
   useEffect(() => {
-    // A different runnable group member must not replace the selection used for consent.
-    if (!active || groupPlan) return
+    // Keep the selected plan target even when its availability changes.
+    if (!active || setupRoutingPlan) return
     if (!homeProvider) {
       setSetupSelectedProviderId(null)
       setSetupSelectedModel(null)
@@ -202,7 +202,7 @@ export function useChatSetupWorkspaceState({
     }
     if (setupSelectedModel && providerHasSpecificPolicyModel(homeProvider, setupSelectedModel, modelAccessSettings)) return
     setSetupSelectedModel(getPolicyPreferredProviderModel(homeProvider, modelAccessSettings) ?? homeProviderModels[0] ?? null)
-  }, [active, groupPlan, homeProvider, homeProviderModels.join('|'), modelAccessSettings, quickModelProviders, setupSelectedModel, setupSelectedProviderId])
+  }, [active, setupRoutingPlan, homeProvider, homeProviderModels.join('|'), modelAccessSettings, quickModelProviders, setupSelectedModel, setupSelectedProviderId])
 
   const showNoAvailableModelsFeedback = () => dialog.toast({
     title: t('chat.noAvailableModels'),
@@ -236,11 +236,11 @@ export function useChatSetupWorkspaceState({
       restoreBlockedDraft(); showNoAvailableModelsFeedback(); return false
     }
     // Saving the draft can outlive the provider configuration shown when Send was pressed.
-    const selectedId = groupPlan ? groupPreferenceId : homeProvider?.id
-    const readyProvider = groupPlan || homeProvider
+    const selectedId = planProviderId ?? homeProvider?.id
+    const readyProvider = setupRoutingPlan || homeProvider
       ? currentProviders.find(item => item.id === selectedId)
       : pickReadyProviderForNewConversation(currentProviders, currentSettings.defaultProvider, currentAccessSettings)
-    if (!groupPlan && homeProvider && (!readyProvider?.enabled || !providerHasSpecificPolicyModel(readyProvider, setupModel, currentAccessSettings))) {
+    if (!groupPlan && (setupRoutingPlan || homeProvider) && (!readyProvider?.enabled || !providerHasSpecificPolicyModel(readyProvider, setupModel, currentAccessSettings))) {
       restoreBlockedDraft()
       dialog.toast({
         title: t('chat.modelUnavailable'), message: t('chat.chooseAvailableModel'), tone: 'amber',
@@ -257,9 +257,9 @@ export function useChatSetupWorkspaceState({
       showNoProviderFeedback()
       return false
     }
-    const providerId = groupPlan ? groupPreferenceId : readyProvider?.id
-    const model = groupPlan ? groupPreferenceModel : homeProvider ? setupModel
-      : readyProvider && getPolicyPreferredProviderModel(readyProvider, currentAccessSettings)
+    const providerId = planProviderId ?? readyProvider?.id
+    const model = planModel ?? (homeProvider ? setupModel
+      : readyProvider && getPolicyPreferredProviderModel(readyProvider, currentAccessSettings))
     if (!providerId || !model) {
       restoreBlockedDraft()
       showNoAvailableModelsFeedback()
