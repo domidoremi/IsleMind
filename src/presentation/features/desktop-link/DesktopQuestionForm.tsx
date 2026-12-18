@@ -93,7 +93,14 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
           {input.multiSelect.options.map(option => {
             const selected = selectedOptions.includes(option.optionId)
             return <IsleButton key={option.optionId} label={`${selected ? '☑' : '☐'} ${option.label}`} disabled={disabled || (!selected && selectedOptions.length >= input.multiSelect.maxSelections)}
-              onPress={() => change((selected ? selectedOptions.filter(v => v !== option.optionId) : [...selectedOptions, option.optionId]).join('\n'))} />
+              onPress={() => {
+                if (latest.current.disabled) return
+                const currentValue = valuesRef.current[field.fieldId] ?? ''
+                const currentOptions = currentValue ? currentValue.split('\n') : []
+                const currentSelected = currentOptions.includes(option.optionId)
+                if (!currentSelected && currentOptions.length >= input.multiSelect.maxSelections) return
+                change((currentSelected ? currentOptions.filter(v => v !== option.optionId) : [...currentOptions, option.optionId]).join('\n'))
+              }} />
           })}
         </View>
       }

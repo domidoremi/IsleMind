@@ -168,6 +168,28 @@ it.each([1, 2])('keeps multiple-choice answers within the limit of %i and allows
   await screen.unmount()
 })
 
+it.each([
+  { name: 'both distinct choices', maxSelections: 2, clicks: ['First', 'Second'], expected: ['first', 'second'] },
+  { name: 'a choice toggled twice', maxSelections: 2, clicks: ['First', 'First'], expected: [] },
+  { name: 'the first choice when the limit is reached', maxSelections: 1, clicks: ['First', 'Second'], expected: ['first'] },
+])('preserves $name when selection events arrive before a render', async ({ maxSelections, clicks, expected }) => {
+  const onAnswer = jest.fn()
+  const options = ['First', 'Second', 'Third'].map(label => ({ optionId: label.toLowerCase(), label }))
+  const multiQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'choices', label: 'Choose extras', required: true, input: { multiSelect: { options, maxSelections } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    const presses = clicks.map(label => retainedPress(screen.getByRole('button', { name: `☐ ${label}` })))
+    await act(async () => { for (const press of presses) press() })
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'choices', value: { value: { optionIds: { values: expected } } } }])
+    for (const option of options) {
+      expect(screen.getByRole('button', { name: `${expected.includes(option.optionId) ? '☑' : '☐'} ${option.label}` })).toBeTruthy()
+    }
+  } finally { await screen.unmount() }
+})
+
 it('leaves an optional multiple-choice field unanswered when no selections are allowed', async () => {
   const onAnswer = jest.fn()
   const multiQuestion: QuestionRequestedEvent = { ...question, fields: [
