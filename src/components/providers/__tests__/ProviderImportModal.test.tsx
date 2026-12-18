@@ -17,7 +17,10 @@ const mockPicker = jest.fn()
 const mockReadFile = jest.fn()
 const mockDeleteCopy = jest.fn()
 let mockOnExpandButtonUnmount: (() => void) | undefined
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
@@ -253,6 +256,77 @@ it.each(['form', 'import'])('keeps a changed provider %s draft after stale cance
   expect(close).toHaveBeenCalledTimes(1)
 })
 
+it.each(['changed', 'changed and restored'] as const)('keeps an import draft %s before rendering after stale cancel approval', async edit => {
+  const pending = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(pending.promise)
+  const close = jest.fn()
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={close} onSubmit={submit} />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), 'Reviewed draft')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+  await act(async () => {
+    const change = screen.getByLabelText('providerSettings.importContent').props.onChangeText
+    change('Latest draft')
+    if (edit === 'changed and restored') change('Reviewed draft')
+    pending.resolve(true)
+    await pending.promise
+  })
+  expect(close).not.toHaveBeenCalled()
+  expect(submit).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', edit === 'changed' ? 'Latest draft' : 'Reviewed draft')
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+})
+
+it.each([false, true])('reviews the first import input before rendering before discarding (approved: %s)', async approved => {
+  mockConfirm.mockResolvedValueOnce(approved)
+  const close = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={close} onSubmit={jest.fn()} />)
+  const cancel = importButtonHandler(screen, 'common.cancel')
+  await act(async () => {
+    screen.getByLabelText('providerSettings.importContent').props.onChangeText('First draft')
+    cancel()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(close).toHaveBeenCalledTimes(approved ? 1 : 0)
+  expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', approved ? '' : 'First draft')
+})
+
+it.each([false, true])('allows an unchanged import draft to be discarded (same-text event: %s)', async sameTextEvent => {
+  const pending = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(pending.promise)
+  const close = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={close} onSubmit={jest.fn()} />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), 'Reviewed draft')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+  await act(async () => {
+    if (sameTextEvent) screen.getByLabelText('providerSettings.importContent').props.onChangeText('Reviewed draft')
+    pending.resolve(true)
+    await pending.promise
+  })
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+})
+
+it('allows an import draft restored to empty before rendering to close without confirmation', async () => {
+  const close = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={close} onSubmit={jest.fn()} />)
+  const cancel = importButtonHandler(screen, 'common.cancel')
+  await act(async () => {
+    const change = screen.getByLabelText('providerSettings.importContent').props.onChangeText
+    change('Temporary input')
+    change('')
+    cancel()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+})
+
 it.each(['synthetic-local-only', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLW9ubHkifQ.signature'])('saves a manually entered opaque token without guessing its vendor format', async apiKey => {
   const submit = jest.fn().mockResolvedValue(undefined)
   const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
@@ -484,13 +558,17 @@ it('keeps editing on cancel rejection, then clears discarded input even if still
 })
 
 function pasteHandler(screen: Awaited<ReturnType<typeof render>>): () => void {
-  let fiber = screen.getByRole('button', { name: 'settingsUx.pasteConfig' }).unstable_fiber
+  return importButtonHandler(screen, 'settingsUx.pasteConfig')
+}
+
+function importButtonHandler(screen: Awaited<ReturnType<typeof render>>, name: string): () => void {
+  let fiber = screen.getByRole('button', { name }).unstable_fiber
   while (fiber) {
     const onPress = fiber.memoizedProps?.onPress
     if (typeof onPress === 'function') return onPress
     fiber = fiber.return
   }
-  throw new Error('Missing import clipboard handler')
+  throw new Error(`Missing import button handler: ${name}`)
 }
 
 function fileImportHandler(screen: Awaited<ReturnType<typeof render>>): () => void {

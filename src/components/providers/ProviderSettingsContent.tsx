@@ -2216,7 +2216,9 @@ export function ProviderImportModal({
     setPreviewLimit(8)
     setContentHeight(0)
   }
-  const requestDiscard = useSettingsDraft(visible && Boolean(input), importBusy, () => { resetDraft(); onClose() }, JSON.stringify([visible, input, skipExisting]))
+  const requestDiscard = useSettingsDraft(visible && Boolean(input), importBusy, () => { resetDraft(); onClose() }, undefined,
+    () => JSON.stringify([visible, inputValue.current, skipExisting, manualEditRevision.current]),
+    () => visible && Boolean(inputValue.current))
   const closeWithoutSubmit = () => {
     if (!submitLock.current) void requestDiscard(() => undefined)
   }
@@ -2522,7 +2524,7 @@ export function ProviderImportModal({
                     ref={importStageFocus.targetId === 'input' ? importStageFocus.targetRef : undefined}
                     value={input}
                     accessibilityLabel={t('providerSettings.importContent')}
-                    onChangeText={value => { manualEditRevision.current += 1; inputValue.current = value; setInput(value); setReview(null) }}
+                    onChangeText={value => { if (inputValue.current !== value) manualEditRevision.current += 1; inputValue.current = value; setInput(value); setReview(null) }}
                     maxLength={MAX_IMPORT_TEXT_FILE_BYTES}
                     editable={!importBusy && !persistencePending}
                     onFocus={keyboardRequestClose.markKeyboardActive}
