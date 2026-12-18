@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.283",
-  "sourceAndroidVersionCode": 408,
-  "includedThroughCommit": "cb7e03b3362c92b222809aa92da305afd8f9b40f",
+  "sourceVersion": "1.1.284",
+  "sourceAndroidVersionCode": 409,
+  "includedThroughCommit": "ff86fc8011515bf62e8097d1f0d77b9ae2691a1b",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.282",
-    "previousVersionCommit": "6d70bb765c22ae7f9a770918544175b355bea99b",
-    "previousIncludedThroughCommit": "3aa516f4fa4b5b285a9827a52d4fc73ff3a2c503",
+    "previousVersion": "1.1.283",
+    "previousVersionCommit": "f564eb66f0b3a544bddcdefbf88f3aae51053ea4",
+    "previousIncludedThroughCommit": "cb7e03b3362c92b222809aa92da305afd8f9b40f",
     "verifiedLatestPushes": [
-      "cb7e03b3362c92b222809aa92da305afd8f9b40f"
+      "ff86fc8011515bf62e8097d1f0d77b9ae2691a1b"
     ],
-    "checkpointReason": "补全网页版所选聊天消息的 Markdown 文件导出，此前 Web 文件系统没有导出目录，只能回退到剪贴板。该渐进体验改进单独形成补丁源码版本。新增 9 项回归先确认 5 项失败、4 项通过；实现后聊天导出定向离线测试 76 项通过，原 JSON 数据传输定向测试 33 项通过，合计 109 项，实际源码独立复核未发现阻塞。覆盖公开正文与安全文件名、来源确认、剪贴板失败和取消、浏览器异常回退、锚点移除与 30 秒 Blob URL 回收，并保持原 JSON 下载 API 与原生文件分享路径。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真实浏览器的用户激活、下载接收和保存结果及真机行为还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复复制或导出聊天消息时，顶层未闭合代码围栏吞入后续消息及来源说明的问题。该修复影响复制和导出内容的可读性与消息边界，单独形成补丁源码版本。新增 29 项回归，其中先写的 26 项在修复前有 15 项失败、11 项通过；实现后格式化定向测试 57 项、操作层定向测试 78 项通过，合计 135 项，实际源码独立复核未发现阻塞。覆盖反引号与波浪号、围栏长度与有效闭合、多代码块、三种换行、嵌套容器、来源独立解析，以及普通复制与 Web／原生导出内容一致；原消息和末尾无来源正文保持不变。临时测试配置隔离三个无关的用户未提交模块并保留读取保护，测试辅助文件已删除。未运行全仓测试或任何 TypeScript 检查，真实浏览器和真机行为还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.283` |
-| ソースの Android バージョンコード | `408` |
+| 現在のソースバージョン | `1.1.284` |
+| ソースの Android バージョンコード | `409` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,10 +61,10 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
+- チャットのコピーやエクスポート時に、閉じていないコードブロックへ後続メッセージや参照情報が取り込まれる問題を修正しました。
 - Web 版で選択したチャットメッセージを Markdown ファイルにエクスポートできるようになりました。
-- CSV の複数行セル、CSV／TSV の改行解析、非表示行数の集計を修正しました。
 
-[更新内容の全文](docs/release/v1.1.283.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.284.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 
