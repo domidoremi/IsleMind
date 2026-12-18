@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.279",
-  "sourceAndroidVersionCode": 404,
-  "includedThroughCommit": "34870047d52d044fa803376ef16167a240e75716",
+  "sourceVersion": "1.1.280",
+  "sourceAndroidVersionCode": 405,
+  "includedThroughCommit": "e4dc28b2864f4bf55a6539fc9cde210a9bd0fa7b",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.278",
-    "previousVersionCommit": "930459d5d80de7941f03bde5ea173824afd038a5",
-    "previousIncludedThroughCommit": "40b86e7cd48d73ec35cd9e0ba92934250d73419c",
+    "previousVersion": "1.1.279",
+    "previousVersionCommit": "e9459aedc2a8260a76f93e903bc3972751805609",
+    "previousIncludedThroughCommit": "34870047d52d044fa803376ef16167a240e75716",
     "verifiedLatestPushes": [
-      "34870047d52d044fa803376ef16167a240e75716"
+      "e4dc28b2864f4bf55a6539fc9cde210a9bd0fa7b"
     ],
-    "checkpointReason": "减少流式回复更新时聊天导航重复统计历史回复段落的开销，按回复对象及正文、错误状态保存段落数，语言和会话切换时重新计算，导航位置与总数始终重建。长对话导航性能改进单独形成补丁源码版本。实际源码基准使用 200 条历史回复、每条 48 段，普通正文和含比较符正文的单次更新中位耗时分别从 1.986/3.212ms 降至 0.023/0.023ms，导航结果校验通过；这不代表真机整页性能。三组定向离线测试共 107 项通过，独立复核未发现阻塞。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真机流畅度还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复聊天导航在 CRLF、CR 及含空格或 Tab 的空白行下少算回复段落的问题，统一换行后按空白行分段，保留单次软换行、空回复和缓存行为。该用户可见统计修复单独形成补丁源码版本。新增回归先确认普通和缓存入口共 10 项失败，修复后三组定向离线测试共 127 项通过，独立复核未发现阻塞。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真机显示还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

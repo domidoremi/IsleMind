@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.279` |
-| Source Android versionCode | `404` |
+| Current source version | `1.1.280` |
+| Source Android versionCode | `405` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed undercounted reply paragraphs in chat navigation for some line break formats.
 - Reduced conversation navigation overhead while replies stream in long chats.
-- Fixed missing compression notifications when consecutive replies have the same compression statistics.
 
-[Full update notes](docs/release/v1.1.279.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.280.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
