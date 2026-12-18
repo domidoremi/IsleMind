@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.252` |
-| Source Android versionCode | `377` |
+| Current source version | `1.1.253` |
+| Source Android versionCode | `378` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed rapid multiple-choice clicks losing selections, failing to deselect, or replacing choices after the selection limit was reached.
 - Fixed sending, steering, or saving outdated text after quickly editing a desktop session message.
 - Desktop questions use the latest answers and block stale submissions when input is invalid or the form is unavailable.
-- Fixed delayed Generate actions sending old content after a document was edited.
 
-[Full update notes](docs/release/v1.1.252.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.253.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

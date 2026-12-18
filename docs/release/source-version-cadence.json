@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.252",
-  "sourceAndroidVersionCode": 377,
-  "includedThroughCommit": "4fc8f4f0b9cd3281b20fd22bfb77d65b577c1993",
+  "sourceVersion": "1.1.253",
+  "sourceAndroidVersionCode": 378,
+  "includedThroughCommit": "ebfdbdce650dfab37558c7b9f87e3fde0bca8dd0",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.251",
-    "previousVersionCommit": "0c053a8e722e0d2005025247498cd4f0a84cd9cd",
-    "previousIncludedThroughCommit": "33a6fa8c342b519b71ad2570970d1680bf6aabf9",
+    "previousVersion": "1.1.252",
+    "previousVersionCommit": "ca5d35ea92ca821498b05c34c72fda0c892d81c3",
+    "previousIncludedThroughCommit": "4fc8f4f0b9cd3281b20fd22bfb77d65b577c1993",
     "verifiedLatestPushes": [
-      "36cc53c12e336c45d3eb3a0bd74f84be35e0a8ab",
-      "4fc8f4f0b9cd3281b20fd22bfb77d65b577c1993"
+      "ebfdbdce650dfab37558c7b9f87e3fde0bca8dd0"
     ],
-    "checkpointReason": "本次修复电脑会话同批输入和点击仍发送、继续提示或保存旧文字的问题，并修复问答表单发送旧答案、输入无效或表单停用后仍接受旧提交的问题。输入在事件入口同步保存，文字操作固定点击时快照；回答入口使用最新值重新检查完整性与表单状态。两项修复均影响提交内容正确性，合并发布补丁源码版本。新增16项回归，其中12项在旧实现上复现失败；两个组件共125项测试通过，覆盖多个字段连续修改、空白和无效数字、表单禁用，以及等待会话访问或回执时继续输入。两次独立复核均无阻塞。未运行全仓测试或全仓类型检查；真实设备事件时序及真实 Bridge 还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复电脑问答连续多选仍使用上次渲染的选项集合，导致前一次选择被覆盖、重复点击无法取消，以及达到上限后排队点击替换已选项的问题。每次切换读取最新选项集合，并在新增前检查当前上限；取消操作仍然可用。该改动影响回答内容正确性，按补丁源码版本发布。三项新增回归均在旧实现上失败；修复后两个组件128项测试通过，覆盖快速选择不同选项、重复取消、上限为1的排队点击及既有各题型。独立根因确认和改动复核均无阻塞。未运行全仓测试或全仓类型检查；真实设备连续点击及真实 Bridge 还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
