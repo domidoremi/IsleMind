@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.254",
-  "sourceAndroidVersionCode": 379,
-  "includedThroughCommit": "8a464bd585bde42d36a1b267541240a2a24e1e79",
+  "sourceVersion": "1.1.255",
+  "sourceAndroidVersionCode": 380,
+  "includedThroughCommit": "effa2b64973bf979b641c401023c83672973c8f9",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.253",
-    "previousVersionCommit": "01d9475dd3bcbdbaaa7c582b95ba55083fec0de4",
-    "previousIncludedThroughCommit": "ebfdbdce650dfab37558c7b9f87e3fde0bca8dd0",
+    "previousVersion": "1.1.254",
+    "previousVersionCommit": "eac83431bf487f0ba5893f76c4ab97580151d83d",
+    "previousIncludedThroughCommit": "8a464bd585bde42d36a1b267541240a2a24e1e79",
     "verifiedLatestPushes": [
-      "8a464bd585bde42d36a1b267541240a2a24e1e79"
+      "b8458044048005e72083455da3b9e02e978cca15",
+      "effa2b64973bf979b641c401023c83672973c8f9"
     ],
-    "checkpointReason": "本次修复电脑会话轮询与创建后自动打开的状态读取逆序完成时，旧快照覆盖新状态，导致刚打开的会话退回列表，或在断连、更换配对后打开旧会话的问题。两条读取路径仅发布最新成功结果，调用方恢复执行后再校验读取编号及最新配对和会话。该改动影响会话页面与连接状态一致性，按补丁源码版本发布。最初四项回归在旧实现上三项失败；复核发现的失败恢复窗口也在定向回归中复现。修复后三个组件188项测试通过，新增14项覆盖逆序完成、旧错误、断连、换配对、微任务顺序及双失败；最终只读复核无阻塞。未运行全仓测试或全仓类型检查；真实设备和真实 Bridge 的响应顺序还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复手动打开电脑会话在等待期间断连或更换配对后仍进入旧会话，以及同轮读取失败后被新轮询恢复却残留错误提示的问题；同时隔离详情页重连前的旧请求，避免覆盖模型列表、误报错误、占用或错误释放新操作的忙碌状态，并停止断连后尚未提交的写入准备。已提交到原生持久队列的发送和停止仍等待原始回执恢复，保留停止操作并发语义。这两项修复直接影响会话状态一致性和操作可靠性，合并为补丁源码版本。手动打开六项新增回归在旧实现上四项失败，补充的错误恢复用例修复前失败；详情页十项新增回归在旧实现上九项失败。修复后三个相关组件共205项测试通过，独立只读复核无阻塞，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备和真实 Bridge 的响应顺序还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

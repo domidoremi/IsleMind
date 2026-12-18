@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.254` |
-| Source Android versionCode | `379` |
+| Current source version | `1.1.255` |
+| Source Android versionCode | `380` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed manually selected desktop sessions opening after disconnecting or switching pairings, and error messages remaining after a successful open.
+- Fixed requests from before a desktop session reconnects overwriting model choices, showing errors, or blocking controls. Disconnecting now stops operations that have not been submitted.
 - Fixed newly created desktop sessions returning to the list or opening after disconnecting or switching pairings.
-- Fixed rapid multiple-choice clicks losing selections, failing to deselect, or replacing choices after the selection limit was reached.
-- Fixed sending, steering, or saving outdated text after quickly editing a desktop session message.
 
-[Full update notes](docs/release/v1.1.254.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.255.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
