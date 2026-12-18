@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.269` |
-| Source Android versionCode | `394` |
+| Current source version | `1.1.270` |
+| Source Android versionCode | `395` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,9 +61,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Request camera permission before taking photos on iOS, and skip the camera if the draft is cancelled while permission is pending.
+- Report failed Android recordings and let you retry without sending invalid audio for transcription.
 
-[Full update notes](docs/release/v1.1.269.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.270.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

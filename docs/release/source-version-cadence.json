@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.269",
-  "sourceAndroidVersionCode": 394,
-  "includedThroughCommit": "7be306a548fe087438c036b0a20746f7c13b52c3",
+  "sourceVersion": "1.1.270",
+  "sourceAndroidVersionCode": 395,
+  "includedThroughCommit": "aff1f0db0f94f34743ed90b8b8113b57fd5219d0",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.268",
-    "previousVersionCommit": "9854f4532fad5e7ab56512be4c51ff6b0d487580",
-    "previousIncludedThroughCommit": "e8ade18f58106b1928aba8acaa265b40a298ca29",
+    "previousVersion": "1.1.269",
+    "previousVersionCommit": "70d0847977b1d2275f06c136c9550729d9bd2d3e",
+    "previousIncludedThroughCommit": "7be306a548fe087438c036b0a20746f7c13b52c3",
     "verifiedLatestPushes": [
-      "7be306a548fe087438c036b0a20746f7c13b52c3"
+      "aff1f0db0f94f34743ed90b8b8113b57fd5219d0"
     ],
-    "checkpointReason": "修复 iOS 首次拍照未请求相机授权而直接失败的问题，并在授权返回后检查草稿取消状态，避免取消后启动相机。该问题阻断主要附件输入路径，单独形成补丁源码版本。三个附件测试文件 95 项定向离线检查通过，新增六个 iOS 权限回归已确认修改前失败、修改后通过；覆盖授权成功、拒绝、等待中取消和请求失败，并验证 Android 与 Web 直接打开相机的行为。安装版 SDK 的权限契约和插件默认相机用途说明已完成独立只读复核。未运行全仓测试或全仓类型检查，实际 iOS 产物中的权限字段、真机首次授权及拍照流程还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复 Android 原生停止录音失败却正常返回状态时，应用仍把无效录音交给转写的问题。失败状态进入既有错误提示、缓存删除和音频模式恢复路径，并允许重新录音。该问题影响语音输入有效性，单独形成补丁源码版本。四个语音测试文件 112 项定向离线检查通过，新增服务层与界面回归已确认修改前失败、修改后通过；重试改用真实 Android 成功返回后，14 项生命周期检查再次通过。安装版 Expo 的原生返回、桥接转换与独立代码复核均支持当前方案。未运行全仓测试或全仓类型检查，Android 真机短录音触发原生停止失败及恢复行为还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

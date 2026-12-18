@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.269` |
-| 源码 Android 版本码 | `394` |
+| 当前源码版本 | `1.1.270` |
+| 源码 Android 版本码 | `395` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,9 +65,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- iOS 拍照前会请求相机权限；授权期间取消草稿后不会打开相机。
+- Android 录音保存失败时会显示错误并允许重试，避免把无效音频交给转写。
 
-[完整更新说明](docs/release/v1.1.269.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.270.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
