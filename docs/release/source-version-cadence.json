@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.250",
-  "sourceAndroidVersionCode": 375,
-  "includedThroughCommit": "161104b9dac076cfecf092b3fd2480e9d68a348f",
+  "sourceVersion": "1.1.251",
+  "sourceAndroidVersionCode": 376,
+  "includedThroughCommit": "33a6fa8c342b519b71ad2570970d1680bf6aabf9",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.249",
-    "previousVersionCommit": "a00fb79c1c810593be9edc9d48e6ced1fc39b3ef",
-    "previousIncludedThroughCommit": "4bbb9cfbf9e73f7632d0a486205c42288b89bab4",
+    "previousVersion": "1.1.250",
+    "previousVersionCommit": "a26ac792342abf84611697d3f38b5b068ee2c59c",
+    "previousIncludedThroughCommit": "161104b9dac076cfecf092b3fd2480e9d68a348f",
     "verifiedLatestPushes": [
-      "161104b9dac076cfecf092b3fd2480e9d68a348f"
+      "33a6fa8c342b519b71ad2570970d1680bf6aabf9"
     ],
-    "checkpointReason": "本次修复文档退出时清理恢复草稿失败后，重试按钮被相同内容去重而无响应的问题。显式重试重新保留当前草稿，成功后清错，失败时继续提示；不重放离开动作，不丢弃草稿，自动保存继续去重。该改动恢复存储故障后的操作入口，按文档可靠性发布补丁源码版本。新增两条回归在旧实现上失败；控制器与草稿状态3组12项、隔离无关知识模块的编辑器5条定向回归通过。独立缺陷确认及改动复核无阻塞。未运行全仓测试或全仓类型检查；原生端存储故障与返回操作还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复同一文档的正文或标题变化后，旧生成回调仍提交旧草稿、返回结果又被丢弃的问题。在创建请求前核对草稿及已保存版本身份，过期回调不产生请求、错误或运行状态，当前回调仍按最新指令、来源和模型生成。该改动避免发送旧文档内容及产生无效模型请求，按文档修订正确性发布补丁源码版本。正文和标题两条新增回归在原实现上均失败；隔离无关知识模块后的13项定向编辑器回归通过，覆盖当前输入、取消、关闭与重开。独立缺陷确认及改动复核无阻塞。未运行全仓测试或全仓类型检查；原生端延迟按键与真实模型服务还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

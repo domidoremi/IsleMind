@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.250` |
-| Source Android versionCode | `375` |
+| Current source version | `1.1.251` |
+| Source Android versionCode | `376` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed delayed Generate actions sending old content after a document was edited.
 - Fixed the draft retry button becoming unresponsive after an error while leaving a document.
 - Desktop questions respect selection limits and show errors for invalid or out-of-range numbers.
-- Toast buttons only take effect once, and buttons from replaced messages are ignored.
 
-[Full update notes](docs/release/v1.1.250.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.251.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
