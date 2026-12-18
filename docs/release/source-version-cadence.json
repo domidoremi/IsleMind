@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.251",
-  "sourceAndroidVersionCode": 376,
-  "includedThroughCommit": "33a6fa8c342b519b71ad2570970d1680bf6aabf9",
+  "sourceVersion": "1.1.252",
+  "sourceAndroidVersionCode": 377,
+  "includedThroughCommit": "4fc8f4f0b9cd3281b20fd22bfb77d65b577c1993",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.250",
-    "previousVersionCommit": "a26ac792342abf84611697d3f38b5b068ee2c59c",
-    "previousIncludedThroughCommit": "161104b9dac076cfecf092b3fd2480e9d68a348f",
+    "previousVersion": "1.1.251",
+    "previousVersionCommit": "0c053a8e722e0d2005025247498cd4f0a84cd9cd",
+    "previousIncludedThroughCommit": "33a6fa8c342b519b71ad2570970d1680bf6aabf9",
     "verifiedLatestPushes": [
-      "33a6fa8c342b519b71ad2570970d1680bf6aabf9"
+      "36cc53c12e336c45d3eb3a0bd74f84be35e0a8ab",
+      "4fc8f4f0b9cd3281b20fd22bfb77d65b577c1993"
     ],
-    "checkpointReason": "本次修复同一文档的正文或标题变化后，旧生成回调仍提交旧草稿、返回结果又被丢弃的问题。在创建请求前核对草稿及已保存版本身份，过期回调不产生请求、错误或运行状态，当前回调仍按最新指令、来源和模型生成。该改动避免发送旧文档内容及产生无效模型请求，按文档修订正确性发布补丁源码版本。正文和标题两条新增回归在原实现上均失败；隔离无关知识模块后的13项定向编辑器回归通过，覆盖当前输入、取消、关闭与重开。独立缺陷确认及改动复核无阻塞。未运行全仓测试或全仓类型检查；原生端延迟按键与真实模型服务还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复电脑会话同批输入和点击仍发送、继续提示或保存旧文字的问题，并修复问答表单发送旧答案、输入无效或表单停用后仍接受旧提交的问题。输入在事件入口同步保存，文字操作固定点击时快照；回答入口使用最新值重新检查完整性与表单状态。两项修复均影响提交内容正确性，合并发布补丁源码版本。新增16项回归，其中12项在旧实现上复现失败；两个组件共125项测试通过，覆盖多个字段连续修改、空白和无效数字、表单禁用，以及等待会话访问或回执时继续输入。两次独立复核均无阻塞。未运行全仓测试或全仓类型检查；真实设备事件时序及真实 Bridge 还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
