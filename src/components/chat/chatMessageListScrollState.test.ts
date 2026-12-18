@@ -1,10 +1,15 @@
 import { act, renderHook } from '@testing-library/react-native'
+import { createElement, type PropsWithChildren } from 'react'
+import { createInstance } from 'i18next'
+import { I18nextProvider } from 'react-i18next'
 import type { FlashListRef } from '@shopify/flash-list'
 import { useRecyclerViewController } from '@shopify/flash-list/dist/recyclerview/hooks/useRecyclerViewController'
 import type { RecyclerViewManager } from '@shopify/flash-list/dist/recyclerview/RecyclerViewManager'
 import ViewabilityManager from '@shopify/flash-list/dist/recyclerview/viewability/ViewabilityManager'
 import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import type { Conversation, Message } from '@/types/chatContracts'
+import * as serviceTranslations from '@/i18n/service'
+import * as visibleText from '@/services/chatInternalOutputGuard'
 import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
 import { useChatMessageListScrollController } from './chatMessageListScrollState'
 import { AUTO_SCROLL_DELAY_MS, CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS } from './chatWorkspaceConstants'
@@ -51,6 +56,57 @@ const scrollEvent = (y: number, height: number) => ({ nativeEvent: {
 function longFeed(message: Message) {
   return Array.from({ length: 80 }, (_, index) => ({ ...message, id: `reply-${index}` }))
 }
+
+it('reuses historical paragraph counts during streaming and resets them for another conversation', async () => {
+  const { props } = fixture()
+  const history = { ...props.messages[0], content: 'First\n\nSecond' }
+  const streaming = { ...history, id: 'streaming', content: 'Starting', status: 'streaming' as const }
+  props.messages = [history, streaming]
+  const read = jest.spyOn(visibleText, 'readVisibleChatMessageText')
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  try {
+    read.mockClear()
+    const nextProps = { ...props, messages: [history, { ...streaming, content: 'First\n\nSecond\n\nThird' }] }
+    await view.rerender(nextProps)
+    expect(view.result.current.assistantNavigationItems.map(item => item.paragraphCount)).toEqual([2, 3])
+    expect(read).not.toHaveBeenCalledWith(history)
+    await view.rerender({ ...nextProps, conversationId: 'second' })
+    expect(read).toHaveBeenCalledWith(history)
+  } finally {
+    await view.unmount()
+    read.mockRestore()
+  }
+})
+
+it('refreshes localized paragraph counts on a language event without replacing the messages', async () => {
+  const originalLanguage = serviceTranslations.getServiceLanguage()
+  const translate = serviceTranslations.st
+  const localized = jest.spyOn(serviceTranslations, 'st').mockImplementation((key, values, fallback) => {
+    if (key === 'messageBubble.error.timeout') return serviceTranslations.getServiceLanguage() === 'ja' ? 'First\n\nSecond' : 'First'
+    if (key === 'messageBubble.errorDescription.timeout') return ''
+    return translate(key, values, fallback)
+  })
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en: { translation: {} }, ja: { translation: {} } } })
+  const wrapper = ({ children }: PropsWithChildren) => createElement(I18nextProvider, { i18n, children })
+  const { props } = fixture()
+  props.messages = [{ ...props.messages[0], status: 'error', errorCode: 'timeout' }]
+  serviceTranslations.setServiceLanguage('en')
+  let view: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useChatMessageListScrollController>, typeof props>>> | undefined
+  try {
+    view = await renderHook(useChatMessageListScrollController, { initialProps: props, wrapper })
+    expect(view.result.current.assistantNavigationItems[0].paragraphCount).toBe(1)
+    await act(async () => {
+      serviceTranslations.setServiceLanguage('ja')
+      await i18n.changeLanguage('ja')
+    })
+    expect(view.result.current.assistantNavigationItems[0].paragraphCount).toBe(2)
+  } finally {
+    await view?.unmount()
+    localized.mockRestore()
+    serviceTranslations.setServiceLanguage(originalLanguage)
+  }
+})
 
 it.each((['covered', 'conversation', 'single-answer'] as const).flatMap(change =>
   (['focus', 'gesture'] as const).map(owner => ({ change, owner })),

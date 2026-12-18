@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
 import { Keyboard, Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { useTranslation } from 'react-i18next'
 import type { FlashListRef, ViewToken } from '@shopify/flash-list'
 
 import type { Message } from '@/types/chatContracts'
@@ -19,7 +20,7 @@ import {
   USER_SCROLL_PAUSE_THRESHOLD,
 } from './chatWorkspaceConstants'
 import {
-  buildAssistantNavigationItems,
+  createAssistantNavigationItemsBuilder,
   messageObservationKey,
   buildMessageScrollViewport,
   createEmptyMessageScrollViewport,
@@ -90,7 +91,9 @@ export function useChatMessageListScrollController({
     keys: new Set(messages.map(messageObservationKey)),
   })
   const userScrollInteractionActive = useRef(false)
-  const assistantNavigationItems = useMemo(() => buildAssistantNavigationItems(messages), [messages])
+  const { i18n } = useTranslation()
+  const buildNavigationItems = useMemo(() => createAssistantNavigationItemsBuilder(), [conversationId])
+  const assistantNavigationItems = useMemo(() => buildNavigationItems(messages), [buildNavigationItems, messages, i18n.language])
   const assistantNavigationVisible = assistantNavigationItems.length > 1
   const assistantNavigationSignature = assistantNavigationItems.map((item) => item.messageId).join('|')
   const messageIdentitySignature = JSON.stringify([

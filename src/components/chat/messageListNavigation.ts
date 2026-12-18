@@ -1,5 +1,6 @@
 import type { Message } from '@/types/chatContracts'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
+import { getServiceLanguage } from '@/i18n/service'
 
 export interface AssistantNavigationItem {
   messageId: string
@@ -107,6 +108,43 @@ export function messageObservationKey(message: Message): string {
 }
 
 export function buildAssistantNavigationItems(messages: Message[]): AssistantNavigationItem[] {
+  return collectAssistantNavigationItems(messages, countMessageParagraphs)
+}
+
+type ParagraphCountSnapshot = Pick<Message, 'status' | 'errorCode' | 'errorHasPartialResponse'> & {
+  text: string
+  paragraphCount: number
+}
+
+/** Keep one builder per conversation; departed message objects remain collectible. */
+export function createAssistantNavigationItemsBuilder(): (messages: Message[]) => AssistantNavigationItem[] {
+  let language = getServiceLanguage()
+  let paragraphCounts = new WeakMap<Message, ParagraphCountSnapshot>()
+  return (messages) => {
+    const currentLanguage = getServiceLanguage()
+    if (language !== currentLanguage) {
+      language = currentLanguage
+      paragraphCounts = new WeakMap()
+    }
+    return collectAssistantNavigationItems(messages, (message) => {
+      const text = message.responseText ?? message.content
+      const cached = paragraphCounts.get(message)
+      if (cached && cached.text === text && cached.status === message.status
+        && cached.errorCode === message.errorCode && cached.errorHasPartialResponse === message.errorHasPartialResponse) {
+        return cached.paragraphCount
+      }
+      const paragraphCount = countMessageParagraphs(message)
+      paragraphCounts.set(message, { text, status: message.status, errorCode: message.errorCode,
+        errorHasPartialResponse: message.errorHasPartialResponse, paragraphCount })
+      return paragraphCount
+    })
+  }
+}
+
+function collectAssistantNavigationItems(
+  messages: Message[],
+  countParagraphs: (message: Message) => number,
+): AssistantNavigationItem[] {
   // Keep one bounded intermediate array instead of map + filter. This helper
   // runs whenever a streamed message snapshot changes, so avoiding a second
   // full-list allocation matters for long conversations.
@@ -121,7 +159,7 @@ export function buildAssistantNavigationItems(messages: Message[]): AssistantNav
     messageIndex: item.messageIndex,
     assistantIndex: index + 1,
     assistantCount,
-    paragraphCount: countMessageParagraphs(item.message),
+    paragraphCount: countParagraphs(item.message),
   }))
 }
 

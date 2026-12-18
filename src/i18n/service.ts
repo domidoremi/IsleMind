@@ -19,6 +19,10 @@ export function setServiceLanguage(language: Language): void {
   serviceLanguage = language
 }
 
+export function getServiceLanguage(): Language {
+  return serviceLanguage
+}
+
 export function setSystemLanguage(language: Language): void {
   systemLanguage = language
 }
