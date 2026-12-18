@@ -44,14 +44,15 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
   const typography = colors.design!.semantic.typography
   const list = useRef<FlatList>(null)
   const readingKey = JSON.stringify(['saved', conversationId, messageId, citation.id, requestedSectionId, updatedAt, showAll, status])
-  const reader = useSourceReaderPosition(reading, readingKey, status !== 'loading', offset => list.current?.scrollToOffset({ offset, animated: false }))
+  const reader = useSourceReaderPosition(reading, readingKey, status !== 'loading',
+    offset => list.current?.scrollToOffset({ offset, animated: false }), { progressive: true })
   const textStyle = { ...typography.body, color: colors.text }
   const captionStyle = { ...typography.caption, color: colors.textSecondary }
 
   return (
     <WorkspaceSurface role="reading" testID="source-local-workspace" style={{ flex: 1, minHeight: 0, marginHorizontal: 12, marginTop: 12, marginBottom: 16, paddingHorizontal: 16, paddingVertical: 0 }}>
     <FlatList key={readingKey} ref={list} {...reader}
-      onScrollBeginDrag={commandFocus.cancel}
+      onScrollBeginDrag={() => { reader.onScrollBeginDrag(); commandFocus.cancel() }}
       testID="canonical-source-reader"
       style={{ flex: 1, minWidth: 0, minHeight: 0 }}
       data={controller.visibleChunks}

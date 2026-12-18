@@ -54,7 +54,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
     })
   }, [navigation])
   const reader = useSourceReaderPosition(session, readingKey, status !== 'loading',
-    offset => list.current?.scrollToOffset({ offset, animated: false }))
+    offset => list.current?.scrollToOffset({ offset, animated: false }), { progressive: true })
 
   useFocusEffect(useCallback(() => {
     const controller = new AbortController()

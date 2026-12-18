@@ -34,25 +34,25 @@ jest.mock('@/presentation/layout/WorkspaceSurface', () => {
 })
 
 type Read = KnowledgeLocalSourceReader['readLocalSource']
-function savedSource(updatedAt = 2_000): Extract<KnowledgeLocalSource, { type: 'knowledge' }> {
+function savedSource(updatedAt = 2_000, chunkCount = 2): Extract<KnowledgeLocalSource, { type: 'knowledge' }> {
   return {
     type: 'knowledge',
     document: { schema: 'islemind.knowledge-document-record.v1', id: 'saved-document',
-      title: 'Retained source', mimeType: 'text/plain', size: 2_000, chunkCount: 2,
+      title: 'Retained source', mimeType: 'text/plain', size: 2_000, chunkCount,
       status: 'ready', createdAt: 1_000, updatedAt },
-    chunks: [0, 1].map(ordinal => ({
+    chunks: Array.from({ length: chunkCount }, (_, ordinal) => ({
       schema: 'islemind.knowledge-chunk-record.v1', id: 'saved-section-' + ordinal,
       documentId: 'saved-document', title: 'Retained source', ordinal,
       content: 'Saved section ' + ordinal + ' 日本語 😀', createdAt: 1_000,
     })),
   }
 }
-function Reader({ read }: { read: Read }) {
-  const { session } = useSourceReadingSession('open-source-route')
+function Reader({ read, citationId = 'saved-citation', allSections = false }: { read: Read; citationId?: string; allSections?: boolean }) {
+  const { session } = useSourceReadingSession(citationId)
   return <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 320, height: 400 },
     insets: { top: 24, right: 0, bottom: 24, left: 0 } }}><CanonicalSourceReader conversationId="saved-conversation" messageId="saved-message"
-    messageTimestamp={1_500} citation={{ id: 'saved-citation', type: 'knowledge', title: 'Retained source',
-      documentId: 'saved-document', chunkId: 'saved-section-1' }}
+    messageTimestamp={1_500} citation={{ id: citationId, type: 'knowledge', title: 'Retained source',
+      documentId: 'saved-document', chunkId: allSections ? undefined : 'saved-section-1' }}
     readLocalSource={read} header={<Text>Captured source text</Text>} reading={session} /></SafeAreaProvider>
 }
 const scroll = (y: number) => ({ nativeEvent: {
@@ -91,6 +91,43 @@ it('keeps measured positions separate for cited and all sections, including a la
     await measure(view)
     expect(move).toHaveBeenCalledWith({ offset: 900, animated: false })
     expect(read).toHaveBeenCalledTimes(1)
+    await view.unmount()
+  } finally {
+    move.mockRestore()
+  }
+})
+
+it.each([false, true])('restores a returning long source as sections are measured, with user takeover=%s', async takeOver => {
+  const move = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {})
+  const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(savedSource(2_000, 12))
+  try {
+    const page = (citationId: string) => <Reader read={read} citationId={citationId} allSections />
+    const view = await render(page('source-a'))
+    await waitFor(() => expect(view.getByText('Saved section 0 日本語 😀')).toBeTruthy())
+    await measure(view)
+    await fireEvent.scroll(view.getByTestId('canonical-source-reader'), scroll(900))
+    await view.rerender(page('source-b'))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await view.rerender(page('source-a'))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(view.getByText('Saved section 0 日本語 😀')).toBeTruthy())
+    move.mockClear()
+
+    await fireEvent(view.getByTestId('canonical-source-reader'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 400 } },
+    })
+    await fireEvent(view.getByTestId('canonical-source-reader'), 'contentSizeChange', 320, 650)
+    expect(move).toHaveBeenLastCalledWith({ offset: 250, animated: false })
+    const intermediate = scroll(250)
+    intermediate.nativeEvent.contentSize.height = 650
+    await fireEvent.scroll(view.getByTestId('canonical-source-reader'), intermediate)
+    if (takeOver) await fireEvent(view.getByTestId('canonical-source-reader'), 'scrollBeginDrag')
+    move.mockClear()
+    await fireEvent(view.getByTestId('canonical-source-reader'), 'contentSizeChange', 320, 1000)
+    await fireEvent(view.getByTestId('canonical-source-reader'), 'contentSizeChange', 320, 2000)
+    expect(move.mock.calls).toEqual(takeOver ? [] : [
+      [{ offset: 600, animated: false }], [{ offset: 900, animated: false }],
+    ])
     await view.unmount()
   } finally {
     move.mockRestore()

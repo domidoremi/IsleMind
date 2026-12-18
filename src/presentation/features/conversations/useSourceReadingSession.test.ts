@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native'
-import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native'
+import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type PointerEvent } from 'react-native'
 import { useSourceReaderPosition, useSourceReadingSession } from './useSourceReadingSession'
 
 const layout = (height = 400) => ({ nativeEvent: { layout: { width: 320, height, x: 0, y: 0 } } }) as LayoutChangeEvent
@@ -87,6 +87,132 @@ it('starts a changed saved revision at the beginning and keeps the prior revisio
   await view.rerender({ revision: 'v1-cited' })
   await measure(650)
   expect(move).toHaveBeenLastCalledWith(250)
+})
+
+it('restores a deep virtualized position as measured content grows without saving intermediate scrolls', async () => {
+  const move = jest.fn()
+  const view = await renderHook(({ key }: { key: string }) => {
+    const { session } = useSourceReadingSession('citation')
+    return { session, ...useSourceReaderPosition(session, key, true, move, { progressive: true }) }
+  }, { initialProps: { key: 'long-source' } })
+  await act(() => {
+    view.result.current.onLayout(layout())
+    view.result.current.onContentSizeChange(320, 2000)
+    view.result.current.onScroll(event(900))
+  })
+  await view.rerender({ key: 'other-source' })
+  await view.rerender({ key: 'long-source' })
+  move.mockClear()
+
+  await act(() => {
+    view.result.current.onLayout(layout())
+    view.result.current.onContentSizeChange(320, 650)
+  })
+  expect(move).toHaveBeenLastCalledWith(250)
+  expect(view.result.current.session.offset('long-source')).toBe(900)
+  const intermediate = event(250)
+  intermediate.nativeEvent.contentSize.height = 650
+  await act(() => view.result.current.onScroll(intermediate))
+  expect(view.result.current.session.offset('long-source')).toBe(900)
+
+  await act(() => view.result.current.onContentSizeChange(320, 1000))
+  await act(() => view.result.current.onContentSizeChange(320, 1000))
+  await act(() => view.result.current.onContentSizeChange(320, 2000))
+  expect(move.mock.calls).toEqual([[250], [600], [900]])
+  expect(view.result.current.session.offset('long-source')).toBe(900)
+  // Earlier native scroll events can arrive after the final command; its own
+  // scroll event may be throttled, so the saved target must remain intact.
+  await act(() => view.result.current.onScroll(intermediate))
+  expect(view.result.current.session.offset('long-source')).toBe(900)
+  await act(() => view.result.current.onLayout(layout(450)))
+  await act(() => view.result.current.onContentSizeChange(320, 2000))
+  expect(move.mock.calls).toEqual([[250], [600], [900]])
+  await act(() => view.result.current.onScroll(event(1000)))
+  expect(view.result.current.session.offset('long-source')).toBe(1000)
+})
+
+it('lets a user drag take over a pending virtualized restoration', async () => {
+  const move = jest.fn()
+  const view = await renderHook(() => {
+    const { session } = useSourceReadingSession('citation')
+    return { session, ...useSourceReaderPosition(session, 'long-source', true, move, { progressive: true }) }
+  })
+  await act(() => {
+    view.result.current.session.report('long-source', { offset: 900, contentHeight: 2000, viewportHeight: 400 })
+    view.result.current.onLayout(layout())
+    view.result.current.onContentSizeChange(320, 650)
+  })
+  expect(move).toHaveBeenLastCalledWith(250)
+  await act(() => view.result.current.onScrollBeginDrag())
+  expect(view.result.current.session.offset('long-source')).toBe(250)
+  move.mockClear()
+  await act(() => {
+    view.result.current.onScroll(event(150))
+    view.result.current.onContentSizeChange(320, 2000)
+  })
+  expect(move).not.toHaveBeenCalled()
+  expect(view.result.current.session.offset('long-source')).toBe(150)
+})
+
+it('ignores a previous visit’s drag while the current list is still restoring', async () => {
+  const move = jest.fn()
+  const view = await renderHook(({ key }: { key: string }) => {
+    const { session } = useSourceReadingSession('citation')
+    return { session, ...useSourceReaderPosition(session, key, true, move, { progressive: true }) }
+  }, { initialProps: { key: 'long-source' } })
+  const first = view.result.current
+  await act(() => first.session.report('long-source', { offset: 900, contentHeight: 2000, viewportHeight: 400 }))
+  await view.rerender({ key: 'other-source' })
+  await view.rerender({ key: 'long-source' })
+  await act(() => {
+    view.result.current.onLayout(layout())
+    view.result.current.onContentSizeChange(320, 650)
+    first.onScrollBeginDrag()
+    first.onContentSizeChange(320, 2000)
+    first.onScroll(event(150))
+  })
+  expect(view.result.current.session.offset('long-source')).toBe(900)
+  move.mockClear()
+  await act(() => view.result.current.onContentSizeChange(320, 2000))
+  expect(move).toHaveBeenCalledWith(900)
+})
+
+describe('Web scroll ownership during restoration', () => {
+  beforeEach(() => jest.replaceProperty(Platform, 'OS', 'web'))
+  afterEach(() => jest.restoreAllMocks())
+
+  const cases: { name: string; cancel: boolean; input: (reader: ReturnType<typeof useSourceReaderPosition>) => void }[] = [
+    { name: 'vertical wheel', cancel: true, input: reader => reader.onWheel?.({ deltaY: 120, defaultPrevented: false }) },
+    { name: 'PageDown', cancel: true, input: reader => reader.onKeyDown?.({ key: 'PageDown', target: null, defaultPrevented: false }) },
+    { name: 'Shift+Space', cancel: true, input: reader => reader.onKeyDown?.({ key: ' ', shiftKey: true, target: null, defaultPrevented: false }) },
+    { name: 'primary pointer selection', cancel: true, input: reader => reader.onPointerDown?.({ nativeEvent: { isPrimary: true, button: 0 } } as PointerEvent) },
+    { name: 'wheel zoom', cancel: false, input: reader => reader.onWheel?.({ deltaY: 120, ctrlKey: true, defaultPrevented: false }) },
+    { name: 'horizontal wheel', cancel: false, input: reader => reader.onWheel?.({ deltaY: 120, shiftKey: true, defaultPrevented: false }) },
+    { name: 'consumed wheel', cancel: false, input: reader => reader.onWheel?.({ deltaY: 120, defaultPrevented: true }) },
+    { name: 'zero vertical wheel', cancel: false, input: reader => reader.onWheel?.({ deltaY: 0, defaultPrevented: false }) },
+    { name: 'keyboard shortcut', cancel: false, input: reader => reader.onKeyDown?.({ key: 'Home', ctrlKey: true, target: null, defaultPrevented: false }) },
+    { name: 'unrelated key', cancel: false, input: reader => reader.onKeyDown?.({ key: 'Tab', target: null, defaultPrevented: false }) },
+    { name: 'button keyboard activation', cancel: false, input: reader => reader.onKeyDown?.({ key: ' ', target: { closest: () => ({}) }, defaultPrevented: false }) },
+    { name: 'secondary pointer', cancel: false, input: reader => reader.onPointerDown?.({ nativeEvent: { isPrimary: false, button: 0 } } as PointerEvent) },
+    { name: 'context menu pointer', cancel: false, input: reader => reader.onPointerDown?.({ nativeEvent: { isPrimary: true, button: 2 } } as PointerEvent) },
+  ]
+  it.each(cases)('handles $name without confusing programmatic scrolls', async ({ input, cancel }) => {
+    const move = jest.fn()
+    const view = await renderHook(() => {
+      const { session } = useSourceReadingSession('citation')
+      return { session, ...useSourceReaderPosition(session, 'long-source', true, move, { progressive: true }) }
+    })
+    await act(() => {
+      view.result.current.session.report('long-source', { offset: 900, contentHeight: 2000, viewportHeight: 400 })
+      view.result.current.onLayout(layout())
+      view.result.current.onContentSizeChange(320, 650)
+      input(view.result.current)
+    })
+    move.mockClear()
+    await act(() => view.result.current.onContentSizeChange(320, 2000))
+    expect(move.mock.calls).toEqual(cancel ? [] : [[900]])
+    expect(view.result.current.session.offset('long-source')).toBe(cancel ? 250 : 900)
+  })
 })
 
 it('ignores the first list’s measurements and scrolls after returning to the same reading key', async () => {
