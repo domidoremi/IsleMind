@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.274",
-  "sourceAndroidVersionCode": 399,
-  "includedThroughCommit": "da14d7c73f70271e2b5fcf7445a281270f4bfd50",
+  "sourceVersion": "1.1.275",
+  "sourceAndroidVersionCode": 400,
+  "includedThroughCommit": "fb1e704d4fe4a79a16a1949ebb40ec71cdca51e8",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.273",
-    "previousVersionCommit": "d3b5f3c0504ec64d3437baa65d73cc85d9a13247",
-    "previousIncludedThroughCommit": "18ce2b54debff90f0227bf4ec718afa2e08e497c",
+    "previousVersion": "1.1.274",
+    "previousVersionCommit": "95630836a39ddb6d47f070fa498b3ec616297b68",
+    "previousIncludedThroughCommit": "da14d7c73f70271e2b5fcf7445a281270f4bfd50",
     "verifiedLatestPushes": [
-      "da14d7c73f70271e2b5fcf7445a281270f4bfd50"
+      "fb1e704d4fe4a79a16a1949ebb40ec71cdca51e8"
     ],
-    "checkpointReason": "修复文档库返回位置在 FlatList 逐批测量期间被首批内容高度截小的问题。恢复目标保留到实际到达或用户接管，支持原生拖动及 Web 滚轮、滚动键和主指针接管，保留查询、排序和仓库切换的隔离语义。该问题直接影响返回文档列表后的浏览位置，单独形成补丁源码版本。新增回归已在修复前复现保存位置 900 被首批滚动 250 覆盖的问题；修复后三组定向离线回归共 98 项通过，包含渐进高度、用户接管、查询排序、异步首份数据和旧访问回调，独立复核无阻塞问题。为保护用户未提交文件，屏幕测试隔离三个无关模块；未运行全仓测试、全仓类型检查或定向严格 TypeScript 检查，浏览器、辅助技术及原生设备实际滚动时序还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复语音组件卸载后保留的开始、重试、停止和取消回调仍请求麦克风权限或重复访问录音器的问题。三个公开操作入口先检查挂载状态，保留原有卸载清理和进行中操作的取消语义。该问题影响离开聊天后的权限请求与录音生命周期，单独形成补丁源码版本。四项新增回归在修复前均已失败；修复后 Hook、生命周期与录音服务三组定向离线测试共 125 项通过，独立方案复核未发现同路径遗漏。为保护用户未提交文件，未运行全仓测试或任何 TypeScript 检查；原生设备实际行为还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

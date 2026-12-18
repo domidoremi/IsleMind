@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.274` |
-| 源码 Android 版本码 | `399` |
+| 当前源码版本 | `1.1.275` |
+| 源码 Android 版本码 | `400` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 修复离开聊天后，迟到的语音操作仍请求麦克风权限或重复停止录音的问题。
 - 修复返回文档库时，列表尚未加载完整就跳回较前位置的问题。
-- 修复语音转写完成时追加来源摘录，转写内容可能丢失的问题。
 
-[完整更新说明](docs/release/v1.1.274.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.275.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
