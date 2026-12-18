@@ -2,9 +2,10 @@ import { fireEvent, render } from '@testing-library/react-native'
 import type { QuestionRequestedEvent } from '@/modules/desktop-link'
 import { DesktopQuestionForm } from './DesktopQuestionForm'
 
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { field?: string; count?: number }) =>
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { field?: string; count?: number; limit?: string | number }) =>
   key === 'desktopAgent.questionSelectionLimit' ? `${key}:${values?.count}`
-    : key === 'desktopAgent.questionTextRequired' || key === 'desktopAgent.questionTextTooLong' ? `${key}:${values?.field}` : key,
+    : key === 'desktopAgent.questionNumberMinimum' || key === 'desktopAgent.questionNumberMaximum' ? `${key}:${values?.field}:${values?.limit}`
+      : ['desktopAgent.questionTextRequired', 'desktopAgent.questionTextTooLong', 'desktopAgent.questionIntegerInvalid', 'desktopAgent.questionNumberInvalid'].includes(key) ? `${key}:${values?.field}` : key,
 }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('@/components/ui/AppText', () => ({ Text: require('react-native').Text }))
@@ -107,6 +108,71 @@ it('leaves an optional multiple-choice field unanswered when no selections are a
   expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
   await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
   expect(onAnswer).toHaveBeenCalledWith([])
+  await screen.unmount()
+})
+
+it.each([true, false].flatMap(required => [
+  { required, kind: 'integer', input: { integerInput: { minimum: null, maximum: null } }, invalid: '1.5', error: 'questionIntegerInvalid', expected: { integer: '2' } },
+  { required, kind: 'decimal', input: { decimalInput: { minimum: null, maximum: null } }, invalid: 'Infinity', error: 'questionNumberInvalid', expected: { decimal: 2 } },
+]))('keeps an invalid $kind answer visible until corrected (required: $required)', async ({ required, input, invalid, error, expected }) => {
+  const onAnswer = jest.fn()
+  const numberQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'number', label: 'Amount', required, input },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={numberQuestion} disabled={false} onAnswer={onAnswer} />)
+  const submit = () => screen.getByRole('button', { name: 'desktopAgent.answer' })
+  if (required) expect(submit()).toBeDisabled()
+  else expect(submit()).toBeEnabled()
+  await fireEvent.changeText(screen.getByLabelText('Amount'), invalid)
+  expect(screen.getByLabelText('Amount')).toHaveProp('value', invalid)
+  expect(screen.getByLabelText('Amount')).toHaveProp('status', 'error')
+  expect(screen.getByRole('alert')).toHaveTextContent(`desktopAgent.${error}:Amount`)
+  expect(submit()).toBeDisabled()
+  await fireEvent.press(submit())
+  expect(onAnswer).not.toHaveBeenCalled()
+
+  await fireEvent.changeText(screen.getByLabelText('Amount'), '2')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(submit()).toBeEnabled()
+  await fireEvent.press(submit())
+  expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'number', value: { value: expected } }])
+
+  onAnswer.mockClear()
+  await fireEvent.changeText(screen.getByLabelText('Amount'), '')
+  if (required) expect(submit()).toBeDisabled()
+  else {
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(submit()).toBeEnabled()
+    await fireEvent.press(submit())
+    expect(onAnswer).toHaveBeenCalledWith([])
+  }
+  await screen.unmount()
+})
+
+it.each([
+  { name: 'integer minimum beyond Number precision', input: { integerInput: { minimum: '9007199254740993', maximum: null } }, invalid: '9007199254740992', valid: '9007199254740993', bound: 'Minimum', limit: '9007199254740993', expected: { integer: '9007199254740993' } },
+  { name: 'integer maximum of zero', input: { integerInput: { minimum: null, maximum: '0' } }, invalid: '1', valid: '0', bound: 'Maximum', limit: '0', expected: { integer: '0' } },
+  { name: 'decimal minimum of zero', input: { decimalInput: { minimum: 0, maximum: null } }, invalid: '-0.5', valid: '0', bound: 'Minimum', limit: 0, expected: { decimal: 0 } },
+  { name: 'decimal maximum', input: { decimalInput: { minimum: null, maximum: 1.5 } }, invalid: '1.5001', valid: '1.5', bound: 'Maximum', limit: 1.5, expected: { decimal: 1.5 } },
+  { name: 'signed 64-bit minimum', input: { integerInput: { minimum: null, maximum: null } }, invalid: '-9223372036854775809', valid: '-9223372036854775808', bound: 'Minimum', limit: '-9223372036854775808', expected: { integer: '-9223372036854775808' } },
+  { name: 'signed 64-bit maximum', input: { integerInput: { minimum: null, maximum: null } }, invalid: '9223372036854775808', valid: '9223372036854775807', bound: 'Maximum', limit: '9223372036854775807', expected: { integer: '9223372036854775807' } },
+])('checks $name before submitting and accepts its exact boundary', async ({ input, invalid, valid, bound, limit, expected }) => {
+  const onAnswer = jest.fn()
+  const numberQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'number', label: 'Amount', required: false, input },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={numberQuestion} disabled={false} onAnswer={onAnswer} />)
+  await fireEvent.changeText(screen.getByLabelText('Amount'), invalid)
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent(`desktopAgent.questionNumber${bound}:Amount:${limit}`)
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).not.toHaveBeenCalled()
+
+  await fireEvent.changeText(screen.getByLabelText('Amount'), valid)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'number', value: { value: expected } }])
   await screen.unmount()
 })
 

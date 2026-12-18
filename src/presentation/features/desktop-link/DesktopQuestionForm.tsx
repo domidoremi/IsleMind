@@ -12,25 +12,48 @@ function answer(field: QuestionField, value: string): FieldAnswer | null {
   if ('textInput' in input) return { fieldId: field.fieldId, value: { value: { text: value } } }
   if ('singleSelect' in input) return value ? { fieldId: field.fieldId, value: { value: { optionId: value } } } : null
   if ('booleanInput' in input) return value ? { fieldId: field.fieldId, value: { value: { boolean: value === 'true' } } } : null
-  if ('integerInput' in input && /^(?:0|-[1-9]\d*|[1-9]\d*)$/.test(value)) return { fieldId: field.fieldId, value: { value: { integer: value } } }
-  if ('decimalInput' in input && value.trim() && Number.isFinite(Number(value))) return { fieldId: field.fieldId, value: { value: { decimal: Number(value) } } }
+  if ('integerInput' in input) return { fieldId: field.fieldId, value: { value: { integer: value } } }
+  if ('decimalInput' in input) return { fieldId: field.fieldId, value: { value: { decimal: Number(value) } } }
   if ('multiSelect' in input) return { fieldId: field.fieldId, value: { value: { optionIds: { values: value ? value.split('\n') : [] } } } }
   return null
 }
-function textError(field: QuestionField, value: string) {
+type QuestionError = {
+  key: 'desktopAgent.questionTextRequired' | 'desktopAgent.questionTextTooLong' | 'desktopAgent.questionIntegerInvalid'
+    | 'desktopAgent.questionNumberInvalid' | 'desktopAgent.questionNumberMinimum' | 'desktopAgent.questionNumberMaximum'
+  limit?: string | number
+}
+function fieldError(field: QuestionField, value: string): QuestionError | null {
   const input = field.input
-  if (!input || !('textInput' in input)) return null
-  if (field.required && !value.trim()) return 'desktopAgent.questionTextRequired'
-  if (new TextEncoder().encode(value).byteLength > input.textInput.maxTextBytes) return 'desktopAgent.questionTextTooLong'
+  if (!input || (!value && !field.required)) return null
+  if ('textInput' in input) {
+    if (field.required && !value.trim()) return { key: 'desktopAgent.questionTextRequired' }
+    if (new TextEncoder().encode(value).byteLength > input.textInput.maxTextBytes) return { key: 'desktopAgent.questionTextTooLong' }
+  }
+  if ('integerInput' in input) {
+    if (!/^(?:0|-[1-9]\d*|[1-9]\d*)$/.test(value)) return { key: 'desktopAgent.questionIntegerInvalid' }
+    const integer = BigInt(value)
+    const minimum = input.integerInput.minimum ?? '-9223372036854775808'
+    const maximum = input.integerInput.maximum ?? '9223372036854775807'
+    if (integer < BigInt(minimum)) return { key: 'desktopAgent.questionNumberMinimum', limit: minimum }
+    if (integer > BigInt(maximum)) return { key: 'desktopAgent.questionNumberMaximum', limit: maximum }
+  }
+  if ('decimalInput' in input) {
+    const decimal = Number(value)
+    if (!value.trim() || !Number.isFinite(decimal)) return { key: 'desktopAgent.questionNumberInvalid' }
+    const { minimum, maximum } = input.decimalInput
+    if (minimum !== null && decimal < minimum) return { key: 'desktopAgent.questionNumberMinimum', limit: minimum }
+    if (maximum !== null && decimal > maximum) return { key: 'desktopAgent.questionNumberMaximum', limit: maximum }
+  }
   return null
 }
 export function DesktopQuestionForm({ question, disabled, onAnswer }: { question: QuestionRequestedEvent; disabled: boolean; onAnswer(answers: ReadonlyArray<FieldAnswer>): void }) {
   const { t } = useTranslation(); const { colors } = useAppTheme(); const [values, setValues] = useState<Record<string, string>>({})
   const fields = question.fields.map(field => {
     const value = values[field.fieldId] ?? ''
-    return { field, value, error: textError(field, value) }
+    const error = fieldError(field, value)
+    return { field, value, error, answer: error ? null : answer(field, value) }
   })
-  const answers = fields.map(({ field, value }) => answer(field, value)).filter((v): v is FieldAnswer => v !== null)
+  const answers = fields.map(field => field.answer).filter((v): v is FieldAnswer => v !== null)
   const complete = fields.every(({ field, error }) => !error && (!field.required || answers.some(a => a.fieldId === field.fieldId)))
   return <View style={{ gap: 10 }}>
     <Text selectable style={{ color: colors.text }}>{question.prompt}</Text>
@@ -61,10 +84,13 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
       }
       if (input && 'textInput' in input) return <View key={field.fieldId} style={{ gap: 6 }}>
         <IsleInput label={field.label} accessibilityLabel={field.label} value={value} onChangeText={change} editable={!disabled} status={error ? 'error' : undefined} />
-        {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{t(error, { field: field.label })}</Text> : null}
+        {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{t(error.key, { field: field.label, limit: error.limit })}</Text> : null}
       </View>
-      return <IsleInput key={field.fieldId} label={field.label} accessibilityLabel={field.label} value={value} onChangeText={change} editable={!disabled}
-        maxLength={100} />
+      return <View key={field.fieldId} style={{ gap: 6 }}>
+        <IsleInput label={field.label} accessibilityLabel={field.label} value={value} onChangeText={change} editable={!disabled}
+          maxLength={100} status={error ? 'error' : undefined} />
+        {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{t(error.key, { field: field.label, limit: error.limit })}</Text> : null}
+      </View>
     })}
     <IsleButton label={t('desktopAgent.answer')} disabled={disabled || !complete} onPress={() => onAnswer(answers)} />
   </View>
