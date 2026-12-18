@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.281` |
-| ソースの Android バージョンコード | `406` |
+| 現在のソースバージョン | `1.1.282` |
+| ソースの Android バージョンコード | `407` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,10 +61,10 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
+- CSV の複数行セル、CSV／TSV の改行解析、非表示行数の集計を修正しました。
 - 一部の改行形式でコードブロックの内容が欠け、図のプレビューが崩れる問題を修正しました。
-- 改行形式によって会話ナビゲーションの返信の段落数が少なく表示される問題を修正しました。
 
-[更新内容の全文](docs/release/v1.1.281.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.282.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 
