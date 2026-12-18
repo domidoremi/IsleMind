@@ -497,9 +497,20 @@ it('exports identical public Markdown to clipboard and file with consent, withou
   expect(JSON.stringify(selectionConversation)).toBe(before)
 })
 
+it.each(['会话笔记', '会話のメモ', 'Cafe\u0301'])('shares the complete Markdown with its readable %s conversation title', async title => {
+  const named = { ...conversation, title }
+  const original = JSON.stringify(named)
+  expect(await exportSelectedMessagesMarkdown({ conversation: named, selectedMessages: [message], dialog, t })).toBe(true)
+  const [[text]] = jest.mocked(Clipboard.setStringAsync).mock.calls
+  const uri = `${exportDirectory}${title}-messages.md`
+  expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(uri, text, { encoding: 'utf8' })
+  expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, expect.objectContaining({ dialogTitle: `${title}-messages.md` }))
+  expect(JSON.stringify(named)).toBe(original)
+})
+
 it.each(['title', 'id'] as const)('shares the complete message when a restored conversation has a long %s', async field => {
   const longPart = 'Archived-notes-'.repeat(30)
-  const restored = { ...conversation, title: field === 'title' ? longPart : '会话', id: field === 'id' ? longPart : conversation.id }
+  const restored = { ...conversation, title: field === 'title' ? longPart : '', id: field === 'id' ? longPart : conversation.id }
   const original = JSON.stringify(restored)
   jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async uri => {
     if (uri.slice(uri.lastIndexOf('/') + 1).length > 255) throw new Error('Filename component is too long')

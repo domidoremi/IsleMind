@@ -19,8 +19,8 @@ export function toggleSelectedMessageIds(current: ReadonlySet<string>, messageId
 }
 
 export function buildSelectedMessagesExportFileName(conversationTitle: string | undefined, conversationId: string): string {
-  const filenamePart = (value: string) => value.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '')
-  const safeTitle = (filenamePart(conversationTitle ?? '') || filenamePart(conversationId) || 'conversation').slice(0, 80)
+  const filenamePart = (value: string) => value.replace(/[^\p{L}\p{N}\p{M}_.-]+/gu, '-').replace(/^-+|-+$/g, '')
+  const safeTitle = (filenamePart(conversationTitle ?? '') || filenamePart(conversationId) || 'conversation').slice(0, 80).replace(/[\uD800-\uDBFF]$/, '')
   return `${safeTitle}-messages.md`
 }
 

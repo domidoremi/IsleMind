@@ -44,15 +44,35 @@ it.each((['user', 'assistant'] as const).flatMap(role => [
 })
 
 it('keeps the export filename within its directory when a restored conversation ID is used', () => {
-  expect(buildSelectedMessagesExportFileName('会话', 'imported/2026')).toBe('imported-2026-messages.md')
+  expect(buildSelectedMessagesExportFileName(' / ', 'imported/2026')).toBe('imported-2026-messages.md')
   expect(buildSelectedMessagesExportFileName(undefined, '::::::::')).toBe('conversation-messages.md')
+})
+
+it.each(['会话笔记', '会話のメモ', 'Cafe\u0301', '\u{10400}notes'])('keeps the readable %s title in the export filename', title => {
+  expect(buildSelectedMessagesExportFileName(title, 'chat')).toBe(`${title}-messages.md`)
+})
+
+it('preserves readable title parts while replacing filename and URI separators', () => {
+  expect(buildSelectedMessagesExportFileName('会话/笔记?一#二%三', 'chat')).toBe('会话-笔记-一-二-三-messages.md')
+  expect(buildSelectedMessagesExportFileName(undefined, '会话/2026')).toBe('会话-2026-messages.md')
 })
 
 it.each(['title', 'id'] as const)('keeps a long restored conversation %s within the filename component limit', field => {
   const longPart = 'Archived-notes-'.repeat(30)
-  const name = buildSelectedMessagesExportFileName(field === 'title' ? longPart : '会话', field === 'id' ? longPart : 'chat')
+  const name = buildSelectedMessagesExportFileName(field === 'title' ? longPart : undefined, field === 'id' ? longPart : 'chat')
   expect(name.length).toBeLessThanOrEqual(255)
   expect(name).toMatch(/^Archived-notes-.*-messages\.md$/)
+})
+
+it.each([
+  { title: '中'.repeat(100), expected: '中'.repeat(80) },
+  { title: `${'中'.repeat(79)}\u{20000}余下`, expected: '中'.repeat(79) },
+  { title: `${'中'.repeat(78)}\u{20000}余下`, expected: `${'中'.repeat(78)}\u{20000}` },
+])('bounds a long Unicode filename without splitting its final character', ({ title, expected }) => {
+  const name = buildSelectedMessagesExportFileName(title, 'chat')
+  expect(Buffer.byteLength(name, 'utf8')).toBeLessThanOrEqual(255)
+  expect(name.endsWith('-messages.md')).toBe(true)
+  expect(name).toBe(`${expected}-messages.md`)
 })
 
 it('keeps ordinary Copy formatting, response precedence and empty-response behavior unchanged', () => {
