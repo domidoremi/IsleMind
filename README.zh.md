@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.278` |
-| 源码 Android 版本码 | `403` |
+| 当前源码版本 | `1.1.279` |
+| 源码 Android 版本码 | `404` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 减少长对话生成回复时的聊天导航处理开销。
 - 修复连续回复的压缩统计相同时，后一次压缩提示不显示的问题。
-- 修复同时追加来源摘录和插入工作区路径时，摘录丢失的问题。
 
-[完整更新说明](docs/release/v1.1.278.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.279.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
