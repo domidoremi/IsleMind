@@ -177,6 +177,29 @@ beforeEach(() => {
   jest.mocked(collectVisibleProcessTraces).mockReturnValue([])
 })
 
+it.each(['ios', 'android'] as const)('keeps the native %s message selection press contract', async os => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  try {
+    const onToggleSelected = jest.fn()
+    const user: Message = { ...message, role: 'user', status: 'done', content: 'Synthetic message' }
+    const view = await render(<MessageBubble {...props} message={user} multiSelectActive onToggleSelected={onToggleSelected} />)
+    try {
+      const checkbox = view.getByRole('checkbox', { name: 'messageBubble.toggleMessageSelection' })
+      expect(checkbox.props.onKeyDown).toBeUndefined()
+      expect(checkbox).toHaveProp('accessibilityState', { checked: false })
+      await fireEvent.press(checkbox)
+      expect(onToggleSelected).toHaveBeenCalledTimes(1)
+      expect(onToggleSelected.mock.calls[0][0]).toBe(user)
+      await view.rerender(<MessageBubble {...props} message={user} multiSelectActive selected onToggleSelected={onToggleSelected} />)
+      expect(view.getByRole('checkbox', { name: 'messageBubble.toggleMessageSelection' })).toHaveProp('accessibilityState', { checked: true })
+    } finally {
+      view.unmount()
+    }
+  } finally {
+    platform.restore()
+  }
+})
+
 it('does not copy hidden assistant text after a rendering error', async () => {
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
   const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)

@@ -20,6 +20,7 @@ import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import { AppIcon, appIconStroke, type AppIconName } from '@/components/ui/AppIcon'
 import { ProviderBrandIcon, type ProviderBrand } from '@/components/ui/ProviderBrandIcon'
 import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
+import { switchKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { useSettingsStore } from '@/store/settingsStore'
 import { mergeMessageWithStreamingTraceSnapshot, useChatStreamingStore } from '@/store/chatStreamingStore'
 import { MessageContent } from './MessageContent'
@@ -366,6 +367,7 @@ function MessageBubbleComponent({
                 accessibilityLabel={t('messageBubble.toggleMessageSelection')}
                 accessibilityState={{ checked: selected }}
                 onPress={() => onToggleSelected?.(message)}
+                {...switchKeyboardProps(() => onToggleSelected?.(message))}
                 style={{
                   position: 'absolute',
                   top: 7,
