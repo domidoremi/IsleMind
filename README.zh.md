@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.257` |
-| 源码 Android 版本码 | `382` |
+| 当前源码版本 | `1.1.258` |
+| 源码 Android 版本码 | `383` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复电脑状态读取恢复后仍显示旧错误提示的问题。
-- 修复电脑重连或重新配对后，旧状态查询干扰后续查询的问题。
-- 修复特定字段名的电脑提问表单无法填写或提交的问题。
+- 修复切换文档库时旧错误残留、空目录短暂闪现的问题。
+- 修复首次保存或另存副本后再次保存时，保存状态过早结束或结果未显示的问题。
+- 修复电脑状态读取恢复后残留旧错误，以及重连或重新配对后旧查询干扰新查询的问题。
 
-[完整更新说明](docs/release/v1.1.257.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.258.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.257",
-  "sourceAndroidVersionCode": 382,
-  "includedThroughCommit": "39c5825c8759b5101543baa2dee0965baf3852f6",
+  "sourceVersion": "1.1.258",
+  "sourceAndroidVersionCode": 383,
+  "includedThroughCommit": "dc0d967d17f865451c49991834ab3675bb21e990",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.256",
-    "previousVersionCommit": "cf3880832eadb3a148610d1b8cfc4015b38c4891",
-    "previousIncludedThroughCommit": "6e6e86c93d6e51545f397928ccd41d97f1267a70",
+    "previousVersion": "1.1.257",
+    "previousVersionCommit": "02a9db97b82f7f4df1776512baefe299802f6941",
+    "previousIncludedThroughCommit": "39c5825c8759b5101543baa2dee0965baf3852f6",
     "verifiedLatestPushes": [
-      "56e3439ad7b2280e60c4ccd992284a4be1b1b4b1",
-      "39c5825c8759b5101543baa2dee0965baf3852f6"
+      "bcf720cdaa00f72d3f31260b5bd89d3a5a106862",
+      "dc0d967d17f865451c49991834ab3675bb21e990"
     ],
-    "checkpointReason": "本次修复电脑状态读取恢复后仍显示旧错误提示的问题，并隔离重连或重新配对前发出的状态查询，防止旧回调显示错误或释放新查询的占用状态。后台查询错误独立保存，查询恢复、断连、配对变化或待处理命令结束后清除；配对等用户操作失败继续保留。这两项修复影响电脑会话状态展示与后续查询的可靠性，合并为补丁源码版本。页面全部83项测试通过，新增命令结束回归在补全清除路径前失败、修复后通过，独立只读复核未发现阻塞缺陷，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备、原生回调时序以及页面未观察到断连的同配对重连边界还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次累计两项文档功能修复：切换文档库时立即进入当前库的读取状态，避免短暂显示旧错误或空目录；首次保存或另存副本产生的新ID被路由接纳时，保留当前编辑会话及进行中的保存，避免忙碌状态提前结束、保存结果或冲突提示被丢弃。两项分别影响目录显示和保存可靠性，合并为补丁源码版本。文档库hook及视图状态7项、完整目录页面72项、文档编辑器及导航和控制器218项测试通过；新增保存回归覆盖首次保存/另存副本与成功/冲突四种组合，原实现均在接纳ID后busy断言失败，修复后均通过，且验证保存结束后的草稿冷恢复。独立只读复核未发现阻塞缺陷，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备及原生导航回调时序还没验证。按授权仅发布说明，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
