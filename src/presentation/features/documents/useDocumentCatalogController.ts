@@ -12,6 +12,11 @@ interface ScrollRestoration {
   contentHeight: number
 }
 
+interface CatalogReadState {
+  repository: DocumentRepository
+  status: 'loading' | 'ready' | 'error'
+}
+
 function currentLocalDay() {
   return new Date(Date.now()).setHours(0, 0, 0, 0)
 }
@@ -23,7 +28,8 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
   const list = useRef<FlatList<DocumentCatalogRow>>(null)
   const scroll = useMemo<ScrollRestoration>(() => ({ restoreOffset: getScrollOffset(), viewportHeight: 0, contentHeight: 0 }), [getScrollOffset])
   const activeScroll = useRef<ScrollRestoration | null>(null)
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [readState, setReadState] = useState<CatalogReadState>(() => ({ repository, status: 'loading' }))
+  const status = readState.repository === repository ? readState.status : 'loading'
   const [attempt, setAttempt] = useState(0)
   const [calendarDay, setCalendarDay] = useState(currentLocalDay)
   const retainingRows = hasSnapshot && documents.length > 0
@@ -59,22 +65,22 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
     })
     // A fast, unchanged refresh can batch loading and ready without a render.
     refreshCalendar()
-    setStatus('loading')
+    setReadState({ repository, status: 'loading' })
     void refreshDocuments(controller.signal).then(() => {
       if (controller.signal.aborted) return
       setCalendarDay(currentLocalDay())
-      setStatus('ready')
+      setReadState({ repository, status: 'ready' })
     }).catch(() => {
       if (controller.signal.aborted) return
       setCalendarDay(currentLocalDay())
-      setStatus('error')
+      setReadState({ repository, status: 'error' })
     })
     return () => {
       controller.abort()
       if (timer !== undefined) clearTimeout(timer)
       activity.remove()
     }
-  }, [attempt, refreshDocuments]))
+  }, [attempt, refreshDocuments, repository]))
 
   function resetScroll() {
     scroll.restoreOffset = null
