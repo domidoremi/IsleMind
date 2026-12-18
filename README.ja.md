@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.270` |
-| ソースの Android バージョンコード | `395` |
+| 現在のソースバージョン | `1.1.271` |
+| ソースの Android バージョンコード | `396` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,9 +61,9 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
-- Android で録音の保存に失敗した場合、無効な音声を文字起こしに送らず、エラーを表示して再試行できるようにしました。
+- 長い返信のローカル読み上げが先頭4,000文字で途切れる問題を修正しました。
 
-[更新内容の全文](docs/release/v1.1.270.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.271.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 

@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.270` |
-| Source Android versionCode | `395` |
+| Current source version | `1.1.271` |
+| Source Android versionCode | `396` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,9 +61,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Report failed Android recordings and let you retry without sending invalid audio for transcription.
+- Fixed local read-aloud stopping after the first 4,000 characters of long replies.
 
-[Full update notes](docs/release/v1.1.270.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.271.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

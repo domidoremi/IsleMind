@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.270` |
-| 源码 Android 版本码 | `395` |
+| 当前源码版本 | `1.1.271` |
+| 源码 Android 版本码 | `396` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,9 +65,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- Android 录音保存失败时会显示错误并允许重试，避免把无效音频交给转写。
+- 修复本地朗读长回复时只播放前 4,000 个字符的问题。
 
-[完整更新说明](docs/release/v1.1.270.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.271.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

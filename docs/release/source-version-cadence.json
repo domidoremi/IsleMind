@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.270",
-  "sourceAndroidVersionCode": 395,
-  "includedThroughCommit": "aff1f0db0f94f34743ed90b8b8113b57fd5219d0",
+  "sourceVersion": "1.1.271",
+  "sourceAndroidVersionCode": 396,
+  "includedThroughCommit": "6199213e2c8ac4f255c7bb16c3398e38248ee5b1",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.269",
-    "previousVersionCommit": "70d0847977b1d2275f06c136c9550729d9bd2d3e",
-    "previousIncludedThroughCommit": "7be306a548fe087438c036b0a20746f7c13b52c3",
+    "previousVersion": "1.1.270",
+    "previousVersionCommit": "465d9b5acafcc763813455739cb51c9d1e7d82ad",
+    "previousIncludedThroughCommit": "aff1f0db0f94f34743ed90b8b8113b57fd5219d0",
     "verifiedLatestPushes": [
-      "aff1f0db0f94f34743ed90b8b8113b57fd5219d0"
+      "6199213e2c8ac4f255c7bb16c3398e38248ee5b1"
     ],
-    "checkpointReason": "修复 Android 原生停止录音失败却正常返回状态时，应用仍把无效录音交给转写的问题。失败状态进入既有错误提示、缓存删除和音频模式恢复路径，并允许重新录音。该问题影响语音输入有效性，单独形成补丁源码版本。四个语音测试文件 112 项定向离线检查通过，新增服务层与界面回归已确认修改前失败、修改后通过；重试改用真实 Android 成功返回后，14 项生命周期检查再次通过。安装版 Expo 的原生返回、桥接转换与独立代码复核均支持当前方案。未运行全仓测试或全仓类型检查，Android 真机短录音触发原生停止失败及恢复行为还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复本地语音朗读将长回复截断为前 4000 个 UTF-16 单元的问题，按 SDK 长度限制连续分段朗读并保留代理对。停止、取消、新请求及单段失败会阻止旧内容继续，末段结束前保留取消监听。该问题直接丢失回复后文，单独形成补丁源码版本。两个语音服务测试文件 97 项定向离线检查通过，其中三项新增回归已确认修改前失败；另覆盖 Web 公共入口停止、替换请求和等待供应商查询时的旧回调。安装版 expo-speech 的长度与终态契约、独立代码复核均支持当前方案。未运行全仓测试或全仓类型检查，Android、iOS 和 Web 真实语音引擎的分段停顿、连续播放及停止时序还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
