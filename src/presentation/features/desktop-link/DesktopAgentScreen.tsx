@@ -11,7 +11,7 @@ import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import type { BridgeMessage, DesktopAction, DesktopLinkPort, DesktopNativeView, SessionSummary } from '@/modules/desktop-link'
 import { DesktopSessionView } from './DesktopSessionView'
 
-type PollCycle = { port: DesktopLinkPort; reading: boolean; checkingStatus: boolean; statusIndex: number; latest?: DesktopNativeView }
+type PollCycle = { port: DesktopLinkPort; reading: boolean; checkingStatus: boolean; statusIndex: number; readId: number; publishedReadId: number; latest?: DesktopNativeView }
 
 function pairingKey(view: DesktopNativeView) {
   const bootstrap = view.bootstrap
@@ -36,16 +36,31 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
   const actionInFlight = useRef(false); const opening = useRef(false)
   const createLease = useRef<{ key: string; index: number; expires: number } | undefined>(undefined)
   const poll = useRef<PollCycle | null>(null)
+  const readState = useCallback(async (cycle: PollCycle) => {
+    const readId = ++cycle.readId
+    try {
+      const next = await cycle.port.state()
+      if (poll.current !== cycle) return readId
+      if (readId > cycle.publishedReadId) {
+        cycle.publishedReadId = readId
+        cycle.latest = next
+        setState(next)
+        if (!next.connected) createLease.current = undefined
+      }
+    } catch {
+      if (poll.current === cycle && readId > cycle.publishedReadId) setError(true)
+    }
+    return readId
+  }, [])
   const refresh = useCallback(async () => {
     const cycle = poll.current
     if (!cycle || cycle.port !== port || cycle.reading) return
     cycle.reading = true
     try {
-      const next = await port.state()
-      if (poll.current !== cycle) return
-      cycle.latest = next
-      setState(next)
-      if (!next.connected) createLease.current = undefined
+      const readId = await readState(cycle)
+      if (poll.current !== cycle || readId > cycle.publishedReadId) return
+      const next = cycle.latest
+      if (!next) return
       if (!next.connected || !next.pendingCommands.length || cycle.checkingStatus) return
       const absentStops = new Set(next.stopTargets?.filter(target => target.notFound).map(target => target.commandId))
       const commands = next.pendingCommands.filter(id => !absentStops.has(id))
@@ -62,9 +77,9 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
         } finally { cycle.checkingStatus = false }
       })()
     } catch { if (poll.current === cycle) setError(true) } finally { cycle.reading = false }
-  }, [port])
+  }, [port, readState])
   useEffect(() => {
-    const cycle: PollCycle = { port, reading: false, checkingStatus: false, statusIndex: 0 }
+    const cycle: PollCycle = { port, reading: false, checkingStatus: false, statusIndex: 0, readId: 0, publishedReadId: 0 }
     poll.current = cycle
     actionInFlight.current = false; opening.current = false; createLease.current = undefined
     setAvailable(undefined); setState(undefined); setSelected(''); setSas(''); setBusy(false); setError(false); setNextSessions('')
@@ -97,15 +112,15 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
       if (poll.current !== cycle) return
       const message = (result as BridgeMessage)?.message
       if (!message || !('sessionSnapshot' in message) || message.sessionSnapshot.sessionId !== sessionId) throw new Error('Session unavailable')
-      const next = await port.state()
-      if (poll.current !== cycle) return
-      if (!next.connected || pairingKey(next) !== creating.pairing || !next.sessions.some(s => s.sessionId === sessionId)) throw new Error('Session unavailable')
-      cycle.latest = next
-      setState(next); setSelected(sessionId); setCreated(undefined); setError(false)
+      const readId = await readState(cycle)
+      if (poll.current !== cycle || readId > cycle.publishedReadId) return
+      const next = cycle.latest
+      if (!next?.connected || pairingKey(next) !== creating.pairing || !next.sessions.some(s => s.sessionId === sessionId)) throw new Error('Session unavailable')
+      setSelected(sessionId); setCreated(undefined); setError(false)
     }).catch(() => { if (poll.current === cycle) setError(true) }).finally(() => {
       if (poll.current === cycle) { opening.current = false; setBusy(false) }
     })
-  }, [busy, creating, selected, state, port])
+  }, [busy, creating, selected, state, port, readState])
   const run = async (action: DesktopAction) => {
     const cycle = poll.current
     if (!cycle || cycle.port !== port || actionInFlight.current || opening.current) return

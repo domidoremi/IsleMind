@@ -14,10 +14,10 @@ jest.mock('@/presentation/layout/useWorkspaceLayout', () => ({ useWorkspaceLayou
 jest.mock('@/components/ui/AppScrollView', () => ({ FlatList: require('react-native').FlatList }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: require('react-native').View }))
-jest.mock('./DesktopSessionView', () => ({ DesktopSessionView: ({ session, port }: { session: { sessionId: string }; port: DesktopLinkPort }) => {
+jest.mock('./DesktopSessionView', () => ({ DesktopSessionView: ({ session, port, back }: { session: { sessionId: string }; port: DesktopLinkPort; back(): void }) => {
   const { Text } = require('react-native')
   mockSessionRenders.push({ sessionId: session.sessionId, port })
-  return <Text>{`session:${session.sessionId}`}</Text>
+  return <Text onPress={back}>{`session:${session.sessionId}`}</Text>
 } }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = require('react-native')
@@ -271,6 +271,128 @@ it.each([true, false])('creates once and keeps an entry point if opening it init
   expect(execute.mock.calls.filter(([action]) => action.type === 'create')).toHaveLength(1)
   await screen.unmount()
 })
+
+it.each(['snapshot', 'error'] as const)('keeps a created session open when an earlier poll returns an old %s', async outcome => {
+  jest.useFakeTimers()
+  let finishOpening!: () => void
+  let finishPoll!: () => void
+  const openingResponse = new Promise<void>(resolve => { finishOpening = resolve })
+  const pollResponse = new Promise<void>(resolve => { finishPoll = resolve })
+  try {
+    let view = connectedView()
+    let opening = false
+    let pollStarted = false
+    const state = jest.fn(async () => {
+      const snapshot = view
+      if (opening && !pollStarted) {
+        pollStarted = true
+        await pollResponse
+        if (outcome === 'error') throw new Error('Previous poll failed')
+      }
+      return snapshot
+    })
+    const execute = jest.fn(async (action: DesktopAction) => {
+      if (action.type === 'acquireCreate') return { message: { leaseResponse: { result: { granted: { remainingTtlMs: 15000 } } } } }
+      if (action.type === 'create') {
+        const receipt = { commandId: 'create-one', operation: 1, status: 5, sessionId: 'new-session' }
+        view = { ...view, receipts: [receipt] as unknown as DesktopNativeView['receipts'] }
+        return { message: { submitResponse: { result: { durableReceipt: receipt } } } }
+      }
+      if (action.type === 'session') {
+        opening = true
+        await openingResponse
+        const session = { sessionId: action.sessionId } as DesktopNativeView['sessions'][number]
+        view = { ...view, sessions: [session] }
+        return { message: { sessionSnapshot: session } }
+      }
+      return {}
+    })
+    const screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+    await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.newSession' }))
+    expect(opening).toBe(true)
+    await act(() => { jest.advanceTimersByTime(750) })
+    expect(pollStarted).toBe(true)
+
+    await act(async () => { finishOpening() })
+    expect(screen.getByText('session:new-session')).toBeTruthy()
+    await act(async () => { finishPoll() })
+
+    expect(screen.getByText('session:new-session')).toBeTruthy()
+    expect(screen.queryByTestId('desktop-agent-sessions')).toBeNull()
+    await fireEvent.press(screen.getByText('session:new-session'))
+    expect(screen.queryByText('desktopAgent.error')).toBeNull()
+    await screen.unmount()
+  } finally { finishOpening(); finishPoll(); jest.useRealTimers() }
+})
+
+it.each((['same pairing', 'disconnected', 'different pairing', 'failed poll', 'failed opening', 'failed reads'] as const).flatMap(outcome =>
+  (['poll first', 'same turn'] as const).map(order => ({ outcome, order }))))(
+  'uses the latest successful state for automatic opening ($outcome, $order)', async ({ outcome, order }) => {
+    jest.useFakeTimers()
+    let finishOpening!: () => void
+    let finishPoll!: () => void
+    const openingResponse = new Promise<void>(resolve => { finishOpening = resolve })
+    const pollResponse = new Promise<void>(resolve => { finishPoll = resolve })
+    try {
+      let view = connectedView()
+      let opening = false
+      let openingReadStarted = false
+      const state = jest.fn(async () => {
+        const snapshot = view
+        if (opening && !openingReadStarted) {
+          openingReadStarted = true; await openingResponse
+          if (outcome === 'failed opening' || outcome === 'failed reads') throw new Error('Opening read failed')
+        }
+        else if (opening) {
+          await pollResponse
+          if (outcome === 'failed poll' || outcome === 'failed reads') throw new Error('Newer poll failed')
+        }
+        return snapshot
+      })
+      const execute = jest.fn(async (action: DesktopAction) => {
+        if (action.type === 'acquireCreate') return { message: { leaseResponse: { result: { granted: { remainingTtlMs: 15000 } } } } }
+        if (action.type === 'create') {
+          const receipt = { commandId: 'create-one', operation: 1, status: 5, sessionId: 'new-session' }
+          view = { ...view, receipts: [receipt] as unknown as DesktopNativeView['receipts'] }
+          return { message: { submitResponse: { result: { durableReceipt: receipt } } } }
+        }
+        if (action.type === 'session') {
+          opening = true
+          const session = { sessionId: action.sessionId } as DesktopNativeView['sessions'][number]
+          view = { ...view, sessions: [session] }
+          return { message: { sessionSnapshot: session } }
+        }
+        return {}
+      })
+      const screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+      await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.newSession' }))
+      expect(openingReadStarted).toBe(true)
+      if (outcome === 'disconnected') view = { ...view, connected: false, sessions: [] }
+      if (outcome === 'different pairing') view = { ...connectedView(), bootstrap: { ...connectedView().bootstrap!, bridgeIdentityEpoch: 'epoch-b' } }
+      const readsBeforePoll = state.mock.calls.length
+      await act(() => { jest.advanceTimersByTime(750) })
+      expect(state).toHaveBeenCalledTimes(readsBeforePoll + 1)
+
+      if (order === 'poll first') {
+        await act(async () => { finishPoll() })
+        await act(async () => { finishOpening() })
+      } else await act(async () => { finishOpening(); finishPoll() })
+
+      if (outcome === 'same pairing' || outcome === 'failed poll' || outcome === 'failed opening') {
+        expect(screen.getByText('session:new-session')).toBeTruthy()
+        expect(screen.queryByText('desktopAgent.error')).toBeNull()
+      } else {
+        expect(screen.queryByText('session:new-session')).toBeNull()
+        expect(screen.getByText(outcome === 'disconnected' ? 'desktopAgent.offline' : 'desktopAgent.online')).toBeTruthy()
+        if (outcome === 'failed reads') {
+          expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+          expect(screen.getByRole('button', { name: 'desktopAgent.openCreatedSession' })).toBeTruthy()
+        }
+      }
+      await screen.unmount()
+    } finally { finishOpening(); finishPoll(); jest.useRealTimers() }
+  },
+)
 
 it.each((['leaving', 'changing ports'] as const).flatMap(boundary =>
   (['initial snapshot', 'control lease', 'final snapshot'] as const).map(phase => ({ boundary, phase }))))(
