@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.268` |
-| Source Android versionCode | `393` |
+| Current source version | `1.1.269` |
+| Source Android versionCode | `394` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Show a loading indicator while selecting or reading an attachment and temporarily disable repeated attachment actions.
-- Preserve Chinese, Japanese, and other non-English titles in exported Markdown filenames.
+- Request camera permission before taking photos on iOS, and skip the camera if the draft is cancelled while permission is pending.
 
-[Full update notes](docs/release/v1.1.268.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.269.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

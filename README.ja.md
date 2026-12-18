@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.268` |
-| ソースの Android バージョンコード | `393` |
+| 現在のソースバージョン | `1.1.269` |
+| ソースの Android バージョンコード | `394` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,10 +61,9 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
-- 添付ファイルの選択・読み込み中に進行状況を表示し、重複する操作を一時的に無効にしました。
-- Markdown の書き出し時に、中国語や日本語などのタイトルをファイル名に保持します。
+- iOS で撮影前にカメラの権限を要求します。許可を待つ間に下書きを取り消した場合、カメラを開きません。
 
-[更新内容の全文](docs/release/v1.1.268.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.269.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 

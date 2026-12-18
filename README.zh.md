@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.268` |
-| 源码 Android 版本码 | `393` |
+| 当前源码版本 | `1.1.269` |
+| 源码 Android 版本码 | `394` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 选择或读取附件时显示加载提示，暂时禁用重复操作入口。
-- 导出 Markdown 时，文件名保留中文、日文等多语言标题。
+- iOS 拍照前会请求相机权限；授权期间取消草稿后不会打开相机。
 
-[完整更新说明](docs/release/v1.1.268.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.269.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

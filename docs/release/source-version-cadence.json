@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.268",
-  "sourceAndroidVersionCode": 393,
-  "includedThroughCommit": "e8ade18f58106b1928aba8acaa265b40a298ca29",
+  "sourceVersion": "1.1.269",
+  "sourceAndroidVersionCode": 394,
+  "includedThroughCommit": "7be306a548fe087438c036b0a20746f7c13b52c3",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.267",
-    "previousVersionCommit": "d90e0991a67340fddf3138a47f206ccc36043ee5",
-    "previousIncludedThroughCommit": "2c8922ccb0c48b8214e87222f4751c841a1f87c7",
+    "previousVersion": "1.1.268",
+    "previousVersionCommit": "9854f4532fad5e7ab56512be4c51ff6b0d487580",
+    "previousIncludedThroughCommit": "e8ade18f58106b1928aba8acaa265b40a298ca29",
     "verifiedLatestPushes": [
-      "7112f345f5da00aed1201364678234b4692c98dc",
-      "e8ade18f58106b1928aba8acaa265b40a298ca29"
+      "7be306a548fe087438c036b0a20746f7c13b52c3"
     ],
-    "checkpointReason": "Markdown 导出文件名支持多语言标题，并限制长度和替换路径分隔符；选择或读取附件时显示加载提示、禁用重复入口，并在工具面板收起后继续阻止空闲更新提示。两项直接改善聊天导出与附件操作体验，累计形成补丁源码版本。导出相关 97 项及 Composer 145 项定向离线检查通过，加载提示和更新阻止断言均确认修改前失败、修改后通过；文件名边界、草稿操作归属及布局测量已完成独立只读复核。未运行全仓测试或全仓类型检查，原生实际写入与分享、系统选择器、浏览器交互、真机布局及读屏效果还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复 iOS 首次拍照未请求相机授权而直接失败的问题，并在授权返回后检查草稿取消状态，避免取消后启动相机。该问题阻断主要附件输入路径，单独形成补丁源码版本。三个附件测试文件 95 项定向离线检查通过，新增六个 iOS 权限回归已确认修改前失败、修改后通过；覆盖授权成功、拒绝、等待中取消和请求失败，并验证 Android 与 Web 直接打开相机的行为。安装版 SDK 的权限契约和插件默认相机用途说明已完成独立只读复核。未运行全仓测试或全仓类型检查，实际 iOS 产物中的权限字段、真机首次授权及拍照流程还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
