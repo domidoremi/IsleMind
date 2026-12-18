@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.277` |
-| Source Android versionCode | `402` |
+| Current source version | `1.1.278` |
+| Source Android versionCode | `403` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed missing compression notifications when consecutive replies have the same compression statistics.
 - Fixed workspace path insertion losing a source excerpt added at the same time.
-- Fixed inserting a workspace path clearing undo history or replacing text entered just before the selection.
 
-[Full update notes](docs/release/v1.1.277.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.278.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

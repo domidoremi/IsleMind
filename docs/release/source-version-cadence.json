@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.277",
-  "sourceAndroidVersionCode": 402,
-  "includedThroughCommit": "843a7014366b04719629072a194d366fd9eca6cd",
+  "sourceVersion": "1.1.278",
+  "sourceAndroidVersionCode": 403,
+  "includedThroughCommit": "40b86e7cd48d73ec35cd9e0ba92934250d73419c",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.276",
-    "previousVersionCommit": "d2b32f71174a7acc4666e641e50e8ecf96a8cc89",
-    "previousIncludedThroughCommit": "d67c9b843f867438fcd93c5a66a7a653c0bf57f7",
+    "previousVersion": "1.1.277",
+    "previousVersionCommit": "ccae60c1efda22372900e1c324fe0d4c04d3ac5f",
+    "previousIncludedThroughCommit": "843a7014366b04719629072a194d366fd9eca6cd",
     "verifiedLatestPushes": [
-      "843a7014366b04719629072a194d366fd9eca6cd"
+      "40b86e7cd48d73ec35cd9e0ba92934250d73419c"
     ],
-    "checkpointReason": "修复来源摘录已同步到草稿引用而界面尚未提交时，工作区路径插入仍读取旧编辑器文字并覆盖摘录的问题。路径计算读取最新草稿引用，将同一份文字作为工具编辑基线，确保撤销路径后保留摘录；只提交最终文字、选区与历史，不引入中间文本回写。该问题会丢失已追加文字，单独形成补丁源码版本。同批摘录追加回归在修复前已失败；修复后草稿提交、持久化、重置与长文本编辑四组定向离线测试共 285 项通过，覆盖撤销重做、卸载持久化、一次值通知、发送成功或拒绝及外部清空尺寸，独立复核未发现阻塞问题。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真机交互还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复连续回复的压缩统计相同，或不同会话的回复 ID 与统计相同时，后一次压缩提示被错误去重的问题。摘要携带来源回复 ID，提示按会话、回复与统计值区分，保持同一回复重渲染及前后台切换去重，统计变化仍可提示。该问题影响压缩状态反馈，单独形成补丁源码版本。两项新增回归在修复前失败；修复后压缩摘要、提示与受影响展示五组定向离线测试共 63 项通过，独立复核未发现阻塞问题。测试配置隔离两个无关的用户未提交模块并保留读取保护；未运行全仓测试或任何 TypeScript 检查，真机交互还没验证。仅同步源码版本与说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
