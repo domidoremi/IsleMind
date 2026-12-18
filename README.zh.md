@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.265` |
-| 源码 Android 版本码 | `390` |
+| 当前源码版本 | `1.1.266` |
+| 源码 Android 版本码 | `391` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复切换会话再返回后，输入框仍被旧草稿恢复任务阻塞的问题。
-- 避免在旧恢复任务仍进行时，反复请求恢复同一份排队草稿。
+- 修复保存技能时，旧的列表刷新覆盖新内容或漏掉其他已保存技能的问题。
 
-[完整更新说明](docs/release/v1.1.265.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.266.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

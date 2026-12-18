@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.265",
-  "sourceAndroidVersionCode": 390,
-  "includedThroughCommit": "015ea9344ef242a781e3ea1d34458b8a47fec187",
+  "sourceVersion": "1.1.266",
+  "sourceAndroidVersionCode": 391,
+  "includedThroughCommit": "c190b2731a2d302221534361ad9648cb1f67eae5",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.264",
-    "previousVersionCommit": "68fd1be98141c99bed2bfe13795cb670929957e6",
-    "previousIncludedThroughCommit": "80b1bf71d2b67633868aecb44fe4ae1a83e7e02b",
+    "previousVersion": "1.1.265",
+    "previousVersionCommit": "7e0700ed923b6ac731702aa9072f66f90f410bd7",
+    "previousIncludedThroughCommit": "015ea9344ef242a781e3ea1d34458b8a47fec187",
     "verifiedLatestPushes": [
-      "015ea9344ef242a781e3ea1d34458b8a47fec187"
+      "c190b2731a2d302221534361ad9648cb1f67eae5"
     ],
-    "checkpointReason": "修复切换会话再返回后输入框被旧草稿恢复任务阻塞，并让同一排队草稿的重复恢复请求等待原操作，避免在存储操作挂起时反复恢复，形成补丁源码版本。受影响的草稿 Hook 99 项和命令层 28 项离线检查通过，补充失败后重试及删除、替换、reset 的 5 项边界检查复跑通过；已完成独立只读复核。未运行全仓测试或全仓类型检查，真机与真实持久化存储交错还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复保存技能时旧列表刷新覆盖新内容，并在读取期间发生保存后重新获取完整列表，避免遗漏其他已保存技能，形成补丁源码版本。来源状态 Hook 42 项和来源缓存 11 项定向离线检查通过，覆盖刷新完成顺序、保存与刷新交错、重读失败及后续重试；已完成独立只读复核。未运行全仓测试或全仓类型检查，真机与真实原生存储回调顺序还没验证。仅同步源码版本及说明、提交推送，不创建标签或正式发布 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",

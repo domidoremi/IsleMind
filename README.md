@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.265` |
-| Source Android versionCode | `390` |
+| Current source version | `1.1.266` |
+| Source Android versionCode | `391` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Fixed the editor staying blocked by an old draft restore after switching away and back to a conversation.
-- Prevented repeated attempts to restore the same queued draft while an earlier restore was still running.
+- Fixed stale skill-list refreshes overwriting newly saved skills or hiding other saved skills.
 
-[Full update notes](docs/release/v1.1.265.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.266.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
