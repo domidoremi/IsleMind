@@ -12,6 +12,7 @@ import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { IsleField, IslePressable, IsleToggle } from '@/components/ui/isle'
+import { switchKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { acceptNumericDraft, commitNumericDraft, type NumericDraftKind, type NumericDraftRange } from '@/components/ui/numericDraft'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
@@ -244,7 +245,7 @@ function PreferenceCapabilityTile({
   const { t } = useTranslation()
   const typography = colors.design!.semantic.typography
   return <IslePressable haptic accessibilityRole="switch" accessibilityLabel={title}
-    accessibilityState={{ checked: active }} onPress={onPress}
+    accessibilityState={{ checked: active }} onPress={onPress} {...switchKeyboardProps(onPress)}
     style={{ flexGrow: 1, flexBasis: width, minWidth: 0 }}>
     <WorkspaceSurface role="task" selected={active} style={{ minHeight: 88, gap: 10, height: '100%' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -290,12 +291,15 @@ function PreferenceNumericField({ session, settingKey, label, note, value, range
         <SettingsFieldReceipt session={session} settingKey={settingKey} />
       </View>
       <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {[false, true].map(option => <IslePressable key={String(option)} disabled={locked} accessibilityRole="radio" accessibilityState={{ checked: custom === option, disabled: locked }} onPress={() => {
-          setCustom(option)
-          if (!option) onReset()
-        }} style={{ minHeight: 44, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.ui.semantic.chrome.border, backgroundColor: custom === option ? colors.ui.control.primaryBackground : colors.ui.semantic.surface.muted }}>
-          <Text style={{ fontSize: 14, color: custom === option ? colors.ui.control.primaryForeground : colors.text }}>{t(option ? 'settingsWorkspace.customValue' : 'settingsWorkspace.modelDefault')}</Text>
-        </IslePressable>)}
+        {[false, true].map(option => {
+          const select = () => {
+            setCustom(option)
+            if (!option) onReset()
+          }
+          return <IslePressable key={String(option)} disabled={locked} accessibilityRole="radio" accessibilityState={{ checked: custom === option, disabled: locked }} onPress={select} {...switchKeyboardProps(select, locked)} style={{ minHeight: 44, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.ui.semantic.chrome.border, backgroundColor: custom === option ? colors.ui.control.primaryBackground : colors.ui.semantic.surface.muted }}>
+            <Text style={{ fontSize: 14, color: custom === option ? colors.ui.control.primaryForeground : colors.text }}>{t(option ? 'settingsWorkspace.customValue' : 'settingsWorkspace.modelDefault')}</Text>
+          </IslePressable>
+        })}
       </View>
     </> : null}
     {custom ? <>

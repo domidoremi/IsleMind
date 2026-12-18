@@ -1,5 +1,5 @@
-import { act, fireEvent, render } from '@testing-library/react-native'
-import { PanResponder } from 'react-native'
+import { act, fireEvent, render, within } from '@testing-library/react-native'
+import { PanResponder, Platform } from 'react-native'
 import { PreferenceSettingsContent } from './PreferenceSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext } from './SettingsSection'
@@ -41,6 +41,176 @@ function Page() {
 }
 beforeEach(() => { jest.clearAllMocks(); mockSave = undefined; mockSettings = { defaultTemperature: 0.7 }; mockFlush.mockResolvedValue(undefined); mockConfirm.mockResolvedValue(true) })
 afterEach(() => jest.restoreAllMocks())
+
+const ignoredKeyboardEvents = [
+  { key: ' ', repeat: true }, { key: 'Spacebar', repeat: true },
+  { key: ' ', defaultPrevented: true }, { key: 'Spacebar', defaultPrevented: true },
+  { key: 'Enter' }, { key: 'a' },
+]
+
+it.each([
+  ['hapticsEnabled', 'settings.haptics'],
+  ['commandPaletteEnabled', 'preferences.commandPalette'],
+] as const)('changes %s with Web Space and pointer presses exactly once', async (settingKey, label) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  mockSettings[settingKey] = true
+  const screen = await render(<Page />)
+  try {
+    const toggle = () => screen.getByRole('switch', { name: label })
+    expect(toggle()).toBeChecked()
+    for (const event of ignoredKeyboardEvents) {
+      await fireEvent(toggle(), 'keyDown', { ...event, preventDefault: jest.fn(), stopPropagation: jest.fn() })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(toggle()).toBeChecked()
+    }
+    for (const [key, checked] of [[' ', false], ['Spacebar', true]] as const) {
+      const event = { key, preventDefault: jest.fn(), stopPropagation: jest.fn() }
+      await fireEvent(toggle(), 'keyDown', event)
+      expect(event.preventDefault).toHaveBeenCalledTimes(1)
+      expect(event.stopPropagation).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenLastCalledWith({ [settingKey]: checked })
+      expect(mockSettings[settingKey]).toBe(checked)
+      await screen.rerender(<Page />)
+      expect(toggle().props.accessibilityState.checked).toBe(checked)
+    }
+    await fireEvent.press(toggle())
+    expect(mockUpdate.mock.calls).toEqual([[{ [settingKey]: false }], [{ [settingKey]: true }], [{ [settingKey]: false }]])
+    await screen.rerender(<Page />)
+    expect(toggle()).not.toBeChecked()
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
+})
+
+it.each([
+  ['defaultTemperature', 'chat.temperature', 'generation-temperature', 0.7],
+  ['defaultMaxTokens', 'chat.maxTokens', 'generation-tokens', 1024],
+] as const)('selects Web default and custom input for %s without duplicate settings changes', async (settingKey, label, sectionId, saved) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  Object.assign(mockSettings, { defaultTemperature: 0.7, defaultMaxTokens: 1024 })
+  const screen = await render(<Page />)
+  try {
+    const group = () => within(screen.getByTestId(`settings-section-${sectionId}`))
+    const modelDefault = () => group().getByRole('radio', { name: 'settingsWorkspace.modelDefault' })
+    const custom = () => group().getByRole('radio', { name: 'settingsWorkspace.customValue' })
+    const input = () => screen.queryAllByLabelText(label).find(node => node.props.onChangeText)
+    expect(custom()).toBeChecked()
+    expect(input()).toHaveProp('value', String(saved))
+    for (const event of ignoredKeyboardEvents) {
+      await fireEvent(modelDefault(), 'keyDown', { ...event, preventDefault: jest.fn(), stopPropagation: jest.fn() })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(custom()).toBeChecked()
+      expect(input()).toHaveProp('value', String(saved))
+    }
+
+    const space = { key: ' ', preventDefault: jest.fn(), stopPropagation: jest.fn() }
+    await fireEvent(modelDefault(), 'keyDown', space)
+    expect(space.preventDefault).toHaveBeenCalledTimes(1)
+    expect(space.stopPropagation).toHaveBeenCalledTimes(1)
+    expect(mockUpdate.mock.calls).toEqual([[{ [settingKey]: undefined }]])
+    expect(mockSettings[settingKey]).toBeUndefined()
+    await screen.rerender(<Page />)
+    expect(modelDefault()).toBeChecked()
+    expect(custom()).not.toBeChecked()
+    expect(input()).toBeUndefined()
+
+    const spacebar = { key: 'Spacebar', preventDefault: jest.fn(), stopPropagation: jest.fn() }
+    await fireEvent(custom(), 'keyDown', spacebar)
+    expect(spacebar.preventDefault).toHaveBeenCalledTimes(1)
+    expect(spacebar.stopPropagation).toHaveBeenCalledTimes(1)
+    expect(custom()).toBeChecked()
+    expect(modelDefault()).not.toBeChecked()
+    expect(input()).toHaveProp('value', '')
+    expect(screen.getByText('settingsWorkspace.chooseValue')).toBeTruthy()
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+
+    await fireEvent.press(modelDefault())
+    await screen.rerender(<Page />)
+    expect(modelDefault()).toBeChecked()
+    expect(input()).toBeUndefined()
+    await fireEvent.press(custom())
+    expect(custom()).toBeChecked()
+    expect(input()).toHaveProp('value', '')
+    expect(mockUpdate.mock.calls).toEqual([[{ [settingKey]: undefined }], [{ [settingKey]: undefined }]])
+    expect(mockFlush).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
+})
+
+it.each([
+  ['defaultTemperature', 'chat.temperature', 'generation-temperature', '1.2'],
+  ['defaultMaxTokens', 'chat.maxTokens', 'generation-tokens', '2048'],
+] as const)('keeps Web numeric choices locked while %s has an unsaved draft', async (settingKey, label, sectionId, draft) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  Object.assign(mockSettings, { defaultTemperature: 0.7, defaultMaxTokens: 1024 })
+  const screen = await render(<Page />)
+  try {
+    const group = () => within(screen.getByTestId(`settings-section-${sectionId}`))
+    const modelDefault = () => group().getByRole('radio', { name: 'settingsWorkspace.modelDefault' })
+    const custom = () => group().getByRole('radio', { name: 'settingsWorkspace.customValue' })
+    const input = () => screen.getAllByLabelText(label).find(node => node.props.onChangeText)!
+    const saved = mockSettings[settingKey]
+    await fireEvent.changeText(input(), draft)
+    expect(modelDefault()).toBeDisabled()
+    expect(custom()).toBeDisabled()
+    for (const key of [' ', 'Spacebar']) {
+      const event = { key, preventDefault: jest.fn(), stopPropagation: jest.fn() }
+      await act(() => modelDefault().props.onKeyDown(event))
+      expect(event.preventDefault).toHaveBeenCalledTimes(1)
+      expect(event.stopPropagation).toHaveBeenCalledTimes(1)
+      expect(modelDefault()).not.toBeChecked()
+      expect(custom()).toBeChecked()
+      expect(input()).toHaveProp('value', draft)
+      expect(mockSettings[settingKey]).toBe(saved)
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockFlush).not.toHaveBeenCalled()
+    }
+    await fireEvent.press(modelDefault())
+    expect(custom()).toBeChecked()
+    expect(input()).toHaveProp('value', draft)
+    expect(mockUpdate).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
+})
+
+it('keeps Web numeric choices locked while another preference is saving', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  Object.assign(mockSettings, { defaultTemperature: 0.7, defaultMaxTokens: 1024 })
+  let finish: () => void = () => undefined
+  mockFlush.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+  const screen = await render(<Page />)
+  try {
+    const input = screen.getAllByLabelText('preferences.assistantDisplayName').find(node => node.props.onChangeText)
+    if (!input) throw new Error('Missing identity input')
+    await fireEvent.changeText(input, 'Assistant')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+    expect(mockFlush).toHaveBeenCalledTimes(1)
+    for (const sectionId of ['generation-temperature', 'generation-tokens']) {
+      const group = within(screen.getByTestId(`settings-section-${sectionId}`))
+      const modelDefault = group.getByRole('radio', { name: 'settingsWorkspace.modelDefault' })
+      const custom = group.getByRole('radio', { name: 'settingsWorkspace.customValue' })
+      expect(modelDefault).toBeDisabled()
+      expect(custom).toBeDisabled()
+      for (const key of [' ', 'Spacebar']) {
+        await act(() => modelDefault.props.onKeyDown({ key, preventDefault: jest.fn(), stopPropagation: jest.fn() }))
+        expect(custom).toBeChecked()
+        expect(modelDefault).not.toBeChecked()
+      }
+    }
+    expect(mockUpdate.mock.calls).toEqual([[{ assistantDisplayName: 'Assistant' }]])
+    expect(mockSettings.defaultTemperature).toBe(0.7)
+    expect(mockSettings.defaultMaxTokens).toBe(1024)
+  } finally {
+    await act(async () => { finish(); await Promise.resolve() })
+    await screen.unmount()
+    platform.restore()
+  }
+})
 
 it('uses measured content width at large font scale and preserves drafts across reflow', async () => {
   // Android landscape has room for two columns by window width, but not after
