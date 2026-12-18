@@ -16,20 +16,19 @@
   ],
   "sourceOnly": true,
   "buildsAllowed": false,
-  "publishGithubRelease": true,
-  "sourceVersion": "1.1.258",
-  "sourceAndroidVersionCode": 383,
-  "includedThroughCommit": "dc0d967d17f865451c49991834ab3675bb21e990",
+  "publishGithubRelease": false,
+  "sourceVersion": "1.1.259",
+  "sourceAndroidVersionCode": 384,
+  "includedThroughCommit": "2bbb0003c3ed1ff603e569bb7c81a719afb966d0",
   "lastUpdate": {
     "date": "2026-12-18",
-    "previousVersion": "1.1.257",
-    "previousVersionCommit": "02a9db97b82f7f4df1776512baefe299802f6941",
-    "previousIncludedThroughCommit": "39c5825c8759b5101543baa2dee0965baf3852f6",
+    "previousVersion": "1.1.258",
+    "previousVersionCommit": "62720e2733a4a76f2882b7ae3be8f41b1bfa4402",
+    "previousIncludedThroughCommit": "dc0d967d17f865451c49991834ab3675bb21e990",
     "verifiedLatestPushes": [
-      "bcf720cdaa00f72d3f31260b5bd89d3a5a106862",
-      "dc0d967d17f865451c49991834ab3675bb21e990"
+      "2bbb0003c3ed1ff603e569bb7c81a719afb966d0"
     ],
-    "checkpointReason": "本次累计两项文档功能修复：切换文档库时立即进入当前库的读取状态，避免短暂显示旧错误或空目录；首次保存或另存副本产生的新ID被路由接纳时，保留当前编辑会话及进行中的保存，避免忙碌状态提前结束、保存结果或冲突提示被丢弃。两项分别影响目录显示和保存可靠性，合并为补丁源码版本。文档库hook及视图状态7项、完整目录页面72项、文档编辑器及导航和控制器218项测试通过；新增保存回归覆盖首次保存/另存副本与成功/冲突四种组合，原实现均在接纳ID后busy断言失败，修复后均通过，且验证保存结束后的草稿冷恢复。独立只读复核未发现阻塞缺陷，定向差异检查通过。未运行全仓测试或全仓类型检查；真实设备及原生导航回调时序还没验证。按授权仅发布说明，不构建或上传包。"
+    "checkpointReason": "本次修复页面首次懒加载失败后，根错误页的重试仍复用失败缓存，无法再次尝试导入的问题；影响多个功能页面的恢复入口，单独形成补丁源码版本。实际Expo路由边界的最小回归在原实现中证明点击重试后导入仍仅调用一次，修复后根错误页与懒加载共87项测试通过，覆盖连续失败、StrictMode与父级重渲染不自动重试、待处理与成功导入不重置、组件局部状态保留、多实例共享及渲染错误不重新导入。独立只读复核未发现阻塞问题，定向差异检查通过。未运行全仓测试或全仓类型检查；真机与浏览器实际模块下载失败后的恢复还没验证。按用户更新后的目标仅同步源码版本及说明、提交推送，不创建标签或正式发布Release，不构建、上传包或触发Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
