@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.311` |
-| 源码 Android 版本码 | `436` |
+| 当前源码版本 | `1.1.312` |
+| 源码 Android 版本码 | `437` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复桌面问答中部分选项无法正确选择、取消或提交的问题。
-- 会话请求取消后，不再采用晚到的压缩状态结果。
+- 创建桌面会话前会复核最新连接与项目信息，避免旧操作继续提交。
 
-[完整更新说明](docs/release/v1.1.311.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.312.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

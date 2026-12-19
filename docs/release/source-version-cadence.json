@@ -17,23 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.311",
-  "sourceAndroidVersionCode": 436,
-  "includedThroughCommit": "6715b21bf062fa5f883d33f4c158103a2e70cf38",
+  "sourceVersion": "1.1.312",
+  "sourceAndroidVersionCode": 437,
+  "includedThroughCommit": "0e973ce49a232c6421c51ce5ef2a1f9a03c711d8",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.310",
-    "previousVersionCommit": "6a0e6603416e00706df11f27ce3420aa90d6c66d",
-    "previousIncludedThroughCommit": "6f6880563825ad18921eb3088c14718ac1188f3f",
+    "previousVersion": "1.1.311",
+    "previousVersionCommit": "cae3ebe14e146fa161cb9787525194e98728f3ee",
+    "previousIncludedThroughCommit": "6715b21bf062fa5f883d33f4c158103a2e70cf38",
     "verifiedLatestPushes": [
-      "2b7cda60553190aa5be4b29650d0e2b7aa28bc17",
-      "d79b906e736976c28a141d8a1f183fcdf9017b0f",
-      "67dd1a575edee68899732798affd3f00a07f7abc",
-      "030a22b66e009ef526f8c4eeed6beb12698ef7a4",
-      "df07dd03cea952cbb42383257d14536ce85c8657",
-      "6715b21bf062fa5f883d33f4c158103a2e70cf38"
+      "ffe9a1f0c9b924d804d4365e63b6089104d702cd",
+      "e57c3e7e7d6d7f83b0b5869d17bd501a33514b25",
+      "7a03b59dba4003be29ca755996ffe59dd12e6c23",
+      "0e973ce49a232c6421c51ce5ef2a1f9a03c711d8"
     ],
-    "checkpointReason": "桌面问答答案正确性修复支持本次源码补丁：多选完整保留含换行及空字符串的选项ID；单选区分未回答与空ID，内部选项标记兼容实际Web控件。相关154项隔离回归通过，包含真实Web选择控件的双主题回归。会话请求向压缩状态查询透传原取消信号，取消后不再使用晚到结果；该项沿用此前隔离回归，本次未重跑，不承诺中断存储读取或立即停止整个规划。另补充跨文档异步读写与恢复清理隔离回归，未改文档生产逻辑。随后两处同批双击测试修正通过111项隔离检查，overlapping act警告从6条降至0条，原有1条VirtualizedList警告保留。读取守卫计数为0仅说明各次运行未触发所设规则。独立审查无阻塞项。完整集成、全仓检查和原生真机表现还没验证。所列提交均已推送并核对远端main；远端工作流树未变且无push触发器，Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "桌面会话创建可靠性修复支持本次源码补丁：租约前与提交前均复核返回快照和最新展示目标，离线或目标变化时停止旧操作，相同目标的新对象不误拦；仅在真正尝试create后启用outbox恢复。已静态确认socket关闭或读取失败可独立发布离线状态。项目替换用例仅作Port契约覆盖，普通UI重连替换bootstrap的链路未证实。生产改动此前通过两个文件合计204项隔离回归；补充断线后theme首轮88/89通过，既有minimal/light概览用例5000ms超时，在相同阈值下单例复查1通过、88跳过。新矩阵6项均通过，未取得单次89/89全绿；未变的117项SessionView沿用既有通过结果。两次补充运行的两类act警告与指定保护路径guard计数均为0，guard不代表绝对文件隔离。独立静态审查无阻塞项。未改跨端契约，不声称旧实现后端误建项目。独立语义类型检查、全仓检查、Native桥乱序时序与真机表现还没验证。所列源码提交已推送并核对远端main；工作流树未变且无push触发器，完整Actions运行清单因只读API的HTTP403限流还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
