@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.296",
-  "sourceAndroidVersionCode": 421,
-  "includedThroughCommit": "b66f1028c03fac7661961da404c1dcca0bd90f4d",
+  "sourceVersion": "1.1.297",
+  "sourceAndroidVersionCode": 422,
+  "includedThroughCommit": "071dc13df94faaca30a77907187081dcdd2b4819",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.295",
-    "previousVersionCommit": "0d9b48e93c45e2db754ece0f546c0e9d1d841e8c",
-    "previousIncludedThroughCommit": "35e99e09524ce173fd7d34c17da70ec94d455584",
+    "previousVersion": "1.1.296",
+    "previousVersionCommit": "6c6843cd8a8887532a6b85a189d3829f97e4e1c4",
+    "previousIncludedThroughCommit": "b66f1028c03fac7661961da404c1dcca0bd90f4d",
     "verifiedLatestPushes": [
-      "b66f1028c03fac7661961da404c1dcca0bd90f4d"
+      "071dc13df94faaca30a77907187081dcdd2b4819"
     ],
-    "checkpointReason": "修复仍持有取消绑定的长时工作流被任务列表或新任务触发的过期清理误标为失败、失去任务卡取消入口且无法按消息正常终结的问题。保留运行中绑定持有的活动；无持有者和释放绑定后的陈旧活动继续按原30分钟边界清理。该变更保护主要任务链路可靠性，作为源码补丁版本更新。6项定向Jest回归通过，修复前实际复现其中3项失败；现有chat-task-runtime检查和定向严格TypeScript检查通过；独立内存执行真实workflow starter、活动runtime及投影的6场景122项断言通过。代码已推送至远端main，Actions完整清单仍为原41条且IDs未变。APK候选保留1.1.2 / 127。实际外部请求超过30分钟、provider/native/UI、全量TypeScript与全仓测试还没验证。仅同步源码版本和说明、提交推送，不创建标签或Release，不构建、上传包或触发Actions。"
+    "checkpointReason": "修复结构化工作流因预算、内存或后台限制暂停后消息仍停留在处理中，以及内部执行信号中断后晚到结果改写暂停状态或启动普通回复的问题。仅复用持久暂停投影，正常输出仍由工作流原投影写入；不伪造恢复身份、不自动恢复或重放。该变更保护主要回复状态的可靠性，作为源码补丁版本更新。3组定向Jest共191项通过，其中167项在受保护依赖隔离下执行，读取保护未读取用户文件；现有chat-task-runtime检查通过；独立内存执行真实runtime.pause、handle、starter及投影的6场景295项断言通过。代码已推送至远端main，Actions完整清单仍为原41条且IDs未变。暂停完成后的任务活动仍沿用原过期状态规则，本轮未改活动状态模型。APK候选保留1.1.2 / 127。真实host后台及内存事件、磁盘持久化、provider/native/UI、全量TypeScript与全仓测试还没验证。仅同步源码版本和说明、提交推送，不创建标签或Release，不构建、上传包或触发Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
