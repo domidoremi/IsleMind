@@ -1,7 +1,7 @@
 import { throwIfAborted } from '@/core/abortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { ProviderHttpError } from './providerOperationResult'
-import { safeProviderResponseText } from './providerTransportUtils'
+import { safeProviderResponseText, withProviderOperationTimeout } from './providerTransportUtils'
 
 export interface ProviderAudioTranscriptionInput {
   provider: AIProvider
@@ -38,6 +38,26 @@ export interface ProviderMediaAdapter {
 }
 
 export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDependencies): ProviderMediaAdapter {
+  async function runWithDeadline(
+    callerSignal: AbortSignal | undefined,
+    operation: (signal: AbortSignal, wait: <T>(pending: Promise<T>) => Promise<T>) => Promise<string>,
+  ): Promise<string> {
+    let operationSignal: AbortSignal | undefined
+    try {
+      return await withProviderOperationTimeout(dependencies.timeoutMs, callerSignal, (signal, wait) => {
+        operationSignal = signal
+        return operation(signal, wait)
+      })
+    } catch (error) {
+      throwIfAborted(callerSignal)
+      // Native AbortController can discard the locally generated timeout reason.
+      if (operationSignal?.aborted && !(error instanceof Error && error.name === 'TimeoutError')) {
+        throw Object.assign(new Error('The provider operation timed out', { cause: error }), { name: 'TimeoutError' })
+      }
+      throw error
+    }
+  }
+
   return {
     async transcribe(input) {
       throwIfAborted(input.signal)
@@ -75,23 +95,23 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
         name: fileName,
         type: input.mimeType,
       } as unknown as Blob)
-      const response = await dependencies.request(`${trimTrailingSlash(dependencies.resolveBaseUrl(provider))}/audio/transcriptions`, {
-        method: 'POST',
-        headers: omitContentTypeHeader(dependencies.resolveHeaders(provider)),
-        body: form,
-        signal: input.signal,
-      }, dependencies.timeoutMs)
-      // The native request may finish after its owner has been cancelled. Do
-      // not consume or publish a late response in that case.
-      throwIfAborted(input.signal)
-      if (!response.ok) {
-        const responseText = await safeProviderResponseText(response)
-        throwIfAborted(input.signal)
-        throw new ProviderHttpError(response.status, responseText)
-      }
-      const json = await response.json() as { text?: unknown }
-      throwIfAborted(input.signal)
-      return typeof json.text === 'string' ? json.text : ''
+      return runWithDeadline(input.signal, async (signal, wait) => {
+        const response = await wait(dependencies.request(`${trimTrailingSlash(dependencies.resolveBaseUrl(provider))}/audio/transcriptions`, {
+          method: 'POST',
+          headers: omitContentTypeHeader(dependencies.resolveHeaders(provider)),
+          body: form,
+          signal,
+        }, dependencies.timeoutMs))
+        throwIfAborted(signal)
+        if (!response.ok) {
+          const responseText = await wait(safeProviderResponseText(response))
+          throwIfAborted(signal)
+          throw new ProviderHttpError(response.status, responseText)
+        }
+        const json = await wait(response.json()) as { text?: unknown }
+        throwIfAborted(signal)
+        return typeof json.text === 'string' ? json.text : ''
+      })
     },
     async synthesize(input) {
       throwIfAborted(input.signal)
@@ -100,28 +120,28 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
       assertConfigured(provider, dependencies)
       if (provider.capabilities?.speech !== true || !dependencies.supportsAudio(provider)) throw new Error('speech_unavailable')
       if (provider.type !== 'openai' && provider.type !== 'openai-compatible') throw new Error('speech_unavailable')
-      const response = await dependencies.request(`${trimTrailingSlash(dependencies.resolveBaseUrl(provider))}/audio/speech`, {
-        method: 'POST',
-        headers: dependencies.resolveHeaders(provider),
-        body: JSON.stringify({
-          model,
-          voice: input.voice ?? 'alloy',
-          input: input.text.slice(0, 4000),
-          response_format: 'mp3',
-        }),
-        signal: input.signal,
-      }, dependencies.timeoutMs)
-      // A completed fetch does not guarantee that its owner is still alive;
-      // check both before consuming the body and after the native body read.
-      throwIfAborted(input.signal)
-      if (!response.ok) {
-        const responseText = await safeProviderResponseText(response)
-        throwIfAborted(input.signal)
-        throw new ProviderHttpError(response.status, responseText)
-      }
-      const buffer = await response.arrayBuffer()
-      throwIfAborted(input.signal)
-      return arrayBufferToBase64(buffer)
+      return runWithDeadline(input.signal, async (signal, wait) => {
+        const response = await wait(dependencies.request(`${trimTrailingSlash(dependencies.resolveBaseUrl(provider))}/audio/speech`, {
+          method: 'POST',
+          headers: dependencies.resolveHeaders(provider),
+          body: JSON.stringify({
+            model,
+            voice: input.voice ?? 'alloy',
+            input: input.text.slice(0, 4000),
+            response_format: 'mp3',
+          }),
+          signal,
+        }, dependencies.timeoutMs))
+        throwIfAborted(signal)
+        if (!response.ok) {
+          const responseText = await wait(safeProviderResponseText(response))
+          throwIfAborted(signal)
+          throw new ProviderHttpError(response.status, responseText)
+        }
+        const buffer = await wait(response.arrayBuffer())
+        throwIfAborted(signal)
+        return arrayBufferToBase64(buffer)
+      })
     },
   }
 }
