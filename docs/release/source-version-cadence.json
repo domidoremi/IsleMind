@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.292",
-  "sourceAndroidVersionCode": 417,
-  "includedThroughCommit": "4077027dd7971e5e83139677b412453d33831b07",
+  "sourceVersion": "1.1.293",
+  "sourceAndroidVersionCode": 418,
+  "includedThroughCommit": "c0301ee419df4766131415578ce7a0834d969919",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.291",
-    "previousVersionCommit": "92e3e06bf0d2ea6d2aa9218a20addf5d4f1b7f84",
-    "previousIncludedThroughCommit": "9342e9eefaf1b1863a0972dc36a98f1d697e108d",
+    "previousVersion": "1.1.292",
+    "previousVersionCommit": "cbc9533dc11131b6c8f8542cbc6b30d88c8eb3c6",
+    "previousIncludedThroughCommit": "4077027dd7971e5e83139677b412453d33831b07",
     "verifiedLatestPushes": [
-      "4077027dd7971e5e83139677b412453d33831b07"
+      "c0301ee419df4766131415578ce7a0834d969919"
     ],
-    "checkpointReason": "知识恢复统计会继续查找失败文档和失败任务中首个非空白错误，避免首项缺少详情时遗漏后续已有诊断信息；保留文档错误优先、原始错误文本和原有计数，作为用户可见的错误反馈补丁更新源码版本。新增 11 项定向回归，修复前 6 项复现缺陷，修复后 11 项全通过且退出码为 0。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。全仓测试、TypeScript 检查、设置界面挂载和 Android 真机交互还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复导入没有上游 ID 的 Mem0 记忆时，不同内容可能被误并为同一条记忆的问题；显式 ID 沿用原有优先级，无 ID 记录生成独立 ID，重复导入仍按仓库既有内容和结构化逻辑值去重。该变更保护导入数据完整性，作为源码补丁版本更新。新增并通过 7 项 Jest 定向回归与 2 项真实内存 SQLite 集成回归（16 个断言），定向 TypeScript 检查通过。不同内容误合并的回归在修复前实际失败，修复后通过。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。全仓测试、全量 TypeScript、导入设置界面和 Android 真机交互还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
