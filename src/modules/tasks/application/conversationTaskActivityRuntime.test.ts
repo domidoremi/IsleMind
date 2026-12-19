@@ -1,15 +1,20 @@
 import {
   CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS,
+  CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT,
   bindConversationTaskActivityCancellation,
   clearConversationTaskActivitiesForTest,
   finishConversationTaskActivity,
   finishConversationTaskActivityForMessage,
+  isActiveConversationTaskActivity,
   listConversationTaskActivities,
+  pauseConversationTaskActivityForMessage,
   requestConversationTaskActivityCancellation,
+  resumeConversationTaskActivityForMessage,
   startConversationTaskActivity,
   subscribeConversationTaskActivities,
   sweepStaleConversationTaskActivities,
 } from './conversationTaskActivityRuntime'
+import { projectConversationTaskStatus } from './conversationTaskStatusProjection'
 
 beforeEach(() => clearConversationTaskActivitiesForTest())
 
@@ -144,4 +149,115 @@ test('releasing an owner leaves abandoned activities eligible for one stale comp
   expect(onActivity.mock.calls.map(([event]) => [event.type, event.activity.status]))
     .toEqual([['started', 'running'], ['finished', 'failed']])
   unsubscribe()
+})
+
+test.each(['queued', 'running'] as const)('pausing %s work preserves an unfinished observation beyond the stale window', async status => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const onActivity = jest.fn()
+  subscribeConversationTaskActivities(onActivity)
+  const activity = startConversationTaskActivity({ ...identity, status, progress: 0.5 }, 1000)
+  const requestCancellation = jest.fn(async () => 'cancelled' as const)
+  bindConversationTaskActivityCancellation({ ...identity, assistantRunId: 'run-1', requestCancellation })
+
+  const paused = pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 1100)!
+  expect(paused).toMatchObject({ id: activity.id, status: 'paused', progress: 0.5, createdAt: 1000, updatedAt: 1100 })
+  expect(paused.completedAt).toBeUndefined()
+  expect(paused.error).toBeUndefined()
+  expect(isActiveConversationTaskActivity(paused)).toBe(false)
+  expect(pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 1200)).toBe(paused)
+  const afterStaleWindow = 1100 + CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1
+  expect(sweepStaleConversationTaskActivities(afterStaleWindow)).toBe(0)
+  expect(listConversationTaskActivities(afterStaleWindow)).toEqual([paused])
+  expect(projectConversationTaskStatus({ conversationId: identity.conversationId, tasks: [paused] }).activeTasks).toEqual([])
+  expect(await requestConversationTaskActivityCancellation({ activityId: activity.id, ...identity })).toEqual({
+    status: 'unavailable', activityId: activity.id,
+  })
+  expect(requestCancellation).not.toHaveBeenCalled()
+  expect(onActivity.mock.calls.map(([event]) => [event.type, event.activity.status]))
+    .toEqual([['started', status], ['paused', 'paused']])
+})
+
+test.each(['done', 'failed', 'cancelled'] as const)('finishes a paused activity as %s without losing its message mapping', status => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const activity = startConversationTaskActivity(identity, 1000)
+  pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 1100)
+
+  const finished = finishConversationTaskActivityForMessage(identity.conversationId, identity.messageId, status, {}, 1200)
+  expect(finished).toMatchObject({ id: activity.id, status, completedAt: 1200 })
+  expect(pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 1300)).toBeUndefined()
+  expect(resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 1400)).toBeUndefined()
+  expect(finishConversationTaskActivity(activity.id, 'failed', {}, 1500)).toBe(finished)
+})
+
+test('resuming reactivates the same observation once without reviving its old cancellation authority', async () => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const onActivity = jest.fn()
+  subscribeConversationTaskActivities(onActivity)
+  const activity = startConversationTaskActivity(identity, 1000)
+  const oldCancellation = jest.fn(async () => 'cancelled' as const)
+  const releaseOld = bindConversationTaskActivityCancellation({ ...identity, assistantRunId: 'old-run', requestCancellation: oldCancellation })
+  pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 1100)
+  const resumedAt = 1100 + CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1
+
+  const resumed = resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId, resumedAt)!
+  expect(resumed).toMatchObject({ id: activity.id, status: 'running', updatedAt: resumedAt })
+  expect(resumed.completedAt).toBeUndefined()
+  expect(resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId, resumedAt + 1)).toBe(resumed)
+  expect(projectConversationTaskStatus({ conversationId: identity.conversationId, tasks: [resumed] }).activeTasks).toEqual([resumed])
+  expect(sweepStaleConversationTaskActivities(resumedAt + CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS)).toBe(0)
+  expect(await requestConversationTaskActivityCancellation({ activityId: activity.id, ...identity })).toEqual({
+    status: 'unavailable', activityId: activity.id,
+  })
+  expect(oldCancellation).not.toHaveBeenCalled()
+
+  const newCancellation = jest.fn(async () => 'cancelled' as const)
+  bindConversationTaskActivityCancellation({ ...identity, assistantRunId: 'new-run', requestCancellation: newCancellation })
+  releaseOld()
+  expect(await requestConversationTaskActivityCancellation({ activityId: activity.id, ...identity }))
+    .toMatchObject({ status: 'cancelled', assistantRunId: 'new-run' })
+  expect(newCancellation).toHaveBeenCalledTimes(1)
+  expect(onActivity.mock.calls.map(([event]) => [event.type, event.activity.status]))
+    .toEqual([['started', 'running'], ['paused', 'paused'], ['resumed', 'running']])
+})
+
+test('unowned resumed work can still expire after its new inactivity window', () => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  startConversationTaskActivity(identity, 1000)
+  pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 1100)
+  const resumedAt = 1100 + CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1
+  resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId, resumedAt)
+  expect(sweepStaleConversationTaskActivities(resumedAt + CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1)).toBe(1)
+  expect(listConversationTaskActivities(resumedAt + CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1)[0].status).toBe('failed')
+})
+
+test('prunes paused observations without clearing a newer message mapping or recreating missing work', () => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const older = startConversationTaskActivity(identity, 1)
+  pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 2)
+  const current = startConversationTaskActivity(identity, 3)
+  for (let index = 0; index < CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT - 1; index += 1) {
+    startConversationTaskActivity({ conversationId: 'other', messageId: `assistant-${index}` }, 4 + index)
+  }
+  const retained = listConversationTaskActivities(200)
+  expect(retained).toHaveLength(CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT)
+  expect(retained.some(item => item.id === older.id)).toBe(false)
+  expect(pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 201)?.id).toBe(current.id)
+  expect(resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 202)?.id).toBe(current.id)
+  expect(finishConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 'done', {}, 203)?.id).toBe(current.id)
+
+  expect(pauseConversationTaskActivityForMessage('missing', 'missing', 204)).toBeUndefined()
+  expect(resumeConversationTaskActivityForMessage('missing', 'missing', 204)).toBeUndefined()
+  expect(listConversationTaskActivities(204)).toHaveLength(CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT)
+})
+
+test('evicting a paused observation removes its retained mapping', () => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  startConversationTaskActivity(identity, 1)
+  pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 2)
+  for (let index = 0; index < CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT; index += 1) {
+    startConversationTaskActivity({ conversationId: 'other', messageId: `assistant-${index}` }, 3 + index)
+  }
+  expect(resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 200)).toBeUndefined()
+  expect(finishConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 'cancelled', {}, 200)).toBeUndefined()
+  expect(listConversationTaskActivities(200)).toHaveLength(CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT)
 })

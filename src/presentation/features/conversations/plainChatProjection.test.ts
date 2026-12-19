@@ -15,6 +15,8 @@ const mockCommitTraces = jest.fn()
 const mockFlushBuffers = jest.fn()
 const mockFlushMessage = jest.fn()
 const mockFinishTask = jest.fn()
+const mockPauseTask = jest.fn()
+const mockResumeTask = jest.fn()
 const mockUpsertTrace = jest.fn()
 const mockLifecycle = jest.fn()
 const mockSetStreaming = jest.fn()
@@ -47,6 +49,8 @@ jest.mock('@/services/tokenUsage', () => ({
 }))
 jest.mock('@/modules/tasks', () => ({
   finishConversationTaskActivityForMessage: (...args: unknown[]) => mockFinishTask(...args),
+  pauseConversationTaskActivityForMessage: (...args: unknown[]) => mockPauseTask(...args),
+  resumeConversationTaskActivityForMessage: (...args: unknown[]) => mockResumeTask(...args),
 }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 
@@ -347,6 +351,9 @@ it.each(['context_capacity', 'budget_exhausted', 'process_restart'] as const)(
     expect(mockFlushMessage).toHaveBeenCalledWith('conversation-gap', 'message-gap')
     expect(mockMessage.status).toBe('streaming')
     expect(mockMessage.completedAt).toBeUndefined()
+    expect(mockPauseTask).toHaveBeenCalledWith('conversation-gap', 'message-gap', 40)
+    expect(mockPauseTask.mock.invocationCallOrder[0]).toBeGreaterThan(mockLifecycle.mock.invocationCallOrder[0])
+    expect(mockResumeTask).not.toHaveBeenCalled()
     expect(mockFinishTask).not.toHaveBeenCalled()
     expect(terminal).not.toHaveBeenCalled()
   },
@@ -425,6 +432,8 @@ it.each(['', 'Completed tool summary'])('resets interrupted text to the durable 
   })
   expect(mockResetContent).toHaveBeenCalledWith('conversation-gap', 'message-gap', outputText)
   expect(mockSetStreaming).toHaveBeenCalledWith('conversation-gap', 'message-gap')
+  expect(mockResumeTask).toHaveBeenCalledWith('conversation-gap', 'message-gap', 40)
+  expect(mockPauseTask).not.toHaveBeenCalled()
 })
 
 it('retains saved source citations when a resumed request adds another source', async () => {
@@ -460,6 +469,7 @@ it('leaves a new live owner untouched during pause recovery', async () => {
   await recoverChatProjection(pausedRun())
   expect(mockLifecycle).not.toHaveBeenCalled()
   expect(mockFlushMessage).not.toHaveBeenCalled()
+  expect(mockPauseTask).not.toHaveBeenCalled()
 })
 
 it('keeps cancellation authoritative while a pause flush is pending', async () => {
@@ -467,6 +477,7 @@ it('keeps cancellation authoritative while a pause flush is pending', async () =
   await recoverChatProjection(pausedRun())
   expect(mockLifecycle).not.toHaveBeenCalled()
   expect(mockMessage.status).toBe('cancelled')
+  expect(mockPauseTask).not.toHaveBeenCalled()
 })
 
 it('retains the pause projection ownership fence through its awaited flush', async () => {
@@ -480,6 +491,7 @@ it('retains the pause projection ownership fence through its awaited flush', asy
   expect(mockFlushBuffers).toHaveBeenCalledWith('conversation-gap', 'message-gap', owns)
   expect(mockLifecycle).not.toHaveBeenCalled()
   expect(mockFinishTask).not.toHaveBeenCalled()
+  expect(mockPauseTask).not.toHaveBeenCalled()
 })
 
 it('reopens paused presentation only for durable resume and ignores an older pause', async () => {
@@ -494,14 +506,70 @@ it('reopens paused presentation only for durable resume and ignores an older pau
       data: { eventType: 'trace' } },
   })
   expect(mockLifecycle).not.toHaveBeenCalled()
+  expect(mockResumeTask).not.toHaveBeenCalled()
   await projection({
     conversationId: run.conversationId, run: { ...run, status: 'running', journalSequence: 10 },
     journalEntry: { ...pauseEvent().journalEntry, sequence: 10, occurredAt: 60, type: 'run.resumed' },
   })
   expect(mockSetStreaming).toHaveBeenCalledWith('conversation-gap', 'message-gap')
   expect(mockLifecycle).toHaveBeenLastCalledWith('conversation-gap', 'message-gap', 'working', { at: 60 })
+  expect(mockResumeTask).toHaveBeenCalledWith('conversation-gap', 'message-gap', 60)
   jest.clearAllMocks()
   await projection(pauseEvent())
   expect(mockLifecycle).not.toHaveBeenCalled()
   expect(mockFlushBuffers).not.toHaveBeenCalled()
+  expect(mockPauseTask).not.toHaveBeenCalled()
+  expect(mockResumeTask).not.toHaveBeenCalled()
+})
+
+it('does not resume task activity for an expired projection owner', async () => {
+  const projection = createPlainChatProjection({
+    conversation: { id: 'conversation-gap' }, assistantMessageId: 'message-gap',
+  }, jest.fn(), () => false)
+  await projection({
+    conversationId: run.conversationId, run: { ...run, status: 'running', journalSequence: 9 },
+    journalEntry: { ...pauseEvent().journalEntry, sequence: 9, type: 'run.resumed' },
+  })
+  expect(mockResumeTask).not.toHaveBeenCalled()
+  expect(mockLifecycle).not.toHaveBeenCalled()
+  expect(mockSetStreaming).not.toHaveBeenCalled()
+})
+
+it('keeps the real paused activity across inactivity, durable resume and recovered Stop', async () => {
+  const activities = jest.requireActual<typeof import('@/modules/tasks/application/conversationTaskActivityRuntime')>(
+    '@/modules/tasks/application/conversationTaskActivityRuntime',
+  )
+  activities.clearConversationTaskActivitiesForTest()
+  mockPauseTask.mockImplementation(activities.pauseConversationTaskActivityForMessage)
+  mockResumeTask.mockImplementation(activities.resumeConversationTaskActivityForMessage)
+  mockFinishTask.mockImplementation(activities.finishConversationTaskActivityForMessage)
+  try {
+    const activity = activities.startConversationTaskActivity({ conversationId: run.conversationId, messageId: mockMessage.id }, 10)
+    const projection = createPlainChatProjection({
+      conversation: { id: run.conversationId }, assistantMessageId: mockMessage.id,
+    }, jest.fn())
+    await projection(pauseEvent())
+    const afterStaleWindow = 40 + activities.CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1
+    expect(activities.listConversationTaskActivities(afterStaleWindow)).toEqual([expect.objectContaining({
+      id: activity.id, status: 'paused', updatedAt: 40,
+    })])
+    await projection({
+      conversationId: run.conversationId, run: { ...run, status: 'running', journalSequence: 9 },
+      journalEntry: { ...pauseEvent().journalEntry, sequence: 9, occurredAt: afterStaleWindow, type: 'run.resumed' },
+    })
+    expect(activities.listConversationTaskActivities(afterStaleWindow)[0]).toMatchObject({ id: activity.id, status: 'running' })
+    await projection({
+      conversationId: run.conversationId, run: { ...pausedRun(), journalSequence: 10 },
+      journalEntry: { ...pauseEvent().journalEntry, sequence: 10, occurredAt: afterStaleWindow + 1 },
+    })
+    expect(activities.listConversationTaskActivities(afterStaleWindow + 1)[0].status).toBe('paused')
+    await recoverChatProjection({ ...run, status: 'cancelled', completedAt: afterStaleWindow + 2, journalSequence: 11 })
+    expect(activities.listConversationTaskActivities(afterStaleWindow + 2)[0]).toMatchObject({ id: activity.id, status: 'cancelled' })
+    expect(mockMessage.status).toBe('cancelled')
+  } finally {
+    mockPauseTask.mockReset()
+    mockResumeTask.mockReset()
+    mockFinishTask.mockReset()
+    activities.clearConversationTaskActivitiesForTest()
+  }
 })

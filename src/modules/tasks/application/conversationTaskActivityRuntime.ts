@@ -6,6 +6,7 @@ export const CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS = 30 * 60 * 1000
 export type ConversationTaskActivityStatus =
   | 'queued'
   | 'running'
+  | 'paused'
   | 'done'
   | 'failed'
   | 'cancelled'
@@ -14,7 +15,7 @@ export type ConversationTaskActivityKind = 'chat-turn' | 'chat-workflow'
 
 type ConversationTaskActivityTerminalStatus = Exclude<
   ConversationTaskActivityStatus,
-  'queued' | 'running'
+  'queued' | 'running' | 'paused'
 >
 
 type ConversationTaskActivityFinishUpdates = Partial<
@@ -48,7 +49,7 @@ export interface ConversationTaskActivityStartInput {
 
 export interface ConversationTaskActivityEvent {
   schema: typeof CONVERSATION_TASK_ACTIVITY_EVENT_SCHEMA
-  type: 'started' | 'finished'
+  type: 'started' | 'paused' | 'resumed' | 'finished'
   activity: ConversationTaskActivityRecord
   emittedAt: number
 }
@@ -133,7 +134,7 @@ export function finishConversationTaskActivity(
   assertTerminalActivityStatus(status)
   const current = activities.get(id)
   if (!current) return undefined
-  if (!isActiveConversationTaskActivity(current)) return current
+  if (!isActiveConversationTaskActivity(current) && current.status !== 'paused') return current
 
   const next: ConversationTaskActivityRecord = {
     ...current,
@@ -165,6 +166,40 @@ export function finishConversationTaskActivityForMessage(
   )
   if (!activityId) return undefined
   return finishConversationTaskActivity(activityId, status, updates, now)
+}
+
+export function pauseConversationTaskActivityForMessage(
+  conversationId: string,
+  messageId: string,
+  now = Date.now(),
+): ConversationTaskActivityRecord | undefined {
+  const activityId = activityIdByMessageKey.get(messageKey(conversationId, messageId))
+  const current = activityId ? activities.get(activityId) : undefined
+  if (!current || !isActiveConversationTaskActivity(current)) return current
+
+  const next: ConversationTaskActivityRecord = { ...current, status: 'paused', updatedAt: now }
+  activities.set(next.id, next)
+  cancellationBindings.delete(next.id)
+  // Keep the message mapping for a later durable resume or terminal projection.
+  // Paused observations are neither executing work nor terminal results.
+  pruneConversationTaskActivities()
+  publishConversationTaskActivityEvent('paused', next, now)
+  return next
+}
+
+export function resumeConversationTaskActivityForMessage(
+  conversationId: string,
+  messageId: string,
+  now = Date.now(),
+): ConversationTaskActivityRecord | undefined {
+  const activityId = activityIdByMessageKey.get(messageKey(conversationId, messageId))
+  const current = activityId ? activities.get(activityId) : undefined
+  if (!current || current.status !== 'paused') return current
+
+  const next: ConversationTaskActivityRecord = { ...current, status: 'running', updatedAt: now }
+  activities.set(next.id, next)
+  publishConversationTaskActivityEvent('resumed', next, now)
+  return next
 }
 
 export function listConversationTaskActivities(

@@ -4,7 +4,7 @@ import { getAssistantRunMessageAttribution, HARNESS_ENGINE_VERSION, hasUnattempt
 import { classifyHttpStatus } from '@/modules/providers'
 import type { ConversationRunProjection, ConversationRunProjectionEvent } from '@/modules/conversations'
 import type { ContextCitation } from '@/modules/knowledge'
-import { finishConversationTaskActivityForMessage } from '@/modules/tasks'
+import { finishConversationTaskActivityForMessage, pauseConversationTaskActivityForMessage, resumeConversationTaskActivityForMessage } from '@/modules/tasks'
 import { buildEstimatedUsage, estimateTextTokens } from '@/services/tokenUsage'
 import { hasActiveStream } from '@/services/chatStreamLifecycle'
 import { useChatStore } from '@/store/chatStore'
@@ -66,6 +66,7 @@ export function createPlainChatProjection<TInput extends {
       useChatStore.getState().transitionMessageLifecycle(state.conversationId, state.messageId, 'working', {
         at: event.journalEntry.occurredAt,
       })
+      resumeConversationTaskActivityForMessage(state.conversationId, state.messageId, event.journalEntry.occurredAt)
       return
     }
     if (state.paused && !isTerminalStatus(event.run.status)) return
@@ -270,6 +271,7 @@ async function projectPausedProjection(state: ProjectionState, run: AssistantRun
     summary: reason ? st(`agentTasks.reason.${reason}`) : st('agentTasks.status.paused'),
     traceId: resumable ? `harness-pause-v1:${run.id}:${run.journalSequence}` : `harness-pause:${run.id}`,
   })
+  pauseConversationTaskActivityForMessage(state.conversationId, state.messageId, at)
   await useChatStore.getState().flushStreamingMessage(state.conversationId, state.messageId)
 }
 

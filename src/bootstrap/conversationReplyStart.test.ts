@@ -94,6 +94,7 @@ jest.mock('@/services/chatStreamLifecycle', () => ({
 jest.mock('@/bootstrap/assistantExecutionHostRuntime', () => ({ assistantExecutionHost: { prepareUserResume: jest.fn() } }))
 jest.mock('@/modules/tasks', () => ({
   bindConversationTaskActivityCancellation: () => () => undefined, finishConversationTaskActivityForMessage: jest.fn(),
+  pauseConversationTaskActivityForMessage: jest.fn(), resumeConversationTaskActivityForMessage: jest.fn(),
   resolveWorkflowRunLimitsFromSettings: jest.fn(), startConversationTaskActivity: (...args: unknown[]) => mockStartTask(...args),
 }))
 jest.mock('@/bootstrap/conversationChatWorkflowResolutionRuntime', () => ({ resolveConversationChatWorkflowAssistantMessage: jest.fn() }))
