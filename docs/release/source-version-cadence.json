@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.306",
-  "sourceAndroidVersionCode": 431,
-  "includedThroughCommit": "2ab39b5bdb7d288dfaa6faecd50ae5a4bf8db719",
+  "sourceVersion": "1.1.307",
+  "sourceAndroidVersionCode": 432,
+  "includedThroughCommit": "084c10990939c9ede9d36c214f086622a2201b4e",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.305",
-    "previousVersionCommit": "a02717c803e6f7364fb20332062a8d23f122333b",
-    "previousIncludedThroughCommit": "f037c1aa35a3945eeaa4c52df4111986acc27a88",
+    "previousVersion": "1.1.306",
+    "previousVersionCommit": "53c59baff4aebd821690d610d4a83c08b2ac0985",
+    "previousIncludedThroughCommit": "2ab39b5bdb7d288dfaa6faecd50ae5a4bf8db719",
     "verifiedLatestPushes": [
-      "2ab39b5bdb7d288dfaa6faecd50ae5a4bf8db719"
+      "9c6a46e214a0679236fbd68cd72b5fd19b4023a9",
+      "084c10990939c9ede9d36c214f086622a2201b4e"
     ],
-    "checkpointReason": "修复配额缓存失效与在途查询完成的竞态：按provider或全部清除缓存后，旧查询不再返回过时配额、覆盖新结果、写入空缓存或继续备用尝试，其他provider的查询保持有效。影响配额结果一致性，单独纳入源码补丁版本。新增5项确定性回归在修前全部失败，修后定向Jest共27项（runtime 11项、recipe 16项）通过，读取守卫blocked=0；独立只读审查无阻塞项。recipe实现未修改，其本地HTTP与聚焦TypeScript结果沿用1.1.305验证。修复已推送至远端main，远端工作流树与本地一致且无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。bootstrap runtime的聚焦类型检查、真机、原生端到端及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "累计修复配额缓存身份隔离和Web文件导入取消结果：清除一个提供商的缓存不再误清ID共享前缀的其他提供商；Web文本及Base64读取在调用方取消后失败时优先返回取消原因，未取消的原始读取错误保持不变。两项改进分别保障配额结果和导入取消的一致性，合并纳入源码补丁版本。配额隔离新增回归修前失败、修后runtime 12项及recipe 16项通过，相关代码未再修改，沿用已有结果。本轮导入回归修前2项失败、25项通过，修后导入与content URI 27项及附件服务41项通过；附件测试使用Expo mocks及仅含Platform.OS的React Native替身。通过TypeScript 7.0.2同步API和受保护文件读取回调完成两个改动文件的聚焦类型检查，0诊断；各定向执行的读取守卫blocked=0，独立只读审查无阻塞项。两项修复已推送远端main，六个远端工作流均无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。bootstrap runtime的聚焦类型检查、真机、原生端到端及全仓检查还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.306` |
-| 源码 Android 版本码 | `431` |
+| 当前源码版本 | `1.1.307` |
+| 源码 Android 版本码 | `432` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 修复清除某个提供商的配额缓存时，误清其他提供商缓存的问题。
+- 修复 Web 端取消文件导入后，读取失败仍返回普通错误的问题。
 - 修复清除配额缓存后，旧查询仍可能覆盖新结果的问题。
-- 修复配额查询在收到部分响应后仍可能一直等待的问题。
-- 修复取消配额刷新后，已有查询结果被清空的问题。
 
-[完整更新说明](docs/release/v1.1.306.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.307.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

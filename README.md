@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.306` |
-| Source Android versionCode | `431` |
+| Current source version | `1.1.307` |
+| Source Android versionCode | `432` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed clearing one provider’s quota cache also clearing another provider’s cached result.
+- Fixed cancelled Web file imports reporting a read error instead of cancellation.
 - Fixed outdated quota queries overwriting newer results after the cache was cleared.
-- Fixed quota queries waiting indefinitely after a partial response.
-- Fixed cancelled quota refreshes clearing the saved result.
 
-[Full update notes](docs/release/v1.1.306.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.307.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
