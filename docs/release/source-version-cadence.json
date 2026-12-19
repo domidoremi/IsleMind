@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.288",
-  "sourceAndroidVersionCode": 413,
-  "includedThroughCommit": "012a5c605ce598080215e34d7060dffc12f7adb9",
+  "sourceVersion": "1.1.289",
+  "sourceAndroidVersionCode": 414,
+  "includedThroughCommit": "856e53e67eff617df35ea0ce6c0e79cead2d3887",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.287",
-    "previousVersionCommit": "8efc5b580213ffe9fac88965458d474f2f5784de",
-    "previousIncludedThroughCommit": "09ddc967b5c2f0617cc5654f67220e292108357e",
+    "previousVersion": "1.1.288",
+    "previousVersionCommit": "a7a0ae5c3e6a30d20a47652a4871ba86f56b8f8c",
+    "previousIncludedThroughCommit": "012a5c605ce598080215e34d7060dffc12f7adb9",
     "verifiedLatestPushes": [
-      "012a5c605ce598080215e34d7060dffc12f7adb9"
+      "856e53e67eff617df35ea0ce6c0e79cead2d3887"
     ],
-    "checkpointReason": "将多行列表和引用格式化由逐行重建全文改为按源顺序收集片段后一次拼接，减少长草稿同步编辑开销，形成补丁源码版本。本机 Node 24 对相同 47999 字符、24000 行引用格式化的三次测量由 227.83/263.25/249.10 毫秒变为 15.45/10.19/16.39 毫秒，该结果不代表真机性能。新增 6000 行中文与 emoji 的 CRLF 草稿回归，验证完整输出、邻接内容、选区以及再次切换还原；聊天 Markdown、长草稿编辑和撤销历史三组定向测试共 52 项通过，独立源码复核确认替换有序且不重叠，未发现阻塞。实际 package、Expo 和 APK 候选版本关系断言通过，APK 候选仍保留 1.1.2 / 127。测试保留用户未提交模块和敏感路径读取保护，本轮临时保护文件已删除。优化提交已确认推送至远端 main，Actions 仍为原 41 条且无新增。全仓测试、TypeScript 检查、真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复发送期间收到语音转写等外部草稿后，旧撤销和重做历史仍能覆盖新文本的问题。外部 value 同步和同次提交的工具基线更新统一重置历史，保持发送成功或拒绝后的新稿及其后续局部编辑可撤销重做，作为草稿数据正确性补丁单独更新源码版本。新增的三项定向回归在修复前均失败，修复后聊天 Markdown、长草稿编辑和撤销历史三组共 55 项测试通过，包含纯本地新稿撤销到空后发送成功仍可重做的已有用例；独立源码复核未发现阻塞。修复已推送至远端 main，Actions 完整清单仍为原 41 条且无新增。APK 候选保留 1.1.2 / 127。全仓测试、TypeScript 检查、真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
