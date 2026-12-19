@@ -1560,6 +1560,38 @@
         "scope": "Hidden entries and all absolute paths inspected without traversing links. All 211 cache links resolve inside this task tree. Only isolated source dependencies, cache, snapshot, synthetic fixtures and probe are disposable; existing logs, real installation, user/QA/recovery data are retained."
       },
       "limitations": "No candidate upgrade or node_modules edit adopted in the actual project. No full candidate Expo CLI/fingerprint run, candidate bulk advisory scan, application build/export/install, browser run, real provider/Agent request or native/visual qualification. Original four exceptions and 2026-12-11 deadlines unchanged."
+    },
+    {
+      "checkedAt": "2026-12-19T23:37:33.8990877Z",
+      "scope": "New upstream release metadata and ordinary numeric-ignore compatibility only; not a new bulk advisory or security test run.",
+      "decision": "needs-review",
+      "officialSources": [
+        "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+        "https://registry.npmjs.org/glob/14.0.9",
+        "https://registry.npmjs.org/glob/15.0.9",
+        "https://registry.npmjs.org/minimatch/11.0.19",
+        "https://registry.npmjs.org/expo/57.0.34"
+      ],
+      "advisory": "Official HTML still lists glob <=14.0.5 as affected and 14.0.6 as patched. Actual project glob 13.0.7 and 7.2.3 remain unchanged; this review does not close the advisory.",
+      "sdk57Parents": {
+        "expo": "57.0.34",
+        "@expo/cli": "57.0.35",
+        "@expo/config": "57.0.12",
+        "@expo/config-plugins": "57.0.13",
+        "@expo/metro-config": "57.0.14",
+        "@expo/fingerprint": "0.20.17",
+        "globSupport": "First four parents declare ^14.0.3; fingerprint removes glob. No supported SDK57 parent path selects glob15. Preserve glob7 callback consumers; no global glob override."
+      },
+      "candidateValidation": {
+        "environment": "Node v24.21.0; isolated npm fixture with empty explicit user/global config, public registry, whitelisted process environment, no project env files, credentials or lifecycle scripts. Installation reported 10 packages; not the full Expo graph.",
+        "versions": "glob14.0.9 with path-scurry3.0.3; glob15.0.9 with path-scurry4.1.4; both resolve minimatch11.0.19.",
+        "scope": "The same seven ordinary filenames and three numeric-ignore boundaries used by verifyGlobNumericIgnores in scripts/dependency-backport-tests.js; public/raw CJS/ESM, synchronous and asynchronous real-file traversal.",
+        "passed": 16,
+        "failed": 32,
+        "exitCode": 1,
+        "result": "Both versions pass {0..98}. Both return all seven files for {0..99} and {0..999} through all four entrypoints and both walkers, including in-range files that should be excluded. Neither candidate is adopted."
+      },
+      "limitations": "Root manifest, bun.lock, actual node_modules and existing backport assertions are unchanged. No complete candidate graph, broad security suite, application build/export/install or native/visual acceptance. Original review dates, four exceptions and deadlines remain unchanged."
     }
   ]
 }
