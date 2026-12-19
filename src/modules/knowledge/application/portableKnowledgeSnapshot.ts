@@ -183,6 +183,8 @@ function toImportedDocumentRecord(document: Partial<KnowledgeDocument>, now: num
   const id = optionalText(document.id)
   const title = optionalText(document.title)
   if (!id || !title) return undefined
+  const sourceUri = document.sourceUri?.trim()
+  const rawPath = document.rawPath?.trim()
   return {
     schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
     id,
@@ -192,8 +194,8 @@ function toImportedDocumentRecord(document: Partial<KnowledgeDocument>, now: num
     chunkCount: nonNegativeInteger(document.chunkCount),
     status: document.status === 'extracting' || document.status === 'error' ? document.status : 'ready',
     ...(optionalText(document.error) ? { error: optionalText(document.error) } : {}),
-    ...(optionalText(document.sourceUri) ? { sourceUri: optionalText(document.sourceUri) } : {}),
-    ...(optionalText(document.rawPath) ? { rawPath: optionalText(document.rawPath) } : {}),
+    ...(sourceUri ? { sourceUri } : {}),
+    ...(rawPath ? { rawPath } : {}),
     ...(optionalText(document.contentHash) ? { contentHash: optionalText(document.contentHash) } : {}),
     createdAt: timestamp(document.createdAt, now),
     updatedAt: timestamp(document.updatedAt, now),
