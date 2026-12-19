@@ -214,6 +214,35 @@ it('exposes checkbox states as selections reach the limit, are cleared and becom
   } finally { await screen.unmount() }
 })
 
+it.each(['first\nsecond', ''])('preserves the exact multiple-choice option ID %j through selection and removal', async optionId => {
+  const onAnswer = jest.fn()
+  const multiQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'choices', label: 'Choose extras', required: false, input: { multiSelect: {
+      options: [{ optionId, label: 'Exact choice' }, { optionId: 'first', label: 'First fragment' }, { optionId: 'second', label: 'Second fragment' }],
+      maxSelections: 1,
+    } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={multiQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Exact choice', checked: false }))
+    expect(screen.getByRole('checkbox', { name: 'Exact choice', checked: true })).toBeEnabled()
+    for (const label of ['First fragment', 'Second fragment']) {
+      expect(screen.getByRole('checkbox', { name: label, checked: false })).toBeDisabled()
+    }
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    expect(onAnswer).toHaveBeenLastCalledWith([{ fieldId: 'choices', value: { value: { optionIds: { values: [optionId] } } } }])
+
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Exact choice', checked: true }))
+    expect(screen.getByRole('checkbox', { name: 'Exact choice', checked: false })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    expect(onAnswer).toHaveBeenLastCalledWith([])
+    expect(onAnswer).toHaveBeenCalledTimes(2)
+    for (const label of ['First fragment', 'Second fragment']) {
+      expect(screen.getByRole('checkbox', { name: label, checked: false })).toBeEnabled()
+    }
+  } finally { await screen.unmount() }
+})
+
 it.each([1, 2])('keeps multiple-choice answers within the limit of %i and allows replacing a selection', async maxSelections => {
   const onAnswer = jest.fn()
   const options = ['First', 'Second', 'Third'].map(label => ({ optionId: label.toLowerCase(), label }))

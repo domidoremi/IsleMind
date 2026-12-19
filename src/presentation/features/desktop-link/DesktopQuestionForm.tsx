@@ -7,6 +7,11 @@ import { switchKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { FieldAnswer, QuestionField, QuestionRequestedEvent } from '@/modules/desktop-link'
 
+// Only this form writes the encoded array; option IDs are opaque strings.
+function selectedOptionIds(value: string): string[] {
+  return value ? JSON.parse(value) as string[] : []
+}
+
 function answer(field: QuestionField, value: string): FieldAnswer | null {
   const input = field.input
   if (!input || (!value && !field.required)) return null
@@ -15,7 +20,7 @@ function answer(field: QuestionField, value: string): FieldAnswer | null {
   if ('booleanInput' in input) return value ? { fieldId: field.fieldId, value: { value: { boolean: value === 'true' } } } : null
   if ('integerInput' in input) return { fieldId: field.fieldId, value: { value: { integer: value } } }
   if ('decimalInput' in input) return { fieldId: field.fieldId, value: { value: { decimal: Number(value) } } }
-  if ('multiSelect' in input) return { fieldId: field.fieldId, value: { value: { optionIds: { values: value ? value.split('\n') : [] } } } }
+  if ('multiSelect' in input) return { fieldId: field.fieldId, value: { value: { optionIds: { values: selectedOptionIds(value) } } } }
   return null
 }
 type QuestionError = {
@@ -87,7 +92,7 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
           options={[{ value: 'true', label: t('desktopAgent.yes') }, { value: 'false', label: t('desktopAgent.no') }]} onChange={change} />
       </View>
       if (input && 'multiSelect' in input) {
-        const selectedOptions = value ? value.split('\n') : []
+        const selectedOptions = selectedOptionIds(value)
         return <View key={field.fieldId} style={{ gap: 6 }}>
           <Text style={{ color: colors.text }}>{field.label}</Text>
           <Text style={{ color: colors.textSecondary }}>{t('desktopAgent.questionSelectionLimit', { count: input.multiSelect.maxSelections })}</Text>
@@ -96,10 +101,11 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
             const toggle = () => {
               if (latest.current.disabled) return
               const currentValue = valuesRef.current.get(field.fieldId) ?? ''
-              const currentOptions = currentValue ? currentValue.split('\n') : []
+              const currentOptions = selectedOptionIds(currentValue)
               const currentSelected = currentOptions.includes(option.optionId)
               if (!currentSelected && currentOptions.length >= input.multiSelect.maxSelections) return
-              change((currentSelected ? currentOptions.filter(v => v !== option.optionId) : [...currentOptions, option.optionId]).join('\n'))
+              const nextOptions = currentSelected ? currentOptions.filter(v => v !== option.optionId) : [...currentOptions, option.optionId]
+              change(nextOptions.length ? JSON.stringify(nextOptions) : '')
             }
             const optionDisabled = disabled || (!selected && selectedOptions.length >= input.multiSelect.maxSelections)
             return <View key={option.optionId} {...switchKeyboardProps(toggle, optionDisabled)}>
