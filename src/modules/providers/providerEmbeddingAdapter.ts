@@ -1,3 +1,4 @@
+import { throwIfAborted } from '@/core/abortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { ProviderHttpError } from './providerOperationResult'
 import { safeProviderResponseText } from './providerTransportUtils'
@@ -62,7 +63,9 @@ export function createProviderEmbeddingAdapter(
         dependencies.timeoutMs,
       )
       if (!response.ok) {
-        throw new ProviderHttpError(response.status, await safeProviderResponseText(response))
+        const responseText = await safeProviderResponseText(response)
+        throwIfAborted(options.signal)
+        throw new ProviderHttpError(response.status, responseText)
       }
       const json = await response.json() as { data?: Array<{ embedding?: unknown }> }
       const embedding = json.data?.[0]?.embedding
