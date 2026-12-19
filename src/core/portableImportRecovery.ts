@@ -243,11 +243,15 @@ function transition(
   updates: Partial<PortableImportRecoveryEnvelopeV1>,
   now: number,
 ): PortableImportRecoveryEnvelopeV1 {
+  if (!isTimestamp(now)) {
+    throw new TypeError('Portable import recovery update time is invalid.')
+  }
   const next = {
     ...envelope,
     ...updates,
     revision: envelope.revision + 1,
-    updatedAt: now,
+    // Wall-clock changes must not prevent persisting recovery progress.
+    updatedAt: Math.max(envelope.updatedAt, now),
   }
   if (updates.activeParticipantIndex === undefined) delete next.activeParticipantIndex
   if (updates.restoreParticipantIndex === undefined) delete next.restoreParticipantIndex
