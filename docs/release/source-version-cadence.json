@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.287",
-  "sourceAndroidVersionCode": 412,
-  "includedThroughCommit": "09ddc967b5c2f0617cc5654f67220e292108357e",
+  "sourceVersion": "1.1.288",
+  "sourceAndroidVersionCode": 413,
+  "includedThroughCommit": "012a5c605ce598080215e34d7060dffc12f7adb9",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.286",
-    "previousVersionCommit": "c46767f700d8a31eaa66cca0f1b64774fa367dd0",
-    "previousIncludedThroughCommit": "c456767129b8a37e408d7ba53ae80d3bb6e5e3e8",
+    "previousVersion": "1.1.287",
+    "previousVersionCommit": "8efc5b580213ffe9fac88965458d474f2f5784de",
+    "previousIncludedThroughCommit": "09ddc967b5c2f0617cc5654f67220e292108357e",
     "verifiedLatestPushes": [
-      "3fdfe2fc51b48f1dd9488fbbc3a146837e8b271c",
-      "09ddc967b5c2f0617cc5654f67220e292108357e"
+      "012a5c605ce598080215e34d7060dffc12f7adb9"
     ],
-    "checkpointReason": "修复聊天编辑器对多行列表或引用格式化后选区偏移，以及嵌套代码围栏提前结束的问题，两项聊天编辑可靠性修复合并形成补丁源码版本。同时避免围栏长度计算对大量分散反引号展开参数；长草稿回归在修正前实际复现 Maximum call stack size exceeded，改为 reduce 后通过。聊天 Markdown、长草稿编辑和撤销历史三组定向测试共 51 项通过，限定源码独立复核未发现阻塞。实际 package、Expo 和 APK 候选版本关系断言通过，APK 候选仍保留 1.1.2 / 127。测试保留用户未提交模块和敏感路径读取保护，两份本轮临时辅助文件已删除。未运行全仓测试或 TypeScript 检查，真实浏览器与真机行为还没验证。两个修复提交已核对远端 main，修复推送后 Actions 仍为原 41 条且无新增。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "将多行列表和引用格式化由逐行重建全文改为按源顺序收集片段后一次拼接，减少长草稿同步编辑开销，形成补丁源码版本。本机 Node 24 对相同 47999 字符、24000 行引用格式化的三次测量由 227.83/263.25/249.10 毫秒变为 15.45/10.19/16.39 毫秒，该结果不代表真机性能。新增 6000 行中文与 emoji 的 CRLF 草稿回归，验证完整输出、邻接内容、选区以及再次切换还原；聊天 Markdown、长草稿编辑和撤销历史三组定向测试共 52 项通过，独立源码复核确认替换有序且不重叠，未发现阻塞。实际 package、Expo 和 APK 候选版本关系断言通过，APK 候选仍保留 1.1.2 / 127。测试保留用户未提交模块和敏感路径读取保护，本轮临时保护文件已删除。优化提交已确认推送至远端 main，Actions 仍为原 41 条且无新增。全仓测试、TypeScript 检查、真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
