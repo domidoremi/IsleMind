@@ -130,6 +130,7 @@ export async function queryProviderUsage(
   if (options.forceRefresh !== true && cached && cached.expiresAt > Date.now()) return cached.result
 
   const credentials = await loadProviderUsageCredentials(provider)
+  if (options.signal?.aborted) return null
   if (!credentials.length) {
     usageCache.set(cacheKey, { expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result: null })
     return null
@@ -173,6 +174,7 @@ export async function queryProviderUsage(
     if (result) break
   }
 
+  if (options.signal?.aborted) return null
   usageCache.set(cacheKey, { expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result })
   return result
 }
