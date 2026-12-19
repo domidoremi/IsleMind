@@ -37,7 +37,13 @@ export async function readUtf8ImportFile(
   throwIfAborted(options.signal)
   if (options.file) {
     assertImportFileSize(options.file.size, options.limitBytes)
-    const text = await options.file.text()
+    let text: string
+    try {
+      text = await options.file.text()
+    } catch (error) {
+      throwIfAborted(options.signal)
+      throw error
+    }
     throwIfAborted(options.signal)
     assertUtf8TextSize(text, options.limitBytes)
     return text
@@ -64,8 +70,15 @@ export async function readBlobImportBase64(
 ): Promise<{ size: number; base64: string }> {
   throwIfAborted(signal)
   assertImportFileSize(file.size, limitBytes)
-  const bytes = new Uint8Array(await file.arrayBuffer())
+  let buffer: ArrayBuffer
+  try {
+    buffer = await file.arrayBuffer()
+  } catch (error) {
+    throwIfAborted(signal)
+    throw error
+  }
   throwIfAborted(signal)
+  const bytes = new Uint8Array(buffer)
   assertImportFileSize(bytes.byteLength, limitBytes)
   let binary = ''
   for (let offset = 0; offset < bytes.length; offset += 0x8000) {

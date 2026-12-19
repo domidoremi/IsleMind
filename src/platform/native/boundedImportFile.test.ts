@@ -1,5 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy'
-import { readUtf8ImportFile } from './boundedImportFile'
+import { readBlobImportBase64, readUtf8ImportFile } from './boundedImportFile'
 import { readContentUriUtf8 } from './contentUriReader'
 
 jest.mock('expo-file-system/legacy', () => ({
@@ -31,6 +31,51 @@ it.each(['web', 'native'] as const)('does not start a pre-cancelled %s import', 
   expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(readContentUriUtf8).not.toHaveBeenCalled()
+})
+
+it.each(['text', 'arrayBuffer'] as const)('prioritizes cancellation when a web %s read later fails', async source => {
+  const controller = new AbortController()
+  const error = new Error('Web file read failed')
+  let failRead!: (error: Error) => void
+  let enterRead!: () => void
+  const readStarted = new Promise<void>(resolve => { enterRead = resolve })
+  const read = jest.fn(() => new Promise<never>((_resolve, reject) => {
+    failRead = reject
+    enterRead()
+  }))
+  const pending = source === 'text'
+    ? readUtf8ImportFile(uri, { limitBytes: 8, signal: controller.signal, file: { size: 2, text: read } })
+    : readBlobImportBase64({ size: 2, arrayBuffer: read }, 8, controller.signal)
+  const outcome = pending.then(value => value, error => error)
+  expect(await Promise.race([readStarted.then(() => true), outcome.then(() => false)])).toBe(true)
+
+  controller.abort()
+  failRead(error)
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it.each(['text', 'arrayBuffer'] as const)('preserves an uncancelled web %s read failure', async source => {
+  const controller = new AbortController()
+  const error = new Error('Web file read failed')
+  let failRead!: (error: Error) => void
+  let enterRead!: () => void
+  const readStarted = new Promise<void>(resolve => { enterRead = resolve })
+  const read = jest.fn(() => new Promise<never>((_resolve, reject) => {
+    failRead = reject
+    enterRead()
+  }))
+  const pending = source === 'text'
+    ? readUtf8ImportFile(uri, { limitBytes: 8, signal: controller.signal, file: { size: 2, text: read } })
+    : readBlobImportBase64({ size: 2, arrayBuffer: read }, 8, controller.signal)
+  const outcome = pending.then(value => value, error => error)
+  expect(await Promise.race([readStarted.then(() => true), outcome.then(() => false)])).toBe(true)
+
+  failRead(error)
+
+  await expect(outcome).resolves.toBe(error)
+  expect(read).toHaveBeenCalledTimes(1)
 })
 
 it('does not start a native read after cancellation during metadata resolution', async () => {
