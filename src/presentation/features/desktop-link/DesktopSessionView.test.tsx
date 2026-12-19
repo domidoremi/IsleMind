@@ -1346,6 +1346,87 @@ it.each([
   } finally { await screen.unmount() }
 })
 
+it.each(['native state', 'displayed snapshot'] as const)('rechecks the %s before sending an answer after access acquisition', async source => {
+  const f = waitingFor({ control: { question } })
+  f.session = { ...f.session, pendingQuestionCount: 1 }
+  const initial = { ...f.state, sessions: [f.session] }
+  const readState = f.port.state
+  const execute = f.execute.getMockImplementation()!
+  let grant!: (response: unknown) => void
+  let releaseState!: (state: DesktopNativeView) => void
+  let acquired = false
+  let reads = 0
+  f.execute.mockImplementation(action => {
+    if (action.type === 'acquireSession' && !acquired) {
+      acquired = true
+      return new Promise(resolve => { grant = resolve })
+    }
+    return execute(action)
+  })
+  f.port.state = () => source === 'displayed snapshot' && ++reads === 2
+    ? new Promise(resolve => { releaseState = resolve }) : readState()
+  const nextSession = { ...f.session, sessionRevision: '8', controlRevision: '12', pendingQuestionCount: 2,
+    pendingControls: [...f.session.pendingControls, { control: { question: {
+      ...question, questionId: 'question-b', prompt: 'Where should I write the output?',
+      fields: [{ ...question.fields[0]!, fieldId: 'directory', label: 'Output directory' }],
+    } } }],
+  }
+  const element = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(element())
+  try {
+    await fireEvent.changeText(screen.getByLabelText('File name'), 'earlier.py')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    expect(f.execute).toHaveBeenCalledWith({ type: 'acquireSession', sessionId: 'remote-session', sessionRevision: '7' })
+    if (source === 'native state') f.session = nextSession
+    await act(async () => grant(leaseGranted))
+    if (source === 'displayed snapshot') {
+      // A state read can return a snapshot captured before the latest render.
+      expect(releaseState).toEqual(expect.any(Function))
+      f.session = nextSession
+      await screen.rerender(element())
+      await act(async () => releaseState(initial))
+    }
+
+    expect(f.execute.mock.calls.some(([action]) => action.type === 'answer')).toBe(false)
+    expect(screen.getByText('desktopAgent.sessionChanged')).toBeTruthy()
+    expect(f.refresh).toHaveBeenCalledTimes(1)
+    if (source === 'native state') await screen.rerender(element())
+    expect(screen.getByLabelText('File name')).toHaveProp('value', 'earlier.py')
+    expect(screen.getByLabelText('Output directory')).toHaveProp('value', '')
+
+    await fireEvent.press(screen.getAllByRole('button', { name: 'desktopAgent.answer' })[0]!)
+    expect(f.execute.mock.calls.map(([action]) => action).filter(action => action.type === 'answer')).toEqual([
+      { type: 'answer', sessionId: 'remote-session', sessionRevision: '8', questionId: 'question-a',
+        answers: [{ fieldId: 'file', value: { value: { text: 'earlier.py' } } }] },
+    ])
+  } finally { await screen.unmount() }
+})
+
+it('submits an answer after delayed access when a fresh snapshot keeps the reviewed question unchanged', async () => {
+  const f = waitingFor({ control: { question } })
+  const execute = f.execute.getMockImplementation()!
+  let grant!: (response: unknown) => void
+  f.execute.mockImplementation(action => action.type === 'acquireSession' ? new Promise(resolve => { grant = resolve }) : execute(action))
+  const element = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(element())
+  try {
+    await fireEvent.changeText(screen.getByLabelText('File name'), 'reviewed.py')
+    await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+    expect(f.execute).toHaveBeenCalledWith({ type: 'acquireSession', sessionId: 'remote-session', sessionRevision: '7' })
+    f.session = { ...f.session, pendingControls: [{ control: { question: {
+      ...question, fields: question.fields.map(field => ({ ...field })),
+    } } }] }
+    await screen.rerender(element())
+    await act(async () => grant(leaseGranted))
+
+    expect(screen.queryByText('desktopAgent.sessionChanged')).toBeNull()
+    expect(f.execute.mock.calls.map(([action]) => action).filter(action => action.type === 'answer')).toEqual([
+      { type: 'answer', sessionId: 'remote-session', sessionRevision: '7', questionId: 'question-a',
+        answers: [{ fieldId: 'file', value: { value: { text: 'reviewed.py' } } }] },
+    ])
+  } finally { await screen.unmount() }
+})
+
 it('distinguishes the recovered answer from a later approval decision in session details', async () => {
   const f = waitingFor({ control: { question } })
   const element = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />
