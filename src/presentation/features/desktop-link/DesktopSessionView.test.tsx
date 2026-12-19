@@ -1312,6 +1312,40 @@ it('keeps an answer on denial and lets one explicit retry submit the original re
   await screen.unmount()
 })
 
+it.each([
+  { identity: 'unchanged question identity', questionId: 'question-a', schemaRevision: '1', reset: false },
+  { identity: 'a different question ID', questionId: 'question-b', schemaRevision: '1', reset: true },
+  { identity: 'a different schema revision', questionId: 'question-a', schemaRevision: '2', reset: true },
+])('scopes an answer draft to $identity across fresh snapshots', async ({ questionId, schemaRevision, reset }) => {
+  const f = waitingFor({ control: { question } })
+  const element = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(element())
+  try {
+    await fireEvent.changeText(screen.getByLabelText('File name'), 'earlier.py')
+    f.session = { ...f.session, sessionRevision: '8', pendingControls: [{ control: { question: {
+      ...question, questionId, schemaRevision, fields: question.fields.map(field => ({ ...field })),
+    } } }] }
+    await screen.rerender(element())
+
+    expect(screen.getByLabelText('File name')).toHaveProp('value', reset ? '' : 'earlier.py')
+    const submit = () => screen.getByRole('button', { name: 'desktopAgent.answer' })
+    if (reset) {
+      expect(submit()).toBeDisabled()
+      await fireEvent.press(submit())
+    } else {
+      expect(submit()).toBeEnabled()
+    }
+    expect(f.execute.mock.calls.some(([action]) => ['acquireSession', 'renewSession', 'answer'].includes(action.type))).toBe(false)
+
+    if (reset) await fireEvent.changeText(screen.getByLabelText('File name'), 'current.py')
+    await fireEvent.press(submit())
+    expect(f.execute.mock.calls.map(([action]) => action).filter(action => action.type === 'answer')).toEqual([
+      { type: 'answer', sessionId: 'remote-session', sessionRevision: '8', questionId,
+        answers: [{ fieldId: 'file', value: { value: { text: reset ? 'current.py' : 'earlier.py' } } }] },
+    ])
+  } finally { await screen.unmount() }
+})
+
 it('distinguishes the recovered answer from a later approval decision in session details', async () => {
   const f = waitingFor({ control: { question } })
   const element = () => <DesktopSessionView session={f.session} state={f.state} port={f.port} refresh={f.refresh} back={() => {}} />
