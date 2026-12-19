@@ -390,7 +390,19 @@ export function createConversationChatWorkflowReplyStarter(
         done: streamDone,
       })
       const completed = await handle.completion
+      // Runtime completion can precede the acknowledgement of runtime.cancel().
       if (
+        (!completed.ok && completed.error.code === 'cancelled') ||
+        (completed.ok && completed.value.status === 'cancelled')
+      ) {
+        finishCancelledReply(
+          dependencies,
+          conversation.id,
+          assistantMessage.id,
+          requestController,
+          handle.runId,
+        )
+      } else if (
         !completed.ok &&
         !requestController.signal.aborted &&
         dependencies.getMessage(conversation.id, assistantMessage.id)
@@ -430,9 +442,10 @@ export function createConversationChatWorkflowReplyStarter(
       try {
         releaseTaskCancellation()
       } finally {
+        const active = dependencies.getActiveStream(conversation.id)
         if (
-          dependencies.getActiveStream(conversation.id)?.messageId ===
-          assistantMessage.id
+          active?.messageId === assistantMessage.id &&
+          active.controller === startedController
         ) {
           dependencies.clearActiveStream(conversation.id)
         }
@@ -501,6 +514,44 @@ function projectChatWorkflowReplyPatch(
     usageAccounting: 'provider-attempts',
     estimatedTokens: usage ? usage.source === 'estimated' : undefined,
     tokenCount: usage?.outputTokens ?? patch.tokenCount,
+  })
+}
+
+function finishCancelledReply(
+  dependencies: ConversationChatWorkflowReplyStartDependencies,
+  conversationId: string,
+  messageId: string,
+  controller: AbortController,
+  assistantRunId: AssistantChatWorkflowRunHandle['runId'],
+): void {
+  if (dependencies.getMessage(conversationId, messageId)?.status !== 'streaming') return
+  const active = dependencies.getActiveStream(conversationId)
+  if (active?.messageId === messageId) {
+    if (active.controller !== controller) return
+    active.flush?.()
+  }
+  dependencies.commitStreamingText(conversationId, messageId)
+  dependencies.commitStreamingTraces(conversationId, messageId)
+  const current = dependencies.getMessage(conversationId, messageId)
+  if (current?.status !== 'streaming') return
+  const conversation = dependencies.getConversation(conversationId)
+  const inputMessages = conversation ? selectConversationRequestMessages(conversation, messageId)
+    .filter(message => message.status !== 'error') : []
+  const outputText = getMessageResponseText(current)
+  const completedAt = dependencies.clock.now()
+  dependencies.updateMessage(conversationId, messageId, {
+    status: 'cancelled',
+    completedAt,
+    durationMs: current.startedAt !== undefined ? completedAt - current.startedAt : current.durationMs,
+    ...buildConversationTerminalUsage({
+      outputText, providerUsage: current.usage,
+      estimateUsage: () => dependencies.buildEstimatedUsage(inputMessages, outputText),
+      estimateTextTokens: dependencies.estimateTextTokens,
+    }),
+  })
+  dependencies.clearStreaming(conversationId, messageId)
+  dependencies.finishConversationTaskActivity(conversationId, messageId, 'cancelled', {
+    metadata: { assistantRunId },
   })
 }
 

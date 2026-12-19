@@ -93,7 +93,7 @@ function fixture() {
   const setActiveStream = jest.fn((_id: string, stream: ConversationChatWorkflowReplyActiveStream) => { activeStream = stream })
   const clearActiveStream = jest.fn(() => { activeStream = undefined })
   const releaseCancellation = jest.fn()
-  const bindCancellation = jest.fn(() => releaseCancellation)
+  const bindCancellation = jest.fn((_input: Parameters<ConversationChatWorkflowReplyStartDependencies['bindConversationTaskCancellation']>[0]) => releaseCancellation)
   const lifecycleStage = jest.fn()
   const runtime = { workflowCheckpoints: {} } as ReturnType<ConversationChatWorkflowReplyStartDependencies['createChatWorkflowRuntime']>
   const createRuntime = jest.fn(() => runtime)
@@ -126,9 +126,13 @@ function fixture() {
     request: () => ({ ...conversation, messages: conversation.messages.filter(message => message.id !== 'confirmation')
       .map(message => ({ ...message })) }),
     active: () => activeStream, lifecycle: { canStart, onReplyProjected },
-    startGuard, stop, addMessage, removeMessage, startActivity, finishActivity, createController, setActiveStream,
+    startGuard, stop, addMessage, removeMessage, updateMessage, startActivity, finishActivity, createController, setActiveStream,
     clearActiveStream, releaseCancellation, bindCancellation, lifecycleStage, createRuntime, startRun, reportError,
     resolveReply: jest.mocked(dependencies.resolveChatWorkflowReply),
+    commitStreamingText: jest.mocked(dependencies.commitStreamingText),
+    commitStreamingTraces: jest.mocked(dependencies.commitStreamingTraces),
+    clearStreaming: jest.mocked(dependencies.clearStreaming),
+    buildEstimatedUsage: jest.mocked(dependencies.buildEstimatedUsage),
   }
 }
 
@@ -297,6 +301,125 @@ it.each(['failure result', 'rejection'] as const)('keeps completion %s on one re
   expect(test.addMessage).toHaveBeenCalledTimes(1)
   expect(test.releaseCancellation).toHaveBeenCalledTimes(1)
   expect(test.active()).toBeUndefined()
+})
+
+it.each(['error result', 'terminal run'] as const)('projects cancellation from a %s before the cancellation request returns without reporting an error', async kind => {
+  const test = fixture()
+  const completion = deferred<Awaited<AssistantChatWorkflowRunHandle['completion']>>()
+  const cancellation = deferred<Awaited<ReturnType<ConversationChatWorkflowReplyRunStartInput['runtime']['cancel']>>>()
+  test.startRun.mockReturnValueOnce({ runId: 'workflow-run' as AssistantChatWorkflowRunHandle['runId'], completion: completion.promise })
+  const pending = test.start(test.request(), 'original request', {}, test.lifecycle)
+  await Promise.resolve()
+  const [input] = test.startRun.mock.calls[0]
+  input.runtime.cancel = jest.fn(() => cancellation.promise)
+  const cancelling = test.bindCancellation.mock.calls[0][0].requestCancellation()
+  const usage = { source: 'provider' as const, inputTokens: 8, outputTokens: 4, totalTokens: 12 }
+  const flush = jest.fn(() => test.updateMessage('conversation', 'response', { content: 'Partial reply', responseText: 'Partial reply', usage }))
+  test.setActiveStream('conversation', { ...test.active()!, flush })
+  test.commitStreamingTraces.mockImplementationOnce(() => {
+    test.updateMessage('conversation', 'response', { reasoning: 'Retained reasoning' })
+  })
+  const cancelledRun = { ok: true, value: { status: 'cancelled' } } as Awaited<AssistantChatWorkflowRunHandle['completion']>
+  completion.resolve(kind === 'error result'
+    ? { ok: false, error: { code: 'cancelled', message: 'The assistant run was cancelled.', retryable: false } }
+    : cancelledRun)
+  await pending
+  expect(input.controller.signal.aborted).toBe(false)
+  expect(test.read().messages.at(-1)).toMatchObject({
+    id: 'response', status: 'cancelled', content: 'Partial reply', responseText: 'Partial reply',
+    reasoning: 'Retained reasoning', usage, estimatedTokens: false, tokenCount: 4,
+    usageAccounting: 'provider-attempts', completedAt: 3, durationMs: 0,
+  })
+  expect(flush).toHaveBeenCalledTimes(1)
+  expect(test.commitStreamingText).toHaveBeenCalledWith('conversation', 'response')
+  expect(test.commitStreamingTraces).toHaveBeenCalledWith('conversation', 'response')
+  expect(test.clearStreaming).toHaveBeenCalledWith('conversation', 'response')
+  expect(test.buildEstimatedUsage).not.toHaveBeenCalled()
+  expect(test.finishActivity.mock.calls).toEqual([['conversation', 'response', 'cancelled', { metadata: { assistantRunId: 'workflow-run' } }]])
+  expect(test.reportError).not.toHaveBeenCalled()
+  expect(test.releaseCancellation).toHaveBeenCalledTimes(1)
+  expect(test.active()).toBeUndefined()
+  cancellation.resolve(cancelledRun)
+  await expect(cancelling).resolves.toBe('cancelled')
+  expect(input.controller.signal.aborted).toBe(true)
+})
+
+it.each(['done', 'error', 'cancelled', 'removed'] as const)('does not overwrite a %s reply when cancellation completion arrives', async status => {
+  const test = fixture()
+  const completion = deferred<Awaited<AssistantChatWorkflowRunHandle['completion']>>()
+  test.startRun.mockReturnValueOnce({ runId: 'workflow-run' as AssistantChatWorkflowRunHandle['runId'], completion: completion.promise })
+  const pending = test.start(test.request(), 'original request', {}, test.lifecycle)
+  await Promise.resolve()
+  if (status === 'removed') test.removeMessage('conversation', 'response')
+  else test.updateMessage('conversation', 'response', { status, content: 'Already projected', completedAt: 2 })
+  test.updateMessage.mockClear()
+  const before = test.read()
+  completion.resolve({ ok: false, error: { code: 'cancelled', message: 'The assistant run was cancelled.', retryable: false } })
+  await pending
+  expect(test.read()).toBe(before)
+  expect(test.updateMessage).not.toHaveBeenCalled()
+  expect(test.commitStreamingText).not.toHaveBeenCalled()
+  expect(test.commitStreamingTraces).not.toHaveBeenCalled()
+  expect(test.clearStreaming).not.toHaveBeenCalled()
+  expect(test.finishActivity).not.toHaveBeenCalled()
+  expect(test.reportError).not.toHaveBeenCalled()
+  expect(test.releaseCancellation).toHaveBeenCalledTimes(1)
+  expect(test.active()).toBeUndefined()
+})
+
+it.each(['empty', 'partial'] as const)('settles a cancelled reply with %s output without clearing or flushing a newer stream', async kind => {
+  const test = fixture()
+  const completion = deferred<Awaited<AssistantChatWorkflowRunHandle['completion']>>()
+  test.startRun.mockReturnValueOnce({ runId: 'workflow-run' as AssistantChatWorkflowRunHandle['runId'], completion: completion.promise })
+  const pending = test.start(test.request(), 'original request', {}, test.lifecycle)
+  await Promise.resolve()
+  const outputText = kind === 'partial' ? 'Partial reply' : ''
+  test.updateMessage('conversation', 'response', { content: outputText, responseText: outputText })
+  const estimatedUsage = { source: 'estimated' as const, inputTokens: 3, outputTokens: 2, totalTokens: 5 }
+  test.buildEstimatedUsage.mockReturnValue(estimatedUsage)
+  const newerStream = { messageId: 'newer-response', controller: new AbortController(), flush: jest.fn() }
+  test.setActiveStream('conversation', newerStream)
+  completion.resolve({ ok: true, value: { status: 'cancelled' } } as Awaited<AssistantChatWorkflowRunHandle['completion']>)
+  await pending
+  expect(test.read().messages.at(-1)).toMatchObject({
+    status: 'cancelled', content: outputText, responseText: outputText, usageAccounting: 'provider-attempts',
+    usage: kind === 'partial' ? estimatedUsage : undefined,
+    estimatedTokens: kind === 'partial' ? true : undefined, tokenCount: kind === 'partial' ? 2 : undefined,
+  })
+  if (kind === 'partial') expect(test.buildEstimatedUsage).toHaveBeenCalledWith([test.read().messages[0]], outputText)
+  else expect(test.buildEstimatedUsage).not.toHaveBeenCalled()
+  expect(test.active()).toBe(newerStream)
+  expect(newerStream.controller.signal.aborted).toBe(false)
+  expect(newerStream.flush).not.toHaveBeenCalled()
+  expect(test.clearActiveStream).not.toHaveBeenCalled()
+  expect(test.clearStreaming).toHaveBeenCalledWith('conversation', 'response')
+  expect(test.reportError).not.toHaveBeenCalled()
+  expect(test.releaseCancellation).toHaveBeenCalledTimes(1)
+})
+
+it('does not settle or release a newer stream controller for the same reply after cancellation completion', async () => {
+  const test = fixture()
+  const completion = deferred<Awaited<AssistantChatWorkflowRunHandle['completion']>>()
+  test.startRun.mockReturnValueOnce({ runId: 'workflow-run' as AssistantChatWorkflowRunHandle['runId'], completion: completion.promise })
+  const pending = test.start(test.request(), 'original request', {}, test.lifecycle)
+  await Promise.resolve()
+  const newerStream = { messageId: 'response', controller: new AbortController(), flush: jest.fn() }
+  test.setActiveStream('conversation', newerStream)
+  const before = test.read()
+  completion.resolve({ ok: true, value: { status: 'cancelled' } } as Awaited<AssistantChatWorkflowRunHandle['completion']>)
+  await pending
+  expect(test.active()).toBe(newerStream)
+  expect(test.read()).toBe(before)
+  expect(newerStream.controller.signal.aborted).toBe(false)
+  expect(newerStream.flush).not.toHaveBeenCalled()
+  expect(test.updateMessage).not.toHaveBeenCalled()
+  expect(test.commitStreamingText).not.toHaveBeenCalled()
+  expect(test.commitStreamingTraces).not.toHaveBeenCalled()
+  expect(test.clearStreaming).not.toHaveBeenCalled()
+  expect(test.finishActivity).not.toHaveBeenCalled()
+  expect(test.clearActiveStream).not.toHaveBeenCalled()
+  expect(test.reportError).not.toHaveBeenCalled()
+  expect(test.releaseCancellation).toHaveBeenCalledTimes(1)
 })
 
 it.each(['cancelled', 'done', 'fallback'] as const)('does not project a late %s resolution after the runtime pauses its executor', async kind => {
