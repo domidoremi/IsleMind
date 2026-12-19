@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.286` |
-| Source Android versionCode | `411` |
+| Current source version | `1.1.287` |
+| Source Android versionCode | `412` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed wrapping selected text in a code block when the selection already contains nested backtick fences.
+- Fixed selection offsets after formatting multiple list or quote lines.
 - Fixed the home screen changing models while keeping the original routing plan after a model or provider becomes unavailable.
-- Fixed deleted messages or messages that resume generating staying selected in chat. Multi-select now closes when no selection remains.
 
-[Full update notes](docs/release/v1.1.286.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.287.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

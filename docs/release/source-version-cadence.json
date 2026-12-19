@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.286",
-  "sourceAndroidVersionCode": 411,
-  "includedThroughCommit": "c456767129b8a37e408d7ba53ae80d3bb6e5e3e8",
+  "sourceVersion": "1.1.287",
+  "sourceAndroidVersionCode": 412,
+  "includedThroughCommit": "09ddc967b5c2f0617cc5654f67220e292108357e",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.285",
-    "previousVersionCommit": "8646d37ab8cbfde3de92670bb3d0ed72db68092d",
-    "previousIncludedThroughCommit": "3b40323e1291f5a16e1241fbc9a8808fcc4edca6",
+    "previousVersion": "1.1.286",
+    "previousVersionCommit": "c46767f700d8a31eaa66cca0f1b64774fa367dd0",
+    "previousIncludedThroughCommit": "c456767129b8a37e408d7ba53ae80d3bb6e5e3e8",
     "verifiedLatestPushes": [
-      "c456767129b8a37e408d7ba53ae80d3bb6e5e3e8"
+      "3fdfe2fc51b48f1dd9488fbbc3a146837e8b271c",
+      "09ddc967b5c2f0617cc5654f67220e292108357e"
     ],
-    "checkpointReason": "修复首页固定或回退路由方案在模型目录或服务商变化后，所选目标自动改动而原方案残留的问题。该修复影响首次发送的目标一致性与错误恢复，单独形成补丁源码版本。新增 9 项回归，修复前 6 项复现方案失配、3 项确认普通模型选择自动协调；实现后首页状态与界面两组定向测试共 54 项通过，实际源码独立复核未发现阻塞。覆盖模型移除、服务商停用或移除、保留原目标与方案、不可用反馈、恢复草稿、手动选择普通模型解除方案，以及现有 group 路由首次发送和确认契约。仅 group 沿用原专有准入，固定与回退方案仍检查原目标最新配置。测试使用临时配置隔离三个无关的用户未提交模块并保留读取保护，三份临时辅助文件已删除。未运行全仓测试或 TypeScript 检查，真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复聊天编辑器对多行列表或引用格式化后选区偏移，以及嵌套代码围栏提前结束的问题，两项聊天编辑可靠性修复合并形成补丁源码版本。同时避免围栏长度计算对大量分散反引号展开参数；长草稿回归在修正前实际复现 Maximum call stack size exceeded，改为 reduce 后通过。聊天 Markdown、长草稿编辑和撤销历史三组定向测试共 51 项通过，限定源码独立复核未发现阻塞。实际 package、Expo 和 APK 候选版本关系断言通过，APK 候选仍保留 1.1.2 / 127。测试保留用户未提交模块和敏感路径读取保护，两份本轮临时辅助文件已删除。未运行全仓测试或 TypeScript 检查，真实浏览器与真机行为还没验证。两个修复提交已核对远端 main，修复推送后 Actions 仍为原 41 条且无新增。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
