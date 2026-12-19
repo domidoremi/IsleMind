@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.302` |
-| 源码 Android 版本码 | `427` |
+| 当前源码版本 | `1.1.303` |
+| 源码 Android 版本码 | `428` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 修复知识库向量请求在收到部分响应后仍可能一直等待的问题。
 - 修复取消知识库向量请求后，用量统计仍显示限流或失败的问题。
 - 修复工作流取消后误报失败或一直显示生成中的问题，保留已生成内容。
-- 修复旧取消请求晚到时误结束新任务的问题。
 
-[完整更新说明](docs/release/v1.1.302.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.303.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

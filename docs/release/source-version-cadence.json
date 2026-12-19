@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.302",
-  "sourceAndroidVersionCode": 427,
-  "includedThroughCommit": "9a291d6f6025ca1a9f876bdd12191c5aafc899e1",
+  "sourceVersion": "1.1.303",
+  "sourceAndroidVersionCode": 428,
+  "includedThroughCommit": "c76d94f8c4a49bbeb725ea2b641f810d62a1d60c",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.301",
-    "previousVersionCommit": "4a8c17d0ec1cfa13b67b365b4b82a71ae9d1dcdd",
-    "previousIncludedThroughCommit": "c81e080c907d28cdd29dfe0be4da649694db2dad",
+    "previousVersion": "1.1.302",
+    "previousVersionCommit": "ed780334bd2f15ede77aa77a63944894120d94a4",
+    "previousIncludedThroughCommit": "9a291d6f6025ca1a9f876bdd12191c5aafc899e1",
     "verifiedLatestPushes": [
-      "9a291d6f6025ca1a9f876bdd12191c5aafc899e1"
+      "c76d94f8c4a49bbeb725ea2b641f810d62a1d60c"
     ],
-    "checkpointReason": "修复读取向量接口HTTP错误正文期间取消请求，仍返回HTTP错误并被用量统计记为限流或失败的问题。该修复保护用量记录正确性，纳入源码补丁版本。修前在遵守signal的流式正文回归中4项失败，真实本地HTTP429/503请求中2项失败；修后两组定向Jest共10项及真实本地HTTP集成2项通过，受保护文件读取守卫blocked=0。独立只读审查未发现阻断问题。代码已推送至远端main；远端工作流树与原已核对版本一致，没有push触发器。Actions最新完整清单因GitHub API HTTP403额度耗尽还没验证。真实Expo/RN设备、最终用量持久化、TypeScript语义检查和全仓测试还没验证。APK候选保留1.1.2 / 127。仅更新源码版本与说明、提交推送，不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "为知识库向量请求补全覆盖请求头与正文的单次超时预算，避免慢正文让远端向量升级持续等待，保留调用方取消分类。影响知识索引可靠性，单独纳入源码补丁版本。修前定向回归10项失败、真实本地HTTP慢正文3项失败；修后两组定向Jest共24项、本地HTTP200/429/503慢正文3项及聚焦TypeScript语义检查通过，以上检查读取守卫blocked=0。独立只读审查无阻塞项。代码已推送至远端main，远端工作流树与已核对版本一致且无push触发器；Actions最新完整清单因GitHub API HTTP403额度耗尽还没验证。真机、知识升级持久化集成及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
