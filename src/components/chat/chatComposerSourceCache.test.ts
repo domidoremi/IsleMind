@@ -216,6 +216,38 @@ describe('chat composer source cache', () => {
     expect(loadSkills).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['skills', 'documents', 'memories'] as const)('cancels remaining reads when %s cancels the shared load', async source => {
+    const error = Object.assign(new Error('Source read cancelled'), { name: 'AbortError' })
+    const documents = deferred<ComposerSourceSnapshot['documents']>()
+    const memories = deferred<ComposerSourceSnapshot['memories']>()
+    let documentsSignal: AbortSignal | undefined
+    let memoriesSignal: AbortSignal | undefined
+    const loadSkills = jest.fn(async () => {
+      if (source === 'skills') throw error
+      return []
+    })
+    const loadDocuments = jest.fn((signal?: AbortSignal) => {
+      documentsSignal = signal
+      return source === 'documents' ? Promise.reject(error) : documents.promise
+    })
+    const loadMemories = jest.fn((signal?: AbortSignal) => {
+      memoriesSignal = signal
+      return source === 'memories' ? Promise.reject(error) : memories.promise
+    })
+    try {
+      await expect(loadComposerSourceSnapshot({ loadSkills, loadDocuments, loadMemories },
+        new AbortController().signal, 'reload')).rejects.toBe(error)
+      expect(documentsSignal?.aborted).toBe(true)
+      expect(memoriesSignal?.aborted).toBe(true)
+      expect(loadSkills).toHaveBeenCalledTimes(1)
+      expect(loadDocuments).toHaveBeenCalledTimes(1)
+      expect(loadMemories).toHaveBeenCalledTimes(1)
+    } finally {
+      documents.resolve([])
+      memories.resolve([])
+    }
+  })
+
   it('caches successful empty lists until invalidation', async () => {
     let calls = 0
     const loaders = {

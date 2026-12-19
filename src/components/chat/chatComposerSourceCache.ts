@@ -105,7 +105,11 @@ function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSource
     if (inFlight?.token === token) inFlight = null
   })
   // A storage read may still be waiting even after its snapshot is invalidated.
-  const entry = { token, controller, promise: awaitWithAbort(promise, controller.signal) }
+  const entry = { token, controller, promise: awaitWithAbort(promise, controller.signal).catch((error) => {
+    // A failed shared load no longer has consumers for any remaining source reads.
+    controller.abort()
+    throw error
+  }) }
   inFlight = entry
   return entry
 }
