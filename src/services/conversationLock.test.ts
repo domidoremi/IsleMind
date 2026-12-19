@@ -49,4 +49,34 @@ describe('conversation lock', () => {
 
     expect(listener).toHaveBeenCalledTimes(2)
   })
+
+  it('keeps ownership releasable and notifies other subscribers when an observer throws', () => {
+    const conversationId = 'conversation-observer-error'
+    const failingListener = jest.fn(() => { throw new Error('Synthetic observer failure') })
+    const states: boolean[] = []
+    const unsubscribeFailing = subscribeConversationLocks(failingListener)
+    const unsubscribeHealthy = subscribeConversationLocks(() => {
+      states.push(isConversationLocked(conversationId))
+    })
+    let release: (() => void) | undefined
+
+    try {
+      release = lockConversation(conversationId)
+      expect(isConversationLocked(conversationId)).toBe(true)
+      expect(states).toEqual([true])
+
+      release()
+      expect(isConversationLocked(conversationId)).toBe(false)
+      expect(states).toEqual([true, false])
+
+      release()
+      expect(failingListener).toHaveBeenCalledTimes(2)
+      expect(states).toEqual([true, false])
+    } finally {
+      unsubscribeFailing()
+      unsubscribeHealthy()
+      release?.()
+      resetConversationLocksForTests()
+    }
+  })
 })
