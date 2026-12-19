@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.289` |
-| 源码 Android 版本码 | `414` |
+| 当前源码版本 | `1.1.290` |
+| 源码 Android 版本码 | `415` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
+- 减少记忆审核统计的重复计算。
+- 某个来源取消共享加载后，停止同批次的剩余读取。
 - 修复发送期间，旧的撤销和重做记录覆盖新追加草稿的问题。
-- 加快长草稿的多行列表和引用格式化。
-- 修复选区中已经包含嵌套反引号围栏时，再次套用代码块导致围栏提前闭合的问题。
 
-[完整更新说明](docs/release/v1.1.289.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.290.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

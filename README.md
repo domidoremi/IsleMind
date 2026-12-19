@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.289` |
-| Source Android versionCode | `414` |
+| Current source version | `1.1.290` |
+| Source Android versionCode | `415` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Reduced repeated work when calculating memory review counts.
+- Stopped remaining source reads when one source cancels the shared load.
 - Fixed old undo and redo history overwriting new draft text received while sending.
-- Sped up list and quote formatting in long drafts.
-- Fixed wrapping selected text in a code block when the selection already contains nested backtick fences.
 
-[Full update notes](docs/release/v1.1.289.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.290.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

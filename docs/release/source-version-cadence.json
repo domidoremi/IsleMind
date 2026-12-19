@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.289",
-  "sourceAndroidVersionCode": 414,
-  "includedThroughCommit": "856e53e67eff617df35ea0ce6c0e79cead2d3887",
+  "sourceVersion": "1.1.290",
+  "sourceAndroidVersionCode": 415,
+  "includedThroughCommit": "be206420f47ce653697d349816be9d831fb61ede",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.288",
-    "previousVersionCommit": "a7a0ae5c3e6a30d20a47652a4871ba86f56b8f8c",
-    "previousIncludedThroughCommit": "012a5c605ce598080215e34d7060dffc12f7adb9",
+    "previousVersion": "1.1.289",
+    "previousVersionCommit": "b03f285de42f3d2e92c32313230fb92bc5e24798",
+    "previousIncludedThroughCommit": "856e53e67eff617df35ea0ce6c0e79cead2d3887",
     "verifiedLatestPushes": [
-      "856e53e67eff617df35ea0ce6c0e79cead2d3887"
+      "382dfaaee4080984b88309146e8ca050c71627c1",
+      "be206420f47ce653697d349816be9d831fb61ede"
     ],
-    "checkpointReason": "修复发送期间收到语音转写等外部草稿后，旧撤销和重做历史仍能覆盖新文本的问题。外部 value 同步和同次提交的工具基线更新统一重置历史，保持发送成功或拒绝后的新稿及其后续局部编辑可撤销重做，作为草稿数据正确性补丁单独更新源码版本。新增的三项定向回归在修复前均失败，修复后聊天 Markdown、长草稿编辑和撤销历史三组共 55 项测试通过，包含纯本地新稿撤销到空后发送成功仍可重做的已有用例；独立源码复核未发现阻塞。修复已推送至远端 main，Actions 完整清单仍为原 41 条且无新增。APK 候选保留 1.1.2 / 127。全仓测试、TypeScript 检查、真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "某个来源取消共享加载后，取消同批次剩余读取，并将记忆审核统计合并为单次遍历，减少重复计算和临时数组；作为资源使用与性能补丁更新源码版本。来源缓存的 14 项定向测试通过，记忆统计及设置界面两组共 28 项测试通过，独立源码复核未发现阻塞。10,000 条合成记忆、每组 100 次调用的本机 Node 对比中，中位用时由 89.83ms 降至 40.06ms，统计结果一致；该结果不代表 Android 端性能。两项代码已推送至远端 main，Actions 完整清单仍为原 41 条且无新增。APK 候选保留 1.1.2 / 127。来源消费 hook 集成因导入受保护文件未启动；全仓测试、TypeScript 检查、真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
