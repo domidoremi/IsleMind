@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.301",
-  "sourceAndroidVersionCode": 426,
-  "includedThroughCommit": "c81e080c907d28cdd29dfe0be4da649694db2dad",
+  "sourceVersion": "1.1.302",
+  "sourceAndroidVersionCode": 427,
+  "includedThroughCommit": "9a291d6f6025ca1a9f876bdd12191c5aafc899e1",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.300",
-    "previousVersionCommit": "5ebeb39485f4f9156cd6ff0f029e4db882df8f90",
-    "previousIncludedThroughCommit": "c8ee3e5539b40f62395369038a246b7af93c46d3",
+    "previousVersion": "1.1.301",
+    "previousVersionCommit": "4a8c17d0ec1cfa13b67b365b4b82a71ae9d1dcdd",
+    "previousIncludedThroughCommit": "c81e080c907d28cdd29dfe0be4da649694db2dad",
     "verifiedLatestPushes": [
-      "9b779ebc7f323eef7b2d4a158167e938c2fe2e80",
-      "c81e080c907d28cdd29dfe0be4da649694db2dad"
+      "9a291d6f6025ca1a9f876bdd12191c5aafc899e1"
     ],
-    "checkpointReason": "修复取消请求等待期间任务换绑或恢复后被旧请求误结束，以及工作流取消终态早于控制确认时被误报失败或一直显示生成中的问题。两项修复保护主要任务控制链路，合并纳入源码补丁版本。4组定向Jest共186项通过；原取消集成函数和原工作流启动消费者函数的抽取验证通过，未修改原断言或reportError；chat-task-runtime和两个变更文件的项目Babel转译检查通过。测试使用离线及受保护文件读取守卫，blocked=0；独立只读审查未发现阻断问题。代码已推送至远端main，Actions完整清单仍为原41条且IDs未变。真实host、磁盘持久化、provider/native/UI、真机、工作流TypeScript语义检查和全仓测试还没验证。APK候选保留1.1.2 / 127。仅更新源码版本与说明、提交推送，不创建标签或Release，不构建、上传包或触发Actions。"
+    "checkpointReason": "修复读取向量接口HTTP错误正文期间取消请求，仍返回HTTP错误并被用量统计记为限流或失败的问题。该修复保护用量记录正确性，纳入源码补丁版本。修前在遵守signal的流式正文回归中4项失败，真实本地HTTP429/503请求中2项失败；修后两组定向Jest共10项及真实本地HTTP集成2项通过，受保护文件读取守卫blocked=0。独立只读审查未发现阻断问题。代码已推送至远端main；远端工作流树与原已核对版本一致，没有push触发器。Actions最新完整清单因GitHub API HTTP403额度耗尽还没验证。真实Expo/RN设备、最终用量持久化、TypeScript语义检查和全仓测试还没验证。APK候选保留1.1.2 / 127。仅更新源码版本与说明、提交推送，不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
