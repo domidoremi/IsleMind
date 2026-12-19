@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.305",
-  "sourceAndroidVersionCode": 430,
-  "includedThroughCommit": "f037c1aa35a3945eeaa4c52df4111986acc27a88",
+  "sourceVersion": "1.1.306",
+  "sourceAndroidVersionCode": 431,
+  "includedThroughCommit": "2ab39b5bdb7d288dfaa6faecd50ae5a4bf8db719",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.304",
-    "previousVersionCommit": "13bf735457837ee7297332c50e5dcd049025e109",
-    "previousIncludedThroughCommit": "0152f3ac594c134284c846699994367a7650746a",
+    "previousVersion": "1.1.305",
+    "previousVersionCommit": "a02717c803e6f7364fb20332062a8d23f122333b",
+    "previousIncludedThroughCommit": "f037c1aa35a3945eeaa4c52df4111986acc27a88",
     "verifiedLatestPushes": [
-      "7e5b44adc779a7cf9b067961cce22792d1e4d56a",
-      "f037c1aa35a3945eeaa4c52df4111986acc27a88"
+      "2ab39b5bdb7d288dfaa6faecd50ae5a4bf8db719"
     ],
-    "checkpointReason": "为配额查询补全覆盖请求头、流式或文本正文及HTTP错误正文的整操作超时，并保留调用方取消分类；取消查询不再写入空缓存或覆盖已有配额。两项修复影响查询可靠性与结果一致性，合并纳入源码补丁版本。定向Jest共22项（recipe 16项、runtime 6项）、真实本地HTTP 200/429/503慢正文3项及recipe聚焦TypeScript语义检查通过，以上检查读取守卫blocked=0；两项独立只读审查无阻塞项。修复已推送至远端main，远端工作流树与本地一致且无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。bootstrap runtime的聚焦类型检查、真机、原生端到端及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "修复配额缓存失效与在途查询完成的竞态：按provider或全部清除缓存后，旧查询不再返回过时配额、覆盖新结果、写入空缓存或继续备用尝试，其他provider的查询保持有效。影响配额结果一致性，单独纳入源码补丁版本。新增5项确定性回归在修前全部失败，修后定向Jest共27项（runtime 11项、recipe 16项）通过，读取守卫blocked=0；独立只读审查无阻塞项。recipe实现未修改，其本地HTTP与聚焦TypeScript结果沿用1.1.305验证。修复已推送至远端main，远端工作流树与本地一致且无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。bootstrap runtime的聚焦类型检查、真机、原生端到端及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
