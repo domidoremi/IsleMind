@@ -13,6 +13,38 @@ function providerError(id: string, seconds: number, conversationId?: string): Ru
   }
 }
 
+it.each([0, -1, 0.5])('omits entries and derived diagnostics when the limit normalizes to zero (%s)', limit => {
+  const snapshot = buildRuntimeTimelineSnapshot([providerError('excluded-error', 1, 'failed-chat')], { limit })
+
+  expect(snapshot.limit).toBe(0)
+  expect(snapshot.entries).toEqual([])
+  expect(snapshot.counts.total).toBe(0)
+  expect(snapshot.issues).toEqual([])
+  expect(snapshot.repairPlan).toEqual({
+    status: 'clear', taskCount: 0, tasks: [],
+    bySeverity: { critical: 0, warning: 0, info: 0 },
+  })
+})
+
+it.each([false, true])('limits matching history before choosing display order (newest first: %s)', newestFirst => {
+  const snapshot = buildRuntimeTimelineSnapshot([
+    providerError('old-error', 1, 'failed-chat'),
+    providerError('kept-error', 2, 'failed-chat'),
+    providerError('latest-error', 3, 'failed-chat'),
+    providerError('other-chat-error', 4, 'other-chat'),
+  ], { conversationId: 'failed-chat', limit: 2, newestFirst })
+
+  expect(snapshot.limit).toBe(2)
+  expect(snapshot.entries.map(entry => entry.id)).toEqual(newestFirst
+    ? ['latest-error', 'kept-error']
+    : ['kept-error', 'latest-error'])
+  expect(snapshot.counts.total).toBe(2)
+  expect(snapshot.issues).toHaveLength(1)
+  expect(snapshot.issues[0]).toMatchObject({ count: 2, sourceEventIds: ['kept-error', 'latest-error'] })
+  expect(snapshot.repairPlan.tasks).toHaveLength(1)
+  expect(snapshot.repairPlan.tasks[0]).toMatchObject({ eventCount: 2, sourceEventIds: ['kept-error', 'latest-error'] })
+})
+
 it('keeps retry tasks and their source events in the conversation that failed', () => {
   const snapshot = buildRuntimeTimelineSnapshot([
     providerError('first-error', 1, 'first-chat'),

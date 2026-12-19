@@ -166,7 +166,7 @@ export function buildRuntimeTimelineSnapshot(
   const entries = events
     .map(runtimeEventToTimelineEntry)
     .filter((entry) => runtimeTimelineEntryMatchesFilters(entry, filters))
-  const limitedEntries = entries.slice(-limit)
+  const limitedEntries = limit === 0 ? [] : entries.slice(-limit)
   const orderedEntries = options.newestFirst === true ? [...limitedEntries].reverse() : limitedEntries
   const issues = summarizeRuntimeTimelineIssues(limitedEntries)
 
