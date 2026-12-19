@@ -18,10 +18,8 @@ export function buildKnowledgeRecoverySummary(
   const indexing = documents.filter((document) => document.status === 'extracting')
   const failedJobs = jobs.filter((job) => job.status === 'error')
   const runningJobs = jobs.filter((job) => job.status === 'running' || job.status === 'pending')
-  const lastError = [
-    failed[0]?.error,
-    failedJobs[0]?.error,
-  ].find((message): message is string => typeof message === 'string' && message.trim().length > 0)
+  const hasErrorDetails = ({ error }: { error?: string }) => typeof error === 'string' && error.trim().length > 0
+  const lastError = failed.find(hasErrorDetails)?.error ?? failedJobs.find(hasErrorDetails)?.error
 
   return {
     failedDocuments: failed.length,
