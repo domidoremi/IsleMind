@@ -117,6 +117,7 @@ interface CachedUsage {
 }
 
 const usageCache = new Map<string, CachedUsage>()
+const usageCacheGenerations = new Map<string, symbol>()
 
 /** Queries a provider's configured or conventional usage endpoints without evaluating remote code. */
 export async function queryProviderUsage(
@@ -129,8 +130,12 @@ export async function queryProviderUsage(
   const cached = usageCache.get(cacheKey)
   if (options.forceRefresh !== true && cached && cached.expiresAt > Date.now()) return cached.result
 
+  // Invalidation must also retire requests that have not written a cache entry yet.
+  const generation = usageCacheGenerations.get(provider.id) ?? Symbol()
+  usageCacheGenerations.set(provider.id, generation)
+  const isCurrentQuery = () => !options.signal?.aborted && usageCacheGenerations.get(provider.id) === generation
   const credentials = await loadProviderUsageCredentials(provider)
-  if (options.signal?.aborted) return null
+  if (!isCurrentQuery()) return null
   if (!credentials.length) {
     usageCache.set(cacheKey, { expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result: null })
     return null
@@ -147,7 +152,7 @@ export async function queryProviderUsage(
     const credentialProvider = { ...provider, apiKey: credential.apiKey }
     const authenticationHeaders = getProviderRequestHeaders(credentialProvider)
     for (const recipe of recipes) {
-      if (options.signal?.aborted) return null
+      if (!isCurrentQuery()) return null
       if (options.maxAttempts !== undefined && attempts >= options.maxAttempts) break queryAttempts
       attempts += 1
       const remainingMs = deadline - Date.now()
@@ -174,7 +179,7 @@ export async function queryProviderUsage(
     if (result) break
   }
 
-  if (options.signal?.aborted) return null
+  if (!isCurrentQuery()) return null
   usageCache.set(cacheKey, { expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result })
   return result
 }
@@ -182,8 +187,10 @@ export async function queryProviderUsage(
 export function invalidateProviderUsage(providerId?: string): void {
   if (!providerId) {
     usageCache.clear()
+    usageCacheGenerations.clear()
     return
   }
+  usageCacheGenerations.delete(providerId)
   for (const key of usageCache.keys()) {
     if (key.startsWith(`${providerId}:`)) usageCache.delete(key)
   }
