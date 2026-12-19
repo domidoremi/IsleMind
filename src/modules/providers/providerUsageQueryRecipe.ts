@@ -2,6 +2,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import { ProviderHttpError } from './providerOperationResult'
 import { parseProviderRetryAfterMs } from './providerProbe'
 import { applyProviderClientSimulationHeaders } from './providerClientSimulationPolicy'
+import { withProviderOperationTimeout } from './providerTransportUtils'
 
 export const PROVIDER_USAGE_QUERY_RECIPE_SCHEMA = 'islemind.provider-usage-query-recipe.v1' as const
 export const PROVIDER_USAGE_QUERY_CONFIGURATION_SCHEMA = 'islemind.provider-usage-query-configuration.v1' as const
@@ -196,54 +197,69 @@ export function createProviderUsageQueryRecipeExecutor(
       const body = recipe.method === 'POST'
         ? stringifyStaticJson(recipe.body ?? {})
         : undefined
-      const response = await dependencies.request(
-        endpoint,
-        {
-          method: recipe.method,
-          headers,
-          redirect: 'manual',
-          ...(body === undefined ? {} : { body }),
-          ...(input.signal ? { signal: input.signal } : {}),
-        },
-        boundedInteger(recipe.timeoutMs, DEFAULT_TIMEOUT_MS, 1_000, 15_000),
-      )
-      throwIfUsageQueryAborted(input.signal)
-      if (response.status >= 300 && response.status < 400) {
-        throw recipeError('redirect_rejected', 'Provider usage query redirects are not allowed')
-      }
-      const responseText = await readBoundedUsageResponse(
-        response,
-        boundedInteger(recipe.maxResponseBytes, DEFAULT_MAX_RESPONSE_BYTES, 1, DEFAULT_MAX_RESPONSE_BYTES),
-        input.signal,
-      )
-      throwIfUsageQueryAborted(input.signal)
-      if (!response.ok) {
-        throw new ProviderHttpError(
-          response.status,
-          responseText,
-          parseProviderRetryAfterMs(response.headers.get('retry-after')),
-        )
-      }
-      const value = parseBoundedUsageJson(
-        responseText,
-        boundedInteger(recipe.maxJsonDepth, DEFAULT_MAX_JSON_DEPTH, 1, DEFAULT_MAX_JSON_DEPTH),
-        boundedInteger(recipe.maxJsonNodes, DEFAULT_MAX_JSON_NODES, 1, DEFAULT_MAX_JSON_NODES),
-      )
-      const remaining = extractOptionalUsageNumber(value, recipe.extract.remaining, 'remaining')
-      const limit = extractOptionalUsageNumber(value, recipe.extract.limit, 'limit')
-      const used = extractOptionalUsageNumber(value, recipe.extract.used, 'used')
-      const resetAt = extractOptionalUsageReset(value, recipe.extract.resetAt)
-      const unit = extractOptionalUsageText(value, recipe.extract.unit)
-      const isValid = extractOptionalUsageBoolean(value, recipe.extract.isValid)
-      return {
-        endpoint,
-        status: response.status,
-        ...(remaining === undefined ? {} : { remaining, exhausted: remaining <= 0 }),
-        ...(limit === undefined ? {} : { limit }),
-        ...(used === undefined ? {} : { used }),
-        ...(resetAt === undefined ? {} : { resetAt }),
-        ...(unit === undefined ? {} : { unit }),
-        ...(isValid === undefined ? {} : { isValid }),
+      const timeoutMs = boundedInteger(recipe.timeoutMs, DEFAULT_TIMEOUT_MS, 1_000, 15_000)
+      let operationSignal: AbortSignal | undefined
+      try {
+        return await withProviderOperationTimeout(timeoutMs, input.signal, async (signal, wait) => {
+          operationSignal = signal
+          const response = await wait(dependencies.request(
+            endpoint,
+            {
+              method: recipe.method,
+              headers,
+              redirect: 'manual',
+              ...(body === undefined ? {} : { body }),
+              signal,
+            },
+            timeoutMs,
+          ))
+          throwIfUsageQueryAborted(signal)
+          if (response.status >= 300 && response.status < 400) {
+            throw recipeError('redirect_rejected', 'Provider usage query redirects are not allowed')
+          }
+          const responseText = await readBoundedUsageResponse(
+            response,
+            boundedInteger(recipe.maxResponseBytes, DEFAULT_MAX_RESPONSE_BYTES, 1, DEFAULT_MAX_RESPONSE_BYTES),
+            signal,
+            wait,
+          )
+          throwIfUsageQueryAborted(signal)
+          if (!response.ok) {
+            throw new ProviderHttpError(
+              response.status,
+              responseText,
+              parseProviderRetryAfterMs(response.headers.get('retry-after')),
+            )
+          }
+          const value = parseBoundedUsageJson(
+            responseText,
+            boundedInteger(recipe.maxJsonDepth, DEFAULT_MAX_JSON_DEPTH, 1, DEFAULT_MAX_JSON_DEPTH),
+            boundedInteger(recipe.maxJsonNodes, DEFAULT_MAX_JSON_NODES, 1, DEFAULT_MAX_JSON_NODES),
+          )
+          const remaining = extractOptionalUsageNumber(value, recipe.extract.remaining, 'remaining')
+          const limit = extractOptionalUsageNumber(value, recipe.extract.limit, 'limit')
+          const used = extractOptionalUsageNumber(value, recipe.extract.used, 'used')
+          const resetAt = extractOptionalUsageReset(value, recipe.extract.resetAt)
+          const unit = extractOptionalUsageText(value, recipe.extract.unit)
+          const isValid = extractOptionalUsageBoolean(value, recipe.extract.isValid)
+          return {
+            endpoint,
+            status: response.status,
+            ...(remaining === undefined ? {} : { remaining, exhausted: remaining <= 0 }),
+            ...(limit === undefined ? {} : { limit }),
+            ...(used === undefined ? {} : { used }),
+            ...(resetAt === undefined ? {} : { resetAt }),
+            ...(unit === undefined ? {} : { unit }),
+            ...(isValid === undefined ? {} : { isValid }),
+          }
+        })
+      } catch (error) {
+        throwIfUsageQueryAborted(input.signal)
+        // React Native's local controller can drop the deadline's abort reason.
+        if (operationSignal?.aborted && !(error instanceof Error && error.name === 'TimeoutError')) {
+          throw Object.assign(new Error('The provider operation timed out', { cause: error }), { name: 'TimeoutError' })
+        }
+        throw error
       }
     },
   }
@@ -563,7 +579,8 @@ function buildProviderUsageQueryHeaders(
 async function readBoundedUsageResponse(
   response: Response,
   maxBytes: number,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
+  wait: <Value>(pending: Promise<Value>) => Promise<Value>,
 ): Promise<string> {
   const declaredLength = Number(response.headers.get('content-length'))
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
@@ -571,7 +588,7 @@ async function readBoundedUsageResponse(
   }
   const reader = response.body?.getReader?.()
   if (!reader) {
-    const text = await response.text()
+    const text = await wait(response.text())
     if (new TextEncoder().encode(text).byteLength > maxBytes) {
       throw recipeError('response_too_large', 'Provider usage response exceeds the byte limit')
     }
@@ -583,11 +600,11 @@ async function readBoundedUsageResponse(
   try {
     while (true) {
       throwIfUsageQueryAborted(signal)
-      const chunk = await reader.read()
+      const chunk = await wait(reader.read())
       if (chunk.done) break
       bytes += chunk.value.byteLength
       if (bytes > maxBytes) {
-        await reader.cancel()
+        await wait(reader.cancel())
         throw recipeError('response_too_large', 'Provider usage response exceeds the byte limit')
       }
       text += decoder.decode(chunk.value, { stream: true })
