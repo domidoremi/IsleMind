@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.300` |
-| Source Android versionCode | `425` |
+| Current source version | `1.1.301` |
+| Source Android versionCode | `426` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed cancelled workflows showing errors or remaining stuck. Generated text is preserved.
+- Fixed delayed cancellation responses incorrectly ending a newer task.
 - Fixed cancelling an older task accidentally stopping a newer reply in the same conversation.
-- Fixed resumed tasks losing task-card cancellation and being incorrectly marked as failed.
-- Fixed paused tasks being incorrectly marked as failed after inactivity.
 
-[Full update notes](docs/release/v1.1.300.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.301.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
