@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { redactSensitiveText } from '@/core'
 import type { UsageDetailReference, UsageExecutionDetail } from '@/modules/diagnostics'
 import { Text } from '@/components/ui/AppText'
+import { PageFeedbackRegion } from '@/components/ui/PageFeedback'
 import { IsleButton, useIsleDialog } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -117,6 +118,7 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
           {state.kind === 'error' ? <IsleButton label={t('common.retry')} onPress={retry} /> : null}
           <IsleButton label={t('common.back')} onPress={back} />
         </View> : <View testID="usage-execution-detail" style={styles.content}>
+          <PageFeedbackRegion />
           <WorkspaceSurface role="support" testID="usage-execution-summary" style={{ gap: 12 }}>
           <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('usage.knownCost')}</Text>
           <Text style={[typography.headline, { color: colors.text }]}>{usageKnownCost(state.detail.summary, t)}</Text>
