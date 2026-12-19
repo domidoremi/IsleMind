@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.299",
-  "sourceAndroidVersionCode": 424,
-  "includedThroughCommit": "01eaed637cf02280a51dc1afad32cba14daf6483",
+  "sourceVersion": "1.1.300",
+  "sourceAndroidVersionCode": 425,
+  "includedThroughCommit": "c8ee3e5539b40f62395369038a246b7af93c46d3",
   "lastUpdate": {
-    "date": "2026-12-19",
-    "previousVersion": "1.1.298",
-    "previousVersionCommit": "220d10afd425c0d75b4ff878e58ae3145e242ad7",
-    "previousIncludedThroughCommit": "03a8d97d9a9b0baff1cae8d38f7c758935eae751",
+    "date": "2026-12-20",
+    "previousVersion": "1.1.299",
+    "previousVersionCommit": "6de4ef454520253c5a1c9e3d35900396d138aef8",
+    "previousIncludedThroughCommit": "01eaed637cf02280a51dc1afad32cba14daf6483",
     "verifiedLatestPushes": [
-      "01eaed637cf02280a51dc1afad32cba14daf6483"
+      "c8ee3e5539b40f62395369038a246b7af93c46d3"
     ],
-    "checkpointReason": "修复暂停任务恢复执行后未重新绑定任务活动取消权限，导致任务卡无法取消且长时间执行可能被误标为失败的问题。只在真实run.resumed经共享投影后，为仍有效的当前执行绑定一次本地durable取消入口；确认cancelled才中断当前controller，已完成返回unavailable，取消失败由既有活动请求层处理。权限保持至onSettled，flush失败也在finally释放，旧disposer不撤销新绑定。该修复保护主要任务控制链路，作为源码补丁版本更新。3组定向Jest共201项通过，覆盖真实活动与共享投影、30分钟过期、取消结果、等待期间失去所有权、重复恢复及释放；现有chat-task-runtime和项目TypeScript转译器检查通过。测试隔离无关受保护依赖，读取保护blocked=0；独立只读审查未发现阻断问题。代码已推送至远端main，Actions完整清单仍为原41条且IDs未变。真实host、磁盘持久化、provider/native/UI、真机、TypeScript语义检查和全仓测试还没验证。APK候选保留1.1.2 / 127。仅更新源码版本与说明、提交推送，不创建标签或Release，不构建、上传包或触发Actions。"
+    "checkpointReason": "修复旧任务消息仍显示发送或生成中时，点击任务卡取消会误停同一会话中新回复的问题。调用会话级Stop前同步核对当前流的messageId；明确属于其他消息时改用既有精确任务取消入口，保留同一消息及无实时流的恢复行为。该修复保护主要任务控制链路，作为源码补丁版本更新。2组定向Jest共25项通过，使用真实流注册表覆盖新owner隔离、取消失败或不可用、原Stop行为和状态层反馈；现有chat-task-runtime和项目TypeScript转译器检查通过。测试隔离无关受保护依赖，读取保护blocked=0；独立只读审查确认到live Stop之间没有await，历史恢复路径已有owner防护。代码已推送至远端main，Actions完整清单仍为原41条且IDs未变。真实host、磁盘持久化、provider/native/UI、真机、TypeScript语义检查和全仓测试还没验证。APK候选保留1.1.2 / 127。仅更新源码版本与说明、提交推送，不创建标签或Release，不构建、上传包或触发Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
