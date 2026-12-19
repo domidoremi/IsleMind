@@ -25,7 +25,7 @@ export function classifyChatError(message: string): ChatErrorCode {
   if (text.includes('aborterror') || text.includes('timeout') || text.includes('timed out') || text.includes('超时')) {
     return 'timeout'
   }
-  if (text.includes('no response body') || text.includes('empty response') || text.includes('模型返回为空')) {
+  if (isEmptyResponseError(text)) {
     return 'network_error'
   }
   if (text.includes('rate limit') || text.includes('too many requests') || /(?:^|\D)429(?:\D|$)/.test(text) || text.includes('quota') || text.includes('额度')) return 'rate_limited'
@@ -40,6 +40,11 @@ export function classifyChatError(message: string): ChatErrorCode {
     return 'bad_base_url'
   }
   return 'unknown'
+}
+
+function isEmptyResponseError(message: string): boolean {
+  const text = message.toLowerCase()
+  return text.includes('no response body') || text.includes('empty response') || text.includes('模型返回为空')
 }
 
 function hasProviderHttpStatusDetail(message: string): boolean {
@@ -71,7 +76,7 @@ export function toUserFacingError(message: string, code: ChatErrorCode = classif
       if (hasProviderHttpStatusDetail(message)) {
         return composeUserFacingError(st('chatRunner.userError.network'), message)
       }
-      return message.toLowerCase().includes('no response body') || message.toLowerCase().includes('empty response')
+      return isEmptyResponseError(message)
         ? st('chatRunner.userError.emptyResponse')
         : st('chatRunner.userError.network')
     case 'timeout':

@@ -48,6 +48,19 @@ describe('classifyChatError', () => {
 })
 
 describe('toUserFacingError', () => {
+  it.each(['No response body', 'EMPTY RESPONSE', '模型返回为空'])('uses empty-response guidance for %s', message => {
+    expect(classifyChatError(message)).toBe('network_error')
+    expect(toUserFacingError(message)).toBe('chatRunner.userError.emptyResponse')
+  })
+
+  it('keeps generic network guidance for failures that are not empty responses', () => {
+    expect(toUserFacingError('Network request failed')).toBe('chatRunner.userError.network')
+  })
+
+  it.each(['Empty response (HTTP 502)', '模型返回为空 (status_code=502)'])('preserves provider status detail in %s', message => {
+    expect(toUserFacingError(message)).toBe('chatRunner.userError.network\n(' + message + ')')
+  })
+
   it('keeps token-limit guidance and provider detail when the limit contains an auth status', () => {
     expect(toUserFacingError('max_tokens: 14010 requested')).toBe(
       'chatRunner.userError.maxTokens\n(max_tokens: 14010 requested)',
