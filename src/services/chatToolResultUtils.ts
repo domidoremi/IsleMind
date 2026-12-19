@@ -49,7 +49,10 @@ export function mergeUsage(base: ProviderRuntimeCompletionResult['usage'], extra
     ...(cacheReadInputTokens !== undefined ? { cacheReadInputTokens } : {}),
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-    totalTokens: addOptionalNumbers(base.totalTokens, extra.totalTokens) ?? addOptionalNumbers(addOptionalNumbers(base.inputTokens, base.outputTokens), addOptionalNumbers(extra.inputTokens, extra.outputTokens)),
+    totalTokens: addOptionalNumbers(
+      base.totalTokens ?? addOptionalNumbers(base.inputTokens, base.outputTokens),
+      extra.totalTokens ?? addOptionalNumbers(extra.inputTokens, extra.outputTokens),
+    ),
   }
 }
 
