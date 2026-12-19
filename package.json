@@ -1,6 +1,6 @@
 {
   "name": "islemind",
-  "version": "1.1.295",
+  "version": "1.1.296",
   "packageManager": "bun@1.4.2",
   "workspaces": {
     "packages": [

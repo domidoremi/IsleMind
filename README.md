@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.295` |
-| Source Android versionCode | `420` |
+| Current source version | `1.1.296` |
+| Source Android versionCode | `421` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Fixed long-running workflows being incorrectly marked as failed and losing task-card cancellation.
 - Fixed import rollback and restart recovery getting blocked when the system clock moves backward.
 - Fixed file paths with repeated whitespace changing when restoring knowledge backups.
-- Fixed different Mem0 memories without IDs being merged during import.
 
-[Full update notes](docs/release/v1.1.295.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.296.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

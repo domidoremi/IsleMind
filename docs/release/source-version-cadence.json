@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.295",
-  "sourceAndroidVersionCode": 420,
-  "includedThroughCommit": "35e99e09524ce173fd7d34c17da70ec94d455584",
+  "sourceVersion": "1.1.296",
+  "sourceAndroidVersionCode": 421,
+  "includedThroughCommit": "b66f1028c03fac7661961da404c1dcca0bd90f4d",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.294",
-    "previousVersionCommit": "24d97c421466518882163437a556d208376a2251",
-    "previousIncludedThroughCommit": "cb3d8b4d04970f9e52f8bdb7cc1a5972c884c42f",
+    "previousVersion": "1.1.295",
+    "previousVersionCommit": "0d9b48e93c45e2db754ece0f546c0e9d1d841e8c",
+    "previousIncludedThroughCommit": "35e99e09524ce173fd7d34c17da70ec94d455584",
     "verifiedLatestPushes": [
-      "35e99e09524ce173fd7d34c17da70ec94d455584"
+      "b66f1028c03fac7661961da404c1dcca0bd90f4d"
     ],
-    "checkpointReason": "修复系统时间回拨到导入创建时间之前时，恢复日志无法继续记录应用、回滚和重启恢复进度的问题。状态转换先校验输入时间，再保留不倒退的更新时间；非法时间和不合法的持久化日志继续拒绝。该变更保护数据恢复可靠性，作为源码补丁版本更新。13 项定向 Jest 回归通过，修复前实际复现其中 4 项失败；定向严格 TypeScript 检查通过；独立内存执行真实状态机、协调器和恢复存储的 93 项断言通过。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。本轮全量 TypeScript、全仓测试、真实 SQLite、应用界面和 Android 真机交互还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复仍持有取消绑定的长时工作流被任务列表或新任务触发的过期清理误标为失败、失去任务卡取消入口且无法按消息正常终结的问题。保留运行中绑定持有的活动；无持有者和释放绑定后的陈旧活动继续按原30分钟边界清理。该变更保护主要任务链路可靠性，作为源码补丁版本更新。6项定向Jest回归通过，修复前实际复现其中3项失败；现有chat-task-runtime检查和定向严格TypeScript检查通过；独立内存执行真实workflow starter、活动runtime及投影的6场景122项断言通过。代码已推送至远端main，Actions完整清单仍为原41条且IDs未变。APK候选保留1.1.2 / 127。实际外部请求超过30分钟、provider/native/UI、全量TypeScript与全仓测试还没验证。仅同步源码版本和说明、提交推送，不创建标签或Release，不构建、上传包或触发Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
