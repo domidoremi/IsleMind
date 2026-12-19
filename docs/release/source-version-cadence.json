@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.304",
-  "sourceAndroidVersionCode": 429,
-  "includedThroughCommit": "0152f3ac594c134284c846699994367a7650746a",
+  "sourceVersion": "1.1.305",
+  "sourceAndroidVersionCode": 430,
+  "includedThroughCommit": "f037c1aa35a3945eeaa4c52df4111986acc27a88",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.303",
-    "previousVersionCommit": "4d1811a90be1dbd3eb1e1346bf79496d567ca847",
-    "previousIncludedThroughCommit": "c76d94f8c4a49bbeb725ea2b641f810d62a1d60c",
+    "previousVersion": "1.1.304",
+    "previousVersionCommit": "13bf735457837ee7297332c50e5dcd049025e109",
+    "previousIncludedThroughCommit": "0152f3ac594c134284c846699994367a7650746a",
     "verifiedLatestPushes": [
-      "0152f3ac594c134284c846699994367a7650746a"
+      "7e5b44adc779a7cf9b067961cce22792d1e4d56a",
+      "f037c1aa35a3945eeaa4c52df4111986acc27a88"
     ],
-    "checkpointReason": "为语音合成与OpenAI兼容音频转写补全覆盖请求头、成功正文及错误正文的整操作超时，避免部分响应后持续等待，并保留调用方取消分类。影响主要音频功能可靠性，单独纳入源码补丁版本。定向Jest共37项（media 34项、transport 3项）、真实本地HTTP语音/转写200/429/503慢正文6项及聚焦TypeScript语义检查通过，以上检查读取守卫blocked=0；独立只读审查无阻塞项。修复已推送至远端main，远端工作流树与本地一致且无push触发器；Actions最新完整清单因GitHub API HTTP403额度耗尽还没验证。Google转写独立路径、真机、原生音频端到端及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "为配额查询补全覆盖请求头、流式或文本正文及HTTP错误正文的整操作超时，并保留调用方取消分类；取消查询不再写入空缓存或覆盖已有配额。两项修复影响查询可靠性与结果一致性，合并纳入源码补丁版本。定向Jest共22项（recipe 16项、runtime 6项）、真实本地HTTP 200/429/503慢正文3项及recipe聚焦TypeScript语义检查通过，以上检查读取守卫blocked=0；两项独立只读审查无阻塞项。修复已推送至远端main，远端工作流树与本地一致且无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。bootstrap runtime的聚焦类型检查、真机、原生端到端及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
