@@ -120,7 +120,8 @@ function recordRuntimeEventEnvelope(envelope: RuntimeEventEnvelope): void {
   runtimeEventHistory.push(envelope)
   pruneRuntimeEventHistory()
   if (!shouldNotifyRuntimeEventSubscribers(envelope.event)) return
-  for (const subscriber of runtimeEventSubscribers) {
+  for (const subscriber of Array.from(runtimeEventSubscribers)) {
+    if (!runtimeEventSubscribers.has(subscriber)) continue
     try {
       subscriber(envelope)
     } catch {
