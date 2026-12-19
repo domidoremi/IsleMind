@@ -92,6 +92,21 @@ describe('applyComposerMarkdownAction', () => {
     expect(result.text.slice(result.selection.start, result.selection.end)).toBe('alpha\n> ')
   })
 
+  it('formats a long CRLF draft without changing its neighbors or selection boundaries', () => {
+    const before = 'Before\r\n'
+    const after = '\r\nAfter'
+    const body = Array(6_000).fill('中🙂').join('\r\n')
+    const formatted = Array(6_000).fill('> 中🙂').join('\r\n')
+    const source = before + body + after
+    const selection = { start: before.length, end: before.length + body.length }
+    const result = applyComposerMarkdownAction(source, selection, 'quote')
+
+    expect(result.text).toBe(before + formatted + after)
+    expect(result.selection).toEqual({ start: before.length + 2, end: before.length + formatted.length })
+    const restored = applyComposerMarkdownAction(result.text, result.selection, 'quote')
+    expect(restored).toEqual({ text: source, selection })
+  })
+
   it('toggles quote on the cursor line without touching neighbors', () => {
     const quoted = applyComposerMarkdownAction(
       'first\n中🙂文\nlast',

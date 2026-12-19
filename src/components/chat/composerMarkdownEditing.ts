@@ -92,13 +92,14 @@ function mapPosition(position: number, replacements: TextReplacement[]): number 
 }
 
 function applyReplacements(text: string, replacements: TextReplacement[]): string {
-  return [...replacements]
-    .sort((left, right) => right.start - left.start)
-    .reduce(
-      (current, edit) =>
-        current.slice(0, edit.start) + edit.replacement + current.slice(edit.end),
-      text,
-    )
+  const fragments: string[] = []
+  let previousEnd = 0
+  for (const edit of replacements) {
+    fragments.push(text.slice(previousEnd, edit.start), edit.replacement)
+    previousEnd = edit.end
+  }
+  fragments.push(text.slice(previousEnd))
+  return fragments.join('')
 }
 
 function toggleLinePrefix(
