@@ -75,6 +75,7 @@ const entityKeys: Mem0EntityKey[] = ['user_id', 'agent_id', 'app_id', 'run_id']
 const memorySourceKinds: MemorySourceKind[] = ['manual', 'deterministic', 'model', 'imported', 'legacy']
 const memoryStatuses: Array<MemoryStatus | 'superseded'> = ['pending', 'active', 'superseded', 'disabled']
 const MAX_MEM0_TIMESTAMP = 8_640_000_000_000_000
+let importedMemorySequence = 0
 
 export function exportMemoriesAsMem0(
   memories: readonly Mem0CompatibleMemory[],
@@ -159,7 +160,7 @@ export function mapMem0RecordToMemory(
   const scope = normalizeStructuredScope(metadata.islemind_scope)
   const sourceMessageIds = normalizeStringArray(metadata.islemind_source_message_ids)
   return {
-    id: firstText(metadata.islemind_id, record.id) ?? buildImportedMemoryId(content, record),
+    id: firstText(metadata.islemind_id, record.id) ?? buildImportedMemoryId(),
     content,
     status,
     ...(scope ? { scope } : {}),
@@ -271,14 +272,7 @@ function describeMem0Scope(record: Mem0MemoryRecord): string | undefined {
   return parts.length ? `mem0:${parts.join(',')}` : 'mem0'
 }
 
-function buildImportedMemoryId(content: string, record: Mem0MemoryRecord): string {
-  return `mem0-${Math.abs(hashString([content, record.user_id, record.agent_id, record.app_id, record.run_id].filter(Boolean).join('|'))).toString(36)}`
-}
-
-function hashString(value: string): number {
-  let hash = 0
-  for (let index = 0; index < value.length; index += 1) {
-    hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0
-  }
-  return hash
+function buildImportedMemoryId(): string {
+  importedMemorySequence += 1
+  return `mem0-${Date.now().toString(36)}-${importedMemorySequence.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
