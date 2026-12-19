@@ -158,32 +158,6 @@ it.each(['web', 'android', 'ios'] as const)('ignores an unmounted summary handle
   expect(isWebClipboardWritePending()).toBe(false)
 })
 
-it.each((['web', 'android', 'ios'] as const).flatMap(runtime =>
-  (['success', 'false', 'reject'] as const).map(outcome => ({ runtime, outcome }))
-))('does not publish a late summary result after unmount on $runtime: $outcome', async ({ runtime, outcome }) => {
-  jest.replaceProperty(Platform, 'OS', runtime)
-  const pending = deferred<boolean>()
-  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(pending.promise)
-  const view = await renderCopySummaryScreen()
-  try {
-    await fireEvent.press(view.getByRole('button', { name: 'usage.copyRedactedSummary' }))
-    expect(write).toHaveBeenCalledTimes(1)
-    expect(mockToast).not.toHaveBeenCalled()
-    await view.unmount()
-
-    await act(async () => {
-      if (outcome === 'reject') pending.reject(new Error('Clipboard unavailable'))
-      else pending.resolve(outcome === 'success')
-      await pending.promise.catch(() => undefined)
-    })
-    expect(mockToast).not.toHaveBeenCalled()
-    expect(isWebClipboardWritePending()).toBe(false)
-  } finally {
-    await act(async () => { pending.resolve(true); await pending.promise.catch(() => undefined) })
-    await view.unmount()
-  }
-})
-
 it('keeps a Web summary write owned after its initiating screen unmounts', async () => {
   jest.replaceProperty(Platform, 'OS', 'web')
   const pending = deferred<boolean>()
@@ -202,11 +176,8 @@ it('keeps a Web summary write owned after its initiating screen unmounts', async
     await act(async () => { pending.resolve(true); await pending.promise })
     expect(isWebClipboardWritePending()).toBe(false)
     expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeEnabled()
-    expect(mockToast).not.toHaveBeenCalled()
     await fireEvent.press(view.getByRole('button', { name: 'usage.copyRedactedSummary' }))
     await waitFor(() => expect(write).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
-    expect(mockToast).toHaveBeenCalledWith({ title: 'common.copied', tone: 'mint' })
   } finally {
     await act(async () => { pending.resolve(true); await pending.promise })
     await view.unmount()

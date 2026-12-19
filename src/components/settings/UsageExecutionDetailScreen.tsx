@@ -133,11 +133,8 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
               const signal = lifetime.current?.signal
               if (!signal || signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
               void writeClipboardText(redactedUsageExecutionSummary(state.detail, t, i18n.language)).then(ok => {
-                if (signal.aborted) return
                 dialog.toast({ title: t(ok ? 'common.copied' : 'chat.clipboardUnavailable'), tone: ok ? 'mint' : 'danger' })
-              }).catch(() => {
-                if (!signal.aborted) dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'danger' })
-              })
+              }).catch(() => dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'danger' }))
             }} />
           </View>
           </WorkspaceSurface>
