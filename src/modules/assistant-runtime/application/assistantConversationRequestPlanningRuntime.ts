@@ -395,6 +395,7 @@ export interface AssistantConversationRequestPlanningRuntimeDependencies<
     readonly model: string
     readonly usesOpenAIResponses?: boolean
     readonly settings: TSettings
+    readonly signal?: AbortSignal
   }): Promise<TPreviousState>
   /**
    * Optional compatibility seam for the single-chat lane planner. The plan is
@@ -697,6 +698,7 @@ export function createAssistantConversationRequestPlanningRuntime<
       model: input.runtimeConversation.model,
       ...(usesOpenAIResponses === undefined ? {} : { usesOpenAIResponses }),
       settings: input.settings,
+      signal: input.signal,
     })
     const compactionGuardState = dependencies.getCompactionGuardState?.(input.conversationId)
     const maxOutputTokens = dependencies.resolveOutputReservation?.({

@@ -74,3 +74,55 @@ test('disabled or cancelled compaction does not emit storage warnings', async ()
   expect(dependencies.emitRuntimeEvent).not.toHaveBeenCalled()
   expect(dependencies.saveCompactState).not.toHaveBeenCalled()
 })
+
+test.each([false, true])('only reuses a loaded state while the reply is active (cancelDuringRead=%s)', async cancelDuringRead => {
+  const controller = new AbortController()
+  const state = {
+    id: 'state-1', responseId: 'response-1',
+    compactItemJson: JSON.stringify({
+      type: 'responses_context_management', responseId: 'response-1',
+      strategy: input.strategy, capabilityKind: input.capabilityKind,
+      remoteClassification: input.remoteClassification,
+    }),
+  }
+  const read = Promise.withResolvers<typeof state[]>()
+  const { lifecycle, dependencies } = setup({
+    listActiveCompactStates: jest.fn(() => read.promise),
+  })
+  const previousState = lifecycle.resolvePreviousState({ ...input, signal: controller.signal })
+  expect(dependencies.listActiveCompactStates).toHaveBeenCalledTimes(1)
+  if (cancelDuringRead) controller.abort()
+  read.resolve([state])
+
+  await expect(previousState).resolves.toEqual(
+    cancelDuringRead ? {} : { previousResponseId: 'response-1', previousFragments: undefined },
+  )
+  expect(dependencies.listActiveCompactStates).toHaveBeenCalledTimes(1)
+  if (cancelDuringRead) expect(dependencies.emitRuntimeEvent).not.toHaveBeenCalled()
+  else expect(dependencies.emitRuntimeEvent).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ status: 'state_reused', previousResponseId: 'response-1' }),
+  }))
+})
+
+test.each([false, true])('a cancelled lookup does not read storage or warn (persistenceAvailable=%s)', async persistenceAvailable => {
+  const controller = new AbortController()
+  controller.abort()
+  const { lifecycle, dependencies } = setup({ compactStatePersistenceAvailable: persistenceAvailable })
+
+  await expect(lifecycle.resolvePreviousState({ ...input, signal: controller.signal })).resolves.toEqual({})
+  expect(dependencies.listActiveCompactStates).not.toHaveBeenCalled()
+  expect(dependencies.emitRuntimeEvent).not.toHaveBeenCalled()
+})
+
+test('a read failure after cancellation does not emit a storage fallback warning', async () => {
+  const controller = new AbortController()
+  const read = Promise.withResolvers<never>()
+  const { lifecycle, dependencies } = setup({ listActiveCompactStates: jest.fn(() => read.promise) })
+  const previousState = lifecycle.resolvePreviousState({ ...input, signal: controller.signal })
+  expect(dependencies.listActiveCompactStates).toHaveBeenCalledTimes(1)
+  controller.abort()
+  read.reject(new Error('storage read failed'))
+
+  await expect(previousState).resolves.toEqual({})
+  expect(dependencies.emitRuntimeEvent).not.toHaveBeenCalled()
+})

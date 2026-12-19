@@ -114,6 +114,7 @@ const requestPlanningRuntime =
         providerId: input.providerId,
         model: input.model,
         settings: input.settings,
+        signal: input.signal,
         strategy: contextManagement.strategy,
         capabilityKind: contextManagement.capabilityKind,
         remoteClassification: contextManagement.remoteClassification,
