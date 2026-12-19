@@ -1,5 +1,6 @@
 import { ReadableStream } from 'node:stream/web'
-import { AbortController as NativeAbortController } from 'abort-controller'
+import { AbortController as NativeAbortController, AbortSignal as NativeAbortSignal } from 'abort-controller'
+import { installAbortSignalPatch } from 'expo/src/winter/AbortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { createProviderEmbeddingAdapter, type ProviderEmbeddingAdapterDependencies } from './providerEmbeddingAdapter'
 
@@ -12,6 +13,18 @@ const provider: AIProvider = {
   models: ['text-embedding-3-small'],
   enabled: true,
 }
+const originalAbortController = globalThis.AbortController
+const originalAbortSignal = globalThis.AbortSignal
+
+beforeEach(() => { jest.useFakeTimers() })
+afterEach(() => {
+  try { expect(jest.getTimerCount()).toBe(0) }
+  finally {
+    globalThis.AbortController = originalAbortController
+    globalThis.AbortSignal = originalAbortSignal
+    jest.useRealTimers()
+  }
+})
 
 function adapterFor(request: ProviderEmbeddingAdapterDependencies['request']) {
   return createProviderEmbeddingAdapter({
@@ -45,28 +58,38 @@ it.each([429, 503])('preserves an uncancelled HTTP %s response', async status =>
   })
 })
 
-describe.each([['modern', AbortController], ['React Native', NativeAbortController]] as const)(
-  '%s embedding error-body cancellation', (_runtime, Controller) => {
-    it.each([429, 503])('reports cancellation while reading an HTTP %s body', async status => {
-      const controller = new Controller()
+function stalledResponse(status: number, signal: AbortSignal, startRead: () => void): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      const abort = () => stream.error(signal.reason
+        ?? Object.assign(new Error('Synthetic body aborted'), { name: 'AbortError' }))
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    },
+    pull() { startRead() },
+  }, { highWaterMark: 0 })
+  return new Response(body as unknown as BodyInit, { status })
+}
+
+describe.each(['modern', 'React Native'] as const)(
+  '%s embedding lifetime', runtime => {
+    beforeEach(() => {
+      if (runtime !== 'React Native') return
+      globalThis.AbortController = NativeAbortController as unknown as typeof AbortController
+      globalThis.AbortSignal = installAbortSignalPatch(NativeAbortSignal as unknown as typeof AbortSignal)
+    })
+
+    it.each([200, 429, 503])('reports cancellation while reading an HTTP %s body', async status => {
+      const controller = new AbortController()
       let startRead!: () => void
       const reading = new Promise<void>(resolve => { startRead = resolve })
       const request = jest.fn(async (_input: RequestInfo | URL, init: RequestInit | undefined) => {
         const signal = init?.signal
         if (!signal) throw new Error('The fixture requires a cancellation signal')
-        const body = new ReadableStream<Uint8Array>({
-          start(stream) {
-            const abort = () => stream.error(signal.reason
-              ?? Object.assign(new Error('Synthetic body aborted'), { name: 'AbortError' }))
-            signal.addEventListener('abort', abort, { once: true })
-            if (signal.aborted) abort()
-          },
-          pull() { startRead() },
-        }, { highWaterMark: 0 })
-        return { ok: false, status, body } as unknown as Response
+        return stalledResponse(status, signal, startRead)
       })
       const pending = adapterFor(request).embed(provider, 'Synthetic text', {
-        signal: controller.signal as unknown as AbortSignal,
+        signal: controller.signal,
       })
       const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
       await reading
@@ -74,6 +97,77 @@ describe.each([['modern', AbortController], ['React Native', NativeAbortControll
 
       await cancelled
       expect(request).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([200, 429, 503])('times out an HTTP %s body without a caller signal', async status => {
+      const fallback = new AbortController()
+      const startRead = jest.fn()
+      let requestSignal: AbortSignal | null | undefined
+      const request = jest.fn(async (_input: RequestInfo | URL, init: RequestInit | undefined) => {
+        requestSignal = init?.signal
+        return stalledResponse(status, requestSignal ?? fallback.signal, startRead)
+      })
+      let result: unknown
+      const outcome = adapterFor(request).embed(provider, 'Synthetic text').then(
+        value => { result = { value } }, error => { result = { error } },
+      )
+      try {
+        await jest.advanceTimersByTimeAsync(999)
+        expect(startRead).toHaveBeenCalled()
+        expect(result).toBeUndefined()
+        await jest.advanceTimersByTimeAsync(1)
+        expect(result).toMatchObject({ error: { name: 'TimeoutError' } })
+        expect(requestSignal?.aborted).toBe(true)
+      } finally { fallback.abort() }
+      await outcome
+    })
+
+    it('uses one deadline for headers and body without cancelling its caller', async () => {
+      const controller = new AbortController()
+      const startRead = jest.fn()
+      let requestSignal: AbortSignal | null | undefined
+      const request = jest.fn(async (_input: RequestInfo | URL, init: RequestInit | undefined) => {
+        requestSignal = init?.signal
+        await new Promise(resolve => setTimeout(resolve, 600))
+        return stalledResponse(200, requestSignal ?? controller.signal, startRead)
+      })
+      let result: unknown
+      const outcome = adapterFor(request).embed(provider, 'Synthetic text', { signal: controller.signal }).then(
+        value => { result = { value } }, error => { result = { error } },
+      )
+      try {
+        await jest.advanceTimersByTimeAsync(999)
+        expect(startRead).toHaveBeenCalled()
+        expect(result).toBeUndefined()
+        await jest.advanceTimersByTimeAsync(1)
+        expect(result).toMatchObject({ error: { name: 'TimeoutError' } })
+        expect(requestSignal?.aborted).toBe(true)
+        expect(controller.signal.aborted).toBe(false)
+      } finally { controller.abort() }
+      await outcome
+    })
+
+    it('does not dispatch a request for an already cancelled caller', async () => {
+      const controller = new AbortController()
+      controller.abort()
+      const request = jest.fn(async () => ({ ok: true, json: async () => ({ data: [{ embedding: [0.1] }] }) }) as Response)
+      await expect(adapterFor(request).embed(provider, 'Synthetic text', { signal: controller.signal }))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(request).not.toHaveBeenCalled()
+    })
+
+    it('retains the caller-provided cancellation reason while reading a body', async () => {
+      const controller = new originalAbortController()
+      const reason = new Error('Synthetic caller cancellation')
+      let startRead!: () => void
+      const reading = new Promise<void>(resolve => { startRead = resolve })
+      const request = jest.fn(async (_input: RequestInfo | URL, init: RequestInit | undefined) =>
+        stalledResponse(200, init?.signal ?? controller.signal, startRead))
+      const outcome = expect(adapterFor(request).embed(provider, 'Synthetic text', { signal: controller.signal }))
+        .rejects.toBe(reason)
+      await reading
+      controller.abort(reason)
+      await outcome
     })
   },
 )

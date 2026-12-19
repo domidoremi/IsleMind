@@ -1,7 +1,7 @@
 import { throwIfAborted } from '@/core/abortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { ProviderHttpError } from './providerOperationResult'
-import { safeProviderResponseText } from './providerTransportUtils'
+import { safeProviderResponseText, withProviderOperationTimeout } from './providerTransportUtils'
 
 export interface ProviderEmbeddingResult {
   embedding: number[]
@@ -49,34 +49,50 @@ export function createProviderEmbeddingAdapter(
 
       const model = resolveProviderEmbeddingModel(provider)
       if (!model) throw new Error('embedding_model_required')
-      const response = await dependencies.request(
-        `${trimTrailingSlash(dependencies.resolveBaseUrl(provider))}/embeddings`,
-        {
-          method: 'POST',
-          headers: dependencies.resolveHeaders(provider),
-          body: JSON.stringify({
-            model,
-            input: text.slice(0, 8000),
-          }),
-          ...(options.signal ? { signal: options.signal } : {}),
-        },
-        dependencies.timeoutMs,
-      )
-      if (!response.ok) {
-        const responseText = await safeProviderResponseText(response)
+      let operationSignal: AbortSignal | undefined
+      try {
         throwIfAborted(options.signal)
-        throw new ProviderHttpError(response.status, responseText)
-      }
-      const json = await response.json() as { data?: Array<{ embedding?: unknown }> }
-      const embedding = json.data?.[0]?.embedding
-      if (!Array.isArray(embedding) || !embedding.length || embedding.length > 8192
-        || !embedding.every((value) => typeof value === 'number' && Number.isFinite(value))) {
-        throw new Error('invalid_embedding')
-      }
-      return {
-        embedding,
-        source: 'provider',
-        model,
+        return await withProviderOperationTimeout(dependencies.timeoutMs, options.signal, async (signal, wait) => {
+          operationSignal = signal
+          const response = await wait(dependencies.request(
+            `${trimTrailingSlash(dependencies.resolveBaseUrl(provider))}/embeddings`,
+            {
+              method: 'POST',
+              headers: dependencies.resolveHeaders(provider),
+              body: JSON.stringify({
+                model,
+                input: text.slice(0, 8000),
+              }),
+              signal,
+            },
+            dependencies.timeoutMs,
+          ))
+          throwIfAborted(signal)
+          if (!response.ok) {
+            const responseText = await wait(safeProviderResponseText(response))
+            throwIfAborted(signal)
+            throw new ProviderHttpError(response.status, responseText)
+          }
+          const json = await wait(response.json()) as { data?: Array<{ embedding?: unknown }> }
+          throwIfAborted(signal)
+          const embedding = json.data?.[0]?.embedding
+          if (!Array.isArray(embedding) || !embedding.length || embedding.length > 8192
+            || !embedding.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+            throw new Error('invalid_embedding')
+          }
+          return {
+            embedding,
+            source: 'provider',
+            model,
+          }
+        })
+      } catch (error) {
+        throwIfAborted(options.signal)
+        // React Native's local controller can drop the deadline's abort reason.
+        if (operationSignal?.aborted && !(error instanceof Error && error.name === 'TimeoutError')) {
+          throw Object.assign(new Error('The provider operation timed out', { cause: error }), { name: 'TimeoutError' })
+        }
+        throw error
       }
     },
   }
