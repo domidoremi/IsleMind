@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.309` |
-| Source Android versionCode | `434` |
+| Current source version | `1.1.310` |
+| Source Android versionCode | `435` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Fixed undercounted token usage when merging tool-call responses with a missing total.
-- Fixed runtime timelines returning all records when the entry limit is zero.
-- Chinese empty-response errors now show the same guidance as English errors.
+- Fixed repeated stream cleanup and lost replacement tasks when cleanup callbacks reenter.
+- Fixed duplicate lock-state notifications when an observer resubscribes during an update.
+- Fixed duplicate runtime-event notifications when an observer resubscribes during delivery.
 
-[Full update notes](docs/release/v1.1.309.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.310.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

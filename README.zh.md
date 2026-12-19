@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.309` |
-| 源码 Android 版本码 | `434` |
+| 当前源码版本 | `1.1.310` |
+| 源码 Android 版本码 | `435` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复合并工具调用用量时，一侧缺少总数导致漏计的问题。
-- 修复运行时间线限制为零条时仍返回全部记录的问题。
-- 中文的模型空响应错误现在显示与英文一致的处理提示。
+- 修复流式清理回调重入时，重复清理或丢失替代任务的问题。
+- 修复锁状态通知中重新订阅导致重复通知的问题。
+- 修复运行事件通知中重新订阅导致同一事件重复送达的问题。
 
-[完整更新说明](docs/release/v1.1.309.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.310.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

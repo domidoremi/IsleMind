@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.309",
-  "sourceAndroidVersionCode": 434,
-  "includedThroughCommit": "387112ec7b73b208b28ece37812fd369bf80814e",
+  "sourceVersion": "1.1.310",
+  "sourceAndroidVersionCode": 435,
+  "includedThroughCommit": "6f6880563825ad18921eb3088c14718ac1188f3f",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.308",
-    "previousVersionCommit": "2bbdc03eea01cf5da6c33b53373a4f0da5a4de51",
-    "previousIncludedThroughCommit": "7e7581230b371e1baaad4f3ff752fffaf891eda6",
+    "previousVersion": "1.1.309",
+    "previousVersionCommit": "e34baa0d28325018bed4f2dbb6cdfd9c38c0cb27",
+    "previousIncludedThroughCommit": "387112ec7b73b208b28ece37812fd369bf80814e",
     "verifiedLatestPushes": [
-      "f4ab90cbc42ae3a036b6eaabc8e203abe5795d64",
-      "2d946bbfcbbfbbe1575f4fab7a33e7fcaedbd4eb",
-      "387112ec7b73b208b28ece37812fd369bf80814e"
+      "fba5a6f46641912d9a188de9bf2faeb03185ef2e",
+      "220bfcc32ff8856992335a3062a7605dfb605319",
+      "6f6880563825ad18921eb3088c14718ac1188f3f"
     ],
-    "checkpointReason": "累计三项已验证修复形成源码补丁：工具调用用量合并在仅一侧缺总数时补计该侧输入输出，保留显式总数、零值及分项；运行时间线零条数限制返回空结果；中文空响应错误显示针对性提示并保留HTTP详情。分别通过8、8、36项隔离回归，修前分别有3、3、1项失败；各次测试读取守卫计数为0，仅说明相应运行未触发所设保护规则。独立审查无阻塞项，零值优先级测试已补强。用量数据正确性和诊断展示可靠性的累计改进支持本次补丁升版。供应端解析通常已补总数，混合缺失字段的真实供应端触发还没验证；完整模块集成、类型检查、全仓检查和真机表现还没验证。三个修复均已推送并核对远端main，工作流树未变且无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "清理与通知回调边界的累计可靠性修复支持本次源码补丁：流式任务清理在执行回调前按身份移除当前任务，避免重入重复清理和误删替代任务；会话锁和运行事件按订阅快照通知，避免重订阅重复通知并保留立即取消尚未执行回调的行为。分别通过11、7、5项隔离回归，修前分别有8、2、2项失败；流式清理与会话锁各通过两文件严格类型检查，运行事件未做类型检查且日志追加与脱敏使用测试替身。各次测试读取守卫计数为0，仅说明相应运行未触发所设保护规则。独立审查无阻塞项。生产回调是否触发这些重入路径、真实日志脱敏和持久化、完整集成、全仓检查与原生真机表现还没验证。三个修复已推送并核对远端main；工作流树未变且无push触发器，Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
