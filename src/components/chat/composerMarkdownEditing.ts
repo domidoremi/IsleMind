@@ -157,12 +157,18 @@ function wrapCodeBlock(
   const newline = preferredNewline(text)
   const before = text.slice(0, selection.start)
   const after = text.slice(selection.end)
+  const selectedText = text.slice(selection.start, selection.end)
+  const longestBacktickRun = (selectedText.match(/`+/g) ?? []).reduce(
+    (longest, run) => Math.max(longest, run.length),
+    0,
+  )
+  const fence = '`'.repeat(Math.max(3, longestBacktickRun + 1))
   const leading =
     before.length > 0 && !/(?:\r\n|\n|\r)$/.test(before) ? newline : ''
   const trailing =
     after.length > 0 && !/^(?:\r\n|\n|\r)/.test(after) ? newline : ''
-  const opening = leading + '```' + newline
-  const closing = newline + '```' + trailing
+  const opening = leading + fence + newline
+  const closing = newline + fence + trailing
   if (selection.start === selection.end) {
     const insertion = opening + closing
     const nextText =
@@ -170,7 +176,6 @@ function wrapCodeBlock(
     const cursor = selection.start + opening.length
     return { text: nextText, selection: { start: cursor, end: cursor } }
   }
-  const selectedText = text.slice(selection.start, selection.end)
   const replacement = opening + selectedText + closing
   const nextText =
     text.slice(0, selection.start) + replacement + text.slice(selection.end)

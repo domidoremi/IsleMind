@@ -1,5 +1,7 @@
 import { applyComposerMarkdownAction } from './composerMarkdownEditing'
 
+const MarkdownIt = require('markdown-it')
+
 describe('applyComposerMarkdownAction', () => {
   it('adds, normalizes, then removes unordered prefixes on selected lines', () => {
     const source = 'alpha\r\n* beta\r\n🙂 gamma'
@@ -114,6 +116,39 @@ describe('applyComposerMarkdownAction', () => {
     const result = applyComposerMarkdownAction(source, { start, end }, 'code-block')
     expect(result.text).toBe('前🙂\n```\nconst x = 1\n```\n后')
     expect(result.text.slice(result.selection.start, result.selection.end)).toBe('const x = 1')
+  })
+
+  it.each([
+    { name: 'a complete nested fence', newline: '\n', body: '```ts\nconst x = 1\n```\nKeep this literal' },
+    { name: 'longer indented closing markers', newline: '\n', body: 'example\n  `````\nKeep this literal' },
+    { name: 'nested fences with CRLF', newline: '\r\n', body: '```\r\n中🙂文\r\n```\r\nKeep this literal' },
+  ])('keeps $name inside one code block without consuming neighboring text', ({ newline, body }) => {
+    const before = 'Before' + newline
+    const source = before + body + newline + 'After'
+    const result = applyComposerMarkdownAction(
+      source,
+      { start: before.length, end: before.length + body.length },
+      'code-block',
+    )
+    const tokens: { type: string; content: string }[] = new MarkdownIt().parse(result.text, {})
+    const codeBlocks = tokens.filter(token => token.type === 'fence')
+
+    expect(result.text.slice(result.selection.start, result.selection.end)).toBe(body)
+    expect(codeBlocks).toHaveLength(1)
+    expect(codeBlocks[0].content).toBe(body.replace(/\r\n?/g, '\n') + '\n')
+    expect(tokens.filter(token => token.type === 'inline').map(token => token.content)).toEqual(['Before', 'After'])
+  })
+
+  it('wraps long drafts containing many separate backtick runs', () => {
+    const body = '`x'.repeat(150_000)
+    const result = applyComposerMarkdownAction(
+      body,
+      { start: 0, end: body.length },
+      'code-block',
+    )
+
+    expect(result.text).toBe('```\n' + body + '\n```')
+    expect(result.text.slice(result.selection.start, result.selection.end)).toBe(body)
   })
 
   it('inserts paired fences at a collapsed cursor', () => {
