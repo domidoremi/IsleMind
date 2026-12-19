@@ -45,13 +45,14 @@ export function resetConversationLocksForTests(): void {
 
 function notify(): void {
   revision += 1
-  listeners.forEach((listener) => {
+  for (const listener of Array.from(listeners)) {
+    if (!listeners.has(listener)) continue
     try {
       listener()
     } catch {
       // Observers must not interrupt lock ownership or updates to other subscribers.
     }
-  })
+  }
 }
 
 function normalizeConversationId(conversationId: string): string {
