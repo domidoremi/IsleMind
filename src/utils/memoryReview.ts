@@ -18,23 +18,29 @@ export function buildMemoryReviewSummary(
   memories: MemoryItem[],
   lowConfidenceThreshold = MEMORY_REVIEW_LOW_CONFIDENCE_THRESHOLD
 ): MemoryReviewSummary {
-  const pendingMemories = memories.filter((memory) => memory.status === 'pending')
-  const confidenceValues = pendingMemories
-    .map((memory) => memory.confidence)
-    .filter((confidence): confidence is number => typeof confidence === 'number')
-
-  return {
-    pendingCount: pendingMemories.length,
-    modelCount: countPendingBySource(pendingMemories, 'model'),
-    deterministicCount: countPendingBySource(pendingMemories, 'deterministic'),
-    manualCount: countPendingBySource(pendingMemories, 'manual'),
-    importedCount: countPendingBySource(pendingMemories, 'imported'),
-    legacyCount: pendingMemories.filter((memory) => memory.sourceKind === 'legacy' || !memory.sourceKind).length,
-    lowConfidenceCount: pendingMemories.filter((memory) => typeof memory.confidence === 'number' && memory.confidence < lowConfidenceThreshold).length,
-    averageConfidence: confidenceValues.length
-      ? confidenceValues.reduce((total, confidence) => total + confidence, 0) / confidenceValues.length
-      : undefined,
+  const summary: MemoryReviewSummary = {
+    pendingCount: 0, modelCount: 0, deterministicCount: 0, manualCount: 0,
+    importedCount: 0, legacyCount: 0, lowConfidenceCount: 0, averageConfidence: undefined,
   }
+  let confidenceTotal = 0
+  let confidenceCount = 0
+  memories.forEach((memory) => {
+    if (memory.status !== 'pending') return
+    summary.pendingCount++
+    const { sourceKind, confidence } = memory
+    if (sourceKind === 'model') summary.modelCount++
+    else if (sourceKind === 'deterministic') summary.deterministicCount++
+    else if (sourceKind === 'manual') summary.manualCount++
+    else if (sourceKind === 'imported') summary.importedCount++
+    else if (sourceKind === 'legacy' || !sourceKind) summary.legacyCount++
+    if (typeof confidence === 'number') {
+      confidenceTotal += confidence
+      confidenceCount++
+      if (confidence < lowConfidenceThreshold) summary.lowConfidenceCount++
+    }
+  })
+  if (confidenceCount) summary.averageConfidence = confidenceTotal / confidenceCount
+  return summary
 }
 
 export function filterPendingMemoriesForReview<Memory extends MemoryItem>(
@@ -51,8 +57,4 @@ export function filterPendingMemoriesForReview<Memory extends MemoryItem>(
     return pendingMemories.filter((memory) => memory.sourceKind === 'legacy' || !memory.sourceKind)
   }
   return pendingMemories.filter((memory) => memory.sourceKind === focus)
-}
-
-function countPendingBySource(memories: MemoryItem[], sourceKind: MemorySourceKind): number {
-  return memories.filter((memory) => memory.sourceKind === sourceKind).length
 }
