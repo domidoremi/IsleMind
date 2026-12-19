@@ -12,7 +12,13 @@ import {
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { AssistantModelOperationSession, AssistantRun } from '@/modules/assistant-runtime'
 import { createConversationRunUseCase, type ConversationRunProjection } from '@/modules/conversations'
-import type { WorkflowRunLimits, WorkflowStepToolRequest } from '@/modules/tasks'
+import {
+  finishConversationTaskActivityForMessage,
+  pauseConversationTaskActivityForMessage,
+  resumeConversationTaskActivityForMessage,
+  type WorkflowRunLimits,
+  type WorkflowStepToolRequest,
+} from '@/modules/tasks'
 import { lockConversation } from '@/services/conversationLock'
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -27,6 +33,9 @@ const mockHydrate = jest.fn()
 const mockLatestRun = jest.fn()
 const mockResume = jest.fn()
 const mockPausedResume = jest.fn()
+const mockCancelRun = jest.fn()
+const mockBindTaskCancellation = jest.fn()
+const mockReleaseTaskCancellation = jest.fn()
 const mockRevalidatePausedRoute = jest.fn()
 const mockStop = jest.fn()
 const mockAddMessage = jest.fn()
@@ -43,6 +52,7 @@ const mockProject = jest.fn()
 const mockActiveStream = jest.fn()
 const mockLifecycle = jest.fn()
 const mockSetStreaming = jest.fn()
+const mockResetStreamingContent = jest.fn()
 const mockClearStreaming = jest.fn()
 const mockFlushStreaming = jest.fn()
 const mockPersistStreaming = jest.fn()
@@ -51,6 +61,7 @@ const mockCommitStreamingTraces = jest.fn()
 const mockPersistStreamingText = jest.fn()
 let mockActiveStreams: Map<string, boolean>
 let mockLiveStreamingStore: typeof import('@/store/chatStreamingStore').useChatStreamingStore | undefined
+let mockLiveTaskActivityRuntime: typeof import('@/modules/tasks/application/conversationTaskActivityRuntime') | undefined
 
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({
   currentId: mockCurrentId,
@@ -65,6 +76,7 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => 
 }) } }))
 jest.mock('@/store/chatStreamingStore', () => ({ useChatStreamingStore: { getState: () => mockLiveStreamingStore?.getState() ?? ({
   activeStreams: mockActiveStreams, setStreaming: mockSetStreaming,
+  resetContent: mockResetStreamingContent,
   commitStreamingText: mockCommitStreamingText, commitStreamingTraces: mockCommitStreamingTraces,
   clearStreaming: mockClearStreaming, flushStreamingMessage: mockFlushStreaming,
 }) } }))
@@ -79,7 +91,7 @@ jest.mock('@/presentation/features/conversations/plainChatProjection', () => ({
 jest.mock('@/bootstrap/conversationRuntime', () => ({
   resumeConversationModelOperation: (...args: unknown[]) => mockResume(...args),
   resumePausedConversationRun: (...args: unknown[]) => mockPausedResume(...args),
-  cancelConversationResponseRun: jest.fn(),
+  cancelConversationResponseRun: (...args: unknown[]) => mockCancelRun(...args),
   getLatestConversationResponseRun: (...args: unknown[]) => mockLatestRun(...args),
 }))
 jest.mock('@/bootstrap/providerChatResolutionRuntime', () => ({
@@ -93,7 +105,8 @@ jest.mock('@/services/chatStreamLifecycle', () => ({
 }))
 jest.mock('@/bootstrap/assistantExecutionHostRuntime', () => ({ assistantExecutionHost: { prepareUserResume: jest.fn() } }))
 jest.mock('@/modules/tasks', () => ({
-  bindConversationTaskActivityCancellation: () => () => undefined, finishConversationTaskActivityForMessage: jest.fn(),
+  bindConversationTaskActivityCancellation: (...args: unknown[]) => mockBindTaskCancellation(...args),
+  finishConversationTaskActivityForMessage: jest.fn(),
   pauseConversationTaskActivityForMessage: jest.fn(), resumeConversationTaskActivityForMessage: jest.fn(),
   resolveWorkflowRunLimitsFromSettings: jest.fn(), startConversationTaskActivity: (...args: unknown[]) => mockStartTask(...args),
 }))
@@ -152,6 +165,7 @@ beforeAll(() => initializeConversationReplyStart())
 beforeEach(() => {
   jest.clearAllMocks()
   mockLiveStreamingStore = undefined
+  mockLiveTaskActivityRuntime = undefined
   mockCurrentId = 'conversation'
   mockConversation = {
     id: 'conversation', title: 'Review', providerId: 'provider', model: 'reviewed-model',
@@ -179,6 +193,11 @@ beforeEach(() => {
   mockRemoveMessage.mockImplementation(() => undefined)
   mockResume.mockResolvedValue(false)
   mockPausedResume.mockResolvedValue(false)
+  mockCancelRun.mockResolvedValue({ status: 'cancelled' })
+  mockBindTaskCancellation.mockReturnValue(mockReleaseTaskCancellation)
+  jest.mocked(finishConversationTaskActivityForMessage).mockReset()
+  jest.mocked(pauseConversationTaskActivityForMessage).mockReset()
+  jest.mocked(resumeConversationTaskActivityForMessage).mockReset()
   mockRevalidatePausedRoute.mockResolvedValue(undefined)
   mockProject.mockResolvedValue(undefined)
   mockRecoverProjection.mockResolvedValue(undefined)
@@ -190,6 +209,8 @@ beforeEach(() => {
   })
 })
 afterEach(() => {
+  mockLiveTaskActivityRuntime?.clearConversationTaskActivitiesForTest()
+  mockLiveTaskActivityRuntime = undefined
   mockLiveStreamingStore?.getState().clearAllStreaming()
   mockLiveStreamingStore = undefined
   jest.useRealTimers()
@@ -218,6 +239,25 @@ function resumePause(signal?: AbortSignal) {
 function resumedEvent(): Parameters<ConversationRunProjection>[0] {
   const next = event()
   return { ...next, run: { ...next.run, journalSequence: 10 }, journalEntry: { ...next.journalEntry!, sequence: 10, type: 'run.resumed' } }
+}
+
+function setupPausedTaskActivity() {
+  const runtime = jest.requireActual<typeof import('@/modules/tasks/application/conversationTaskActivityRuntime')>(
+    '@/modules/tasks/application/conversationTaskActivityRuntime',
+  )
+  mockLiveTaskActivityRuntime = runtime
+  runtime.clearConversationTaskActivitiesForTest()
+  mockBindTaskCancellation.mockImplementation(runtime.bindConversationTaskActivityCancellation)
+  jest.mocked(finishConversationTaskActivityForMessage).mockImplementation(runtime.finishConversationTaskActivityForMessage)
+  jest.mocked(pauseConversationTaskActivityForMessage).mockImplementation(runtime.pauseConversationTaskActivityForMessage)
+  jest.mocked(resumeConversationTaskActivityForMessage).mockImplementation(runtime.resumeConversationTaskActivityForMessage)
+  const projection = jest.requireActual<typeof import('@/presentation/features/conversations/plainChatProjection')>(
+    '@/presentation/features/conversations/plainChatProjection',
+  )
+  mockCreateProjection.mockImplementation(projection.createPlainChatProjection)
+  const activity = runtime.startConversationTaskActivity({ conversationId: 'conversation', messageId: 'response' }, 1)
+  runtime.pauseConversationTaskActivityForMessage('conversation', 'response', 2)
+  return { runtime, activity, request: { activityId: activity.id, conversationId: 'conversation', messageId: 'response' } }
 }
 
 describe.each(['ordinary', 'workflow', 'workflow fallback'] as const)('%s startup feedback', kind => {
@@ -616,6 +656,7 @@ it('does not turn a paused click or credential restoration into unacknowledged g
   expect(mockSetActiveStream).not.toHaveBeenCalled()
   expect(mockSetStreaming).not.toHaveBeenCalled()
   expect(mockCreateProjection).not.toHaveBeenCalled()
+  expect(mockBindTaskCancellation).not.toHaveBeenCalled()
   expect(response().responseLifecycle?.stage).toBe('paused')
 })
 
@@ -730,6 +771,14 @@ it('retains Stop, the cancellation lifetime and the duplicate fence after durabl
   expect(mockActiveStream()).toMatchObject({ messageId: 'response', controller: expect.any(AbortController) })
   expect(mockFlushStreaming).not.toHaveBeenCalled()
   expect(mockClearActiveStream).not.toHaveBeenCalled()
+  expect(mockBindTaskCancellation).toHaveBeenCalledTimes(1)
+  expect(mockBindTaskCancellation).toHaveBeenCalledWith({
+    conversationId: 'conversation', messageId: 'response', assistantRunId: 'run', requestCancellation: expect.any(Function),
+  })
+  expect(mockProject.mock.invocationCallOrder[0]).toBeLessThan(mockBindTaskCancellation.mock.invocationCallOrder[0])
+  expect(mockReleaseTaskCancellation).not.toHaveBeenCalled()
+  await input.projection(resumedEvent())
+  expect(mockBindTaskCancellation).toHaveBeenCalledTimes(1)
   await expect(resumePause()).resolves.toBe(false)
   expect(mockPausedResume).toHaveBeenCalledTimes(1)
   lifetime.abort()
@@ -737,6 +786,9 @@ it('retains Stop, the cancellation lifetime and the duplicate fence after durabl
   await input.onSettled({ ok: true, value: { status: 'cancelled' } })
   expect(mockFlushStreaming).toHaveBeenCalledWith('conversation', 'response', expect.any(Function))
   expect(mockClearActiveStream).toHaveBeenCalledTimes(1)
+  expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
+  await input.onSettled({ ok: true, value: { status: 'cancelled' } })
+  expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
   mockPausedResume.mockResolvedValueOnce(false)
   await expect(resumePause()).resolves.toBe(false)
   expect(mockPausedResume).toHaveBeenCalledTimes(2)
@@ -748,6 +800,7 @@ it('opens generation only on run.resumed, not an arbitrary running snapshot', as
     await input.projection({ ...resumedEvent(), journalEntry: { ...resumedEvent().journalEntry!, type: 'run.checkpointed' } })
     expect(mockSetActiveStream).not.toHaveBeenCalled()
     expect(mockCreateProjection).not.toHaveBeenCalled()
+    expect(mockBindTaskCancellation).not.toHaveBeenCalled()
     await input.projection(resumedEvent())
     await input.onSettled({ ok: true, value: { status: 'succeeded' } })
     return true
@@ -755,6 +808,130 @@ it('opens generation only on run.resumed, not an arbitrary running snapshot', as
   await expect(resumePause()).resolves.toBe(true)
   expect(mockCreateProjection).toHaveBeenCalledTimes(1)
   expect(mockProject).toHaveBeenCalledWith(resumedEvent())
+})
+
+it('waits for the shared resume projection before binding activity cancellation', async () => {
+  setupPausedResponse()
+  const projecting = deferred<void>(), projected = deferred<void>()
+  mockProject.mockImplementationOnce(() => { projecting.resolve(); return projected.promise })
+  mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+  const attempt = resumePause()
+  try {
+    await projecting.promise
+    expect(mockBindTaskCancellation).not.toHaveBeenCalled()
+    projected.resolve()
+    await expect(attempt).resolves.toBe(true)
+    expect(mockBindTaskCancellation).toHaveBeenCalledTimes(1)
+  } finally {
+    projected.resolve()
+    await attempt
+    await mockPausedResume.mock.calls[0][0].onSettled({ ok: true, value: { status: 'succeeded' } })
+  }
+})
+
+it.each(['aborted', 'restored', 'replaced', 'newer-message', 'locked', 'settled'] as const)(
+  'does not bind a late activity cancellation after its projecting owner is %s', async change => {
+    setupPausedResponse()
+    const projecting = deferred<void>(), projected = deferred<void>()
+    const caller = new AbortController()
+    mockProject.mockImplementationOnce(() => { projecting.resolve(); return projected.promise })
+    mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+    const attempt = resumePause(caller.signal)
+    let unlock: (() => void) | undefined
+    try {
+      await projecting.promise
+      const input = mockPausedResume.mock.calls[0][0]
+      if (change === 'aborted') caller.abort()
+      if (change === 'restored') await withConversationStoreRestore(async () => undefined)
+      if (change === 'replaced') mockActiveStream.mockReturnValue({ controller: new AbortController(), messageId: 'response' })
+      if (change === 'newer-message') mockConversation!.messages.push({ id: 'new-turn', role: 'user', content: 'Next', status: 'done', timestamp: 3 })
+      if (change === 'locked') unlock = lockConversation('conversation')
+      if (change === 'settled') await input.onSettled({ ok: true, value: { status: 'cancelled' } })
+      projected.resolve()
+      await expect(attempt).resolves.toBe(true)
+      expect(mockBindTaskCancellation).not.toHaveBeenCalled()
+    } finally {
+      projected.resolve()
+      await attempt
+      await mockPausedResume.mock.calls[0][0].onSettled({ ok: true, value: { status: 'cancelled' } })
+      unlock?.()
+    }
+  },
+)
+
+it.each(['cancelled', 'succeeded', 'failed', 'rejected'] as const)(
+  'keeps a real resumed activity live and reports durable cancellation %s accurately', async outcome => {
+    setupPausedResponse()
+    const { runtime, activity, request } = setupPausedTaskActivity()
+    const staleAt = 2 + runtime.CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1
+    if (outcome === 'rejected') mockCancelRun.mockRejectedValueOnce(new Error('Local cancellation persistence failed'))
+    else mockCancelRun.mockResolvedValueOnce({ status: outcome })
+    mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+    await expect(resumePause()).resolves.toBe(true)
+    const input = mockPausedResume.mock.calls[0][0]
+    expect(runtime.listConversationTaskActivities(staleAt)).toEqual([expect.objectContaining({ id: activity.id, status: 'running' })])
+    expect(runtime.sweepStaleConversationTaskActivities(staleAt)).toBe(0)
+    expect(mockCancelRun).not.toHaveBeenCalled()
+    await expect(runtime.requestConversationTaskActivityCancellation(request)).resolves.toMatchObject({
+      status: outcome === 'cancelled' ? 'cancelled' : outcome === 'rejected' ? 'failed' : 'unavailable',
+      assistantRunId: 'run',
+    })
+    expect(mockCancelRun).toHaveBeenCalledTimes(1)
+    expect(mockCancelRun).toHaveBeenCalledWith('run')
+    expect(input.cancellationSignal.aborted).toBe(outcome === 'cancelled')
+    await input.onSettled({ ok: true, value: { status: outcome === 'rejected' ? 'failed' : outcome } })
+    await expect(runtime.requestConversationTaskActivityCancellation(request)).resolves.toMatchObject({ status: 'unavailable' })
+    expect(mockCancelRun).toHaveBeenCalledTimes(1)
+  },
+)
+
+it.each(['succeeded', 'failed', 'cancelled', 'paused'] as const)(
+  'releases the resumed activity authority when its invocation settles as %s', async status => {
+    setupPausedResponse()
+    mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+    await resumePause()
+    await mockPausedResume.mock.calls[0][0].onSettled({ ok: true, value: { status } })
+    expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
+  },
+)
+
+it('releases resumed activity cancellation even when the streaming flush rejects', async () => {
+  setupPausedResponse()
+  mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+  await resumePause()
+  const input = mockPausedResume.mock.calls[0][0]
+  const failure = new Error('Streaming persistence failed')
+  mockFlushStreaming.mockRejectedValueOnce(failure)
+  await expect(input.onSettled({ ok: true, value: { status: 'succeeded' } })).rejects.toBe(failure)
+  expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
+  expect(mockClearActiveStream).toHaveBeenCalledTimes(1)
+  await input.onSettled({ ok: true, value: { status: 'succeeded' } })
+  expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a newer activity authority when the previous resume cleanup finishes', async () => {
+  setupPausedResponse()
+  const { runtime, request } = setupPausedTaskActivity()
+  mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+  await resumePause()
+  const input = mockPausedResume.mock.calls[0][0]
+  const paused = event('paused')
+  await input.projection({ ...paused, journalEntry: { ...paused.journalEntry!, type: 'run.paused', sequence: 11 } })
+  await expect(runtime.requestConversationTaskActivityCancellation(request)).resolves.toMatchObject({ status: 'unavailable' })
+  expect(runtime.listConversationTaskActivities(3)[0].status).toBe('paused')
+  runtime.resumeConversationTaskActivityForMessage('conversation', 'response', 4)
+  const newerCancellation = jest.fn(async () => 'cancelled' as const)
+  const releaseNewer = runtime.bindConversationTaskActivityCancellation({
+    conversationId: 'conversation', messageId: 'response', assistantRunId: 'newer-run', requestCancellation: newerCancellation,
+  })
+  try {
+    await input.onSettled({ ok: true, value: { status: 'paused' } })
+    await expect(runtime.requestConversationTaskActivityCancellation(request)).resolves.toMatchObject({ status: 'cancelled', assistantRunId: 'newer-run' })
+    expect(newerCancellation).toHaveBeenCalledTimes(1)
+    expect(mockCancelRun).not.toHaveBeenCalled()
+  } finally {
+    releaseNewer()
+  }
 })
 
 it('aborts a no-longer-owned resume before projecting or dispatching the acknowledged request', async () => {
@@ -769,6 +946,7 @@ it('aborts a no-longer-owned resume before projecting or dispatching the acknowl
   await expect(resumePause()).resolves.toBe(false)
   expect(mockCreateProjection).not.toHaveBeenCalled()
   expect(mockSetActiveStream).not.toHaveBeenCalled()
+  expect(mockBindTaskCancellation).not.toHaveBeenCalled()
 })
 
 it('does not clear a replacement live controller when the previous resume settles', async () => {
@@ -794,6 +972,7 @@ it('surfaces a post-admission persistence failure and releases its lifetime with
   await mockPausedResume.mock.calls[0][0].onSettled({ ok: false, error: { code: 'persistence_failed', message: 'fixture' } })
   expect(mockSetError).toHaveBeenCalledWith('messageBubble.resumeFailed')
   expect(mockClearActiveStream).toHaveBeenCalledTimes(1)
+  expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
   expect(response().completedAt).toBeUndefined()
 })
 
@@ -808,6 +987,7 @@ it('retires an admitted pause on restore without flushing or reporting into the 
   expect(mockSetError).not.toHaveBeenCalled()
   expect(mockFlushStreaming).not.toHaveBeenCalled()
   expect(mockClearActiveStream).toHaveBeenCalledTimes(1)
+  expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
 })
 
 it('aborts and releases a resume lifetime if its caller fails after admission', async () => {
@@ -821,6 +1001,7 @@ it('aborts and releases a resume lifetime if its caller fails after admission', 
   const input = mockPausedResume.mock.calls[0][0]
   expect(input.cancellationSignal.aborted).toBe(true)
   expect(mockClearActiveStream).toHaveBeenCalledTimes(1)
+  expect(mockReleaseTaskCancellation).toHaveBeenCalledTimes(1)
   await expect(resumePause()).resolves.toBe(false)
   expect(mockPausedResume).toHaveBeenCalledTimes(2)
   expect(response().completedAt).toBeUndefined()

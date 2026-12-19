@@ -285,6 +285,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
     let projected = false
     let released = false
     let projection: ConversationRunProjection | undefined
+    let releaseTaskCancellation: (() => void) | undefined
     const ownsProjection = () => {
       if (!isConversationStoreRevisionCurrent(revision)) return false
       const active = getActiveStream(conversationId)
@@ -303,6 +304,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
           conversationId, assistantMessageId, ownsProjection,
         )
       } finally {
+        releaseTaskCancellation?.()
         if (getActiveStream(conversationId)?.controller === controller) clearActiveStream(conversationId)
         detach()
         restoringModelOperations.delete(conversationId)
@@ -392,6 +394,18 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
             projected = true
           }
           await projection(event)
+          if (event.journalEntry?.type === 'run.resumed' && !releaseTaskCancellation
+            && !released && !controller.signal.aborted && !isConversationLocked(conversationId) && ownsProjection()) {
+            releaseTaskCancellation = bindConversationTaskActivityCancellation({
+              conversationId, messageId: assistantMessageId, assistantRunId: run.id,
+              async requestCancellation() {
+                const cancelled = await cancelConversationResponseRun(run.id)
+                if (cancelled.status !== 'cancelled') return 'unavailable'
+                controller.abort()
+                return 'cancelled'
+              },
+            })
+          }
         },
         onSettled: async result => {
           try {
