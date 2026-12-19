@@ -136,9 +136,26 @@ const startConversationChatWorkflowReply = createConversationChatWorkflowReplySt
   retrieveContext: retrieveConversationKnowledgeContextInLocalJob,
   createChatWorkflowRuntime: createChatWorkflowRuntime,
   startChatWorkflowRun({ runtime, controller, ...input }) {
+    const revision = getConversationStoreRestoreRevision()
+    const isCurrent = () => {
+      const active = getActiveStream(input.conversationId)
+      return !controller.signal.aborted && isConversationStoreRevisionCurrent(revision)
+        && !isConversationLocked(input.conversationId)
+        && active?.controller === controller && active.messageId === input.responseMessageId
+    }
+    let projection: ConversationRunProjection | undefined
     return runtime.start({
       ...input,
       cancellationSignal: controller.signal,
+      async projection(event) {
+        await input.projection?.(event)
+        if (event.run.status !== 'paused' || !input.responseMessageId || !isCurrent()) return
+        // Workflow output owns its terminal patch; only share the durable pause projection.
+        projection ??= createPlainChatProjection({
+          conversation: { id: input.conversationId }, assistantMessageId: input.responseMessageId,
+        }, () => undefined, isCurrent)
+        await projection({ conversationId: input.conversationId, ...event })
+      },
     })
   },
   resolveChatWorkflowReply(input) {

@@ -20,8 +20,11 @@ import {
   type PlainChatProjectionInput,
 } from './plainChatController'
 
-export function createPlainChatProjection(
-  input: PlainChatProjectionInput,
+export function createPlainChatProjection<TInput extends {
+  conversation: { id: string }
+  assistantMessageId: string
+}>(
+  input: TInput,
   onTerminalPersisted: () => void,
   isCurrent?: () => boolean,
 ): ConversationRunProjection {

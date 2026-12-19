@@ -296,7 +296,7 @@ export function createConversationChatWorkflowReplyStarter(
             })
 
             if (
-              isReplyCancelled(
+              signal.aborted || isReplyCancelled(
                 dependencies,
                 conversation.id,
                 assistantMessage.id,

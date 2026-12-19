@@ -267,6 +267,80 @@ it.each(['selected', 'switched'] as const)('keeps workflow failures on the origi
   expect(mockSetError.mock.calls).toEqual(state === 'selected' ? [['workflow failed']] : [])
 })
 
+it.each(['selected', 'switched'] as const)('projects a durable workflow pause before completion without replay or terminal output (%s)', async state => {
+  const completion = deferred<{ ok: true; value: AssistantRun }>()
+  mockAddMessage.mockImplementationOnce((_id, message) => {
+    mockConversation = { ...mockConversation!, messages: [...mockConversation!.messages, message] }
+  })
+  mockStartWorkflow.mockReturnValueOnce({ runId: 'workflow-run', completion: completion.promise })
+  const actual = jest.requireActual<typeof import('@/presentation/features/conversations/plainChatProjection')>(
+    '@/presentation/features/conversations/plainChatProjection',
+  )
+  mockCreateProjection.mockImplementation(actual.createPlainChatProjection)
+  const starting = mockRuntime.startConfirmedWorkflowReply(mockConversation!, 'Question', {
+    explicitToolRequest: { toolId: 'fixture.read' }, limits: {}, userConfirmed: true,
+  })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  const [input] = mockStartWorkflow.mock.calls[0]
+  const paused = {
+    run: { ...event('paused').run, id: 'workflow-run', responseMessageId: input.responseMessageId },
+    journalEntry: { ...event('paused').journalEntry!, runId: 'workflow-run', type: 'run.paused' as const },
+  }
+  if (state === 'switched') mockCurrentId = 'other-chat'
+  expect(input.projection).toEqual(expect.any(Function))
+  await input.projection({ run: { ...paused.run, status: 'running' } })
+  await input.projection({ run: { ...paused.run, status: 'succeeded', result: { outputText: 'Do not replace workflow output', streamEventCount: 0 } } })
+  expect(mockCreateProjection).not.toHaveBeenCalled()
+  await input.projection(paused)
+  expect(mockLifecycle).toHaveBeenLastCalledWith('conversation', input.responseMessageId, 'paused', {
+    at: paused.journalEntry.occurredAt, summary: 'agentTasks.status.paused', traceId: 'harness-pause:workflow-run',
+  })
+  expect(mockFlushStreaming).toHaveBeenCalledTimes(1)
+  expect(mockPersistStreaming).toHaveBeenCalledTimes(1)
+  expect(mockActiveStream().messageId).toBe(input.responseMessageId)
+  expect(mockActiveStream().controller.signal).toBe(input.cancellationSignal)
+  expect(mockUpdateMessage).not.toHaveBeenCalled()
+  expect(mockResume).not.toHaveBeenCalled()
+  expect(mockPausedResume).not.toHaveBeenCalled()
+  expect(resolveConversationChatWorkflowAssistantMessage).not.toHaveBeenCalled()
+  completion.resolve({ ok: true, value: paused.run })
+  await starting
+  expect(mockActiveStream()).toBeUndefined()
+  expect(mockClearActiveStream).toHaveBeenCalledTimes(1)
+  expect(mockSetError).not.toHaveBeenCalled()
+  expect(mockStartWorkflow).toHaveBeenCalledTimes(1)
+})
+
+it.each(['aborted', 'restored', 'replaced', 'locked', 'settled'] as const)('ignores a workflow pause after its owner is %s', async change => {
+  const completion = deferred<{ ok: true; value: AssistantRun }>()
+  mockAddMessage.mockImplementationOnce((_id, message) => {
+    mockConversation = { ...mockConversation!, messages: [...mockConversation!.messages, message] }
+  })
+  mockStartWorkflow.mockReturnValueOnce({ runId: 'workflow-run', completion: completion.promise })
+  const starting = mockRuntime.startConfirmedWorkflowReply(mockConversation!, 'Question', {
+    explicitToolRequest: { toolId: 'fixture.read' }, limits: {}, userConfirmed: true,
+  })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  const [input] = mockStartWorkflow.mock.calls[0]
+  const paused = { run: { ...event('paused').run, id: 'workflow-run' } }
+  let unlock: (() => void) | undefined
+  try {
+    if (change === 'aborted') mockActiveStream().controller.abort()
+    if (change === 'restored') await withConversationStoreRestore(async () => undefined)
+    if (change === 'replaced') mockActiveStream.mockReturnValue({ controller: new AbortController(), messageId: input.responseMessageId })
+    if (change === 'locked') unlock = lockConversation('conversation')
+    if (change === 'settled') { completion.resolve({ ok: true, value: paused.run }); await starting }
+    expect(input.projection).toEqual(expect.any(Function))
+    await input.projection(paused)
+    expect(mockCreateProjection).not.toHaveBeenCalled()
+    expect(mockLifecycle.mock.calls.some(([, , stage]) => stage === 'paused')).toBe(false)
+  } finally {
+    unlock?.()
+    completion.resolve({ ok: true, value: paused.run })
+    await starting
+  }
+})
+
 function setupWorkflowConfirmation() {
   const action: ConversationActionPendingAction<WorkflowStepToolRequest> = {
     id: 'pending-tool', confirmable: true, resumeToolRequest: { toolId: 'fixture.read' },
