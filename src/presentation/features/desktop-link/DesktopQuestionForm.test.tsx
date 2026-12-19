@@ -95,6 +95,35 @@ it('keeps an optional field named toString empty until an answer is entered', as
   } finally { await screen.unmount() }
 })
 
+it.each([true, false])('keeps an empty single-choice ID distinct from an unanswered field (required: %s)', async required => {
+  const onAnswer = jest.fn()
+  const currentQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'choice', label: 'Connection', required, input: { singleSelect: { options: [
+      { optionId: '', label: 'Default connection' }, { optionId: 'other', label: 'Other connection' },
+    ] } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={currentQuestion} disabled={false} onAnswer={onAnswer} />)
+  try {
+    expect(screen.getByText('desktopAgent.chooseOption')).toBeTruthy()
+    expect(screen.queryByText('Default connection')).toBeNull()
+    const submit = () => screen.getByRole('button', { name: 'desktopAgent.answer' })
+    if (required) {
+      expect(submit()).toBeDisabled()
+      await fireEvent.press(submit())
+      expect(onAnswer).not.toHaveBeenCalled()
+    } else {
+      await fireEvent.press(submit())
+      expect(onAnswer).toHaveBeenLastCalledWith([])
+    }
+    await fireEvent.press(screen.getByRole('button', { name: 'Connection' }))
+    expect(screen.getByText('Default connection')).toBeTruthy()
+    expect(submit()).toBeEnabled()
+    await fireEvent.press(submit())
+    expect(onAnswer).toHaveBeenLastCalledWith([{ fieldId: 'choice', value: { value: { optionId: '' } } }])
+    expect(onAnswer).toHaveBeenCalledTimes(required ? 1 : 2)
+  } finally { await screen.unmount() }
+})
+
 it('submits the latest answers when typing and pressing arrive before a render', async () => {
   const onAnswer = jest.fn()
   const textQuestion: QuestionRequestedEvent = { ...question, fields: ['first', 'second'].map(fieldId => ({

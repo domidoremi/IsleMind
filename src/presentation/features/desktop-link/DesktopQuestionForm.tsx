@@ -7,7 +7,7 @@ import { switchKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { FieldAnswer, QuestionField, QuestionRequestedEvent } from '@/modules/desktop-link'
 
-// Only this form writes the encoded array; option IDs are opaque strings.
+// Only this form writes encoded selections; single-select tokens also become selector DOM IDs.
 function selectedOptionIds(value: string): string[] {
   return value ? JSON.parse(value) as string[] : []
 }
@@ -16,7 +16,7 @@ function answer(field: QuestionField, value: string): FieldAnswer | null {
   const input = field.input
   if (!input || (!value && !field.required)) return null
   if ('textInput' in input) return { fieldId: field.fieldId, value: { value: { text: value } } }
-  if ('singleSelect' in input) return value ? { fieldId: field.fieldId, value: { value: { optionId: value } } } : null
+  if ('singleSelect' in input) return value ? { fieldId: field.fieldId, value: { value: { optionId: JSON.parse(decodeURIComponent(value)) as string } } } : null
   if ('booleanInput' in input) return value ? { fieldId: field.fieldId, value: { value: { boolean: value === 'true' } } } : null
   if ('integerInput' in input) return { fieldId: field.fieldId, value: { value: { integer: value } } }
   if ('decimalInput' in input) return { fieldId: field.fieldId, value: { value: { decimal: Number(value) } } }
@@ -84,7 +84,7 @@ export function DesktopQuestionForm({ question, disabled, onAnswer }: { question
       if (input && 'singleSelect' in input) return <View key={field.fieldId} style={{ gap: 6 }}>
         <Text style={{ color: colors.text }}>{field.label}</Text>
         <IsleSelect accessibilityLabel={field.label} placeholder={t('desktopAgent.chooseOption')} value={value} disabled={disabled}
-          options={input.singleSelect.options.map(o => ({ value: o.optionId, label: o.label }))} onChange={change} />
+          options={input.singleSelect.options.map(o => ({ value: encodeURIComponent(JSON.stringify(o.optionId)), label: o.label }))} onChange={change} />
       </View>
       if (input && 'booleanInput' in input) return <View key={field.fieldId} style={{ gap: 6 }}>
         <Text style={{ color: colors.text }}>{field.label}</Text>

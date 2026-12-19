@@ -28,7 +28,7 @@ jest.mock('@/components/ui/AppText', () => ({
 jest.mock('@/components/ui/isle', () => ({
   IsleButton: require('@/components/ui/isle/Controls').IsleButton,
   IsleInput: () => null,
-  IsleSelect: () => null,
+  IsleSelect: require('@/components/ui/isle/IsleKit').IsleSelect,
 }))
 jest.mock('react-native-reanimated', () => ({
   __esModule: true,
@@ -46,6 +46,55 @@ const question: QuestionRequestedEvent = {
     maxSelections: 1,
   } } }],
 }
+
+it.each(['minimal', 'animal-island-ui'] as const)('submits empty and quoted single-choice IDs through the actual %s Web select', async family => {
+  const colors = getColors('light', family)
+  jest.mocked(useAppTheme).mockReturnValue({
+    colors, canonicalThemeId: family, mode: 'light', isDark: false,
+  } as ReturnType<typeof useAppTheme>)
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const currentQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'connection', label: 'Connection', required: true, input: { singleSelect: { options: [
+      { optionId: '', label: 'Default connection' }, { optionId: '"quoted"', label: 'Quoted connection' },
+    ] } } },
+  ] }
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const onAnswer = jest.fn()
+  const trigger = () => {
+    const element = container.querySelector<HTMLElement>('[aria-label^="Connection"]')
+    if (!element) throw new Error('Missing connection select')
+    return element
+  }
+  const submit = () => {
+    const element = container.querySelector<HTMLElement>('[aria-label="desktopAgent.answer"]')
+    if (!element) throw new Error('Missing answer action')
+    return element
+  }
+  try {
+    await act(async () => { root.render(<IsleThemeProvider>
+      <DesktopQuestionForm question={currentQuestion} disabled={false} onAnswer={onAnswer} />
+    </IsleThemeProvider>) })
+    expect(trigger().textContent).toContain('desktopAgent.chooseOption')
+    expect(submit().getAttribute('aria-disabled')).toBe('true')
+    for (const [label, optionId] of [['Default connection', ''], ['Quoted connection', '"quoted"'], ['Default connection', '']]) {
+      await act(async () => { trigger().click() })
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"], [aria-label]'))
+        .find(element => element.getAttribute('aria-label') === label || (element.getAttribute('role') === 'option' && element.textContent === label))
+      if (!option) throw new Error(`Missing ${label} option`)
+      await act(async () => { option.click() })
+      expect(trigger().textContent).toContain(label)
+      expect(submit().getAttribute('aria-disabled')).not.toBe('true')
+      await act(async () => { submit().click() })
+      expect(onAnswer).toHaveBeenLastCalledWith([{ fieldId: 'connection', value: { value: { optionId } } }])
+    }
+    expect(onAnswer).toHaveBeenCalledTimes(3)
+  } finally {
+    await act(async () => { root.unmount() })
+    container.remove()
+  }
+})
 
 it.each(['minimal', 'animal-island-ui'] as const)('supports checkbox keyboard selection in the actual %s Web controls', async family => {
   const colors = getColors('light', family)
