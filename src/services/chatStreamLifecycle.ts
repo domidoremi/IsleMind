@@ -56,15 +56,17 @@ export function listStreamCleanupTasks(scope?: StreamCleanupTaskScope): StreamCl
 export function clearStreamCleanupTasks(conversationId: string): void {
   for (const [key, task] of Array.from(cleanupTasks.entries())) {
     if (task.conversationId !== conversationId) continue
-    runStreamCleanupTask(task)
+    if (cleanupTasks.get(key) !== task) continue
     cleanupTasks.delete(key)
+    runStreamCleanupTask(task)
   }
 }
 
 export function clearAllStreamCleanupTasks(): void {
   for (const [key, task] of Array.from(cleanupTasks.entries())) {
-    runStreamCleanupTask(task)
+    if (cleanupTasks.get(key) !== task) continue
     cleanupTasks.delete(key)
+    runStreamCleanupTask(task)
   }
 }
 
