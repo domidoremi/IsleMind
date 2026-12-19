@@ -38,6 +38,20 @@ function port(available = false, overrides: Partial<DesktopNativeView> = {}): De
   }
 }
 
+function retainedPress(element: ReturnType<Awaited<ReturnType<typeof render>>['getByRole']>): () => void {
+  let fiber = element.unstable_fiber
+  while (fiber !== null) {
+    const props: unknown = fiber.memoizedProps
+    if (props && typeof props === 'object' && 'onPress' in props && typeof props.onPress === 'function') {
+      const handler = props.onPress
+      return () => { handler() }
+    }
+    if (fiber.return === null || typeof fiber.return.type === 'string') break
+    fiber = fiber.return
+  }
+  throw new Error('Press handler unavailable')
+}
+
 it.each(CANONICAL_THEME_IDS.flatMap(family => (['light', 'dark'] as const).map(mode => ({ family, mode }))))(
   'uses semantic type for the $family/$mode session overview', async ({ family, mode }) => {
     mockFamily = family; mockMode = mode
@@ -498,7 +512,8 @@ it.each([true, false])('creates once and keeps an entry point if opening it init
   })
   const screen = await render(<DesktopAgentScreen port={{ ...port(true), state: async () => view, execute }} />)
   const create = await screen.findByRole('button', { name: 'desktopAgent.newSession' })
-  await act(async () => { fireEvent.press(create); fireEvent.press(create) })
+  const pressCreate = retainedPress(create)
+  await act(async () => { pressCreate(); pressCreate() })
   if (!canOpen) {
     await screen.findByText('desktopAgent.error')
     canRead = true
@@ -765,6 +780,62 @@ it.each(['denied', 'changed'] as const)('does not create when control is %s', as
   expect(execute.mock.calls.some(([action]) => action.type === 'create')).toBe(false)
   await screen.unmount()
 })
+
+it.each((['initial snapshot', 'final snapshot'] as const).flatMap(phase =>
+  [true, false].map(changed => ({ phase, changed }))))(
+  'rechecks the displayed creation target after an old $phase arrives (changed: $changed)', async ({ phase, changed }) => {
+    jest.useFakeTimers()
+    let resume!: () => void
+    const delayed = new Promise<void>(resolve => { resume = resolve })
+    let screen: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      let view = connectedView()
+      let reads = 0
+      const delayedRead = phase === 'initial snapshot' ? 2 : 3
+      const state = jest.fn(async () => {
+        const snapshot = view
+        if (++reads === delayedRead) await delayed
+        return snapshot
+      })
+      const execute = jest.fn(async (action: DesktopAction) => {
+        if (action.type === 'acquireCreate') return { message: { leaseResponse: { result: { granted: { remainingTtlMs: 15000 } } } } }
+        if (action.type === 'create') return { message: { submitResponse: { result: { durableReceipt: { commandId: 'create-current', operation: 1, status: 1 } } } } }
+        return {}
+      })
+      screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+      await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.newSession' }))
+      expect(state).toHaveBeenCalledTimes(delayedRead)
+
+      const catalog = view.bootstrap!.agentCatalog!
+      const entry = catalog.entries[0]!
+      // Reconnecting with the same pairing can replace the bootstrap catalog.
+      view = { ...view, bootstrap: { ...view.bootstrap!, agentCatalog: { ...catalog,
+        capabilityCatalogRevision: changed ? '2' : catalog.capabilityCatalogRevision,
+        entries: [{ ...entry, project: { ...entry.project!, projectId: changed ? 'project-b' : entry.project!.projectId } }],
+      } }, sessionSummaries: [{ sessionId: 'listed-session', displayTitle: 'Updated session list', state: 2 }] as DesktopNativeView['sessionSummaries'] }
+      await act(() => { jest.advanceTimersByTime(750) })
+      expect(screen.getByRole('button', { name: 'Updated session list' })).toBeTruthy()
+      await act(async () => { resume() })
+
+      const previousActions = phase === 'initial snapshot' ? [] : [{ type: 'acquireCreate', catalogIndex: 0 }]
+      if (changed) {
+        expect(execute.mock.calls.map(([action]) => action)).toEqual(previousActions)
+        expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+        await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.newSession' }))
+        expect(execute.mock.calls.map(([action]) => action)).toEqual([
+          ...previousActions, { type: 'acquireCreate', catalogIndex: 0 }, { type: 'create', catalogIndex: 0 },
+        ])
+      } else {
+        expect(execute.mock.calls.map(([action]) => action)).toEqual([
+          { type: 'acquireCreate', catalogIndex: 0 }, { type: 'create', catalogIndex: 0 },
+        ])
+        expect(screen.queryByText('desktopAgent.error')).toBeNull()
+      }
+      expect(execute.mock.calls.filter(([action]) => action.type === 'create')).toHaveLength(1)
+      expect(screen.getByText('desktopAgent.creatingSession')).toBeTruthy()
+    } finally { resume(); await screen?.unmount(); jest.useRealTimers() }
+  },
+)
 
 it('clears the previous pairing code before a retry and keeps it cleared when scanning fails', async () => {
   const native = port(true)

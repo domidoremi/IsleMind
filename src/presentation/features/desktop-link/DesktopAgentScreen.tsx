@@ -173,12 +173,13 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     if (!cycle || cycle.port !== port || cycle.latest !== state || actionInFlight.current || opening.current || creationPending || !state) return
     const index = Number(choice); const targetKey = createTargetKey(state, index)
     if (!choice || !targetKey) return
+    const matchesTarget = (view: DesktopNativeView | undefined) => !!view && createTargetKey(view, index) === targetKey
     actionInFlight.current = true; setBusy(true); setError(false)
     let beforeSubmit: DesktopNativeView | undefined
     try {
       const current = await port.state()
       if (poll.current !== cycle) return
-      if (createTargetKey(current, index) !== targetKey) throw new Error('Project changed')
+      if (!matchesTarget(current) || !matchesTarget(cycle.latest)) throw new Error('Project changed')
       const cached = createLease.current
       if (!cached || cached.key !== targetKey || cached.index !== index || cached.expires <= Date.now()) {
         const response = await port.execute({ type: 'acquireCreate', catalogIndex: index }) as BridgeMessage
@@ -187,9 +188,10 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
         if (!lease || !('granted' in lease) || !(lease.granted.remainingTtlMs > 0)) throw new Error('Control unavailable')
         createLease.current = { key: targetKey, index, expires: Date.now() + lease.granted.remainingTtlMs - 250 }
       }
-      beforeSubmit = await port.state()
+      const prepared = await port.state()
       if (poll.current !== cycle) return
-      if (createTargetKey(beforeSubmit, index) !== targetKey) throw new Error('Project changed')
+      if (!matchesTarget(prepared) || !matchesTarget(cycle.latest)) throw new Error('Project changed')
+      beforeSubmit = prepared
       const response = await port.execute({ type: 'create', catalogIndex: index }) as BridgeMessage
       if (poll.current !== cycle) return
       const result = response?.message && 'submitResponse' in response.message ? response.message.submitResponse.result : null
