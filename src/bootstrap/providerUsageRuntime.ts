@@ -112,6 +112,7 @@ const DEFAULT_USAGE_EXTRACTION = {
 } as const satisfies ProviderUsageQueryRecipe['extract']
 
 interface CachedUsage {
+  providerId: string
   expiresAt: number
   result: ProviderUsageQueryResult | null
 }
@@ -137,7 +138,7 @@ export async function queryProviderUsage(
   const credentials = await loadProviderUsageCredentials(provider)
   if (!isCurrentQuery()) return null
   if (!credentials.length) {
-    usageCache.set(cacheKey, { expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result: null })
+    usageCache.set(cacheKey, { providerId: provider.id, expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result: null })
     return null
   }
 
@@ -180,7 +181,7 @@ export async function queryProviderUsage(
   }
 
   if (!isCurrentQuery()) return null
-  usageCache.set(cacheKey, { expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result })
+  usageCache.set(cacheKey, { providerId: provider.id, expiresAt: Date.now() + PROVIDER_USAGE_CACHE_TTL_MS, result })
   return result
 }
 
@@ -191,8 +192,8 @@ export function invalidateProviderUsage(providerId?: string): void {
     return
   }
   usageCacheGenerations.delete(providerId)
-  for (const key of usageCache.keys()) {
-    if (key.startsWith(`${providerId}:`)) usageCache.delete(key)
+  for (const [key, cached] of usageCache) {
+    if (cached.providerId === providerId) usageCache.delete(key)
   }
 }
 

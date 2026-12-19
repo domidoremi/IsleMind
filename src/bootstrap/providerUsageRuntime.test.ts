@@ -192,6 +192,28 @@ it('keeps another provider in-flight result and cache when only one provider is 
   expect(mockRequest).toHaveBeenCalledTimes(2)
 })
 
+it('keeps a cached provider whose ID contains the invalidated provider ID as a colon prefix', async () => {
+  const alternateProvider: AIProvider = { ...singleRecipeProvider, id: 'usage-fixture:alternate' }
+  mockRequest.mockResolvedValueOnce(new Response('{"remaining":11}', { status: 200 }))
+    .mockResolvedValueOnce(new Response('{"remaining":37}', { status: 200 }))
+    .mockResolvedValueOnce(new Response('{"remaining":19}', { status: 200 }))
+    .mockRejectedValue(new Error('Unexpected quota cache miss'))
+
+  await expect(queryProviderUsage(singleRecipeProvider)).resolves.toMatchObject({ remaining: 11 })
+  await expect(queryProviderUsage(alternateProvider)).resolves.toMatchObject({ remaining: 37 })
+  expect(mockRequest).toHaveBeenCalledTimes(2)
+
+  invalidateProviderUsage(singleRecipeProvider.id)
+  await expect(queryProviderUsage(alternateProvider)).resolves.toMatchObject({ remaining: 37 })
+  expect(mockRequest).toHaveBeenCalledTimes(2)
+
+  await expect(queryProviderUsage(singleRecipeProvider)).resolves.toMatchObject({ remaining: 19 })
+  expect(mockRequest).toHaveBeenCalledTimes(3)
+  await expect(queryProviderUsage(singleRecipeProvider)).resolves.toMatchObject({ remaining: 19 })
+  await expect(queryProviderUsage(alternateProvider)).resolves.toMatchObject({ remaining: 37 })
+  expect(mockRequest).toHaveBeenCalledTimes(3)
+})
+
 it('does not try fallback or replace a newer quota when an invalidated request returns an HTTP error', async () => {
   const oldResponse = deferred<Response>()
   const oldRequestStarted = deferred<void>()
