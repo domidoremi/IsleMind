@@ -274,6 +274,8 @@ export function sweepStaleConversationTaskActivities(
     if (
       !isActiveConversationTaskActivity(activity)
       || activity.updatedAt >= staleBefore
+      // A live run owns the activity until completion or cancellation release.
+      || cancellationBindings.has(activity.id)
     ) {
       continue
     }
