@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.290",
-  "sourceAndroidVersionCode": 415,
-  "includedThroughCommit": "be206420f47ce653697d349816be9d831fb61ede",
+  "sourceVersion": "1.1.291",
+  "sourceAndroidVersionCode": 416,
+  "includedThroughCommit": "9342e9eefaf1b1863a0972dc36a98f1d697e108d",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.289",
-    "previousVersionCommit": "b03f285de42f3d2e92c32313230fb92bc5e24798",
-    "previousIncludedThroughCommit": "856e53e67eff617df35ea0ce6c0e79cead2d3887",
+    "previousVersion": "1.1.290",
+    "previousVersionCommit": "97d407750f77cfc8ae38fd134817b95446582b42",
+    "previousIncludedThroughCommit": "be206420f47ce653697d349816be9d831fb61ede",
     "verifiedLatestPushes": [
-      "382dfaaee4080984b88309146e8ca050c71627c1",
-      "be206420f47ce653697d349816be9d831fb61ede"
+      "9342e9eefaf1b1863a0972dc36a98f1d697e108d"
     ],
-    "checkpointReason": "某个来源取消共享加载后，取消同批次剩余读取，并将记忆审核统计合并为单次遍历，减少重复计算和临时数组；作为资源使用与性能补丁更新源码版本。来源缓存的 14 项定向测试通过，记忆统计及设置界面两组共 28 项测试通过，独立源码复核未发现阻塞。10,000 条合成记忆、每组 100 次调用的本机 Node 对比中，中位用时由 89.83ms 降至 40.06ms，统计结果一致；该结果不代表 Android 端性能。两项代码已推送至远端 main，Actions 完整清单仍为原 41 条且无新增。APK 候选保留 1.1.2 / 127。来源消费 hook 集成因导入受保护文件未启动；全仓测试、TypeScript 检查、真实浏览器与真机行为还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "工作结果提取忽略反引号和波浪号代码围栏中的模板，避免示例被带入复制或继续操作，并保留真实条目的原始行号与围栏外语言识别；作为用户可见的行为修复更新补丁版本。15 项定向回归测试通过，覆盖顶层和列表内缩进围栏、多语真实结果、未闭合及不匹配关闭标记。纯模块工作流集成确认模板不成为结果、真实结果及输出校验规则保持有效。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。现有整套工作流测试、全仓测试、TypeScript 检查、真实浏览器及 Android 真机交互还没验证；整套工作流测试会读取受保护文件，未运行。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
