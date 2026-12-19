@@ -254,11 +254,29 @@ export function validateWorkArtifactQuality(
 }
 
 export function summarizeWorkArtifact(content: string): WorkArtifactSummary {
-  const language = detectWorkArtifactLanguage(content)
   const sections: WorkArtifactSection[] = []
   let current: WorkArtifactSection | null = null
+  let codeFence = ''
 
-  content.split(/\r?\n/).forEach((line, index) => {
+  // Blank fenced examples without shifting the original line numbers.
+  const contentLines = content.split(/\r?\n/)
+  contentLines.forEach((line, index) => {
+    const fence = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/)
+    const marker = fence?.[1]
+    const suffix = fence?.[2] ?? ''
+    if (codeFence) {
+      contentLines[index] = ''
+      if (marker && marker[0] === codeFence[0] &&
+        marker.length >= codeFence.length && /^[ \t]*$/.test(suffix)) {
+        codeFence = ''
+      }
+      return
+    }
+    if (marker && (marker[0] === '~' || !suffix.includes('`'))) {
+      codeFence = marker
+      contentLines[index] = ''
+      return
+    }
     const parsedSection = parseSectionLine(line)
     if (parsedSection) {
       current = {
@@ -279,6 +297,7 @@ export function summarizeWorkArtifact(content: string): WorkArtifactSummary {
     current.items.push(buildItem(current, itemText, index + 1))
   })
 
+  const language = detectWorkArtifactLanguage(contentLines.join('\n'))
   const nonEmptySections = sections.filter((section) => section.items.length > 0)
   const items = nonEmptySections.flatMap((section) => section.items)
   const actionItemCount = items.filter((item) => item.kind === 'action').length
