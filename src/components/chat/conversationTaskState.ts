@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  finishConversationTaskActivity,
+  cancelConversationTaskActivity,
   listConversationTaskActivities,
   projectConversationTaskStatus,
-  requestConversationTaskActivityCancellation,
   subscribeConversationTaskActivities,
   type ConversationTaskActivityRecord,
+  type ConversationTaskActivityCancellationOutcome,
 } from '@/modules/tasks'
 import { getActiveStream } from '@/services/chatStreamLifecycle'
 import type { Conversation, Message } from '@/types/chatContracts'
@@ -19,9 +19,7 @@ export interface ConversationTaskStatusState {
 
 export type ConversationTaskCancellationOutcome =
   | 'stream-stopped'
-  | 'durable-cancelled'
-  | 'observational-cancelled'
-  | 'failed'
+  | ConversationTaskActivityCancellationOutcome
 
 export function useConversationTaskStatus({
   conversation,
@@ -60,19 +58,7 @@ export function useConversationTaskStatus({
   }
 }
 
-export function cancelConversationTask({
-  conversation,
-  stopStreaming,
-  task,
-}: {
-  conversation: Conversation
-  stopStreaming: (conversationId: string) => boolean | void | Promise<boolean | void>
-  task: ConversationTaskActivityRecord
-}): Promise<ConversationTaskCancellationOutcome> {
-  return cancelConversationTaskActivity({ conversation, stopStreaming, task })
-}
-
-async function cancelConversationTaskActivity({
+export async function cancelConversationTask({
   conversation,
   stopStreaming,
   task,
@@ -92,16 +78,9 @@ async function cancelConversationTaskActivity({
     if (stopped === false) return 'failed'
     return 'stream-stopped'
   }
-  const cancellation = await requestConversationTaskActivityCancellation({
+  return cancelConversationTaskActivity({
     activityId: task.id,
     conversationId: task.conversationId,
     messageId: task.messageId,
   })
-  if (cancellation.status === 'failed') return 'failed'
-  if (cancellation.status === 'cancelled') {
-    finishConversationTaskActivity(task.id, 'cancelled', { metadata: { reason: 'user_stopped' } })
-    return 'durable-cancelled'
-  }
-  finishConversationTaskActivity(task.id, 'cancelled', { metadata: { reason: 'user_stopped' } })
-  return 'observational-cancelled'
 }

@@ -2,6 +2,7 @@ import {
   CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS,
   CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT,
   bindConversationTaskActivityCancellation,
+  cancelConversationTaskActivity,
   clearConversationTaskActivitiesForTest,
   finishConversationTaskActivity,
   finishConversationTaskActivityForMessage,
@@ -260,4 +261,85 @@ test('evicting a paused observation removes its retained mapping', () => {
   expect(resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 200)).toBeUndefined()
   expect(finishConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 'cancelled', {}, 200)).toBeUndefined()
   expect(listConversationTaskActivities(200)).toHaveLength(CONVERSATION_TASK_ACTIVITY_HISTORY_LIMIT)
+})
+
+test.each(['cancelled', 'unavailable', 'failed'] as const)('settles an unchanged activity after authority returns %s', async status => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const activity = startConversationTaskActivity(identity, 1000)
+  const onActivity = jest.fn()
+  subscribeConversationTaskActivities(onActivity)
+  bindConversationTaskActivityCancellation({
+    ...identity, assistantRunId: 'run', requestCancellation: async () => status,
+  })
+
+  await expect(cancelConversationTaskActivity({ activityId: activity.id, ...identity })).resolves.toBe(
+    status === 'cancelled' ? 'durable-cancelled' : status === 'unavailable' ? 'observational-cancelled' : 'failed',
+  )
+  const current = listConversationTaskActivities(1100)[0]
+  expect(current.status).toBe(status === 'failed' ? 'running' : 'cancelled')
+  if (status === 'failed') expect(onActivity).not.toHaveBeenCalled()
+  else {
+    expect(current.metadata).toEqual({ reason: 'user_stopped' })
+    expect(onActivity).toHaveBeenCalledTimes(1)
+  }
+})
+
+test('cancels an unowned observational activity without requiring durable authority', async () => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const activity = startConversationTaskActivity(identity, 1000)
+  await expect(cancelConversationTaskActivity({ activityId: activity.id, ...identity })).resolves.toBe('observational-cancelled')
+  expect(listConversationTaskActivities(1100)[0]).toMatchObject({ id: activity.id, status: 'cancelled' })
+})
+
+test.each(['cancelled', 'unavailable'] as const)('settles concurrent cancellation commands only once when authority returns %s', async status => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const activity = startConversationTaskActivity(identity, 1000)
+  const pending = Promise.withResolvers<typeof status>()
+  const requestCancellation = jest.fn(() => pending.promise)
+  bindConversationTaskActivityCancellation({ ...identity, assistantRunId: 'run', requestCancellation })
+  const onActivity = jest.fn()
+  subscribeConversationTaskActivities(onActivity)
+
+  const first = cancelConversationTaskActivity({ activityId: activity.id, ...identity })
+  const second = cancelConversationTaskActivity({ activityId: activity.id, ...identity })
+  await Promise.resolve()
+  expect(requestCancellation).toHaveBeenCalledTimes(1)
+  pending.resolve(status)
+  await expect(Promise.all([first, second])).resolves.toEqual(
+    status === 'cancelled'
+      ? ['durable-cancelled', 'durable-cancelled']
+      : ['observational-cancelled', 'superseded'],
+  )
+  expect(listConversationTaskActivities(1100)[0]).toMatchObject({ id: activity.id, status: 'cancelled' })
+  expect(onActivity.mock.calls.map(([event]) => [event.type, event.activity.status]))
+    .toEqual([['finished', 'cancelled']])
+})
+
+test('rejects mismatched cancellation identity without finishing any activity', async () => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const activity = startConversationTaskActivity(identity, 1000)
+  for (const drift of [{ conversationId: 'other' }, { messageId: 'other' }, { extra: true }]) {
+    await expect(cancelConversationTaskActivity({ activityId: activity.id, ...identity, ...drift })).resolves.toBe('failed')
+  }
+  expect(listConversationTaskActivities(1100)).toEqual([activity])
+})
+
+test('preserves the terminal projection and released authority after durable cancellation', async () => {
+  const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
+  const activity = startConversationTaskActivity(identity, 1000)
+  const onActivity = jest.fn()
+  subscribeConversationTaskActivities(onActivity)
+  const release = bindConversationTaskActivityCancellation({
+    ...identity, assistantRunId: 'run', requestCancellation: async () => {
+      finishConversationTaskActivity(activity.id, 'cancelled', { metadata: { reason: 'durable_projection' } }, 1100)
+      release()
+      return 'cancelled'
+    },
+  })
+
+  await expect(cancelConversationTaskActivity({ activityId: activity.id, ...identity })).resolves.toBe('durable-cancelled')
+  expect(listConversationTaskActivities(1200)[0]).toMatchObject({
+    status: 'cancelled', metadata: { reason: 'durable_projection' }, completedAt: 1100,
+  })
+  expect(onActivity).toHaveBeenCalledTimes(1)
 })

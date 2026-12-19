@@ -82,6 +82,12 @@ export interface ConversationTaskCancellationResult {
   readonly assistantRunId?: string
 }
 
+export type ConversationTaskActivityCancellationOutcome =
+  | 'durable-cancelled'
+  | 'observational-cancelled'
+  | 'superseded'
+  | 'failed'
+
 interface ConversationTaskCancellationBinding {
   readonly activityId: string
   readonly conversationId: string
@@ -94,6 +100,8 @@ interface ConversationTaskCancellationBinding {
 const activities = new Map<string, ConversationTaskActivityRecord>()
 const activityIdByMessageKey = new Map<string, string>()
 const cancellationBindings = new Map<string, ConversationTaskCancellationBinding>()
+// Keep the last owner token after release without retaining its authority.
+const cancellationOwners = new WeakMap<ConversationTaskActivityRecord, object>()
 const subscribers = new Set<ConversationTaskActivitySubscriber>()
 
 export function startConversationTaskActivity(
@@ -248,6 +256,7 @@ export function bindConversationTaskActivityCancellation(
     requestCancellation: input.requestCancellation,
   }
   cancellationBindings.set(activity.id, binding)
+  cancellationOwners.set(activity, {})
 
   return () => {
     if (cancellationBindings.get(activity.id) === binding) {
@@ -297,6 +306,25 @@ export async function requestConversationTaskActivityCancellation(
     binding.pending = undefined
   }
   return result
+}
+
+/** Requests cancellation and settles only the observation owned at entry. */
+export async function cancelConversationTaskActivity(
+  input: ConversationTaskCancellationRequestInput,
+): Promise<ConversationTaskActivityCancellationOutcome> {
+  if (!hasExactCancellationRequest(input)) return 'failed'
+  const activity = activities.get(input.activityId)
+  if (!activity || !isActiveConversationTaskActivity(activity)) return 'superseded'
+  if (activity.conversationId !== input.conversationId || activity.messageId !== input.messageId) return 'failed'
+  const owner = cancellationOwners.get(activity)
+  const cancellation = await requestConversationTaskActivityCancellation(input)
+
+  if (activities.get(activity.id) !== activity || cancellationOwners.get(activity) !== owner) {
+    return cancellation.status === 'cancelled' ? 'durable-cancelled' : 'superseded'
+  }
+  if (cancellation.status === 'failed') return 'failed'
+  finishConversationTaskActivity(activity.id, 'cancelled', { metadata: { reason: 'user_stopped' } })
+  return cancellation.status === 'cancelled' ? 'durable-cancelled' : 'observational-cancelled'
 }
 
 export function sweepStaleConversationTaskActivities(

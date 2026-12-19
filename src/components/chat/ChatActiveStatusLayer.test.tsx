@@ -109,6 +109,15 @@ it('keeps a failed cancellation visible and dismissible', async () => {
   expect(view.queryByRole('alert')).toBeNull()
 })
 
+it('does not report a superseded activity cancellation as a failure', async () => {
+  jest.mocked(cancelConversationTask).mockResolvedValue('superseded')
+  const view = await render(<ChatActiveStatusLayer {...props} primaryConversationTask={task} />)
+  await fireEvent.press(view.getByRole('button', { name: 'Cancel task' }))
+  expect(view.queryByRole('alert')).toBeNull()
+  expect(useChatStore.getState().setError).not.toHaveBeenCalled()
+  expect(view.getByRole('button', { name: 'Cancel task' })).toBeEnabled()
+})
+
 it('releases a superseded stop without showing a second error on the same task', async () => {
   const safeStopMessage: ChatActiveStatusLayerProps['safeStopMessage'] = async (_, onSuperseded) => {
     onSuperseded?.()
