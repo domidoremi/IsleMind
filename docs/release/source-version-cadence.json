@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.303",
-  "sourceAndroidVersionCode": 428,
-  "includedThroughCommit": "c76d94f8c4a49bbeb725ea2b641f810d62a1d60c",
+  "sourceVersion": "1.1.304",
+  "sourceAndroidVersionCode": 429,
+  "includedThroughCommit": "0152f3ac594c134284c846699994367a7650746a",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.302",
-    "previousVersionCommit": "ed780334bd2f15ede77aa77a63944894120d94a4",
-    "previousIncludedThroughCommit": "9a291d6f6025ca1a9f876bdd12191c5aafc899e1",
+    "previousVersion": "1.1.303",
+    "previousVersionCommit": "4d1811a90be1dbd3eb1e1346bf79496d567ca847",
+    "previousIncludedThroughCommit": "c76d94f8c4a49bbeb725ea2b641f810d62a1d60c",
     "verifiedLatestPushes": [
-      "c76d94f8c4a49bbeb725ea2b641f810d62a1d60c"
+      "0152f3ac594c134284c846699994367a7650746a"
     ],
-    "checkpointReason": "为知识库向量请求补全覆盖请求头与正文的单次超时预算，避免慢正文让远端向量升级持续等待，保留调用方取消分类。影响知识索引可靠性，单独纳入源码补丁版本。修前定向回归10项失败、真实本地HTTP慢正文3项失败；修后两组定向Jest共24项、本地HTTP200/429/503慢正文3项及聚焦TypeScript语义检查通过，以上检查读取守卫blocked=0。独立只读审查无阻塞项。代码已推送至远端main，远端工作流树与已核对版本一致且无push触发器；Actions最新完整清单因GitHub API HTTP403额度耗尽还没验证。真机、知识升级持久化集成及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "为语音合成与OpenAI兼容音频转写补全覆盖请求头、成功正文及错误正文的整操作超时，避免部分响应后持续等待，并保留调用方取消分类。影响主要音频功能可靠性，单独纳入源码补丁版本。定向Jest共37项（media 34项、transport 3项）、真实本地HTTP语音/转写200/429/503慢正文6项及聚焦TypeScript语义检查通过，以上检查读取守卫blocked=0；独立只读审查无阻塞项。修复已推送至远端main，远端工作流树与本地一致且无push触发器；Actions最新完整清单因GitHub API HTTP403额度耗尽还没验证。Google转写独立路径、真机、原生音频端到端及全仓检查还没验证。APK候选保留1.1.2 / 127。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
