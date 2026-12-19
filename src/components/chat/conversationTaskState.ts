@@ -7,6 +7,7 @@ import {
   subscribeConversationTaskActivities,
   type ConversationTaskActivityRecord,
 } from '@/modules/tasks'
+import { getActiveStream } from '@/services/chatStreamLifecycle'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 export interface ConversationTaskStatusState {
@@ -83,7 +84,10 @@ async function cancelConversationTaskActivity({
   const taskMessage = task.messageId
     ? conversation.messages.find((message) => message.id === task.messageId)
     : undefined
-  if (task.conversationId === conversation.id && taskMessage && (taskMessage.status === 'streaming' || taskMessage.status === 'sending')) {
+  const activeStream = getActiveStream(conversation.id)
+  if (task.conversationId === conversation.id
+    && taskMessage && (taskMessage.status === 'streaming' || taskMessage.status === 'sending')
+    && (!activeStream || activeStream.messageId === task.messageId)) {
     const stopped = await stopStreaming(conversation.id)
     if (stopped === false) return 'failed'
     return 'stream-stopped'
