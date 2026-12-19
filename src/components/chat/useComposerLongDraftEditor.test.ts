@@ -255,6 +255,27 @@ describe("useComposerLongDraftEditor", () => {
     expect(result.current.value).toBe(inserted);
   });
 
+  it("isolates a tool's external baseline from earlier pending draft history", async () => {
+    const { result } = await renderHook(() => useHarness("Submitted draft"));
+    await act(() => result.current.editor.beginOptimisticSend());
+    await act(() => result.current.editor.changeText("earlier draft"));
+    await act(() => result.current.editor.changeText("earlier draft revised"));
+    await act(() => result.current.editor.undo());
+    expect(result.current.editor.canUndo).toBe(true);
+    expect(result.current.editor.canRedo).toBe(true);
+    const baseline = "earlier draft\nDictated note";
+    const inserted = baseline + "\nworkspace/qa.txt";
+
+    await act(() => result.current.editor.applyToolText(inserted, baseline));
+    await act(() => result.current.editor.undo());
+    expect(result.current.value).toBe(baseline);
+    expect(result.current.editor.canUndo).toBe(false);
+    await act(() => result.current.editor.undo());
+    expect(result.current.value).toBe(baseline);
+    await act(() => result.current.editor.redo());
+    expect(result.current.value).toBe(inserted);
+  });
+
   it("drops the old draft geometry when a tool follows an external clear before commit", async () => {
     const { result } = await renderHook(() => useHarness("Old large draft"));
     await act(() => result.current.editor.measureContentHeight(8 * 22 + 16));
@@ -483,6 +504,40 @@ describe("useComposerLongDraftEditor", () => {
     expect(harness.current.editor.sizeState).toEqual(transcriptSize);
     await act(async () => harness.current.editor.redo());
     expect(harness.current.editor.currentText()).toBe(`${transcript}!`);
+  });
+
+  it.each(["accepted", "rejected"] as const)("invalidates old redo when external text arrives during a send that is %s", async outcome => {
+    const transcript = "dictated draft";
+    const harness = await renderCommitHarness("sent draft", {});
+    const recovery = harness.current.editor.captureSendRecovery();
+    await act(() => harness.current.editor.beginOptimisticSend());
+    await act(() => harness.current.editor.changeText("next draft"));
+    await act(() => harness.current.editor.undo());
+    expect(harness.current.value).toBe("");
+    expect(harness.current.editor.canRedo).toBe(true);
+    harness.onValueChange.mockClear();
+    harness.markDraftChanged.mockClear();
+
+    await act(() => harness.current.setExternalValue(transcript));
+    expect(harness.current.editor.canUndo).toBe(false);
+    expect(harness.current.editor.canRedo).toBe(false);
+    expect(harness.current.editor.selection).toEqual({ start: transcript.length, end: transcript.length });
+    await act(() => harness.current.editor.redo());
+    expect(harness.current.value).toBe(transcript);
+    expect(harness.onValueChange).not.toHaveBeenCalled();
+    expect(harness.markDraftChanged).not.toHaveBeenCalled();
+
+    await act(() => outcome === "accepted"
+      ? harness.current.editor.completeSuccessfulSend()
+      : harness.current.editor.restoreRejectedSend(recovery, transcript));
+    await act(() => harness.current.editor.redo());
+    expect(harness.current.editor.currentText()).toBe(transcript);
+    await act(() => harness.current.editor.changeText(`${transcript}!`));
+    await act(() => harness.current.editor.undo());
+    expect(harness.current.value).toBe(transcript);
+    expect(harness.current.editor.canUndo).toBe(false);
+    await act(() => harness.current.editor.redo());
+    expect(harness.current.value).toBe(`${transcript}!`);
   });
 
   it("resets externally cleared draft geometry even when native sends no empty measurement", async () => {

@@ -207,9 +207,7 @@ export function useComposerLongDraftEditor({
       if (baseText !== valueRef.current) {
         // An external append can precede this tool action in the same commit.
         const base = { text: baseText, selection: { start: baseText.length, end: baseText.length } };
-        baseline = sendPendingRef.current
-          ? { ...baseline, present: base }
-          : resetComposerEditHistory(baseline, base);
+        baseline = resetComposerEditHistory(baseline, base);
         if (baseText.length === 0) updateSize(createComposerSizeState());
       }
       if (sendPendingRef.current && !newDraftDuringSendRef.current) {
@@ -284,13 +282,13 @@ export function useComposerLongDraftEditor({
       end: value.length,
     };
     changeSelection(externalSelection);
+    updateHistory(
+      resetComposerEditHistory(historyRef.current, {
+        text: value,
+        selection: externalSelection,
+      }),
+    );
     if (!sendPendingRef.current) {
-      updateHistory(
-        resetComposerEditHistory(historyRef.current, {
-          text: value,
-          selection: externalSelection,
-        }),
-      );
       if (value.length === 0) updateSize(createComposerSizeState());
     } else if (value.length > 0 && !newDraftDuringSendRef.current) {
       newDraftDuringSendRef.current = true;
