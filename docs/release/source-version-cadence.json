@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.293",
-  "sourceAndroidVersionCode": 418,
-  "includedThroughCommit": "c0301ee419df4766131415578ce7a0834d969919",
+  "sourceVersion": "1.1.294",
+  "sourceAndroidVersionCode": 419,
+  "includedThroughCommit": "cb3d8b4d04970f9e52f8bdb7cc1a5972c884c42f",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.292",
-    "previousVersionCommit": "cbc9533dc11131b6c8f8542cbc6b30d88c8eb3c6",
-    "previousIncludedThroughCommit": "4077027dd7971e5e83139677b412453d33831b07",
+    "previousVersion": "1.1.293",
+    "previousVersionCommit": "0785cde45dc2490cbe3f6dae039fce9590f7addc",
+    "previousIncludedThroughCommit": "c0301ee419df4766131415578ce7a0834d969919",
     "verifiedLatestPushes": [
-      "c0301ee419df4766131415578ce7a0834d969919"
+      "cb3d8b4d04970f9e52f8bdb7cc1a5972c884c42f"
     ],
-    "checkpointReason": "修复导入没有上游 ID 的 Mem0 记忆时，不同内容可能被误并为同一条记忆的问题；显式 ID 沿用原有优先级，无 ID 记录生成独立 ID，重复导入仍按仓库既有内容和结构化逻辑值去重。该变更保护导入数据完整性，作为源码补丁版本更新。新增并通过 7 项 Jest 定向回归与 2 项真实内存 SQLite 集成回归（16 个断言），定向 TypeScript 检查通过。不同内容误合并的回归在修复前实际失败，修复后通过。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。全仓测试、全量 TypeScript、导入设置界面和 Android 真机交互还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "修复还原知识备份时，文档文件路径和来源 URI 内部的连续空白被文本规范化改变的问题。准备还原和实际还原共用的映射现在只移除首尾空白，保留内部空格、制表符与 Windows 路径；空值继续省略，其他文本规范化不变。该变更保护备份还原的数据正确性，作为源码补丁版本更新。14 项定向 Jest 回归通过，修复前实际复现其中 8 项失败；独立内存执行两个入口的 60 项断言通过。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。本轮定向 TypeScript、全量 TypeScript、全仓测试、SQLite、应用界面和 Android 真机交互还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
