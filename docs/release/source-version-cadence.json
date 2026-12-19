@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.291",
-  "sourceAndroidVersionCode": 416,
-  "includedThroughCommit": "9342e9eefaf1b1863a0972dc36a98f1d697e108d",
+  "sourceVersion": "1.1.292",
+  "sourceAndroidVersionCode": 417,
+  "includedThroughCommit": "4077027dd7971e5e83139677b412453d33831b07",
   "lastUpdate": {
     "date": "2026-12-19",
-    "previousVersion": "1.1.290",
-    "previousVersionCommit": "97d407750f77cfc8ae38fd134817b95446582b42",
-    "previousIncludedThroughCommit": "be206420f47ce653697d349816be9d831fb61ede",
+    "previousVersion": "1.1.291",
+    "previousVersionCommit": "92e3e06bf0d2ea6d2aa9218a20addf5d4f1b7f84",
+    "previousIncludedThroughCommit": "9342e9eefaf1b1863a0972dc36a98f1d697e108d",
     "verifiedLatestPushes": [
-      "9342e9eefaf1b1863a0972dc36a98f1d697e108d"
+      "4077027dd7971e5e83139677b412453d33831b07"
     ],
-    "checkpointReason": "工作结果提取忽略反引号和波浪号代码围栏中的模板，避免示例被带入复制或继续操作，并保留真实条目的原始行号与围栏外语言识别；作为用户可见的行为修复更新补丁版本。15 项定向回归测试通过，覆盖顶层和列表内缩进围栏、多语真实结果、未闭合及不匹配关闭标记。纯模块工作流集成确认模板不成为结果、真实结果及输出校验规则保持有效。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。现有整套工作流测试、全仓测试、TypeScript 检查、真实浏览器及 Android 真机交互还没验证；整套工作流测试会读取受保护文件，未运行。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
+    "checkpointReason": "知识恢复统计会继续查找失败文档和失败任务中首个非空白错误，避免首项缺少详情时遗漏后续已有诊断信息；保留文档错误优先、原始错误文本和原有计数，作为用户可见的错误反馈补丁更新源码版本。新增 11 项定向回归，修复前 6 项复现缺陷，修复后 11 项全通过且退出码为 0。代码已推送至远端 main，Actions 完整清单仍为原 41 条且 IDs 未变。APK 候选保留 1.1.2 / 127。全仓测试、TypeScript 检查、设置界面挂载和 Android 真机交互还没验证。仅同步源码版本和说明、提交推送，不创建标签或 Release，不构建、上传包或触发 Actions。"
   },
   "lastPublication": {
     "date": "2026-12-18",
