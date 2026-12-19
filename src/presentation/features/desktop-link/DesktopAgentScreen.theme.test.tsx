@@ -782,8 +782,8 @@ it.each(['denied', 'changed'] as const)('does not create when control is %s', as
 })
 
 it.each((['initial snapshot', 'final snapshot'] as const).flatMap(phase =>
-  [true, false].map(changed => ({ phase, changed }))))(
-  'rechecks the displayed creation target after an old $phase arrives (changed: $changed)', async ({ phase, changed }) => {
+  (['project changed', 'disconnected', 'unchanged'] as const).map(boundary => ({ phase, boundary }))))(
+  'rechecks the displayed creation target after an old $phase arrives ($boundary)', async ({ phase, boundary }) => {
     jest.useFakeTimers()
     let resume!: () => void
     const delayed = new Promise<void>(resolve => { resume = resolve })
@@ -808,19 +808,31 @@ it.each((['initial snapshot', 'final snapshot'] as const).flatMap(phase =>
 
       const catalog = view.bootstrap!.agentCatalog!
       const entry = catalog.entries[0]!
-      // Reconnecting with the same pairing can replace the bootstrap catalog.
-      view = { ...view, bootstrap: { ...view.bootstrap!, agentCatalog: { ...catalog,
-        capabilityCatalogRevision: changed ? '2' : catalog.capabilityCatalogRevision,
-        entries: [{ ...entry, project: { ...entry.project!, projectId: changed ? 'project-b' : entry.project!.projectId } }],
-      } }, sessionSummaries: [{ sessionId: 'listed-session', displayTitle: 'Updated session list', state: 2 }] as DesktopNativeView['sessionSummaries'] }
+      if (boundary === 'disconnected') {
+        // A socket read failure marks the view offline while retaining its bootstrap.
+        view = { ...view, connected: false }
+      } else {
+        // Catalog replacement covers the port contract, not a same-page reconnect flow.
+        const changed = boundary === 'project changed'
+        view = { ...view, bootstrap: { ...view.bootstrap!, agentCatalog: { ...catalog,
+          capabilityCatalogRevision: changed ? '2' : catalog.capabilityCatalogRevision,
+          entries: [{ ...entry, project: { ...entry.project!, projectId: changed ? 'project-b' : entry.project!.projectId } }],
+        } }, sessionSummaries: [{ sessionId: 'listed-session', displayTitle: 'Updated session list', state: 2 }] as DesktopNativeView['sessionSummaries'] }
+      }
       await act(() => { jest.advanceTimersByTime(750) })
-      expect(screen.getByRole('button', { name: 'Updated session list' })).toBeTruthy()
+      if (boundary === 'disconnected') expect(screen.getByText('desktopAgent.offline')).toBeTruthy()
+      else expect(screen.getByRole('button', { name: 'Updated session list' })).toBeTruthy()
       await act(async () => { resume() })
 
       const previousActions = phase === 'initial snapshot' ? [] : [{ type: 'acquireCreate', catalogIndex: 0 }]
-      if (changed) {
+      if (boundary !== 'unchanged') {
         expect(execute.mock.calls.map(([action]) => action)).toEqual(previousActions)
         expect(screen.getByText('desktopAgent.error')).toBeTruthy()
+        if (boundary === 'disconnected') {
+          expect(screen.queryByRole('button', { name: 'desktopAgent.newSession' })).toBeNull()
+          expect(screen.queryByText('desktopAgent.creatingSession')).toBeNull()
+          return
+        }
         await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.newSession' }))
         expect(execute.mock.calls.map(([action]) => action)).toEqual([
           ...previousActions, { type: 'acquireCreate', catalogIndex: 0 }, { type: 'create', catalogIndex: 0 },
