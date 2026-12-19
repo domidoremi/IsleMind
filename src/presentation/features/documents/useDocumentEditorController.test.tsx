@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react-native'
 import { usePreventRemove } from 'expo-router/react-navigation'
 import { DocumentRecoveryCursor, SAVED_DOCUMENT_SCHEMA, type DocumentRecoveryContent, type DocumentRepository } from '@/modules/documents/document'
-import { documentRecoveryKey } from '@/modules/documents/documentRecovery'
+import { DocumentRecoveryConflictError, documentRecoveryKey, encodeDocumentRecoveryContent, parseDocumentRecoveryContent } from '@/modules/documents/documentRecovery'
 import { useDocumentEditorController } from './useDocumentEditorController'
 
 const mockConfirm = jest.fn(async () => true)
@@ -221,5 +221,116 @@ it.each(['success', 'failure'])('preserves a new document save when the previous
     await view.unmount()
     oldSave.resolve(oldResult)
     newSave.resolve(newResult)
+  }
+})
+
+it.each(['success', 'failure'])('isolates a new document save from previous-route recovery cleanup %s', async outcome => {
+  const f = fixture()
+  const oldDocument = { ...f.saved, id: 'old', title: 'Old report', body: 'Old saved body' }
+  const newDocument = { ...f.saved, id: 'new', title: 'New report', body: 'New saved body' }
+  const oldDraft = { ...oldDocument, body: 'Old unsaved body' }
+  const newDraft = { ...newDocument, body: 'New unsaved body' }
+  const newResult = { ...newDraft, revision: 'r2' }
+  const oldKey = documentRecoveryKey({ id: oldDocument.id })
+  const newKey = documentRecoveryKey({ id: newDocument.id })
+  const records = new Map<string, { revision: string; payload: string | null }>()
+  let recoverySequence = 0
+  const readRecovery = (key: string) => {
+    const payload = records.get(key)?.payload
+    return payload ? parseDocumentRecoveryContent(JSON.parse(payload), key) : null
+  }
+  const load = jest.fn(async (key: string) => ({
+    cursor: new DocumentRecoveryCursor(key, 'test-generation', records.get(key)?.revision ?? null),
+    content: readRecovery(key),
+  }))
+  const commitRecovery = async (cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null) => {
+    if ((records.get(cursor.key)?.revision ?? null) !== cursor.revision) throw new DocumentRecoveryConflictError()
+    const payload = content === null ? null : encodeDocumentRecoveryContent(content, cursor.key)
+    const revision = `recovery-${++recoverySequence}`
+    records.set(cursor.key, { revision, payload })
+    cursor.revision = revision
+  }
+  const write = jest.fn(commitRecovery)
+  const cleanupStarted = deferred<void>()
+  const oldCleanup = deferred<void>()
+  const newSave = deferred<void>()
+  const get = jest.fn(async (id: string) => id === oldDocument.id ? oldDocument : newDocument)
+  const save = jest.fn(async (...args: Parameters<DocumentRepository['save']>) => {
+    await newSave.promise
+    if (args[3]) await write(args[3], null)
+    return newResult
+  })
+  const repository: DocumentRepository = { ...f.repository, get, save, draftRecovery: { load, write } }
+  let reloadCompletion = Promise.resolve()
+  let saveCompletion = Promise.resolve()
+  mockDocumentId = oldDocument.id
+  const view = await renderHook(() => useDocumentEditorController(repository))
+  try {
+    await act(() => view.result.current.editDraft({ body: oldDraft.body }))
+    expect(readRecovery(oldKey)).toMatchObject({ draft: { body: oldDraft.body }, saved: oldDocument })
+    expect(write).toHaveBeenCalledTimes(1)
+    const oldCursor = write.mock.calls[0]?.[0]
+    expect(oldCursor).toEqual(expect.objectContaining({ key: oldKey }))
+
+    write.mockImplementationOnce(async (cursor, content) => {
+      cleanupStarted.resolve(undefined)
+      await oldCleanup.promise
+      await commitRecovery(cursor, content)
+    })
+    await act(async () => {
+      reloadCompletion = view.result.current.reload()
+      await cleanupStarted.promise
+    })
+    expect(get).toHaveBeenNthCalledWith(2, oldDocument.id, expect.objectContaining({ signal: expect.anything() }))
+    expect(write).toHaveBeenNthCalledWith(2, oldCursor, null)
+    expect(view.result.current.operation).toBe('reload')
+
+    await act(async () => { mockDocumentId = newDocument.id; await view.rerender() })
+    expect(load).toHaveBeenNthCalledWith(2, newKey)
+    expect(get).toHaveBeenNthCalledWith(3, newDocument.id, expect.objectContaining({ signal: expect.anything() }))
+    await act(() => view.result.current.editDraft({ body: newDraft.body }))
+    expect(readRecovery(newKey)).toMatchObject({ draft: { body: newDraft.body }, saved: newDocument })
+    const newCursor = write.mock.calls[2]?.[0]
+    expect(newCursor).toEqual(expect.objectContaining({ key: newKey }))
+    expect(newCursor).not.toBe(oldCursor)
+    await act(() => { saveCompletion = view.result.current.save() })
+    expect(save).toHaveBeenCalledWith(newDocument.id, newDocument.revision, {
+      title: newDocument.title, body: newDraft.body, reviewContext: null,
+    }, newCursor)
+    expect(view.result.current.busy).toBe(true)
+
+    await act(async () => {
+      if (outcome === 'success') oldCleanup.resolve(undefined)
+      else oldCleanup.reject(new Error('Previous document recovery cleanup failed'))
+      await reloadCompletion
+    })
+    expect(view.result.current).toMatchObject({
+      draft: newDraft, saved: newDocument, dirty: true, busy: true, operation: 'save',
+      error: null, recoveryError: null, loading: false,
+    })
+    expect(readRecovery(newKey)).toMatchObject({ draft: { body: newDraft.body }, saved: newDocument })
+    if (outcome === 'success') expect(readRecovery(oldKey)).toBeNull()
+    else expect(readRecovery(oldKey)).toMatchObject({ draft: { body: oldDraft.body }, saved: oldDocument })
+    expect(write.mock.calls.map(([cursor, content]) => ({ key: cursor.key, body: content?.draft.body ?? null }))).toEqual([
+      { key: oldKey, body: oldDraft.body }, { key: oldKey, body: null }, { key: newKey, body: newDraft.body },
+    ])
+
+    await act(async () => { newSave.resolve(undefined); await saveCompletion })
+    expect(view.result.current).toMatchObject({
+      draft: newResult, saved: newResult, dirty: false, busy: false, operation: null,
+      error: null, recoveryError: null, loading: false,
+    })
+    expect(readRecovery(newKey)).toBeNull()
+    if (outcome === 'success') expect(readRecovery(oldKey)).toBeNull()
+    else expect(readRecovery(oldKey)).toMatchObject({ draft: { body: oldDraft.body }, saved: oldDocument })
+    expect(write).toHaveBeenCalledTimes(4)
+    expect(write).toHaveBeenLastCalledWith(newCursor, null)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(f.unexpectedWrite).not.toHaveBeenCalled()
+  } finally {
+    await view.unmount()
+    oldCleanup.resolve(undefined)
+    newSave.resolve(undefined)
+    await Promise.all([reloadCompletion, saveCompletion])
   }
 })
