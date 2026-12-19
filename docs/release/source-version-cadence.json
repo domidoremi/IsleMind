@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.308",
-  "sourceAndroidVersionCode": 433,
-  "includedThroughCommit": "7e7581230b371e1baaad4f3ff752fffaf891eda6",
+  "sourceVersion": "1.1.309",
+  "sourceAndroidVersionCode": 434,
+  "includedThroughCommit": "387112ec7b73b208b28ece37812fd369bf80814e",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.307",
-    "previousVersionCommit": "fd38c386bfcd8c00610e2b15d7833d5a051cf09e",
-    "previousIncludedThroughCommit": "084c10990939c9ede9d36c214f086622a2201b4e",
+    "previousVersion": "1.1.308",
+    "previousVersionCommit": "2bbdc03eea01cf5da6c33b53373a4f0da5a4de51",
+    "previousIncludedThroughCommit": "7e7581230b371e1baaad4f3ff752fffaf891eda6",
     "verifiedLatestPushes": [
-      "7e7581230b371e1baaad4f3ff752fffaf891eda6"
+      "f4ab90cbc42ae3a036b6eaabc8e203abe5795d64",
+      "2d946bbfcbbfbbe1575f4fab7a33e7fcaedbd4eb",
+      "387112ec7b73b208b28ece37812fd369bf80814e"
     ],
-    "checkpointReason": "修复会话锁观察通知异常可能导致对话一直锁定的问题：逐个隔离订阅回调异常，获取锁仍返回释放句柄，释放和其他观察者通知继续正常执行。该问题影响核心对话可靠性，单独纳入源码补丁版本。新增回归修前1项失败、3项通过，修后4项通过；覆盖异常观察者、后续正常观察者、获取和释放状态及重复释放，原有嵌套owner和身份规范化用例保持通过。TypeScript 7.0.2同步API对两个改动文件聚焦检查0诊断，不使用模块类型投影；Jest及类型检查读取守卫blocked=0。独立只读审查无阻塞项。修复已推送并核对远端main，工作流树未变，六个工作流均无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。真机、原生端到端及全仓检查还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "累计三项已验证修复形成源码补丁：工具调用用量合并在仅一侧缺总数时补计该侧输入输出，保留显式总数、零值及分项；运行时间线零条数限制返回空结果；中文空响应错误显示针对性提示并保留HTTP详情。分别通过8、8、36项隔离回归，修前分别有3、3、1项失败；各次测试读取守卫计数为0，仅说明相应运行未触发所设保护规则。独立审查无阻塞项，零值优先级测试已补强。用量数据正确性和诊断展示可靠性的累计改进支持本次补丁升版。供应端解析通常已补总数，混合缺失字段的真实供应端触发还没验证；完整模块集成、类型检查、全仓检查和真机表现还没验证。三个修复均已推送并核对远端main，工作流树未变且无push触发器；Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
