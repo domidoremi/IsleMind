@@ -975,7 +975,8 @@ it('gets access, waits for the submitted message, and shows a reply that arrives
   const screen = await render(element())
   await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'First message')
   const send = screen.getByRole('button', { name: 'desktopAgent.send' })
-  await act(async () => { fireEvent.press(send); fireEvent.press(send) })
+  const pressSend = retainedPress(send)
+  await act(async () => { pressSend(); pressSend() })
   expect(f.execute.mock.calls.map(([action]) => action).filter(action => ['session', 'acquireSession', 'send'].includes(action.type))).toEqual([
     { type: 'session', sessionId: 'remote-session' },
     { type: 'acquireSession', sessionId: 'remote-session', sessionRevision: '8' },
@@ -1211,7 +1212,8 @@ it('acquires access only on an explicit approval decision and submits it once', 
   await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.reviewApproval' }))
   expect(f.execute.mock.calls.some(([action]) => action.type === 'acquireSession' || action.type === 'approve')).toBe(false)
   const allow = screen.getByRole('button', { name: 'desktopAgent.allowOnce' })
-  await act(async () => { fireEvent.press(allow); fireEvent.press(allow) })
+  const pressAllow = retainedPress(allow)
+  await act(async () => { pressAllow(); pressAllow() })
   expect(f.execute.mock.calls.map(([action]) => action).filter(action => ['acquireSession', 'approve'].includes(action.type))).toEqual([
     { type: 'acquireSession', sessionId: 'remote-session', sessionRevision: '7' },
     { type: 'approve', sessionId: 'remote-session', sessionRevision: '7', approvalId: 'approval-a', decision: 1 },
