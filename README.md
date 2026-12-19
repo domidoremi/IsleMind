@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.310` |
-| Source Android versionCode | `435` |
+| Current source version | `1.1.311` |
+| Source Android versionCode | `436` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Fixed repeated stream cleanup and lost replacement tasks when cleanup callbacks reenter.
-- Fixed duplicate lock-state notifications when an observer resubscribes during an update.
-- Fixed duplicate runtime-event notifications when an observer resubscribes during delivery.
+- Fixed options that could not be selected, deselected, or submitted correctly in desktop questions.
+- Late compression-state results are no longer used after a conversation request is canceled.
 
-[Full update notes](docs/release/v1.1.310.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.311.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

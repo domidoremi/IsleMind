@@ -17,20 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.310",
-  "sourceAndroidVersionCode": 435,
-  "includedThroughCommit": "6f6880563825ad18921eb3088c14718ac1188f3f",
+  "sourceVersion": "1.1.311",
+  "sourceAndroidVersionCode": 436,
+  "includedThroughCommit": "6715b21bf062fa5f883d33f4c158103a2e70cf38",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.309",
-    "previousVersionCommit": "e34baa0d28325018bed4f2dbb6cdfd9c38c0cb27",
-    "previousIncludedThroughCommit": "387112ec7b73b208b28ece37812fd369bf80814e",
+    "previousVersion": "1.1.310",
+    "previousVersionCommit": "6a0e6603416e00706df11f27ce3420aa90d6c66d",
+    "previousIncludedThroughCommit": "6f6880563825ad18921eb3088c14718ac1188f3f",
     "verifiedLatestPushes": [
-      "fba5a6f46641912d9a188de9bf2faeb03185ef2e",
-      "220bfcc32ff8856992335a3062a7605dfb605319",
-      "6f6880563825ad18921eb3088c14718ac1188f3f"
+      "2b7cda60553190aa5be4b29650d0e2b7aa28bc17",
+      "d79b906e736976c28a141d8a1f183fcdf9017b0f",
+      "67dd1a575edee68899732798affd3f00a07f7abc",
+      "030a22b66e009ef526f8c4eeed6beb12698ef7a4",
+      "df07dd03cea952cbb42383257d14536ce85c8657",
+      "6715b21bf062fa5f883d33f4c158103a2e70cf38"
     ],
-    "checkpointReason": "清理与通知回调边界的累计可靠性修复支持本次源码补丁：流式任务清理在执行回调前按身份移除当前任务，避免重入重复清理和误删替代任务；会话锁和运行事件按订阅快照通知，避免重订阅重复通知并保留立即取消尚未执行回调的行为。分别通过11、7、5项隔离回归，修前分别有8、2、2项失败；流式清理与会话锁各通过两文件严格类型检查，运行事件未做类型检查且日志追加与脱敏使用测试替身。各次测试读取守卫计数为0，仅说明相应运行未触发所设保护规则。独立审查无阻塞项。生产回调是否触发这些重入路径、真实日志脱敏和持久化、完整集成、全仓检查与原生真机表现还没验证。三个修复已推送并核对远端main；工作流树未变且无push触发器，Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "桌面问答答案正确性修复支持本次源码补丁：多选完整保留含换行及空字符串的选项ID；单选区分未回答与空ID，内部选项标记兼容实际Web控件。相关154项隔离回归通过，包含真实Web选择控件的双主题回归。会话请求向压缩状态查询透传原取消信号，取消后不再使用晚到结果；该项沿用此前隔离回归，本次未重跑，不承诺中断存储读取或立即停止整个规划。另补充跨文档异步读写与恢复清理隔离回归，未改文档生产逻辑。随后两处同批双击测试修正通过111项隔离检查，overlapping act警告从6条降至0条，原有1条VirtualizedList警告保留。读取守卫计数为0仅说明各次运行未触发所设规则。独立审查无阻塞项。完整集成、全仓检查和原生真机表现还没验证。所列提交均已推送并核对远端main；远端工作流树未变且无push触发器，Actions最新完整清单因先前GitHub API HTTP403额度耗尽还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
