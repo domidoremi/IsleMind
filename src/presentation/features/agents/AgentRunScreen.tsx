@@ -34,7 +34,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   onOpenConversation?(conversationId: string, messageId?: string): void
   loadWorkspaceEditReview?: (pending: Pick<PendingModelOperation, 'operationId' | 'continuationState'>, signal: AbortSignal) => Promise<string | undefined>
 }) {
-  const { t } = useTranslation(); const { colors } = useAppTheme()
+  const { t, i18n } = useTranslation(); const { colors } = useAppTheme()
+  const locale = i18n?.resolvedLanguage ?? i18n?.language
   const layout = useWorkspaceLayout()
   const [run, setRun] = useState<AssistantRun>(); const [budget, setBudget] = useState<RunBudgetSnapshot>()
   const [sources, setSources] = useState<Awaited<ReturnType<AgentTaskPort['sources']>>>([])
@@ -226,7 +227,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
           label={t(expiry?.expired ? 'agentTasks.confirmationExpired' : 'agentTasks.status.awaiting-confirmation')} title={t('agentTasks.confirmation')}
           body={t('agentTasks.confirmationScope')}>
           {expiry ? <Text accessibilityLiveRegion="polite" style={body}>{expiry.expired ? t('agentTasks.confirmationExpiredHint')
-            : t('agentTasks.confirmationExpires', { time: new Date(expiry.expiresAt).toLocaleTimeString() })}</Text> : null}
+            : t('agentTasks.confirmationExpires', { time: new Date(expiry.expiresAt).toLocaleTimeString(locale) })}</Text> : null}
           {preview ? <>
             <Text selectable style={[typography.label, { color: colors.text }]}>{preview.operation}</Text>
             {preview.total ? <Text style={body}>{t('agentTasks.queuePosition', { position: preview.position, total: preview.total })}</Text> : null}
@@ -299,7 +300,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       </AgentSection> : null}
       <AgentSection title={t('taskExperience.executionDetails')} testID="agent-run-metadata">
         <Text selectable style={body}>{run.id}</Text>
-        <Text style={body}>{new Date(run.createdAt).toLocaleString()}</Text>
+        <Text style={body}>{new Date(run.createdAt).toLocaleString(locale)}</Text>
         <Text selectable style={body}>{run.providerId} · {run.model}</Text>
         {run.failure?.code ? <Text selectable style={body}>{sanitizeTraceDisplayText(run.failure.code, 120)}</Text> : null}
         {totals && budget ? <WorkspaceSurface role="support" style={{ gap: 8 }}>

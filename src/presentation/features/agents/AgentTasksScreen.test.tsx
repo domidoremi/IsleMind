@@ -2,6 +2,7 @@ import { act, fireEvent, render, waitFor, within } from '@testing-library/react-
 import { AccessibilityInfo, Platform, type View } from 'react-native'
 import { AgentTasksScreen } from './AgentTasksScreen'
 import { AgentRunScreen } from './AgentRunScreen'
+import { agentConfirmationExpiry } from './agentRunPresentation'
 import { createAgentDefinition, type AssistantRun, type AssistantRunProjection, type RunJournalEntry, type OperationActivityPage } from '@/modules/assistant-runtime'
 import { createRunBudget } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
@@ -14,19 +15,23 @@ import { getColors } from '@/theme/colors'
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
 let mockFocused = true
+let mockLanguage: string | undefined
+let mockResolvedLanguage: string | undefined
 const mockConfirm = jest.fn()
 const mockNotice = jest.fn()
 const mockDispatch = jest.fn()
 let mockRemove: (event: { data: { action: unknown } }) => void
 let mockBrowserLeave: BrowserLeave
-beforeEach(() => { mockTheme = 'minimal'; mockMode = 'light'; mockFocused = true; mockConfirm.mockReset().mockResolvedValue(false); mockNotice.mockClear(); mockDispatch.mockClear() })
+beforeEach(() => { mockTheme = 'minimal'; mockMode = 'light'; mockFocused = true; mockLanguage = undefined; mockResolvedLanguage = undefined; mockConfirm.mockReset().mockResolvedValue(false); mockNotice.mockClear(); mockDispatch.mockClear() })
 
 jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }), useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]) }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => ({ useBrowserLeaveGuard: (_blocked: boolean, leave: BrowserLeave) => { mockBrowserLeave = leave } }))
 jest.mock('@/components/ui/isle', () => ({ ...jest.requireActual('@/components/ui/isle'), useIsleDialog: () => ({ confirm: mockConfirm, notice: mockNotice }) }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { shown: number; count: number }) =>
-  key === 'taskExperience.pageCount' ? `Showing ${values?.shown} of ${values?.count} records on this page` : key,
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { shown?: number; count?: number; time?: string }) =>
+  key === 'taskExperience.pageCount' ? `Showing ${values?.shown} of ${values?.count} records on this page`
+    : key === 'agentTasks.confirmationExpires' ? `${key}: ${values?.time}` : key,
+  i18n: { language: mockLanguage, resolvedLanguage: mockResolvedLanguage },
 }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const colors = require('@/theme/colors').getColors(mockMode, mockTheme)
@@ -74,6 +79,50 @@ function workspaceEditProposal(name: string): NonNullable<AssistantRun['pendingM
       path: `workspace/${name}.txt`, text: 'Synthetic proposed text', expectedRevision: 'absent:v1',
     } } } }
 }
+
+it.each([
+  { language: 'zh-CN', resolvedLanguage: 'zh-CN', locale: 'zh-CN' },
+  { language: 'en', resolvedLanguage: 'en', locale: 'en' },
+  { language: 'ja', resolvedLanguage: 'ja', locale: 'ja' },
+])('formats run dates and confirmation times using the app locale ($locale)', async ({ language, resolvedLanguage, locale }) => {
+  mockLanguage = language; mockResolvedLanguage = resolvedLanguage
+  const pending = workspaceEditProposal('dates')
+  const fx = fixture({ createdAt: Date.UTC(2026, 0, 14, 17, 42, 9), status: 'awaiting-confirmation', pendingModelOperation: pending })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  try {
+    const expiry = agentConfirmationExpiry(fx.run, Date.now())!
+    await view.findByText(`agentTasks.confirmationExpires: ${new Date(expiry.expiresAt).toLocaleTimeString(locale)}`)
+    await fireEvent.press(view.getByTestId('agent-run-metadata-toggle'))
+    expect(within(view.getByTestId('agent-run-metadata')).getByText(new Date(fx.run.createdAt).toLocaleString(locale))).toBeTruthy()
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+    expect(fx.mocks.approve).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('updates visible run dates after a language change without reloading or changing the run', async () => {
+  mockLanguage = 'en'; mockResolvedLanguage = 'en'
+  const pending = workspaceEditProposal('language-switch')
+  const fx = fixture({ createdAt: Date.UTC(2026, 0, 14, 17, 42, 9), status: 'awaiting-confirmation', pendingModelOperation: pending })
+  const expiry = agentConfirmationExpiry(fx.run, Date.now())!
+  const element = () => <AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element())
+  try {
+    await view.findByTestId('agent-run-status')
+    await fireEvent.press(view.getByTestId('agent-run-metadata-toggle'))
+    const reads = fx.mocks.get.mock.calls.length
+    for (const locale of ['en', 'zh-CN', 'ja']) {
+      mockLanguage = locale; mockResolvedLanguage = locale
+      await view.rerender(element())
+      expect(within(view.getByTestId('agent-run-metadata')).getByText(new Date(fx.run.createdAt).toLocaleString(locale))).toBeTruthy()
+      expect(view.getByText(`agentTasks.confirmationExpires: ${new Date(expiry.expiresAt).toLocaleTimeString(locale)}`)).toBeTruthy()
+    }
+    expect(fx.mocks.get).toHaveBeenCalledTimes(reads)
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+    expect(fx.mocks.resume).not.toHaveBeenCalled()
+    expect(fx.mocks.approve).not.toHaveBeenCalled()
+    expect(fx.run.createdAt).toBe(Date.UTC(2026, 0, 14, 17, 42, 9))
+  } finally { await view.unmount() }
+})
 
 it.each(['rejects', 'returns no diff'])('retries the same workspace edit preview after it %s without approving it', async outcome => {
   const pending = workspaceEditProposal('first')
