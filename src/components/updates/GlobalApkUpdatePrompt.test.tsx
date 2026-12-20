@@ -17,8 +17,9 @@ const mockDialog = {
   subscribeDialogs: (listener: () => void) => { mockDialogListeners.add(listener); return () => { mockDialogListeners.delete(listener) } },
 }
 const mockTranslate = (key: string) => key
+let mockTranslator = mockTranslate
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => mockDialog }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslator }) }))
 jest.mock('./useApkUpdatePrompt', () => ({ useApkUpdatePrompt: () => mockPrompt }))
 jest.mock('./useAutomaticApkUpdateInstall', () => ({ useAutomaticApkUpdateInstall: () => mockStartInstall }))
 
@@ -45,6 +46,7 @@ function reminderPatch(patch: Partial<typeof initial.settings>) {
 beforeEach(() => {
   jest.useFakeTimers()
   jest.clearAllMocks()
+  mockTranslator = mockTranslate
   mockStartInstall.mockResolvedValue(true)
   clearAutomaticApkUpdatePromptSession()
   mockDialogPending = false
@@ -224,4 +226,28 @@ it('disposes pending deadlines and claims when the application root unmounts', a
   expect(mockDialogListeners.size).toBe(0)
   expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
   expect(mockStartInstall).not.toHaveBeenCalled()
+})
+
+it('reports each invalid manifest check once without reopening on translator changes', async () => {
+  const firstError: ApkUpdateResult = { status: 'error', reason: 'manifest_invalid', message: 'Signature mismatch' }
+  const screen = await render(<GlobalApkUpdatePrompt update={firstError} />)
+  expect(mockDialog.notice).toHaveBeenCalledTimes(1)
+  expect(mockDialog.notice).toHaveBeenCalledWith({
+    title: 'settings.apkCheckFailed',
+    message: 'Signature mismatch',
+    tone: 'danger',
+  })
+
+  mockTranslator = (key: string) => `ja:${key}`
+  await screen.rerender(<GlobalApkUpdatePrompt update={firstError} />)
+  expect(mockDialog.notice).toHaveBeenCalledTimes(1)
+
+  const retriedError: ApkUpdateResult = { status: 'error', reason: 'manifest_invalid', message: 'Signature mismatch' }
+  await screen.rerender(<GlobalApkUpdatePrompt update={retriedError} />)
+  expect(mockDialog.notice).toHaveBeenCalledTimes(2)
+  expect(mockDialog.notice).toHaveBeenLastCalledWith({
+    title: 'ja:settings.apkCheckFailed',
+    message: 'Signature mismatch',
+    tone: 'danger',
+  })
 })

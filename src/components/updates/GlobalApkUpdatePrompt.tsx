@@ -30,12 +30,21 @@ export function GlobalApkUpdatePrompt({ update }: { update: ApkUpdateResult | nu
   const ignoredKey = JSON.stringify(ignored)
   const latest = useRef({ prompt, dialog, t, startInstall, release })
   latest.current = { prompt, dialog, t, startInstall, release }
+  const reportedError = useRef<ApkUpdateResult | undefined>(undefined)
 
   useEffect(() => {
-    if (update?.status === 'error' && update.reason === 'manifest_invalid') {
-      dialog.notice({ title: t('settings.apkCheckFailed'), message: update.message, tone: 'danger' })
+    if (update?.status !== 'error' || update.reason !== 'manifest_invalid') {
+      reportedError.current = undefined
+      return
     }
-  }, [dialog, t, update?.status, update?.reason, update?.message])
+    if (reportedError.current === update) return
+    reportedError.current = update
+    latest.current.dialog.notice({
+      title: latest.current.t('settings.apkCheckFailed'),
+      message: update.message,
+      tone: 'danger',
+    })
+  }, [update])
 
   useEffect(() => {
     mounted.current = true
