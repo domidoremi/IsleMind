@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.323` |
-| ソースの Android バージョンコード | `448` |
+| 現在のソースバージョン | `1.1.324` |
+| ソースの Android バージョンコード | `449` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,10 +61,9 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
-- 古い MCP リクエストのエラーが遅れて届いても、再接続したサーバーを中断しなくなりました。
-- MCP の検出に失敗した後は、次回の検出で新しい接続を使い、処理中のほかの呼び出しを維持します。
+- 古い MCP リクエストのエラーが遅れて届いても、新しいセッションのネゴシエーションを繰り返さなくなりました。
 
-[更新内容の全文](docs/release/v1.1.323.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.324.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 

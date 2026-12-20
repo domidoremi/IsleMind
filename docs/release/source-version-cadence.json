@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.323",
-  "sourceAndroidVersionCode": 448,
-  "includedThroughCommit": "17093981b61a82235d9b80308cc3e8d85837f09a",
+  "sourceVersion": "1.1.324",
+  "sourceAndroidVersionCode": 449,
+  "includedThroughCommit": "85d9b8ada3f8355d7e54f5c21145695407908f31",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.322",
-    "previousVersionCommit": "19323ebb74bad89f8be5ad16cc557cfa5cbd01d4",
-    "previousIncludedThroughCommit": "ff4a1091240778e643f5db51a39361b4bd775f6e",
+    "previousVersion": "1.1.323",
+    "previousVersionCommit": "162a0b3e2697ed59fd9c57bf2416182bca52bb21",
+    "previousIncludedThroughCommit": "17093981b61a82235d9b80308cc3e8d85837f09a",
     "verifiedLatestPushes": [
-      "17093981b61a82235d9b80308cc3e8d85837f09a"
+      "85d9b8ada3f8355d7e54f5c21145695407908f31"
     ],
-    "checkpointReason": "MCP普通失败清理移到仍拥有连接实例的adapter内，防止旧工具请求或目录错误持久化完成后按ID清理替代连接；发现失败只驱逐缓存，保留其他在途调用和已协商会话。bootstrap同址与异址迟到失败、目录持久化等待期间重连三项回归修复前失败，修复后通过；覆盖旧缓存驱逐后的并行旧调用失败，三组Jest共26项、adapter传输5组及受影响兼容性块8项断言通过。6个改动文件解析转译、LF和精确差异检查通过，用户WIP读取均被保护。修复提交已推送并核对远端main，远端6个工作流SHA未变，无普通push触发；完整Actions任务清单还没验证。完整兼容性harness、全仓语义类型检查、完整应用和Android真机还没验证。依据MCP重连可靠性修复和定向验证更新源码补丁版本及Android版本码；APK候选和历史发布身份不变，不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "MCP HTTP请求仅能使自己捕获的协商对象失效，旧会话的迟到错误不再清除后继协商结果或在途初始化；保留当前会话失效与工具调用的连接级失效策略。latest和legacy两种协议下新协商在途或已完成共4项Jest修复前失败、修复后通过；原bootstrap和目录组合26项及adapter传输5组通过。独立纯HTTP公开API探针验证clearSession后完成的新协商保留且仅协商2次。2个改动文件解析转译、LF和精确差异检查通过，用户WIP读取均被保护。修复提交已推送并核对远端main，远端6个工作流SHA未变，无普通push触发；完整Actions任务清单还没验证。完整兼容性harness、全仓语义类型检查、完整应用和Android真机还没验证。依据并行MCP请求重连可靠性修复及定向验证更新源码补丁版本和Android版本码；APK候选和历史发布身份不变，不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
