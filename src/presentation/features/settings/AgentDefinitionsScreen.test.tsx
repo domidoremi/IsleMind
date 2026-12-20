@@ -313,6 +313,28 @@ it.each([20, 21])('paginates %i saved assistants without opening an empty page',
   expect(next()).toBeDisabled()
 })
 
+it.each([
+  { name: 'NFC names with an NFD query', savedName: 'Caf\u00e9', query: 'Cafe\u0301' },
+  { name: 'NFD names with an NFC query', savedName: 'Cafe\u0301', query: 'Caf\u00e9' },
+])('finds $name without changing the saved spelling or ignoring accents', async ({ savedName, query }) => {
+  const { management } = fixture()
+  const saved = createAgentDefinition({ id: 'cafe-agent', name: savedName, providerId: 'provider', modelId: 'model' })
+  const unaccented = createAgentDefinition({ id: 'plain-agent', name: 'Cafe', providerId: 'provider', modelId: 'model' })
+  management.list.mockResolvedValue([saved, unaccented])
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  try {
+    await view.findByTestId('agent-definition-cafe-agent')
+    expect(view.getByTestId('agent-definition-plain-agent')).toBeTruthy()
+    await fireEvent.changeText(view.getByTestId('agent-definitions-search'), query)
+    expect(await view.findByTestId('agent-definition-cafe-agent')).toBeTruthy()
+    expect(view.queryByTestId('agent-definition-plain-agent')).toBeNull()
+    expect(view.getByTestId('agent-definitions-search')).toHaveProp('value', query)
+    expect(saved.name).toBe(savedName)
+    expect(management.save).not.toHaveBeenCalled()
+    expect(management.remove).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it.each([20, 21])('paginates %i matching assistants across the catalog rather than the current browse page', async total => {
   const { original, management } = fixture()
   const saved = Array.from({ length: 65 }, (_, index) => {

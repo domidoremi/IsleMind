@@ -80,14 +80,14 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const providerLabels = useMemo(() => new Map(providers.map(provider => [provider.id,
     resolveProviderConnectionLabel(provider, providers, providerFallbackName)] as const)), [providers, providerFallbackName])
   const [query, setQuery] = useState('')
-  const search = query.trim().toLocaleLowerCase()
+  const search = query.trim().normalize('NFC').toLocaleLowerCase()
   const matches = useMemo(() => {
     if (!search) return undefined
     const providerNames = new Map(providers.map(provider => [provider.id, provider.name]))
     return (item: AgentDefinition) => {
       const { providerId, modelId } = item.modelBinding
       return [item.name, item.instructions, modelId, providerLabels.get(providerId) ?? '', providerNames.get(providerId) ?? providerId]
-        .some(value => value.toLocaleLowerCase().includes(search))
+        .some(value => value.normalize('NFC').toLocaleLowerCase().includes(search))
     }
   }, [search, providers, providerLabels])
   const scope = useMemo<AgentPageScope>(() => ({ management, matches }), [management, matches])
