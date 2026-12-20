@@ -202,7 +202,7 @@ export function useBootstrap() {
         }))
         void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {
           const { clearStagedApkDownloads } = await import('@/services/apkInstallCache')
-          await clearStagedApkDownloads()
+          await clearStagedApkDownloads({ preserveActive: true })
           if (mounted && !recoveryController.signal.aborted && results[1].status === 'fulfilled') {
             setState((current) => ({ ...current, updateChecksReady: true }))
           }

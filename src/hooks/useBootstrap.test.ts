@@ -129,6 +129,7 @@ it('reports an active staged cleanup failure without closing startup admission',
   await waitFor(() => expect(hook.result.current.errorCount).toBe(1))
   expect(hook.result.current.ready).toBe(true)
   expect(hook.result.current.updateChecksReady).toBe(false)
+  expect(clearStagedApkDownloads).toHaveBeenCalledWith({ preserveActive: true })
   expect(mockSetError).toHaveBeenCalledWith('bootstrap.failed')
   await hook.unmount()
 })

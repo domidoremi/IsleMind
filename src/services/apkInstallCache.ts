@@ -1,6 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy'
 
 const APK_CLEANUP_MARKER_PREFIX = 'islemind-apk-cleanup-'
+const activePreparedApks = new Set<string>()
 
 export async function discardDownloadedApk(uri: string): Promise<void> {
   if (!isCacheFileUri(uri)) return
@@ -8,6 +9,8 @@ export async function discardDownloadedApk(uri: string): Promise<void> {
   try {
     await FileSystem.deleteAsync(uri, { idempotent: true })
   } catch {
+    // Keep failed deletions protected until the next process can retry startup cleanup.
+    activePreparedApks.add(uri)
     // A partial download can fail before the normal cleanup marker is written.
     if (markerUri) {
       const marker = await FileSystem.getInfoAsync(markerUri).catch(() => undefined)
@@ -15,6 +18,7 @@ export async function discardDownloadedApk(uri: string): Promise<void> {
     }
     return
   }
+  activePreparedApks.delete(uri)
   if (!markerUri) return
   // The marker filename is derived from a hash. Only remove our own record.
   const stagedUri = await FileSystem.readAsStringAsync(markerUri, { encoding: FileSystem.EncodingType.UTF8 }).catch(() => undefined)
@@ -25,6 +29,7 @@ export async function markDownloadedApkForCleanup(uri: string): Promise<void> {
   if (!isCacheApkUri(uri)) return
   const markerUri = stagedApkCleanupMarkerUri(uri)
   if (!markerUri) return
+  activePreparedApks.add(uri)
   try {
     await FileSystem.writeAsStringAsync(markerUri, uri, { encoding: FileSystem.EncodingType.UTF8 })
   } catch {
@@ -33,7 +38,7 @@ export async function markDownloadedApkForCleanup(uri: string): Promise<void> {
   }
 }
 
-export async function clearStagedApkDownloads(): Promise<number> {
+export async function clearStagedApkDownloads(options: { preserveActive?: boolean } = {}): Promise<number> {
   const cacheDirectory = normalizedCacheDirectory()
   if (!cacheDirectory) return 0
   let entries: string[]
@@ -50,6 +55,7 @@ export async function clearStagedApkDownloads(): Promise<number> {
     try {
       const stagedUri = await FileSystem.readAsStringAsync(markerUri, { encoding: FileSystem.EncodingType.UTF8 })
       if (isCacheApkUri(stagedUri)) {
+        if (options.preserveActive && activePreparedApks.has(stagedUri)) continue
         await FileSystem.deleteAsync(stagedUri, { idempotent: true })
         deleted += 1
       }

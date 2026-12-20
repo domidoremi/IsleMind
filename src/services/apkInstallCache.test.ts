@@ -22,6 +22,11 @@ const firstMarker = `file:///cache/${firstName}`
 const secondMarker = `file:///cache/${secondName}`
 const firstApk = 'file:///cache/first.apk'
 const secondApk = 'file:///cache/second.apk'
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(yes => { resolve = yes })
+  return { promise, resolve }
+}
 
 beforeEach(() => {
   getInfo.mockReset().mockImplementation(async uri => ({ exists: false, uri, isDirectory: false }))
@@ -70,6 +75,24 @@ it('does not mask cancellation if the cleanup marker is unavailable', async () =
   readMarker.mockRejectedValueOnce(new Error('No marker'))
   await expect(discardDownloadedApk(firstApk)).resolves.toBeUndefined()
   expect(removeFile.mock.calls.map(([file]) => file)).toEqual([firstApk])
+})
+
+it('preserves a prepared APK that finishes while startup cache cleanup lists old entries', async () => {
+  let resolveListing!: (files: string[]) => void
+  const entered = deferred<void>()
+  readDirectory.mockImplementationOnce(() => {
+    entered.resolve()
+    return new Promise(resolve => { resolveListing = resolve })
+  })
+  const cleaning = clearStagedApkDownloads({ preserveActive: true })
+  await entered.promise
+  await markDownloadedApkForCleanup(secondApk)
+  resolveListing([firstName, secondName])
+  await expect(cleaning).resolves.toBe(1)
+  expect(removeFile.mock.calls.map(([file]) => file)).toEqual([firstApk, firstMarker])
+  expect(readMarker).toHaveBeenCalledWith(secondMarker, { encoding: 'utf8' })
+  await expect(clearStagedApkDownloads()).resolves.toBe(2)
+  expect(removeFile.mock.calls.slice(-4).map(([file]) => file)).toEqual([firstApk, firstMarker, secondApk, secondMarker])
 })
 
 it('cleans each staged APK and its marker and reports completed removals', async () => {
