@@ -303,7 +303,8 @@ export async function callMcpTool(
       })
       return cancelledMcpResult(server, toolName, tool, startedAt)
     }
-    mcpExecution.invalidate(server)
+    // The client retires its failed owner before rejecting. The same server ID
+    // may already belong to a replacement by the time this catch runs.
     await logMcpOperation({
       phase: 'tool_call',
       server,

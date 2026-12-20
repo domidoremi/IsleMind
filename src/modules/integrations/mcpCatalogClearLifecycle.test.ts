@@ -128,3 +128,130 @@ it('keeps an active discovery usable when durable catalog deletion fails', async
     f.dispose()
   }
 })
+
+function failedDiscoveryFixture(holdErrorWrite = false) {
+  const original = server()
+  let saved = [original]
+  let failFirstList = true
+  let holdReplacementPage = false
+  let replacementSignal: AbortSignal | undefined
+  const errorWriteStarted = deferred<void>()
+  const releaseErrorWrite = deferred<void>()
+  const replacementPageStarted = deferred<void>()
+  const releaseReplacementPage = deferred<void>()
+  if (!holdErrorWrite) releaseErrorWrite.resolve()
+  const calls: { method: string }[] = []
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const request = JSON.parse(String(init?.body))
+    calls.push({ method: request.method })
+    const respond = (result: Record<string, unknown>) => ({
+      ok: true, status: 200, headers: { get: () => null },
+      text: async () => JSON.stringify({ jsonrpc: '2.0', id: request.id, result }),
+    }) as unknown as Response
+    if (request.method === 'server/discover') {
+      return respond({ supportedVersions: ['2026-07-28'], capabilities: { tools: {} } })
+    }
+    if (request.method !== 'tools/list') throw new Error(`Unexpected MCP request: ${request.method}`)
+    if (failFirstList) {
+      failFirstList = false
+      return respond({ tools: null })
+    }
+    if (holdReplacementPage) {
+      holdReplacementPage = false
+      replacementSignal = init?.signal ?? undefined
+      replacementPageStarted.resolve()
+      await releaseReplacementPage.promise
+    }
+    return respond({ tools: [] })
+  })
+  const client = createMcpClientAdapter()
+  const log = jest.fn(async () => undefined)
+  const catalog = createMcpCatalogPolicy({
+    builtinServerId: 'builtin',
+    loadServers: async () => saved,
+    saveServers: async next => {
+      saved = [...next]
+      if (next.some(item => item.status === 'error')) {
+        errorWriteStarted.resolve()
+        await releaseErrorWrite.promise
+      }
+    },
+    builtinServer: () => ({ ...server('builtin'), url: 'islemind://builtin' }),
+    discover: client.discover,
+    invalidateSession: client.invalidate,
+    reconcileSessions: client.reconcile,
+    normalizeServerUrl: value => value.url,
+    isAllowedServerUrl: value => value.id === 'builtin' || value.url.startsWith('https://'),
+    explicitHttpOnlyErrorText: () => 'HTTP transport required',
+    logOperation: log,
+    now: () => 100,
+  })
+  return {
+    original, client, catalog, calls, log, errorWriteStarted, releaseErrorWrite,
+    replacementPageStarted, releaseReplacementPage,
+    holdReplacement: () => { holdReplacementPage = true },
+    signal: () => replacementSignal,
+    saved: () => saved,
+    dispose: () => { client.reconcile([]); fetch.mockRestore() },
+  }
+}
+
+it('records an ordinary discovery failure and renegotiates before the next catalog refresh', async () => {
+  const f = failedDiscoveryFixture()
+  try {
+    const failed = await f.catalog.refreshManifest(f.original)
+    expect(failed).toMatchObject({ status: 'error', lastError: 'MCP tools/list returned an invalid list.' })
+    expect(f.saved()).toEqual([failed])
+    expect(f.log).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'error', detail: 'refresh_failed',
+      error: expect.objectContaining({ message: failed.lastError }),
+    }))
+
+    await expect(f.catalog.refreshManifest(failed)).resolves.toMatchObject({ status: 'connected' })
+    expect(f.calls.filter(call => call.method === 'server/discover')).toHaveLength(2)
+  } finally {
+    f.dispose()
+  }
+})
+
+it('does not let a delayed discovery failure invalidate a same-configuration replacement owner', async () => {
+  const f = failedDiscoveryFixture(true)
+  const refreshing = f.catalog.refreshManifest(f.original)
+  let replacement: Promise<{ value?: unknown; error?: unknown }> | undefined
+  try {
+    await f.errorWriteStarted.promise
+    expect(f.saved()[0]).toMatchObject({ status: 'error' })
+
+    // Rebuild the client while the old catch is awaiting its durable error write.
+    // The ID, URL and transport stay equal, so a configuration snapshot cannot
+    // distinguish the retired owner from this replacement (the ABA case).
+    f.client.invalidate(f.original)
+    f.holdReplacement()
+    replacement = f.client.discover({ ...f.original }).then(
+      value => ({ value }),
+      (error: unknown) => ({ error }),
+    )
+    await f.replacementPageStarted.promise
+    expect(f.signal()?.aborted).toBe(false)
+    expect(f.calls.filter(call => call.method === 'server/discover')).toHaveLength(2)
+
+    f.releaseErrorWrite.resolve()
+    const failed = await refreshing
+    expect(failed).toMatchObject({ status: 'error', lastError: 'MCP tools/list returned an invalid list.' })
+    expect(f.log).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'error', detail: 'refresh_failed',
+      error: expect.objectContaining({ message: failed.lastError }),
+    }))
+    expect(f.signal()?.aborted).toBe(false)
+
+    f.releaseReplacementPage.resolve()
+    expect(await replacement).toMatchObject({ value: { tools: [] } })
+    await f.client.discover(f.original)
+    expect(f.calls.filter(call => call.method === 'server/discover')).toHaveLength(2)
+  } finally {
+    f.releaseErrorWrite.resolve()
+    f.releaseReplacementPage.resolve()
+    await Promise.allSettled([refreshing, replacement])
+    f.dispose()
+  }
+})

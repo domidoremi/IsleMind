@@ -38,6 +38,7 @@ function fixture() {
   mockClient = createMcpClientAdapter()
   const pending = new Map<string, { started: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>>; signal?: AbortSignal }>()
   let negotiations = 0
+  let failNextList = false
   const failure = new Error('Synthetic remote failure')
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
     const request = JSON.parse(String(init?.body))
@@ -49,10 +50,13 @@ function fixture() {
       negotiations += 1
       return respond({ supportedVersions: ['2026-07-28'], capabilities: { tools: {} } })
     }
-    if (request.method === 'tools/list') return respond({ tools: [] })
+    if (request.method === 'tools/list') {
+      const tools = failNextList ? null : []
+      failNextList = false
+      return respond({ tools })
+    }
     if (request.method !== 'tools/call') throw new Error(`Unexpected MCP request: ${request.method}`)
     const label = request.params.arguments.label
-    if (label === 'failure') throw failure
     const held = pending.get(label)
     if (held) {
       held.signal = init?.signal ?? undefined
@@ -60,6 +64,7 @@ function fixture() {
       // Model a response that reaches the caller after cancellation.
       await held.release.promise
     }
+    if (label === 'failure') throw failure
     return respond({ content: [{ type: 'text', text: label }] })
   })
   return {
@@ -69,6 +74,7 @@ function fixture() {
       return held
     },
     negotiations: () => negotiations,
+    failDiscovery: () => { failNextList = true },
     async dispose() {
       for (const held of pending.values()) held.release.resolve()
       mockClient.reconcile([])
@@ -137,5 +143,78 @@ it('still invalidates the session after an ordinary remote call failure', async 
     expect(f.negotiations()).toBe(2)
   } finally {
     await f.dispose()
+  }
+})
+
+it.each(['same endpoint', 'new endpoint'] as const)(
+  'keeps a replacement at the %s alive when an ordinary failure reaches the bootstrap late',
+  async endpoint => {
+    const f = fixture()
+    const replacement = f.hold('replacement')
+    const adapterRejected = deferred<void>()
+    const forwardFailure = deferred<void>()
+    const execute = mockClient.executeTool
+    jest.spyOn(mockClient, 'executeTool').mockImplementationOnce(async input => {
+      try {
+        return await execute(input)
+      } catch (error) {
+        // The real adapter has already released its operation. Hold only the
+        // error delivery to the application policy and bootstrap catch.
+        adapterRejected.resolve()
+        await forwardFailure.promise
+        throw error
+      }
+    })
+    const staleCall = callMcpTool(server, 'inspect', { label: 'failure' })
+    let nextCall: ReturnType<typeof callMcpTool> | undefined
+    const nextServer = endpoint === 'new endpoint'
+      ? { ...server, url: 'https://example.invalid/replacement' }
+      : server
+    try {
+      await adapterRejected.promise
+      // Also exercise a new generation with identical configuration (ABA).
+      mockClient.invalidate(server)
+      nextCall = callMcpTool(nextServer, 'inspect', { label: 'replacement' })
+      await replacement.started.promise
+      forwardFailure.resolve()
+      expect((await staleCall).observation).toMatchObject({ ok: false, errorCode: 'execution_failed' })
+      expect(replacement.signal?.aborted).toBe(false)
+
+      replacement.release.resolve()
+      expect((await nextCall).observation).toMatchObject({ ok: true, output: 'replacement' })
+      expect((await callMcpTool(nextServer, 'inspect', { label: 'next' })).observation.ok).toBe(true)
+      expect(f.negotiations()).toBe(2)
+    } finally {
+      forwardFailure.resolve()
+      await f.dispose()
+      await Promise.allSettled([staleCall, nextCall])
+    }
+  },
+)
+
+it('does not invalidate a new client when an older tool fails after discovery evicts its cached client', async () => {
+  const f = fixture()
+  const old = f.hold('failure')
+  const replacement = f.hold('replacement')
+  const staleCall = callMcpTool(server, 'inspect', { label: 'failure' })
+  let nextCall: ReturnType<typeof callMcpTool> | undefined
+  try {
+    await old.started.promise
+    f.failDiscovery()
+    await expect(mockClient.discover(server)).rejects.toThrow('MCP tools/list returned an invalid list.')
+    expect(old.signal?.aborted).toBe(false)
+    nextCall = callMcpTool(server, 'inspect', { label: 'replacement' })
+    await replacement.started.promise
+
+    old.release.resolve()
+    expect((await staleCall).observation).toMatchObject({ ok: false, errorCode: 'execution_failed' })
+    expect(replacement.signal?.aborted).toBe(false)
+    replacement.release.resolve()
+    expect((await nextCall).observation).toMatchObject({ ok: true, output: 'replacement' })
+    expect((await callMcpTool(server, 'inspect', { label: 'next' })).observation.ok).toBe(true)
+    expect(f.negotiations()).toBe(2)
+  } finally {
+    await f.dispose()
+    await Promise.allSettled([staleCall, nextCall])
   }
 })

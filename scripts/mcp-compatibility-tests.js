@@ -1480,7 +1480,7 @@ async function run() {
   const failedRefresh = await failingCatalog.refreshManifest(failedRefreshServers[0])
   assert.equal(failedRefresh.status, 'error', 'ordinary MCP discovery failure returns an error-state server')
   assert.equal(failedRefresh.lastError, discoveryFailure.message, 'ordinary MCP discovery failure preserves the discovery error message')
-  assert.deepEqual(failedRefreshInvalidations, ['remote'], 'ordinary MCP discovery failure invalidates the failed server session')
+  assert.deepEqual(failedRefreshInvalidations, [], 'catalog error persistence does not invalidate a replacement session after discovery has released its owner')
   assert.equal(failedRefreshServers.find((server) => server.id === 'remote')?.status, 'error', 'ordinary MCP discovery failure persists the error-state server')
   assert.equal(failedRefreshServers.find((server) => server.id === 'remote')?.lastError, discoveryFailure.message, 'ordinary MCP discovery failure persists the failure detail')
   assert.equal(failedRefreshLogs.length, 1, 'ordinary MCP discovery failure emits one operation log')

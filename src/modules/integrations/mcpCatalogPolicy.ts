@@ -351,7 +351,8 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
         updatedAt: dependencies.now(),
       })
       await upsertServer(next, { ...options, expectedServer: baseline })
-      dependencies.invalidateSession(server)
+      // Discovery owns failure cleanup; this awaited write can outlive its
+      // connection and must not invalidate a replacement with the same ID.
       await dependencies.logOperation({
         phase: 'manifest_refresh',
         server: next,

@@ -127,9 +127,23 @@ export function createMcpClientAdapter(): McpClientAdapter {
     if (callerSignal?.aborted) abortFromCaller()
     // The latest reentrant call may supersede this owner; never overwrite it on return.
     notify()
+    const ownsFailure = (error: unknown) => (
+      !controller.signal.aborted
+      && !(error instanceof Error && error.name === 'AbortError')
+      && operations.has(operation)
+      && clients.get(operation.serverId)?.client === client
+    )
     return {
       client,
       controller,
+      discardDiscoveryFailure(error: unknown) {
+        // Other scopes can finish on this captured client. Only future calls
+        // need a fresh negotiation; do not clear their session or signal.
+        if (ownsFailure(error)) clients.delete(operation.serverId)
+      },
+      invalidateFailure(error: unknown) {
+        if (ownsFailure(error)) invalidate({ id: operation.serverId })
+      },
       release() {
         operations.delete(operation)
         callerSignal?.removeEventListener('abort', abortFromCaller)
@@ -228,6 +242,7 @@ export function createMcpClientAdapter(): McpClientAdapter {
         try {
           lists = await Promise.all(pendingLists)
         } catch (error) {
+          operation.discardDiscoveryFailure(error)
           controller.abort(error)
           await Promise.allSettled(pendingLists)
           throw error
@@ -255,6 +270,9 @@ export function createMcpClientAdapter(): McpClientAdapter {
           resources,
           prompts,
         }
+      } catch (error) {
+        operation.discardDiscoveryFailure(error)
+        throw error
       } finally {
         operation.release()
       }
@@ -292,6 +310,9 @@ export function createMcpClientAdapter(): McpClientAdapter {
         }, { signal })
         throwIfAborted(signal)
         return result
+      } catch (error) {
+        if (input.server.transport === 'streamable-http') operation.invalidateFailure(error)
+        throw error
       } finally {
         operation.release()
       }
