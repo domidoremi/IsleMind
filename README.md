@@ -49,8 +49,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.326` |
-| Source Android versionCode | `451` |
+| Current source version | `1.1.327` |
+| Source Android versionCode | `452` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -59,9 +59,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- If older release details time out, you can still read the update notes already fetched for the target version.
+- Checking for updates and viewing release notes now use the same release list, reducing network requests.
+- When GitHub limits requests, the app stops fetching older version details. Automatic checks use server time for retries even if the phone clock is off.
 
-[Full update notes](docs/release/v1.1.326.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.327.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
