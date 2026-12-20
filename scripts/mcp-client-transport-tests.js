@@ -16,19 +16,16 @@ const UNSAFE_SESSION_MARKER = 'sk-mcp-session-header-must-not-leak'
 registerTypeScriptSupport()
 
 const {
-  callMcpTool,
-} = require('../src/bootstrap/mcpExecutionRuntime.ts')
-const {
-  refreshMcpManifest,
-  saveMcpServers,
-} = require('../src/bootstrap/mcpCatalog.ts')
-const {
   createMcpClientAdapter,
+} = require('../src/modules/integrations/mcpClientAdapter.ts')
+const {
   createMcpHttpClient,
   createMcpHttpToolClient,
-  createMcpToolAdapter,
   createMcpToolRequestHeaders,
-} = require('../src/modules/integrations/index.ts')
+} = require('../src/modules/integrations/mcpHttpClient.ts')
+const {
+  createMcpToolAdapter,
+} = require('../src/modules/integrations/mcpToolAdapter.ts')
 
 function registerTypeScriptSupport() {
   if (!require.extensions['.ts']?.isMcpClientTransportHook) {
@@ -227,10 +224,19 @@ async function testMcpResponseBoundaries() {
   }
 }
 
-async function run() {
+async function runAdapterTests() {
   await testMcpResponseBoundaries()
   await testPagedDiscoveryAndBrokenStream()
   await testDiscoveryFailureCleanup()
+  await testInvalidatedOperationLifecycle()
+  await testReentrantOperationOwnership()
+  console.log('MCP client adapter tests passed (5 groups)')
+}
+
+async function run() {
+  await runAdapterTests()
+  const { callMcpTool } = require('../src/bootstrap/mcpExecutionRuntime.ts')
+  const { refreshMcpManifest, saveMcpServers } = require('../src/bootstrap/mcpCatalog.ts')
   const requests = []
   const sessionsByServerId = new Map()
   const parallelListResolvers = new Map()
@@ -486,11 +492,11 @@ async function run() {
     const catalogMethods = requests.filter((request) => request.serverId === 'catalog').map((request) => request.method)
     assert.equal(catalogMethods[0], 'server/discover', 'manifest discovery attempts the latest stateless protocol first')
     assert.equal(catalogMethods.includes('initialize'), false, 'latest success never performs the legacy handshake')
-    assert.equal(
-      requests.find((request) => request.serverId === 'catalog' && request.method === 'server/discover')?.signal,
-      catalogDiscoveryController.signal,
-      'manifest discovery forwards the caller signal through latest negotiation',
-    )
+    const catalogDiscoverySignal = requests.find((request) => request.serverId === 'catalog'
+      && request.method === 'server/discover')?.signal
+    assert.ok(catalogDiscoverySignal instanceof AbortSignal, 'manifest negotiation has an operation cancellation scope')
+    catalogDiscoveryController.abort({ code: 'completed-catalog-discovery' })
+    assert.equal(catalogDiscoverySignal.aborted, false, 'completed negotiation releases its caller cancellation listener')
 
     const latestRequests = requests.filter((request) => request.serverId === 'catalog')
     for (const latestRequest of latestRequests) {
@@ -545,8 +551,9 @@ async function run() {
     const parallelResult = await parallelDiscovery
     assert.equal(parallelResult.protocolVersion, '2026-07-28', 'target discovery exposes latest negotiated protocol')
     const parallelRequests = requests.filter((request) => request.serverId === 'parallel')
-    assert.equal(parallelRequests[0].signal, parallelController.signal, 'MCP negotiation retains the caller signal')
     const parallelListRequests = parallelRequests.filter((request) => request.method.endsWith('/list'))
+    assert.equal(parallelRequests[0].signal, parallelListRequests[0].signal,
+      'negotiation and manifest lists share the same operation cancellation scope')
     assert.ok(parallelListRequests.every((request) => request.signal === parallelListRequests[0].signal),
       'parallel manifest lists share one cancellation scope')
     parallelController.abort()
@@ -732,7 +739,9 @@ async function run() {
     const directSseRequests = requests.filter((request) => request.serverId === 'sse-direct')
     assert.equal(directSseResult.observation.ok, true, 'SSE MCP execution remains available after target client ownership cutover')
     assert.deepEqual(directSseRequests.map((request) => request.method), ['tools/call'], 'SSE execution remains stateless and skips Streamable HTTP initialization')
-    assert.equal(directSseRequests[0]?.signal, sseController.signal, 'SSE execution forwards the exact task cancellation signal')
+    assert.ok(directSseRequests[0]?.signal instanceof AbortSignal, 'SSE execution has an operation cancellation scope')
+    sseController.abort({ code: 'completed-sse-execution' })
+    assert.equal(directSseRequests[0].signal.aborted, false, 'completed SSE execution releases its caller cancellation listener')
     assert.equal(directSseRequests[0]?.sessionId, undefined, 'SSE execution never sends a Streamable HTTP session header')
     assert.deepEqual(directSseRequests[0]?.arguments, { query: 'status' }, 'SSE execution preserves canonical tool arguments')
     assert.equal(directSseRequests[0]?.protocolHeader, undefined, 'legacy SSE compatibility does not claim Streamable HTTP protocol negotiation')
@@ -932,6 +941,9 @@ async function run() {
       { signal: initializationWaiterController.signal },
     )
     initializationOwnerController.abort(initializationOwnerReason)
+    const ownerSignal = requests.find((request) => request.serverId === 'cancel-latest-shared')?.signal
+    assert.equal(ownerSignal.aborted, true, 'caller cancellation reaches the in-flight negotiation scope')
+    assert.equal(ownerSignal.reason, initializationOwnerReason, 'negotiation cancellation retains the caller reason by identity')
     await assert.rejects(
       initializationOwner,
       (error) => error === initializationOwnerReason,
@@ -957,6 +969,10 @@ async function run() {
     )
     await new Promise((resolve) => setImmediate(resolve))
     establishedSessionController.abort(establishedSessionReason)
+    const establishedSignal = requests.filter((request) => request.serverId === 'latest-session-cancel'
+      && request.method === 'tools/list').at(-1)?.signal
+    assert.equal(establishedSignal.aborted, true, 'caller cancellation reaches an established-session list request')
+    assert.equal(establishedSignal.reason, establishedSessionReason, 'list cancellation retains the caller reason by identity')
     await assert.rejects(
       cancelledEstablishedDiscovery,
       (error) => error === establishedSessionReason,
@@ -1054,6 +1070,215 @@ async function testDiscoveryFailureCleanup() {
   }
 }
 
+async function testInvalidatedOperationLifecycle() {
+  const cases = [
+    { name: 'initializing-discovery', transport: 'streamable-http', heldMethod: 'server/discover', reconcile: true },
+    { name: 'paged-discovery', transport: 'streamable-http', heldMethod: 'tools/list', reconcile: true },
+    { name: 'sse-paged-discovery', transport: 'sse', heldMethod: 'tools/list' },
+    { name: 'initializing-tool', transport: 'streamable-http', heldMethod: 'server/discover', tool: true },
+    { name: 'sse-tool', transport: 'sse', heldMethod: 'tools/call', tool: true, reconcile: true },
+  ]
+  for (const fixture of cases) {
+    const previousFetch = global.fetch
+    const requests = []
+    let releaseOld
+    let oldSignal
+    let releaseReplacement
+    let replacementSignal
+    let holdReplacement = false
+    let oldOutcome
+    let replacementOutcome
+    global.fetch = async (_url, init) => {
+      const body = JSON.parse(init.body)
+      requests.push({ method: body.method, cursor: body.params.cursor, signal: init.signal })
+      const respond = (stalePage = false) => jsonRpcResponse(
+        body.method === 'server/discover'
+          ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } }
+          : body.method === 'tools/call'
+            ? { content: [{ type: 'text', text: 'ready' }] }
+            : { [body.method.split('/')[0]]: [], ...(stalePage ? { nextCursor: 'stale-page' } : {}) },
+        { id: body.id },
+      )
+      if (!releaseOld && body.method === fixture.heldMethod) {
+        oldSignal = init.signal
+        // Deliberately finish after abort: a late transport must not revive its owner.
+        return new Promise(resolve => { releaseOld = () => resolve(respond(body.method === 'tools/list')) })
+      }
+      if (holdReplacement && !releaseReplacement && body.method === 'tools/list') {
+        replacementSignal = init.signal
+        return new Promise(resolve => { releaseReplacement = () => resolve(respond()) })
+      }
+      return respond()
+    }
+    try {
+      const adapter = createMcpClientAdapter()
+      const server = { ...streamableServer(fixture.name), transport: fixture.transport }
+      const caller = new AbortController()
+      const old = fixture.tool
+        ? adapter.executeTool({
+          server, tool: inspectTool(server.id), arguments: {}, signal: caller.signal,
+          taskId: `task-${fixture.name}`, startedAt: 2_000_000_000_000,
+        })
+        : adapter.discover(server, { signal: caller.signal })
+      oldOutcome = old.then(value => ({ value }), error => ({ error }))
+      await new Promise(resolve => setImmediate(resolve))
+      assert.ok(releaseOld, `${fixture.name}: the old request is in flight`)
+      adapter.reconcile([server])
+      assert.equal(oldSignal.aborted, false, `${fixture.name}: reconciliation retains an unchanged server`)
+      const oldRequestCount = requests.filter(request => request.signal === oldSignal).length
+      if (fixture.reconcile) adapter.reconcile([])
+      else adapter.invalidate(server)
+      assert.equal(oldSignal.aborted, true, `${fixture.name}: invalidation aborts the old operation scope`)
+      assert.equal(oldSignal.reason.name, 'AbortError', `${fixture.name}: invalidation is cancellation, not a connection failure`)
+      assert.equal(caller.signal.aborted, false, `${fixture.name}: internal cancellation does not abort the caller`)
+
+      holdReplacement = true
+      replacementOutcome = adapter.discover(server).then(value => ({ value }), error => ({ error }))
+      await new Promise(resolve => setImmediate(resolve))
+      assert.ok(releaseReplacement, `${fixture.name}: a same-ID replacement can start before old cleanup`)
+      releaseOld()
+      assert.equal((await oldOutcome).error, oldSignal.reason, `${fixture.name}: cancellation preserves the exact reason`)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(replacementSignal.aborted, false, `${fixture.name}: late old cleanup does not cancel the replacement`)
+      assert.equal(requests.filter(request => request.signal === oldSignal).length, oldRequestCount,
+        `${fixture.name}: the invalidated operation sends no further negotiation, page or tool request`)
+      assert.equal(requests.some(request => request.cursor === 'stale-page'), false,
+        `${fixture.name}: a late first page cannot continue pagination`)
+      assert.equal(requests.filter(request => request.method === 'tools/call').length,
+        fixture.heldMethod === 'tools/call' ? 1 : 0, `${fixture.name}: invalidation never replays a tool call`)
+
+      releaseReplacement()
+      assert.deepEqual((await replacementOutcome).value?.tools, [], `${fixture.name}: the replacement discovery succeeds`)
+      const negotiationCount = requests.filter(request => request.method === 'server/discover').length
+      await adapter.discover(server)
+      assert.equal(requests.filter(request => request.method === 'server/discover').length, negotiationCount,
+        `${fixture.name}: old completion does not clear the replacement negotiation`)
+    } finally {
+      releaseOld?.()
+      releaseReplacement?.()
+      await Promise.all([oldOutcome, replacementOutcome])
+      global.fetch = previousFetch
+    }
+  }
+  console.log(`MCP invalidated operation lifecycle tests passed (${cases.length} cases)`)
+}
+
+async function testReentrantOperationOwnership() {
+  const previousFetch = global.fetch
+  const outcomes = []
+  const callers = []
+  const releases = []
+  let retryOnAbort
+  const start = (adapter, server) => {
+    const caller = new AbortController()
+    callers.push(caller)
+    const outcome = adapter.discover(server, { signal: caller.signal }).then(value => ({ value }), error => ({ error }))
+    outcomes.push(outcome)
+    return outcome
+  }
+  const respond = body => jsonRpcResponse(body.method === 'server/discover'
+    ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } }
+    : { tools: [] }, { id: body.id })
+  const hold = (request, body) => new Promise((resolve, reject) => {
+    const onAbort = () => {
+      reject(request.signal.reason)
+      retryOnAbort?.(request)
+    }
+    request.signal.addEventListener('abort', onAbort, { once: true })
+    request.release = () => {
+      request.signal.removeEventListener('abort', onAbort)
+      resolve(respond(body))
+    }
+    releases.push(request.release)
+  })
+  try {
+    {
+      const adapter = createMcpClientAdapter()
+      const oldA = streamableServer('reentrant-reconcile-a')
+      const oldB = streamableServer('reentrant-reconcile-b')
+      const newB = { ...oldB, url: `${oldB.url}/replacement` }
+      const requests = []
+      global.fetch = async (url, init) => {
+        const body = JSON.parse(init.body)
+        const request = { url, method: body.method, signal: init.signal }
+        requests.push(request)
+        return body.method === 'server/discover' ? hold(request, body) : respond(body)
+      }
+      const retiredA = start(adapter, oldA)
+      const retiredB = start(adapter, oldB)
+      await new Promise(resolve => setImmediate(resolve))
+      const [scopeA, scopeB] = requests.map(request => request.signal)
+      let replacement
+      scopeA.addEventListener('abort', () => { replacement = start(adapter, newB) }, { once: true })
+      adapter.reconcile([newB])
+      assert.equal(scopeA.aborted, true)
+      assert.equal(scopeB.aborted, true)
+      const fresh = requests.find(request => request.url === newB.url)
+      assert.ok(fresh, 'an old A abort listener synchronously starts the target B replacement')
+      assert.equal(fresh.signal.aborted, false, 'a stale B retirement snapshot cannot cancel the replacement')
+      assert.equal((await retiredA).error, scopeA.reason)
+      assert.equal((await retiredB).error, scopeB.reason)
+      fresh.release()
+      assert.deepEqual((await replacement).value?.tools, [])
+      await adapter.discover(newB)
+      assert.equal(requests.filter(request => request.method === 'server/discover' && request.url === newB.url).length, 1,
+        'retiring old B cannot clear the replacement negotiation')
+    }
+
+    {
+      const adapter = createMcpClientAdapter()
+      const oldServer = streamableServer('reentrant-configuration')
+      const newServer = { ...oldServer, url: `${oldServer.url}/replacement` }
+      const requests = []
+      let retries = 0
+      retryOnAbort = request => {
+        if (request.url === oldServer.url && retries < 2) {
+          retries += 1
+          start(adapter, oldServer)
+        }
+      }
+      global.fetch = async (url, init) => {
+        const body = JSON.parse(init.body)
+        const request = { url, method: body.method, signal: init.signal }
+        requests.push(request)
+        return body.method === 'server/discover' ? hold(request, body) : respond(body)
+      }
+      start(adapter, oldServer)
+      await new Promise(resolve => setImmediate(resolve))
+      // Each of two retired old-config requests retries once from its abort listener.
+      const superseded = start(adapter, newServer)
+      assert.equal(requests.some(request => request.url === newServer.url), false,
+        'a superseded outer call cannot overwrite the newer client or send a request')
+      assert.equal((await superseded).error?.name, 'AbortError', 'reentrant ownership supersedes the outer call explicitly')
+      const supersededAgain = start(adapter, newServer)
+      assert.equal((await supersededAgain).error?.name, 'AbortError',
+        'a second old-config abort listener can explicitly supersede its outer call')
+      assert.equal(retries, 2, 'two successive old-config abort listeners each perform one bounded retry')
+      const current = start(adapter, newServer)
+      const shared = start(adapter, newServer)
+      const fresh = requests.find(request => request.url === newServer.url)
+      assert.ok(fresh)
+      adapter.reconcile([newServer])
+      assert.equal(fresh.signal.aborted, false, 'no stale old-config operation can invalidate the current owner')
+      assert.ok(requests.filter(request => request.url === oldServer.url).every(request => request.signal.aborted),
+        'incompatible old-config operations do not remain active')
+      fresh.release()
+      assert.deepEqual((await current).value?.tools, [])
+      assert.deepEqual((await shared).value?.tools, [])
+      assert.equal(requests.filter(request => request.url === newServer.url && request.method === 'server/discover').length, 1,
+        'same-config callers still share initialization after reentrant configuration switches')
+    }
+    assert.ok(callers.every(caller => !caller.signal.aborted), 'ownership invalidation never cancels callers')
+  } finally {
+    retryOnAbort = undefined
+    for (const caller of callers) caller.abort(new Error('reentrant ownership fixture cleanup'))
+    for (const release of releases) release()
+    await Promise.all(outcomes)
+    global.fetch = previousFetch
+  }
+  console.log('MCP reentrant operation ownership tests passed (2 cases)')
+}
+
 async function testPagedDiscoveryAndBrokenStream() {
   const { createServer } = require('node:http')
   const calls = []
@@ -1131,4 +1356,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { run }
+module.exports = { run, runAdapterTests }

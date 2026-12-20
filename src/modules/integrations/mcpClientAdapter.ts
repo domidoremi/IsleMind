@@ -50,45 +50,96 @@ export interface McpClientAdapter {
 
 /** Owns reusable MCP HTTP clients, Streamable HTTP sessions, and remote protocol dispatch. */
 export function createMcpClientAdapter(): McpClientAdapter {
-  const clients = new Map<string, {
+  type ClientEntry = {
     url: string
     transport: McpClientServer['transport']
     client: McpHttpClient
-  }>()
+  }
+  type Operation = {
+    serverId: string
+    url: string
+    transport: McpClientServer['transport']
+    controller: AbortController
+  }
+  const clients = new Map<string, ClientEntry>()
+  const operations = new Set<Operation>()
+
+  const detachOwners = (entries: readonly [string, ClientEntry][], pending: readonly Operation[]) => {
+    for (const [id, entry] of entries) {
+      if (clients.get(id) === entry) clients.delete(id)
+    }
+    for (const operation of pending) operations.delete(operation)
+    // Publish replacements before notifying abort listeners, which can synchronously reenter.
+    return () => {
+      const reason = new Error('The MCP server connection was invalidated.')
+      reason.name = 'AbortError'
+      for (const operation of pending) operation.controller.abort(reason)
+      for (const [, entry] of entries) entry.client.clearSession()
+    }
+  }
 
   const invalidate = (server: Pick<McpClientServer, 'id'>): void => {
-    clients.get(server.id)?.client.clearSession()
-    clients.delete(server.id)
+    const notify = detachOwners(
+      [...clients].filter(([id]) => id === server.id),
+      [...operations].filter(operation => operation.serverId === server.id),
+    )
+    notify()
   }
 
   const reconcile = (servers: readonly McpClientServer[]): void => {
-    for (const [serverId, entry] of clients) {
-      const server = servers.find((item) => item.id === serverId)
-      if (!server || server.url !== entry.url || server.transport !== entry.transport) {
-        invalidate({ id: serverId })
-      }
+    const isRetained = (id: string, entry: Pick<ClientEntry, 'url' | 'transport'>) => {
+      const server = servers.find(item => item.id === id)
+      return server?.url === entry.url && server.transport === entry.transport
     }
+    // SSE clients are not cached, but their in-flight operations still have owners.
+    const notify = detachOwners(
+      [...clients].filter(([id, entry]) => !isRetained(id, entry)),
+      [...operations].filter(operation => !isRetained(operation.serverId, operation)),
+    )
+    notify()
   }
 
-  const getClient = (server: McpClientServer): McpHttpClient => {
-    const existing = clients.get(server.id)
-    if (server.transport === 'sse') {
-      existing?.client.clearSession()
-      clients.delete(server.id)
-      return createMcpHttpClient({ id: server.id, url: server.url, transport: 'sse' })
-    }
-    if (existing?.url === server.url && existing.transport === server.transport) return existing.client
-    existing?.client.clearSession()
-    if (server.transport !== 'streamable-http') {
+  const beginOperation = (server: McpClientServer, callerSignal?: AbortSignal) => {
+    throwIfAborted(callerSignal)
+    if (server.transport !== 'sse' && server.transport !== 'streamable-http') {
       throw new Error(`MCP transport ${server.transport} is not HTTP-capable.`)
     }
-    const client = createMcpHttpClient({ id: server.id, url: server.url, transport: server.transport })
-    clients.set(server.id, { url: server.url, transport: server.transport, client })
-    return client
+    const isCompatible = (entry: Pick<ClientEntry, 'url' | 'transport'>) => (
+      entry.url === server.url && entry.transport === server.transport
+    )
+    const existing = clients.get(server.id)
+    const compatibleClient = existing && isCompatible(existing) ? existing.client : undefined
+    const client = compatibleClient ?? createMcpHttpClient({
+      id: server.id, url: server.url, transport: server.transport,
+    })
+    const notify = detachOwners(
+      existing && !compatibleClient ? [[server.id, existing]] : [],
+      [...operations].filter(operation => operation.serverId === server.id && !isCompatible(operation)),
+    )
+    if (!compatibleClient && server.transport === 'streamable-http') {
+      clients.set(server.id, { url: server.url, transport: server.transport, client })
+    }
+    const controller = new AbortController()
+    const operation = { serverId: server.id, url: server.url, transport: server.transport, controller }
+    const abortFromCaller = () => controller.abort(callerSignal?.reason)
+    operations.add(operation)
+    callerSignal?.addEventListener('abort', abortFromCaller, { once: true })
+    if (callerSignal?.aborted) abortFromCaller()
+    // The latest reentrant call may supersede this owner; never overwrite it on return.
+    notify()
+    return {
+      client,
+      controller,
+      release() {
+        operations.delete(operation)
+        callerSignal?.removeEventListener('abort', abortFromCaller)
+      },
+    }
   }
 
   const ensureSession = async (
     server: McpClientServer,
+    client: McpHttpClient,
     signal?: AbortSignal,
   ): Promise<{
     version?: string
@@ -97,7 +148,6 @@ export function createMcpClientAdapter(): McpClientAdapter {
   }> => {
     throwIfAborted(signal)
     if (server.transport !== 'streamable-http') return { version: server.version }
-    const client = getClient(server)
     const version = (await client.initialize({ signal })) ?? server.version
     throwIfAborted(signal)
     return {
@@ -108,19 +158,19 @@ export function createMcpClientAdapter(): McpClientAdapter {
   }
 
   const request = async (
-    server: McpClientServer,
+    client: McpHttpClient,
     method: string,
     params: Parameters<McpHttpClient['request']>[1],
     signal?: AbortSignal,
   ) => {
     throwIfAborted(signal)
-    const response = await getClient(server).request(method, params, { signal })
+    const response = await client.request(method, params, { signal })
     throwIfAborted(signal)
     return response
   }
 
   const list = async (
-    server: McpClientServer,
+    client: McpHttpClient,
     method: 'tools/list' | 'resources/list' | 'prompts/list',
     signal?: AbortSignal,
   ): Promise<{ items: unknown[]; ttlMs?: number }> => {
@@ -130,7 +180,7 @@ export function createMcpClientAdapter(): McpClientAdapter {
     let ttlMs: number | undefined
     let characters = 0
     for (let page = 0; page < 16; page += 1) {
-      const response = await request(server, method, cursor === undefined ? {} : { cursor }, signal)
+      const response = await request(client, method, cursor === undefined ? {} : { cursor }, signal)
       const value = response.result[method.split('/')[0]]
       if (!Array.isArray(value)) throw new Error(`MCP ${method} returned an invalid list.`)
       characters += JSON.stringify(value).length
@@ -138,7 +188,7 @@ export function createMcpClientAdapter(): McpClientAdapter {
         throw new Error(`MCP ${method} exceeded the discovery size limit.`)
       }
       items.push(...value)
-      if (getClient(server).getNegotiatedProtocolVersion() === '2026-07-28') {
+      if (client.getNegotiatedProtocolVersion() === '2026-07-28') {
         const hint = response.result.ttlMs
         const scope = response.result.cacheScope
         // A missing/invalid freshness hint is usable now, but not cacheable.
@@ -160,87 +210,91 @@ export function createMcpClientAdapter(): McpClientAdapter {
 
   return {
     async discover(server, options = {}) {
-      throwIfAborted(options.signal)
-      const negotiation = await ensureSession(server, options.signal)
-      throwIfAborted(options.signal)
-      const shouldList = (capability: 'tools' | 'resources' | 'prompts') => (
-        negotiation.capabilities === undefined || capability in negotiation.capabilities
-      )
-      const controller = new AbortController()
-      const abortFromCaller = () => controller.abort(options.signal?.reason)
-      options.signal?.addEventListener('abort', abortFromCaller, { once: true })
-      if (options.signal?.aborted) abortFromCaller()
-      const pendingLists = [
-        shouldList('tools') ? list(server, 'tools/list', controller.signal) : { items: [] },
-        shouldList('resources') ? list(server, 'resources/list', controller.signal) : { items: [] },
-        shouldList('prompts') ? list(server, 'prompts/list', controller.signal) : { items: [] },
-      ]
-      let lists: Awaited<ReturnType<typeof list>>[]
+      const operation = beginOperation(server, options.signal)
+      const { client, controller } = operation
+      const { signal } = controller
       try {
-        lists = await Promise.all(pendingLists)
-      } catch (error) {
-        controller.abort(error)
-        await Promise.allSettled(pendingLists)
-        throw error
+        const negotiation = await ensureSession(server, client, signal)
+        throwIfAborted(signal)
+        const shouldList = (capability: 'tools' | 'resources' | 'prompts') => (
+          negotiation.capabilities === undefined || capability in negotiation.capabilities
+        )
+        const pendingLists = [
+          shouldList('tools') ? list(client, 'tools/list', signal) : { items: [] },
+          shouldList('resources') ? list(client, 'resources/list', signal) : { items: [] },
+          shouldList('prompts') ? list(client, 'prompts/list', signal) : { items: [] },
+        ]
+        let lists: Awaited<ReturnType<typeof list>>[]
+        try {
+          lists = await Promise.all(pendingLists)
+        } catch (error) {
+          controller.abort(error)
+          await Promise.allSettled(pendingLists)
+          throw error
+        }
+        const [tools, resources, prompts] = lists.map(result => result.items)
+        const freshnessHints = lists.flatMap(result => 'ttlMs' in result && result.ttlMs !== undefined ? [result.ttlMs] : [])
+        throwIfAborted(signal)
+        let compatibleTools = tools
+        if (negotiation.protocolVersion === '2026-07-28') {
+          compatibleTools = tools.filter((tool) => {
+            if (!tool || typeof tool !== 'object' || Array.isArray(tool)) return true
+            try {
+              validateMcpToolRequestHeaderSchema((tool as { inputSchema?: unknown }).inputSchema)
+              return true
+            } catch {
+              return false
+            }
+          })
+        }
+        return {
+          version: negotiation.version,
+          protocolVersion: negotiation.protocolVersion,
+          ...(freshnessHints.length ? { ttlMs: Math.min(...freshnessHints) } : {}),
+          tools: compatibleTools,
+          resources,
+          prompts,
+        }
       } finally {
-        options.signal?.removeEventListener('abort', abortFromCaller)
-      }
-      const [tools, resources, prompts] = lists.map(result => result.items)
-      const freshnessHints = lists.flatMap(result => 'ttlMs' in result && result.ttlMs !== undefined ? [result.ttlMs] : [])
-      throwIfAborted(options.signal)
-      let compatibleTools = tools
-      if (negotiation.protocolVersion === '2026-07-28') {
-        compatibleTools = tools.filter((tool) => {
-          if (!tool || typeof tool !== 'object' || Array.isArray(tool)) return true
-          try {
-            validateMcpToolRequestHeaderSchema((tool as { inputSchema?: unknown }).inputSchema)
-            return true
-          } catch {
-            return false
-          }
-        })
-      }
-      return {
-        version: negotiation.version,
-        protocolVersion: negotiation.protocolVersion,
-        ...(freshnessHints.length ? { ttlMs: Math.min(...freshnessHints) } : {}),
-        tools: compatibleTools,
-        resources,
-        prompts,
+        operation.release()
       }
     },
 
     async executeTool(input) {
-      throwIfAborted(input.signal)
-      await ensureSession(input.server, input.signal)
-      throwIfAborted(input.signal)
-      const httpClient = getClient(input.server)
-      const httpServer = {
-        id: input.server.id,
-        url: input.server.url,
-        transport: input.server.transport === 'streamable-http' ? 'streamable-http' as const : 'sse' as const,
+      const operation = beginOperation(input.server, input.signal)
+      const { client, controller: { signal } } = operation
+      try {
+        await ensureSession(input.server, client, signal)
+        throwIfAborted(signal)
+        const httpServer = {
+          id: input.server.id,
+          url: input.server.url,
+          transport: input.server.transport === 'streamable-http' ? 'streamable-http' as const : 'sse' as const,
+        }
+        const adapter = createMcpToolAdapter(
+          input.tool,
+          createMcpHttpToolClient(
+            httpServer,
+            client,
+            client.getNegotiatedProtocolVersion() === '2026-07-28'
+              ? (argumentsValue) => createMcpToolRequestHeaders(input.tool.inputSchema, argumentsValue)
+              : undefined,
+          ),
+          {
+            connectionStatus: input.server.status,
+            startedAt: input.startedAt,
+          },
+        )
+        const result = await adapter.execute({
+          taskId: asTaskId(input.taskId),
+          tool: adapter.definition,
+          arguments: parseToolArguments(input.arguments),
+        }, { signal })
+        throwIfAborted(signal)
+        return result
+      } finally {
+        operation.release()
       }
-      const adapter = createMcpToolAdapter(
-        input.tool,
-        createMcpHttpToolClient(
-          httpServer,
-          httpClient,
-          httpClient.getNegotiatedProtocolVersion() === '2026-07-28'
-            ? (argumentsValue) => createMcpToolRequestHeaders(input.tool.inputSchema, argumentsValue)
-            : undefined,
-        ),
-        {
-          connectionStatus: input.server.status,
-          startedAt: input.startedAt,
-        },
-      )
-      const result = await adapter.execute({
-        taskId: asTaskId(input.taskId),
-        tool: adapter.definition,
-        arguments: parseToolArguments(input.arguments),
-      }, { signal: input.signal })
-      throwIfAborted(input.signal)
-      return result
     },
 
     invalidate,

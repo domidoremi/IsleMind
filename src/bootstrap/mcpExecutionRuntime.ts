@@ -291,7 +291,6 @@ export async function callMcpTool(
     })
     return result
   } catch (error) {
-    mcpExecution.invalidate(server)
     if (options.signal?.aborted || isAbortError(error)) {
       await logMcpOperation({
         phase: 'tool_call',
@@ -304,6 +303,7 @@ export async function callMcpTool(
       })
       return cancelledMcpResult(server, toolName, tool, startedAt)
     }
+    mcpExecution.invalidate(server)
     await logMcpOperation({
       phase: 'tool_call',
       server,
