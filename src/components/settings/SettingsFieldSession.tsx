@@ -13,7 +13,7 @@ import { SettingsReferenceField, type SettingsReferenceOption } from './Settings
 import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
 import { AppIcon } from '@/components/ui/AppIcon'
 
-type Entry = { draft: string; baseline: string | undefined; error?: 'conflict' | 'saveFailed' }
+type Entry = { draft: string; baseline: string | undefined; needsPersistence?: boolean; error?: 'conflict' | 'saveFailed' }
 /** Owned by the page, not its conditionally mounted advanced fields. */
 export function useSettingsFieldSession() {
   const [entries, setEntries] = useState<Partial<Record<keyof Settings, Entry>>>({})
@@ -36,9 +36,9 @@ export function useSettingsFieldSession() {
   function edit(key: keyof Settings, draft: string, saved: string) {
     if (lock.current || lifetime.current?.signal.aborted) return
     setReceipts(current => { const next = { ...current }; delete next[key]; return next })
-    if (draft === saved) { discard(key); return }
+    if (draft === saved && !latestEntries.current[key]?.needsPersistence) { discard(key); return }
     const baseline = JSON.stringify(useSettingsStore.getState().settings[key])
-    updateEntries(current => ({ ...current, [key]: { draft, baseline: current[key] ? current[key].baseline : baseline } }))
+    updateEntries(current => ({ ...current, [key]: { draft, baseline: current[key] ? current[key].baseline : baseline, needsPersistence: current[key]?.needsPersistence } }))
   }
   async function save(key: keyof Settings, commit: (value: string) => void, normalize: (value: string) => string) {
     const signal = lifetime.current?.signal
@@ -55,11 +55,11 @@ export function useSettingsFieldSession() {
       commit(normalize(entry.draft))
       // A retry may follow a committed-memory / failed-disk write.
       const baseline = JSON.stringify(useSettingsStore.getState().settings[key])
-      updateEntries(current => ({ ...current, [key]: { ...entry, baseline, error: undefined } }))
+      updateEntries(current => ({ ...current, [key]: { ...entry, baseline, needsPersistence: true, error: undefined } }))
       await flushPersistedSettings()
       if (signal?.aborted) return
       if (baseline !== JSON.stringify(useSettingsStore.getState().settings[key])) {
-        updateEntries(current => current[key] ? { ...current, [key]: { ...current[key], error: 'conflict' } } : current)
+        updateEntries(current => current[key] ? { ...current, [key]: { ...current[key], needsPersistence: false, error: 'conflict' } } : current)
         return
       }
       updateEntries(current => { const next = { ...current }; delete next[key]; return next })

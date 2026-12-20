@@ -1,5 +1,7 @@
 import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
 import { SavedSettingsField, useSettingsFieldSession } from './SettingsFieldSession'
+import type { Settings } from '@/types/settingsContracts'
+import type { SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 let mockSettings: Record<string, unknown>
 const mockFlush = jest.fn()
 const mockToast = jest.fn()
@@ -48,6 +50,52 @@ it('preserves failed writes for retry, and resets explicitly without committing'
   await act(() => hook.result.current.discard('proxyBaseUrl'))
   expect(commit).toHaveBeenCalledTimes(2)
   expect(hook.result.current.entries.proxyBaseUrl).toBeUndefined()
+})
+
+it('retains a failed write for retry when later edits return to its optimistic memory value', async () => {
+  const persistenceCommands = jest.requireActual<typeof import('@/presentation/features/settings/settingsStorePersistenceCommand')>('@/presentation/features/settings/settingsStorePersistenceCommand')
+  mockSettings.sessionConcurrencyLimit = 1
+  let storedLimit: Settings['sessionConcurrencyLimit'] = 1
+  const write = jest.fn().mockRejectedValueOnce(new Error('disk unavailable')).mockImplementation(async (settings: Settings) => {
+    storedLimit = settings.sessionConcurrencyLimit
+  })
+  const persistence: SettingsStorePersistence = {
+    settings: { load: async () => null, save: write },
+    providers: { load: async () => null, save: async () => {} },
+  }
+  persistenceCommands.bindSettingsStorePersistence(persistence)
+  mockFlush.mockImplementation(() => persistenceCommands.flushPersistedSettings())
+  const commit = jest.fn((value: string) => {
+    mockSettings.sessionConcurrencyLimit = Number(value)
+    return persistenceCommands.savePersistedSettings({ ...mockSettings } as Settings)
+  })
+  function Editor() {
+    const session = useSettingsFieldSession()
+    return <SavedSettingsField session={session} settingKey="sessionConcurrencyLimit" label="Concurrent tasks"
+      value={String(mockSettings.sessionConcurrencyLimit)} onCommit={commit} />
+  }
+  try {
+    const screen = await render(<Editor />)
+    await fireEvent.changeText(screen.getByLabelText('Concurrent tasks'), '2')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+    expect(mockSettings.sessionConcurrencyLimit).toBe(2)
+    expect(storedLimit).toBe(1)
+    await fireEvent.changeText(screen.getByLabelText('Concurrent tasks'), '3')
+    await fireEvent.changeText(screen.getByLabelText('Concurrent tasks'), '2')
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(commit).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('Concurrent tasks').props.value).toBe('2')
+    expect(screen.getByTestId('settings-field-sessionConcurrencyLimit-status').props.accessibilityLabel).toBeUndefined()
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+    expect(commit).toHaveBeenCalledTimes(2)
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(storedLimit).toBe(2)
+    expect(screen.queryByRole('button', { name: 'settingsWorkspace.save' })).toBeNull()
+    expect(screen.getByTestId('settings-field-sessionConcurrencyLimit-status').props.accessibilityLabel).toBe('settingsWorkspace.saved')
+  } finally {
+    persistenceCommands.releaseSettingsStorePersistence(persistence)
+  }
 })
 
 it('shows pending only on the saving field and validates the fixed receipt against durable settings', async () => {
@@ -112,6 +160,9 @@ it('retains the draft as a conflict when the saved field changes while persisten
   await act(() => hook.result.current.save('proxyBaseUrl', commit, value => value))
   expect(commit).toHaveBeenCalledTimes(1)
   expect(mockSettings.proxyBaseUrl).toBe('external update')
+  await act(() => hook.result.current.edit('proxyBaseUrl', 'external update', 'external update'))
+  expect(hook.result.current.entries.proxyBaseUrl).toBeUndefined()
+  expect(mockFlush).toHaveBeenCalledTimes(1)
 })
 
 it('never commits through a captured save callback after its editor unmounts', async () => {

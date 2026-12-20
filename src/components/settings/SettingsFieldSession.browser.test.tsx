@@ -9,6 +9,7 @@ const mockFlush = jest.fn()
 const mockDialog = { confirm: mockConfirm }
 const mockNavigation = { dispatch: jest.fn() }
 const mockTranslate = (key: string) => key
+let mockSavedProxyBaseUrl = ''
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => mockDialog }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
@@ -21,7 +22,7 @@ jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }
 jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () =>
   jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('@/store/settingsStore', () => ({
-  useSettingsStore: { getState: () => ({ settings: { proxyBaseUrl: '' } }) },
+  useSettingsStore: { getState: () => ({ settings: { proxyBaseUrl: mockSavedProxyBaseUrl } }) },
 }))
 jest.mock('@/presentation/features/settings/settingsStorePersistenceCommand', () => ({
   flushPersistedSettings: () => mockFlush(),
@@ -43,6 +44,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockConfirm.mockReset().mockResolvedValue(false)
   mockFlush.mockResolvedValue(undefined)
+  mockSavedProxyBaseUrl = ''
   originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   originalPlatform = Platform.OS
   browser = new EventTarget()
@@ -104,6 +106,45 @@ it('immediately permits unload and leave when the field returns to its saved val
   expect(mockNavigate).toHaveBeenCalledTimes(1)
   expect(screen.getByTestId('draft')).toHaveProp('value', '')
   expect(mockFlush).not.toHaveBeenCalled()
+})
+
+it('keeps failed optimistic writes protected after input returns to the memory value', async () => {
+  mockFlush.mockRejectedValueOnce(new Error('disk unavailable'))
+  const commit = jest.fn((value: string) => { mockSavedProxyBaseUrl = value })
+  let save!: () => Promise<void>
+  function FailedWriteEditor() {
+    const session = useSettingsFieldSession()
+    const leave = useSettingsLeave()
+    leaveEditor = () => leave(mockNavigate)
+    save = () => session.save('proxyBaseUrl', commit, value => value)
+    return <TextInput testID="draft" value={session.entries.proxyBaseUrl?.draft ?? mockSavedProxyBaseUrl}
+      onChangeText={value => session.edit('proxyBaseUrl', value, mockSavedProxyBaseUrl)} />
+  }
+  const screen = await render(<SettingsEditBoundary><FailedWriteEditor /></SettingsEditBoundary>)
+  await act(() => screen.getByTestId('draft').props.onChangeText('failed write'))
+  await act(async () => { await save() })
+  expect(mockSavedProxyBaseUrl).toBe('failed write')
+  const unload = new Event('beforeunload', { cancelable: true })
+  await act(async () => {
+    const change = screen.getByTestId('draft').props.onChangeText
+    change('later input')
+    change('failed write')
+    browser.dispatchEvent(unload)
+    await leaveEditor()
+  })
+  expect(unload.defaultPrevented).toBe(true)
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockNavigate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('draft')).toHaveProp('value', 'failed write')
+  expect(commit).toHaveBeenCalledTimes(1)
+  expect(mockFlush).toHaveBeenCalledTimes(1)
+  mockConfirm.mockResolvedValueOnce(true)
+  await act(async () => { await leaveEditor() })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockNavigate).toHaveBeenCalledTimes(1)
+  const discardedUnload = new Event('beforeunload', { cancelable: true })
+  browser.dispatchEvent(discardedUnload)
+  expect(discardedUnload.defaultPrevented).toBe(false)
 })
 
 it('requires fresh discard consent after same-batch edits change back to the reviewed field value', async () => {
