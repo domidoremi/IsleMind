@@ -49,8 +49,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.325` |
-| ソースの Android バージョンコード | `450` |
+| 現在のソースバージョン | `1.1.326` |
+| ソースの Android バージョンコード | `451` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -59,10 +59,9 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
-- MCP 接続の更新後、切り替え・更新・削除には最新の設定を使います。
-- ツールの切り替えは最新の許可状態に従い、削除済みツールへの操作は無視されます。
+- 過去のバージョン情報の取得がタイムアウトしても、取得済みの更新先のリリースノートを読めるようになりました。
 
-[更新内容の全文](docs/release/v1.1.325.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.326.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 

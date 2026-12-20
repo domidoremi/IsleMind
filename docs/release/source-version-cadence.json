@@ -17,18 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.325",
-  "sourceAndroidVersionCode": 450,
-  "includedThroughCommit": "78b46ab4d364d2ea6759a71d18b2180d27b5abe1",
+  "sourceVersion": "1.1.326",
+  "sourceAndroidVersionCode": 451,
+  "includedThroughCommit": "a6b751beb7e84f01ca40a4070945be318ef6ae0f",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.324",
-    "previousVersionCommit": "b56f8020b4695f638e9c88bd977533ebd731b69c",
-    "previousIncludedThroughCommit": "85d9b8ada3f8355d7e54f5c21145695407908f31",
+    "previousVersion": "1.1.325",
+    "previousVersionCommit": "85bcd3fb6acbd7c157269be632b993ceb6bbe646",
+    "previousIncludedThroughCommit": "78b46ab4d364d2ea6759a71d18b2180d27b5abe1",
     "verifiedLatestPushes": [
-      "78b46ab4d364d2ea6759a71d18b2180d27b5abe1"
+      "2724cd7e7c554bb7650111ac22d6fab19ade432a",
+      "7e313cb05b26d106839c74c50dcc62183aa8817d",
+      "deb5fcc6afdd94f76aff1a7dc1e52756f0e19435",
+      "e3c87943634eca27d57fde90e3549ead72f3b766",
+      "a874b7de978189df499bec51436835da4a4354ba",
+      "a6b751beb7e84f01ca40a4070945be318ef6ae0f"
     ],
-    "checkpointReason": "MCP设置详情刷新后，服务器开关、刷新和删除操作使用当前连接快照；工具切换按最新授权状态反转，已移除工具的迟到操作不保存。新增6项回归修复前失败、修复后通过；McpSettingsContent完整Jest 91项通过。用户未提交文件未参与改动或提交。完整应用、全仓语义类型检查、Android真机及完整Actions任务清单还没验证。依据MCP设置操作避免旧配置与孤立授权名称的修复和定向验证，递增源码补丁版本及Android版本码；APK候选与历史发布身份保持不变。源码修复已提交并推送到main，不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "更新检查在历史版本信息加载超时时可能漏掉后续页面的目标版本说明。分页不再等待前页的版本查询，并保留已取得的目标说明，历史不全时仍标明缺失。跨页超时回归修复前失败，修复后更新相关 109 项测试通过。全仓 TypeScript 检查及 440 项定向测试通过。Android 真机和实际弱网还没验证。按用户可见的更新说明修复递增源码补丁版本和 Android 版本码，保持 APK 候选与已发布版本不变。"
   },
   "lastPublication": {
     "date": "2026-12-20",
