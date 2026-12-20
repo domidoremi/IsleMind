@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.327",
-  "sourceAndroidVersionCode": 452,
-  "includedThroughCommit": "ce2a82b3b28f75aa4379144ef7522854ab3cf35c",
+  "sourceVersion": "1.1.328",
+  "sourceAndroidVersionCode": 453,
+  "includedThroughCommit": "c68c28d46feb9cd2eba9aa67d9b73c6e612bf7a9",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.326",
-    "previousVersionCommit": "324e7dab65cc8361b7b21071f0ddd432d0de3ecc",
-    "previousIncludedThroughCommit": "a6b751beb7e84f01ca40a4070945be318ef6ae0f",
+    "previousVersion": "1.1.327",
+    "previousVersionCommit": "1aa276819135e202243ad3f7fd50ea2463d10809",
+    "previousIncludedThroughCommit": "ce2a82b3b28f75aa4379144ef7522854ab3cf35c",
     "verifiedLatestPushes": [
-      "d881a61c18701365a9e5ab6fab609672abb7c656",
-      "ce2a82b3b28f75aa4379144ef7522854ab3cf35c"
+      "02cef9fc29264d249f8bd7cdf48245500eb80ae5",
+      "c68c28d46feb9cd2eba9aa67d9b73c6e612bf7a9"
     ],
-    "checkpointReason": "更新说明复用同次检查取得的版本列表和候选信息，避免重复请求失败丢失说明。历史信息查询遇到限流后停止派发，自动检查按服务端时间和配额退避。全仓类型检查、更新相关 145 项测试通过。用 352 个实际发布记录离线回放两个频道，模拟限流后各只读四页，三语均保留目标版本的 3 项改进。真实限流和 Android 真机还没验证。按更新可靠性和请求量改进递增源码补丁版本及 Android 版本码，保留实际发布和 APK 候选记录。"
+    "checkpointReason": "下载进度刷新不再打断更新说明，目标切换或离开设置页后关闭旧说明。清理期间取消或退出任务时抑制过期反馈，保留已完成的原生交接。更新界面 47 项、对话框和提示 47 项、更新协调与自动安装 31 项测试及全仓类型检查通过。Android 真机安装交接还没验证。两项修复改善更新流程可靠性，递增源码补丁版本和 Android 版本码，实际发布与 APK 候选记录不变。"
   },
   "lastPublication": {
     "date": "2026-12-20",
