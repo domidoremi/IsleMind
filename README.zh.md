@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.321` |
-| 源码 Android 版本码 | `446` |
+| 当前源码版本 | `1.1.322` |
+| 源码 Android 版本码 | `447` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 清空资料会等待正在保存的技能与 MCP 服务，避免旧配置重新出现。
-- 清空 MCP 服务时同步清理已有连接；删除失败会提示清空未完成，支持重试。
+- 移除或重新配置 MCP 服务时，停止旧连接正在进行的发现与工具请求。
+- 取消一次 MCP 工具调用时，保留同一服务的其他调用与新连接。
 
-[完整更新说明](docs/release/v1.1.321.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.322.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
