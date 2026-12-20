@@ -397,7 +397,7 @@ function assertSourceIntegration() {
   assert.match(settingsPageSource, /pendingTaskRestore\.current = taskListOffset\.current[\s\S]*?y: restoreList \? taskListOffset\.current : 0/, 'guarded return restores the task list instead of discarding its position')
   assert.match(settingsPageSource, /onContentSizeChange=[\s\S]*?contentHeight - scrollLayout\.current\.height[\s\S]*?scrollTo\(\{ y, animated: false \}\)/, 'native restoration waits for the new content dimensions and clamps to the viewport')
   assert.match(settingsTaskSource, /function select\(id: string \| undefined, focus = true\) \{[\s\S]*?if \(!inline && focus\) resetScroll\?\.\(!id\)/, 'task scroll work belongs to an explicit interaction, not ordinary re-renders')
-  assert.match(systemSettingsSource, /if \(panel !== 'advanced'\) return[\s\S]*refreshSystemStatusNotificationStatus/, 'native notification status loads only on its settings page')
+  assert.match(systemSettingsSource, /if \(panel === 'advanced'\) void refreshSystemStatusNotificationStatus/, 'native notification status loads only on its settings page')
   assert.match(systemSettingsSource, /if \(!expandedGroups\.governance \|\| !expandedGovernanceGroups\.observability \|\| observabilityKeyLoaded\) return[\s\S]*getObservabilitySinkApiKey/, 'secure observability credentials load only when their disclosure is visible')
 
   const chatWorkspaceSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatWorkspace.tsx'), 'utf8')
