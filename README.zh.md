@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.324` |
-| 源码 Android 版本码 | `449` |
+| 当前源码版本 | `1.1.325` |
+| 源码 Android 版本码 | `450` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,9 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- MCP 新会话不再因旧请求的迟到错误而重复协商。
+- MCP 设置在连接刷新后使用最新配置执行切换、刷新和删除。
+- 工具切换按最新授权状态处理；已移除的工具操作不再保存。
 
-[完整更新说明](docs/release/v1.1.324.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.325.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

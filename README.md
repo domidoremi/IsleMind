@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.324` |
-| Source Android versionCode | `449` |
+| Current source version | `1.1.325` |
+| Source Android versionCode | `450` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,9 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Late errors from old MCP requests no longer restart a replacement session’s negotiation.
+- MCP settings use the latest server configuration after refresh.
+- Tool switches follow the current approval state; actions for removed tools are ignored.
 
-[Full update notes](docs/release/v1.1.324.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.325.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
