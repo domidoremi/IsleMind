@@ -1,5 +1,6 @@
 import { createConversationChatWorkflowReplyStarter } from './conversationChatWorkflowReplyStart'
 import type { ConversationChatWorkflowReplyActiveStream, ConversationChatWorkflowReplyStartDependencies, ConversationChatWorkflowReplyRunStartInput } from './conversationChatWorkflowReplyStart'
+import type { ProcessTrace } from '@/core'
 import type { AssistantChatWorkflowRunHandle } from '@/modules/assistant-runtime'
 import type { ConversationChatWorkflowRuntimeInput, ConversationChatWorkflowRuntimeResolution } from '@/modules/tasks'
 import type { Conversation, Message } from '@/types/chatContracts'
@@ -316,8 +317,11 @@ it.each(['error result', 'terminal run'] as const)('projects cancellation from a
   const usage = { source: 'provider' as const, inputTokens: 8, outputTokens: 4, totalTokens: 12 }
   const flush = jest.fn(() => test.updateMessage('conversation', 'response', { content: 'Partial reply', responseText: 'Partial reply', usage }))
   test.setActiveStream('conversation', { ...test.active()!, flush })
+  const retainedTrace: ProcessTrace = {
+    id: 'trace', type: 'reasoning', title: 'Reasoning', content: 'Retained reasoning', status: 'done',
+  }
   test.commitStreamingTraces.mockImplementationOnce(() => {
-    test.updateMessage('conversation', 'response', { reasoning: 'Retained reasoning' })
+    test.updateMessage('conversation', 'response', { reasoning: [{ ...retainedTrace }] })
   })
   const cancelledRun = { ok: true, value: { status: 'cancelled' } } as Awaited<AssistantChatWorkflowRunHandle['completion']>
   completion.resolve(kind === 'error result'
@@ -327,7 +331,7 @@ it.each(['error result', 'terminal run'] as const)('projects cancellation from a
   expect(input.controller.signal.aborted).toBe(false)
   expect(test.read().messages.at(-1)).toMatchObject({
     id: 'response', status: 'cancelled', content: 'Partial reply', responseText: 'Partial reply',
-    reasoning: 'Retained reasoning', usage, estimatedTokens: false, tokenCount: 4,
+    reasoning: [retainedTrace], usage, estimatedTokens: false, tokenCount: 4,
     usageAccounting: 'provider-attempts', completedAt: 3, durationMs: 0,
   })
   expect(flush).toHaveBeenCalledTimes(1)

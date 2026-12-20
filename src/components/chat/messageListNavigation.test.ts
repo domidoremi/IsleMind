@@ -163,8 +163,8 @@ describe('message list navigation', () => {
     try {
       setServiceLanguage('en')
       const build = createAssistantNavigationItemsBuilder()
-      const replies = [
-        { ...message('error', 'assistant'), status: 'error' as const, errorCode: 'timeout' },
+      const replies: Message[] = [
+        { ...message('error', 'assistant'), status: 'error', errorCode: 'timeout' },
         message('receipt', 'assistant', JSON.stringify({ opened: true, target: 'alarm', hour: 9, minutes: 30 })),
         message('hidden', 'assistant', '<think>Hidden first.\n\nHidden second.</think>'),
       ]

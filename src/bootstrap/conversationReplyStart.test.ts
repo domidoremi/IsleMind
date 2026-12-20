@@ -313,7 +313,8 @@ it.each(['selected', 'switched'] as const)('projects a durable workflow pause be
   mockAddMessage.mockImplementationOnce((_id, message) => {
     mockConversation = { ...mockConversation!, messages: [...mockConversation!.messages, message] }
   })
-  mockStartWorkflow.mockReturnValueOnce({ runId: 'workflow-run', completion: completion.promise })
+  const runId = asAssistantRunId('workflow-run')
+  mockStartWorkflow.mockReturnValueOnce({ runId, completion: completion.promise })
   const actual = jest.requireActual<typeof import('@/presentation/features/conversations/plainChatProjection')>(
     '@/presentation/features/conversations/plainChatProjection',
   )
@@ -324,8 +325,8 @@ it.each(['selected', 'switched'] as const)('projects a durable workflow pause be
   await new Promise<void>(resolve => setImmediate(resolve))
   const [input] = mockStartWorkflow.mock.calls[0]
   const paused = {
-    run: { ...event('paused').run, id: 'workflow-run', responseMessageId: input.responseMessageId },
-    journalEntry: { ...event('paused').journalEntry!, runId: 'workflow-run', type: 'run.paused' as const },
+    run: { ...event('paused').run, id: runId, responseMessageId: input.responseMessageId },
+    journalEntry: { ...event('paused').journalEntry!, runId, type: 'run.paused' as const },
   }
   if (state === 'switched') mockCurrentId = 'other-chat'
   expect(input.projection).toEqual(expect.any(Function))
@@ -357,13 +358,14 @@ it.each(['aborted', 'restored', 'replaced', 'locked', 'settled'] as const)('igno
   mockAddMessage.mockImplementationOnce((_id, message) => {
     mockConversation = { ...mockConversation!, messages: [...mockConversation!.messages, message] }
   })
-  mockStartWorkflow.mockReturnValueOnce({ runId: 'workflow-run', completion: completion.promise })
+  const runId = asAssistantRunId('workflow-run')
+  mockStartWorkflow.mockReturnValueOnce({ runId, completion: completion.promise })
   const starting = mockRuntime.startConfirmedWorkflowReply(mockConversation!, 'Question', {
     explicitToolRequest: { toolId: 'fixture.read' }, limits: {}, userConfirmed: true,
   })
   await new Promise<void>(resolve => setImmediate(resolve))
   const [input] = mockStartWorkflow.mock.calls[0]
-  const paused = { run: { ...event('paused').run, id: 'workflow-run' } }
+  const paused = { run: { ...event('paused').run, id: runId } }
   let unlock: (() => void) | undefined
   try {
     if (change === 'aborted') mockActiveStream().controller.abort()

@@ -29,7 +29,7 @@ it('announces each compressed reply even when its compression statistics match t
 
 it('keeps the same reply deduplicated through rerenders and foreground changes', async () => {
   const dialog = { toast: jest.fn() }
-  const view = await renderHook(({ active, summary }) => useChatCompressionToast({ active, conversationId: 'chat',
+  const view = await renderHook(({ active, summary }: { active: boolean; summary: ReturnType<typeof compression> }) => useChatCompressionToast({ active, conversationId: 'chat',
     compression: summary, dialog, t }), { initialProps: { active: true, summary: compression('first') } })
   await view.rerender({ active: true, summary: compression('first') })
   await view.rerender({ active: false, summary: compression('first') })
@@ -40,7 +40,7 @@ it('keeps the same reply deduplicated through rerenders and foreground changes',
 it('keeps matching reply IDs in different conversations separate', async () => {
   const dialog = { toast: jest.fn() }
   const summary = compression('first')
-  const view = await renderHook(({ conversationId }) => useChatCompressionToast({ active: true, conversationId,
+  const view = await renderHook(({ conversationId }: { conversationId: string }) => useChatCompressionToast({ active: true, conversationId,
     compression: summary, dialog, t }), { initialProps: { conversationId: 'original' } })
   await view.rerender({ conversationId: 'other' })
   expect(dialog.toast).toHaveBeenCalledTimes(2)
@@ -48,7 +48,7 @@ it('keeps matching reply IDs in different conversations separate', async () => {
 
 it('still announces changed compression statistics for the current reply', async () => {
   const dialog = { toast: jest.fn() }
-  const view = await renderHook(({ summary }) => useChatCompressionToast({ active: true, conversationId: 'chat',
+  const view = await renderHook(({ summary }: { summary: ReturnType<typeof compression> }) => useChatCompressionToast({ active: true, conversationId: 'chat',
     compression: summary, dialog, t }), { initialProps: { summary: compression('first') } })
   await view.rerender({ summary: compression('first', 300) })
   expect(dialog.toast).toHaveBeenCalledTimes(2)
