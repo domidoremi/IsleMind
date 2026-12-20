@@ -515,6 +515,46 @@ it('serializes clipboard imports and surfaces write failure without losing the r
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+it.each((['clipboard', 'file'] as const).flatMap(source =>
+  ([false, true] as const).map(replacement => ({ source, replacement })),
+))('keeps a committed $source skill import visible after readback fails (replacement: $replacement)', async ({ source, replacement }) => {
+  const original = mockSkills[0]
+  const imported = { ...original, id: replacement ? original.id : 'imported', name: 'Imported name', systemPrompt: 'Imported instructions' }
+  const saved = { ...imported, name: 'Normalized saved name', updatedAt: 2 }
+  mockClipboard.mockResolvedValue('payload')
+  mockPicker.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///owned-cache/import.json', name: 'import.json' }] })
+  mockImport.mockReturnValue({ ok: true, skill: imported })
+  mockUpsert.mockImplementationOnce(async () => {
+    mockSkills = [...mockSkills.filter(skill => skill.id !== saved.id), saved]
+    mockList.mockRejectedValueOnce(new Error('catalog temporarily unavailable'))
+    return saved
+  })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-import'))
+  await fireEvent.press(screen.getByLabelText(source === 'clipboard' ? 'skills.importClipboard' : 'settings.chooseFile'))
+  expect(mockUpsert).toHaveBeenCalledWith(imported, { expectedSkill: replacement ? original : null, signal: expect.any(AbortSignal) })
+  expect(mockConfirm).toHaveBeenCalledTimes(replacement ? 1 : 0)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.imported' }))
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  expect(screen.getByText(saved.name)).toBeTruthy()
+  expect(screen.getByText(saved.systemPrompt)).toBeTruthy()
+  expect(screen.queryByText(imported.name)).toBeNull()
+  expect(screen.queryAllByText(original.name)).toHaveLength(replacement ? 0 : 1)
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(mockList).toHaveBeenCalledTimes(reads + 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByText(saved.name)).toBeTruthy()
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).toHaveBeenCalledTimes(replacement ? 1 : 0)
+  expect(mockImport).toHaveBeenCalledTimes(1)
+  expect(mockImportRead).toHaveBeenCalledTimes(source === 'file' ? 1 : 0)
+  expect(mockImportCleanup).toHaveBeenCalledTimes(source === 'file' ? 1 : 0)
+  expect(mockDelete).not.toHaveBeenCalled()
+})
+
 it('does not persist clipboard input that arrives after its screen unmounts', async () => {
   let resolve!: (raw: string) => void
   mockClipboard.mockImplementationOnce(() => new Promise<string>(settle => { resolve = settle }))

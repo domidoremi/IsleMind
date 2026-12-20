@@ -553,8 +553,9 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     if (signal?.aborted || preparationSignal.aborted) return
     const expected = existing ? JSON.parse(JSON.stringify(existing)) as SkillDefinition : null
     const persistImport = async () => {
-      await upsertSkill(imported, { expectedSkill: expected, signal })
+      const saved = await upsertSkill(imported, { expectedSkill: expected, signal })
       if (signal?.aborted) return
+      setSkills(current => [...current.filter(item => item.id !== saved.id), saved])
       await refresh()
       if (signal?.aborted) return
       const workflowReviewRequired = isWorkflowSkillReviewRequired(imported)
