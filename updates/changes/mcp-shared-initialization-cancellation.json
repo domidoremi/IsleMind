@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "mcp-shared-initialization-cancellation",
+  "createdAtMs": 1797809104013,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/integrations/mcpHttpClient.ts"
+  ],
+  "texts": {
+    "en": "If the first connection to an MCP server is canceled, other requests can reconnect without waiting for the old connection. Canceling a response also stops the app from waiting for its contents.",
+    "zh-CN": "取消首次 MCP 连接后，其他请求可以重新连接，不用等旧请求返回。取消读取时，应用也会停止等待响应内容。",
+    "ja": "MCP サーバーへの最初の接続をキャンセルしても、ほかのリクエストは古い応答を待たずに再接続できます。読み込みをキャンセルすると、応答の内容を待たずに終了します。"
+  }
+}

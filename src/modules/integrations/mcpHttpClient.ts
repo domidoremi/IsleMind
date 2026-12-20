@@ -134,6 +134,7 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
       }),
       signal: input.signal,
     })
+    if (input.signal?.aborted) void response.body?.cancel().catch(() => undefined)
     throwIfAborted(input.signal)
     const text = await readBoundedMcpResponse(response, input.signal)
     throwIfAborted(input.signal)
@@ -161,7 +162,7 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
 
   const startInitialization = (signal?: AbortSignal) => {
     const generation = sessionGeneration
-    const promise = (async () => {
+    const negotiation = (async () => {
       try {
         const discovered = await post('server/discover', {}, {
           signal,
@@ -201,6 +202,8 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
         mode: 'legacy' as const,
       }
     })()
+    // Release every waiter when the owner cancels, even if fetch ignores abort.
+    const promise = waitForMcpOperation(negotiation, signal)
     const pending = { promise, signal, generation }
     initialization = pending
     void promise.then(
@@ -226,7 +229,9 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
     while (!session || session.url !== server.url) {
       const pending = initialization ?? startInitialization(input.signal)
       try {
-        const initialized = await waitForInitialization(pending.promise, input.signal)
+        const initialized = await (pending.signal === input.signal
+          ? pending.promise
+          : waitForMcpOperation(pending.promise, input.signal))
         throwIfAborted(input.signal)
         if (sessionGeneration !== pending.generation) continue
         if (!session) session = initialized
@@ -362,12 +367,14 @@ async function readBoundedMcpResponse(response: Response, signal?: AbortSignal):
   }
   const reader = response.body?.getReader?.()
   if (!reader) {
-    const text = await response.text()
+    const text = await waitForMcpOperation(response.text(), signal)
     throwIfAborted(signal)
     if (new TextEncoder().encode(text).byteLength > MCP_RESPONSE_BYTE_LIMIT) throw tooLarge()
     return text
   }
   const decoder = new TextDecoder()
+  const cancelRead = () => { void reader.cancel().catch(() => undefined) }
+  signal?.addEventListener('abort', cancelRead, { once: true })
   let bytes = 0
   let text = ''
   try {
@@ -382,9 +389,10 @@ async function readBoundedMcpResponse(response: Response, signal?: AbortSignal):
     }
     return text + decoder.decode()
   } catch (error) {
-    await reader.cancel().catch(() => undefined)
+    if (!signal?.aborted) await reader.cancel().catch(() => undefined)
     throw error
   } finally {
+    signal?.removeEventListener('abort', cancelRead)
     reader.releaseLock()
   }
 }
@@ -687,8 +695,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-function waitForInitialization<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  throwIfAborted(signal)
+function waitForMcpOperation<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise
 
   return new Promise<T>((resolve, reject) => {
@@ -701,7 +708,9 @@ function waitForInitialization<T>(promise: Promise<T>, signal?: AbortSignal): Pr
       }
     }
     const cleanup = () => signal.removeEventListener('abort', onAbort)
-    signal.addEventListener('abort', onAbort, { once: true })
+    // Dispatch can synchronously abort. Still observe the underlying promise.
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
     promise.then(
       (value) => {
         cleanup()

@@ -6,7 +6,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-function fixture(mode: 'latest' | 'legacy', holdReplacement: boolean) {
+function fixture(mode: 'latest' | 'legacy', holdReplacement: boolean, firstDiscovery?: Promise<void>) {
   const oldStarted = deferred<void>()
   const releaseOld = deferred<void>()
   const replacementStarted = deferred<void>()
@@ -26,6 +26,7 @@ function fixture(mode: 'latest' | 'legacy', holdReplacement: boolean) {
     }) as unknown as Response
     if (request.method === 'server/discover') {
       negotiations += 1
+      if (negotiations === 1 && firstDiscovery) await firstDiscovery
       if (negotiations === 2) {
         replacementStarted.resolve()
         if (holdReplacement) await releaseReplacement.promise
@@ -66,6 +67,49 @@ function fixture(mode: 'latest' | 'legacy', holdReplacement: boolean) {
 }
 
 describe.each(['latest', 'legacy'] as const)('%s MCP negotiation ownership', mode => {
+  it('retries once for waiting callers when the cancelled owner transport stays pending', async () => {
+    const held = deferred<void>()
+    const f = fixture(mode, false, held.promise)
+    const controller = new AbortController()
+    const reason = new Error('stop discovery')
+    const owner = f.client.initialize({ signal: controller.signal })
+    const waiter = f.client.initialize()
+    expect(f.negotiations()).toBe(1)
+    controller.abort(reason)
+    const newcomer = f.client.initialize({ signal: new AbortController().signal })
+    try {
+      await expect(owner).rejects.toBe(reason)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(f.negotiations()).toBe(2)
+      await Promise.all([waiter, newcomer])
+    } finally {
+      held.resolve()
+      await Promise.allSettled([owner, waiter, newcomer])
+    }
+    await f.call('read')
+    expect(f.negotiations()).toBe(2)
+    expect(f.requests.filter(request => request.method === 'initialize')).toHaveLength(mode === 'legacy' ? 1 : 0)
+    expect(f.requests.at(-1)?.sessionId).toBe(mode === 'legacy' ? 'session-2' : undefined)
+  })
+
+  it('keeps the original negotiation when only a waiting caller cancels', async () => {
+    const held = deferred<void>()
+    const f = fixture(mode, false, held.promise)
+    const owner = f.client.initialize()
+    const controller = new AbortController()
+    const waiter = f.client.initialize({ signal: controller.signal })
+    const reason = new Error('leave shared discovery')
+    controller.abort(reason)
+    try {
+      await expect(waiter).rejects.toBe(reason)
+    } finally {
+      held.resolve()
+      await owner
+    }
+    await f.call('read')
+    expect(f.negotiations()).toBe(1)
+  })
+
   it.each([false, true])('preserves a replacement when an old failure arrives (pending: %s)', async pending => {
     const f = fixture(mode, pending)
     await f.client.initialize()
@@ -102,4 +146,74 @@ describe.each(['latest', 'legacy'] as const)('%s MCP negotiation ownership', mod
       await Promise.allSettled([old, replacement])
     }
   })
+})
+
+it('stops a stalled MCP response read when the caller cancels without replaying the request', async () => {
+  const started = deferred<void>()
+  const body = deferred<string>()
+  const fetch = jest.fn(async () => Object.assign(new Response(), {
+    text: () => { started.resolve(); return body.promise },
+  }))
+  const client = createMcpHttpClient({
+    id: 'remote', url: 'https://example.invalid/mcp', transport: 'sse',
+  }, { fetch })
+  const controller = new AbortController()
+  const reason = new Error('cancel list')
+  const result = client.request('tools/list', {}, { signal: controller.signal }).catch(error => error)
+  await started.promise
+  controller.abort(reason)
+  try {
+    const nextTurn = new Promise<void>(resolve => setImmediate(resolve))
+    expect(await Promise.race([result, nextTurn])).toBe(reason)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally {
+    body.resolve('')
+    await result
+  }
+})
+
+it('cancels a pending stream read and releases its lock without waiting for the underlying source', async () => {
+  const started = deferred<void>()
+  const cleanup = deferred<void>()
+  const cancel = jest.fn(() => cleanup.promise)
+  const stream = new ReadableStream<Uint8Array>({ pull: () => started.resolve(), cancel }, { highWaterMark: 0 })
+  const response = new Response()
+  Object.defineProperty(response, 'body', { value: stream })
+  const client = createMcpHttpClient({
+    id: 'remote', url: 'https://example.invalid/mcp', transport: 'sse',
+  }, { fetch: async () => response })
+  const controller = new AbortController()
+  const result = client.request('tools/list', {}, { signal: controller.signal })
+  const reason = new Error('cancel stream')
+  try {
+    await started.promise
+    expect(stream.locked).toBe(true)
+    controller.abort(reason)
+    await expect(result).rejects.toBe(reason)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(stream.locked).toBe(false)
+  } finally {
+    cleanup.resolve()
+  }
+})
+
+it('releases a late discovery response after a synchronous abort during dispatch', async () => {
+  const controller = new AbortController()
+  const reason = new Error('stop during dispatch')
+  const cancel = jest.fn().mockRejectedValue(new Error('already closed'))
+  const response = Object.assign(new Response(), { text: jest.fn() })
+  Object.defineProperty(response, 'body', { value: { cancel } })
+  const late = deferred<Response>()
+  const client = createMcpHttpClient({
+    id: 'remote', url: 'https://example.invalid/mcp', transport: 'streamable-http',
+  }, { fetch: async () => { controller.abort(reason); return late.promise } })
+  try {
+    await expect(client.initialize({ signal: controller.signal })).rejects.toBe(reason)
+  } finally {
+    late.resolve(response)
+  }
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(response.text).not.toHaveBeenCalled()
+  expect(client.getNegotiatedProtocolVersion()).toBeUndefined()
 })
