@@ -158,7 +158,7 @@ beforeEach(() => {
   mockImportRead.mockResolvedValue('payload')
   mockImportCleanup.mockResolvedValue(undefined)
   mockReferences.mockReset().mockResolvedValue({ tools: [], knowledge: [] })
-  mockToolchainCatalogRead.mockReset().mockResolvedValue({ androidControlPlane: { registeredToolCards: [] } })
+  mockToolchainCatalogRead.mockReset().mockResolvedValue({ registeredToolIds: [], androidControlPlane: { registeredToolCards: [] } })
   mockToolchainActionRequest.mockReset().mockReturnValue({ ok: true, request: { actionId: 'register-skill' } })
   mockToolchainRegister.mockReset().mockResolvedValue({ ok: true, application: { status: 'applied' } })
   mockWorkflowStateSave.mockReset().mockResolvedValue({ ok: true })
@@ -566,11 +566,35 @@ it.each((['clipboard', 'file'] as const).flatMap(source =>
   expect(mockDelete).not.toHaveBeenCalled()
 })
 
+it('keeps an older skill registered when its catalog card is outside the display limit', async () => {
+  const original = mockSkills[0]
+  const other = { ...original, id: 'unregistered', name: 'Unregistered skill' }
+  mockSkills.push(other)
+  const visibleCards = Array.from({ length: 48 }, (_, index) => ({ kind: 'skill', toolId: `recent-skill-${index}` }))
+  mockToolchainCatalogRead.mockResolvedValue({
+    registeredToolIds: [original.id, ...visibleCards.map(card => card.toolId)],
+    androidControlPlane: { registeredToolCards: visibleCards },
+  })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  const originalCard = within(screen.getByTestId(`skill-card-${original.id}`))
+  await fireEvent.press(originalCard.getByLabelText('capabilityExperience.moreActions'))
+  expect(originalCard.queryByLabelText('skills.registerToolchain')).toBeNull()
+  expect(originalCard.getByText('skills.toolchainRegistered')).toBeTruthy()
+  const otherCard = within(screen.getByTestId(`skill-card-${other.id}`))
+  await fireEvent.press(otherCard.getByLabelText('capabilityExperience.moreActions'))
+  expect(otherCard.getByLabelText('skills.registerToolchain')).toBeEnabled()
+  expect(mockToolchainActionRequest).not.toHaveBeenCalled()
+  expect(mockToolchainRegister).not.toHaveBeenCalled()
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
 it.each(['skills', 'toolchain'] as const)('keeps a committed toolchain registration visible after %s readback fails and retries only the read', async readSource => {
   const original = mockSkills[0]
   const other = { ...original, id: 'other', name: 'Other skill' }
   mockSkills.push(other)
-  const registeredCatalog = { androidControlPlane: { registeredToolCards: [{ kind: 'skill', toolId: original.id }] } }
+  const registeredCatalog = { registeredToolIds: [original.id], androidControlPlane: { registeredToolCards: [{ kind: 'skill', toolId: original.id }] } }
   mockToolchainRegister.mockImplementationOnce(async () => {
     mockToolchainCatalogRead.mockResolvedValue(registeredCatalog)
     const failure = new Error('catalog temporarily unavailable')
@@ -627,7 +651,7 @@ it.each(['blocked', 'denied', 'reject'] as const)('does not mark a skill registe
 })
 
 it.each(['registration', 'readback'] as const)('does not notify or start another read after unmounting during toolchain %s', async stage => {
-  const registeredCatalog = { androidControlPlane: { registeredToolCards: [{ kind: 'skill', toolId: mockSkills[0].id }] } }
+  const registeredCatalog = { registeredToolIds: [mockSkills[0].id], androidControlPlane: { registeredToolCards: [{ kind: 'skill', toolId: mockSkills[0].id }] } }
   const result = { ok: true, application: { status: 'applied' }, catalogSnapshot: registeredCatalog }
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })

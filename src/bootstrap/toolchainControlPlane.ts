@@ -10,6 +10,7 @@ import {
   TOOLCHAIN_ANDROID_CONTROL_PLANE_APPLICATION_POLICY,
   TOOLCHAIN_ANDROID_CONTROL_PLANE_ACTION_REQUEST_POLICY,
   TOOLCHAIN_PORTABLE_SKILL_MANIFEST_ASSEMBLY,
+  TOOLCHAIN_REGISTERED_CATALOG_POLICY,
   TOOLCHAIN_REGISTERED_CATALOG_PERSISTENCE_POLICY,
   TOOLCHAIN_REGISTRY_POLICY,
 } from '@/bootstrap/toolchainComposition'
@@ -40,6 +41,7 @@ const {
 } = TOOLCHAIN_REGISTRY_POLICY
 
 export interface ToolchainControlPlaneCatalogSnapshot {
+  registeredToolIds: string[]
   registry: ToolchainRegistrySnapshot
   installPlan: ToolchainInstallPlan
   doctor: ToolchainDoctorReport
@@ -65,6 +67,9 @@ export function buildControlPlaneCatalogSnapshot(
 ): ToolchainControlPlaneCatalogSnapshot {
   const catalogInput = registryBuildInputFromControlPlane(input)
   return {
+    registeredToolIds: [...new Set((input.registrationRecords ?? [])
+      .filter(TOOLCHAIN_REGISTERED_CATALOG_POLICY.isTrustedRegistrationRecord)
+      .map(record => record.toolId))],
     registry: buildToolchainRegistrySnapshot(catalogInput),
     installPlan: buildToolchainInstallPlan(catalogInput),
     doctor: buildToolchainDoctorReport(catalogInput),

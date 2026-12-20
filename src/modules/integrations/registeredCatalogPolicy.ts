@@ -384,7 +384,6 @@ export function createRegisteredCatalogPolicy<
     }
     const entries = Array.from(latest.values())
       .sort((left, right) => right.registeredAt - left.registeredAt || left.toolId.localeCompare(right.toolId))
-      .slice(0, dependencies.entryLimit)
       .map((record) => createRegisteredCatalogEntry(record, runtimes))
     const counts = dependencies.createEmptyCounts()
     const statusCounts: StatusCounts = counts
@@ -401,7 +400,7 @@ export function createRegisteredCatalogPolicy<
       generatedAt,
       entryLimit: dependencies.entryLimit,
       counts,
-      entries,
+      entries: entries.slice(0, dependencies.entryLimit),
     }
   }
 

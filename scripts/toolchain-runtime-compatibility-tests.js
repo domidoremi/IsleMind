@@ -3329,6 +3329,75 @@ async function run() {
   assert.equal(boundedCatalog.entries.length, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT, 'registered catalog entries are bounded for Android views')
   assert.equal(boundedCatalog.counts.total, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT + 8, 'registered catalog total preserves deduped source count')
 
+  const catalogBoundaryRegistrations = Array.from({ length: TOOLCHAIN_REGISTERED_CATALOG_RECORD_LIMIT }, (_, index) => {
+    const now = 2000000055000 + index
+    const manifest = createToolchainManifestFromPortableSkill({
+      schema: 'islemind.skill.v1',
+      id: `skill-catalog-boundary-${index}`,
+      name: `Catalog Boundary ${index}`,
+      layer: 'base',
+      version: '1.0.0',
+      description: 'Provides a concise response style.',
+      tags: [],
+      priority: 0,
+      systemPrompt: 'Keep answers concise.',
+      variables: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+    const snapshot = buildToolchainAndroidControlPlaneSnapshot({
+      manifests: [manifest],
+      runtimes,
+      permissionGrants: [],
+      now,
+    })
+    const actionRequest = createToolchainControlPlaneActionRequest({
+      snapshot,
+      actionKind: 'register-app-action',
+      toolId: manifest.id,
+      now,
+    })
+    assert.equal(actionRequest.ok, true, `catalog boundary skill ${index} creates an ordinary registration action`)
+    const registration = createToolchainRegistrationRecord({
+      manifest,
+      actionRequest: actionRequest.request,
+      runtime: runtimes.find((runtime) => runtime.id === 'android-app'),
+      now,
+    })
+    assert.equal(registration.ok, true, `catalog boundary skill ${index} creates a valid registration record`)
+    return { manifest, record: registration.record }
+  })
+  for (const count of [TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT + 1, TOOLCHAIN_REGISTERED_CATALOG_RECORD_LIMIT]) {
+    const records = catalogBoundaryRegistrations.slice(0, count).map((registration) => registration.record)
+    if (count === TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT + 1) records.push(records[0])
+    const catalog = buildToolchainRegisteredCatalogSnapshot({ records, runtimes, now: 2000000056000 })
+    assert.equal(catalog.entries.length, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT, `${count} registrations preserve the Android catalog display limit`)
+    assert.equal(catalog.counts.total, count, `${count} registrations count every deduplicated record`)
+    assert.equal(catalog.counts.appAction, count, `${count} registrations count app actions beyond displayed entries`)
+    assert.equal(catalog.counts.runtimeTool, 0, `${count} app registrations do not count runtime tools`)
+    assert.equal(catalog.counts.ready, count, `${count} registrations count ready records beyond displayed entries`)
+    assert.equal(catalog.entries[0].toolId, catalogBoundaryRegistrations[count - 1].manifest.id, `${count} registrations still display newest entries first`)
+    const manifest = catalogBoundaryRegistrations[0].manifest
+    const snapshot = buildToolchainAndroidControlPlaneSnapshot({
+      manifests: [manifest],
+      registrationRecords: records,
+      runtimes,
+      permissionGrants: [],
+      now: 2000000056000,
+    })
+    assert.deepEqual(snapshot.registeredCounts, catalog.counts, `${count} registrations retain complete Android snapshot counts`)
+    assert.equal(snapshot.registeredToolCards.length, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT, `${count} registrations preserve the Android snapshot display limit`)
+    assert.equal(TOOLCHAIN_ANDROID_CONTROL_PLANE_TRUST_POLICY.isTrustedSnapshot(snapshot), true, `${count} registrations produce a trusted Android snapshot`)
+    const actionRequest = createToolchainControlPlaneActionRequest({
+      snapshot,
+      actionKind: 'register-app-action',
+      toolId: manifest.id,
+      now: 2000000056001,
+    })
+    assert.equal(actionRequest.ok, true, `${count} registrations allow a visible tool's ordinary action`)
+    assert.deepEqual(actionRequest.request.toolIds, [manifest.id], `${count} registrations route the ordinary action to the visible tool`)
+  }
+
   const forgedPersistedRuntimeRegistrationRecord = {
     ...runtimeRegistrationRecord.record,
     registrationId: 'registration-persisted-skill',

@@ -24,12 +24,14 @@ registerTypeScriptSupport()
 const toolchainControlPlane = require('../src/bootstrap/toolchainControlPlane.ts')
 const {
   applyAndPersistToolchainControlPlaneAction,
+  buildControlPlaneCatalogSnapshot,
   buildPersistedToolchainCatalogSnapshot,
+  createPortableSkillToolchainManifest,
   createControlPlaneActionRequest: createToolchainControlPlaneActionRequest,
   exportRegisteredCatalog,
   importRegisteredCatalog,
 } = toolchainControlPlane
-const { createDefaultToolchainRuntimes } = require('../src/bootstrap/toolchainComposition.ts')
+const { createDefaultToolchainRuntimes, TOOLCHAIN_REGISTERED_CATALOG_POLICY } = require('../src/bootstrap/toolchainComposition.ts')
 
 function registerTypeScriptSupport() {
   Module._resolveFilename = function resolveAlias(request, parent, isMain, options) {
@@ -376,6 +378,47 @@ async function run() {
   assert.equal(rejectedApplication.ok, false, 'forged control-plane request fails closed')
   assert.equal(Object.hasOwn(rejectedApplication, 'catalogSnapshot'), false, 'a failed action does not attach a catalog snapshot')
   assert.equal(storageSaveCalls, savesBeforeFailure, 'failed control-plane application does not write catalog storage')
+
+  const boundarySkills = Array.from({ length: 49 }, (_, index) => ({
+    id: `catalog-boundary-${index}`,
+    name: `Catalog skill ${index}`,
+    systemPrompt: 'Summarize local notes.',
+    version: '1.0.0',
+    tags: [],
+    layer: 'base',
+    priority: 0,
+    createdAt: 2_000_000_000_000,
+    updatedAt: 2_000_000_000_000,
+  }))
+  const appRuntime = createDefaultToolchainRuntimes(2_000_000_000_100).find(runtime => runtime.id === 'android-app')
+  assert.ok(appRuntime, 'boundary registrations use the actual Android app runtime')
+  const boundaryRecords = boundarySkills.map((skill, index) => TOOLCHAIN_REGISTERED_CATALOG_POLICY.createRegistrationRecord({
+    manifest: createPortableSkillToolchainManifest(skill),
+    actionRequest: registrationRequest.request,
+    registrationKind: 'app-action',
+    runtime: appRuntime,
+    androidDisposition: 'app-only',
+    now: 2_000_000_000_100 + index,
+  }))
+  assert.equal(boundaryRecords.every(record => TOOLCHAIN_REGISTERED_CATALOG_POLICY.isTrustedRegistrationRecord(record)), true, 'all boundary registrations satisfy the real catalog contract')
+  const boundaryInput = { skills: boundarySkills, mcpServers: [], now: 2_000_000_001_000 }
+  const boundaryCatalog = buildControlPlaneCatalogSnapshot({ ...boundaryInput, registrationRecords: boundaryRecords })
+  const expectedRegisteredIds = boundaryRecords.map(record => record.toolId).sort()
+  assert.equal(boundaryCatalog.androidControlPlane.registeredToolCards.length, 48, 'registered cards remain bounded at the display limit')
+  assert.equal(boundaryCatalog.androidControlPlane.registeredToolCards.some(card => card.toolId === boundaryRecords[0].toolId), false, 'the oldest registered skill is outside the display window')
+  assert.deepEqual(boundaryCatalog.registeredToolIds?.slice().sort(), expectedRegisteredIds, 'catalog identities include all 49 trusted registrations despite the display limit')
+  const duplicateCatalog = buildControlPlaneCatalogSnapshot({
+    ...boundaryInput,
+    registrationRecords: [boundaryRecords[0], boundaryRecords[0], { ...boundaryRecords[1], schema: 'unsupported-registration' }],
+  })
+  assert.deepEqual(duplicateCatalog.registeredToolIds, [boundaryRecords[0].toolId], 'catalog identities deduplicate trusted records and exclude unsupported records')
+  assert.deepEqual(buildControlPlaneCatalogSnapshot(boundaryInput).registeredToolIds, [], 'catalog identities are empty when no registrations exist')
+  const boundaryEnvelope = exportRegisteredCatalog({ records: boundaryRecords, source: 'toolchain-catalog-test', now: boundaryInput.now })
+  assert.equal(boundaryEnvelope.recordCount, 49, 'the persisted catalog supports more records than the display window')
+  persistedValues.set('TOOLCHAIN_REGISTERED_CATALOG', boundaryEnvelope)
+  const persistedBoundaryCatalog = await buildPersistedToolchainCatalogSnapshot({ now: boundaryInput.now })
+  assert.deepEqual(persistedBoundaryCatalog.registeredToolIds?.slice().sort(), expectedRegisteredIds, 'persisted catalog reads retain every registered identity')
+  assert.deepEqual(registrationCatalog.registeredToolIds?.slice().sort(), additionalEnvelope.records.map(record => record.toolId).sort(), 'successful registration returns the complete trusted identity set')
 
   console.log('Toolchain persisted catalog tests passed')
 }

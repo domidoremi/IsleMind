@@ -80,6 +80,7 @@ jest.mock('./agentDefinitionRepository', () => ({
 jest.mock('./androidWorkflowCatalog', () => ({ androidWorkflowCatalog: { list: () => [] } }))
 jest.mock('./toolchainControlPlane', () => ({
   buildPersistedToolchainCatalogSnapshot: jest.fn(async () => ({
+    registeredToolIds: [],
     androidControlPlane: { registeredToolCards: [] },
   })),
   createPortableSkillToolchainManifest: (skill: SkillDefinition) => ({ id: `skill:${skill.id}` }),

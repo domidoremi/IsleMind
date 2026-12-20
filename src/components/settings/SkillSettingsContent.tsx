@@ -297,9 +297,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const enabledWorkflowCount = useMemo(() => workflowSkills.filter((skill) => getWorkflowSkillState(skill) === 'enabled' && !isWorkflowSkillReviewRequired(skill)).length, [workflowSkills])
   const reviewRequiredWorkflowCount = useMemo(() => workflowSkills.filter(isWorkflowSkillReviewRequired).length, [workflowSkills])
   const availableWorkflowTemplateCount = workflowTemplates.filter((workflow) => !installedWorkflowIds.has(workflow.id)).length
-  const registeredToolchainSkillIds = useMemo(() => new Set(toolchainCatalog?.androidControlPlane.registeredToolCards
-    .filter((card) => card.kind === 'skill')
-    .map((card) => card.toolId) ?? []), [toolchainCatalog])
+  const registeredToolchainSkillIds = useMemo(() => new Set(toolchainCatalog?.registeredToolIds ?? []), [toolchainCatalog])
 
   useEffect(() => {
     void refresh()
