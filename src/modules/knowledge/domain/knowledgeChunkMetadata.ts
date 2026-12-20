@@ -1,5 +1,5 @@
 import { KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH, type KnowledgeChunkRecord } from '../contracts'
-import { truncateKnowledgeText } from './knowledgeText'
+import { normalizeKnowledgeLineEndings, truncateKnowledgeText } from './knowledgeText'
 
 export type KnowledgeChunkMetadata = Pick<
   KnowledgeChunkRecord,
@@ -7,7 +7,8 @@ export type KnowledgeChunkMetadata = Pick<
 >
 
 /** Derive the same metadata on import and when restoring legacy chunks. */
-export function buildKnowledgeChunkMetadata(content: string, title: string): KnowledgeChunkMetadata {
+export function buildKnowledgeChunkMetadata(text: string, title: string): KnowledgeChunkMetadata {
+  const content = normalizeKnowledgeLineEndings(text)
   const headingPath = inferHeadingPath(content, title)
   const candidates = extractEntities(content)
   const entities = candidates.filter(entity => entity.length <= KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH)

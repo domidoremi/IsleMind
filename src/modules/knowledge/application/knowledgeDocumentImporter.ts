@@ -11,13 +11,9 @@ import {
 } from '../contracts'
 import { buildKnowledgeChunkMetadata } from '../domain/knowledgeChunkMetadata'
 import { KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX } from '../domain/knowledgeScope'
-import { segmentKnowledgeSentences } from '../domain/knowledgeSentenceSegmentation'
+import { DEFAULT_TARGET_CHUNK_LENGTH, MAX_CHUNK_LENGTH, splitTextIntoSentenceChunks } from '../domain/knowledgeSentenceSegmentation'
 import { truncateKnowledgeText } from '../domain/knowledgeText'
 import { KnowledgeDocumentImportCancelledError, KnowledgeDocumentImportDataError } from './knowledgeDocumentImport'
-
-const DEFAULT_TARGET_CHUNK_LENGTH = 1_200
-const MAX_CHUNK_LENGTH = 1_600
-const OVERLAP_SENTENCES = 2
 
 /**
  * Target-owned import pipeline. Canonical records are committed before
@@ -39,7 +35,7 @@ export function createKnowledgeDocumentImporter(
       throwIfAborted(signal)
       const now = clock.now()
       const documentId = ids.next(dependencies.selfTest ? KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX : 'knowledge-document')
-      const drafts = splitText(input.text, targetChunkLength)
+      const drafts = splitTextIntoSentenceChunks(input.text, targetChunkLength)
       if (!drafts.length) throw new KnowledgeDocumentImportDataError('The document contains no indexable text.')
       const sourceUri = normalizeKnowledgeSourceLabel(input.sourceUri)
         ?? normalizeKnowledgeSourceLabel(input.rawPath)
@@ -110,56 +106,6 @@ function indexFailureMessage(error: unknown): string {
   const message = error instanceof Error && error.message.trim()
   if (!message) return 'Knowledge index synchronization failed.'
   return truncateKnowledgeText(message, KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH)
-}
-
-interface ChunkDraft {
-  content: string
-  sentenceStart: number
-  sentenceEnd: number
-}
-
-function splitText(text: string, targetLength: number): ChunkDraft[] {
-  const normalized = text.replace(/\r\n/g, '\n').trim()
-  if (!normalized) return []
-  const sentences = segmentKnowledgeSentences(normalized)
-  const chunks: ChunkDraft[] = []
-  let current: string[] = []
-  let currentStart = 0
-  let index = 0
-  const flush = (endIndex: number) => {
-    const content = current.join('').trim()
-    if (content) chunks.push({ content, sentenceStart: currentStart, sentenceEnd: Math.max(currentStart, endIndex) })
-  }
-  while (index < sentences.length) {
-    const sentence = sentences[index]
-    if (sentence.length > MAX_CHUNK_LENGTH) {
-      flush(index - 1)
-      for (let start = 0; start < sentence.length;) {
-        let end = Math.min(start + MAX_CHUNK_LENGTH, sentence.length)
-        // A boundary on the first UTF-16 unit of a pair must move before it.
-        if (sentence.codePointAt(end - 1)! > 0xffff) end -= 1
-        const content = sentence.slice(start, end).trim()
-        if (content) chunks.push({ content, sentenceStart: index, sentenceEnd: index })
-        start = end
-      }
-      current = []
-      index += 1
-      continue
-    }
-    if (!current.length) currentStart = index
-    const nextLength = current.join('').length + sentence.length
-    if (current.length && (nextLength > targetLength || nextLength > MAX_CHUNK_LENGTH)) {
-      flush(index - 1)
-      current = current.length > OVERLAP_SENTENCES ? current.slice(-OVERLAP_SENTENCES) : []
-      // Keep the newest overlap that leaves room for new text.
-      while (current.length && current.join('').length + sentence.length > targetLength) current.shift()
-      currentStart = index - current.length
-    }
-    current.push(sentence)
-    index += 1
-  }
-  flush(sentences.length - 1)
-  return chunks
 }
 
 function normalizeKnowledgeSourceLabel(value: string | undefined): string | undefined {

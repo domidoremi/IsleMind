@@ -73,6 +73,15 @@ it.each(['missing', 'throws'] as const)(
   },
 )
 
+it.each(['Intl', 'fallback'] as const)('separates headings from the body with mixed line endings using %s', async mode => {
+  if (mode === 'fallback') fallback('missing')
+  const text = '# 标题\r正文\r\r## 次节\r\n  内容\n- 条目'
+  const { chunks } = await importCapture().import(text)
+
+  expect(chunks.map(chunk => chunk.content)).toEqual(['# 标题\n正文\n\n## 次节\n  内容\n- 条目'])
+  expect(chunks[0].headingPath).toEqual(['notes.txt', '标题', '次节'])
+})
+
 it('normalizes CRLF while retaining blank lines, indentation and list boundaries in the fallback', async () => {
   fallback('missing')
   const text = 'First paragraph.\r\n\r\n  Indented paragraph.\r\n- Yellow chair\r\n- Blue cup'

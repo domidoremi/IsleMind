@@ -3,11 +3,8 @@ import type { Language, RagProfile, Settings } from '@/types/settingsContracts'
 import { estimateTextTokens, TOKEN_ESTIMATOR_VERSION } from '@/core'
 import { stableContentHash } from '@/core'
 import { segmentKnowledgeSentences } from '../domain/knowledgeSentenceSegmentation'
-export interface SentenceChunk {
-  content: string
-  sentenceStart: number
-  sentenceEnd: number
-}
+
+export { splitTextIntoSentenceChunks, type SentenceChunk } from '../domain/knowledgeSentenceSegmentation'
 
 export interface EmbeddingProvider {
   id: 'hash' | 'provider' | 'onnx'
@@ -63,9 +60,6 @@ export interface AgenticRagOptions {
   onEmbeddingResolved?: RagRetrievalOptions['onEmbeddingResolved']
 }
 
-const TARGET_CHUNK_LENGTH = 1200
-const MAX_CHUNK_LENGTH = 1600
-const OVERLAP_SENTENCES = 2
 export const DEFAULT_CONTEXT_TOKEN_BUDGET = 2800
 export const RAG_CONTEXT_BUDGET_POLICY_VERSION = 'window-scaled-v2'
 const DEFAULT_MAX_RAG_CONTEXT_TOKENS = 12_000
@@ -426,40 +420,6 @@ export function buildFlareContextPrompt(query: string, sources: RetrievalSource[
     `Original query: ${query}`,
     buildCompressedContextPrompt(sources),
   ].join('\n\n')
-}
-
-export function splitTextIntoSentenceChunks(text: string, targetLength = TARGET_CHUNK_LENGTH): SentenceChunk[] {
-  const normalized = text.replace(/\r\n/g, '\n').trim()
-  if (!normalized) return []
-  const sentences = segmentKnowledgeSentences(normalized)
-  const chunks: SentenceChunk[] = []
-  let current: string[] = []
-  let currentStart = 0
-  let index = 0
-
-  function flush(endIndex: number) {
-    const content = current.join('').trim()
-    if (content) {
-      chunks.push({ content, sentenceStart: currentStart, sentenceEnd: Math.max(currentStart, endIndex) })
-    }
-  }
-
-  while (index < sentences.length) {
-    const sentence = sentences[index]
-    if (!current.length) currentStart = index
-    const nextLength = current.join('').length + sentence.length
-    if (current.length && (nextLength > targetLength || nextLength > MAX_CHUNK_LENGTH)) {
-      flush(index - 1)
-      const overlap = current.length > OVERLAP_SENTENCES ? current.slice(-OVERLAP_SENTENCES) : []
-      current = overlap.length ? [...overlap] : []
-      currentStart = Math.max(0, index - current.length)
-      continue
-    }
-    current.push(sentence)
-    index += 1
-  }
-  flush(sentences.length - 1)
-  return chunks
 }
 
 export { rerankKnowledgeSources as rerankRetrievalSources } from '../domain/retrievalReranking'

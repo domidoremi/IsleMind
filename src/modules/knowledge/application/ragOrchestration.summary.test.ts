@@ -78,6 +78,18 @@ describe.each(['Intl', 'missing', 'throws'] as const)('RAG summaries with %s sen
     expect(packed.citations[0].excerpt).toBe(expected)
   })
 
+  it('keeps only the overlap that fits beside a new sentence', () => {
+    const chunks = splitTextIntoSentenceChunks('一。二。三。四五六。', 6)
+    expect(chunks.map(chunk => chunk.content)).toEqual(['一。二。三。', '三。四五六。'])
+    expect(chunks[1]).toMatchObject({ sentenceStart: 2, sentenceEnd: 3 })
+  })
+
+  it('splits an oversized sentence without breaking a Unicode pair', () => {
+    const text = '甲'.repeat(1_599) + '🙂乙'
+    const chunks = splitTextIntoSentenceChunks(text)
+    expect(chunks.map(chunk => chunk.content)).toEqual(['甲'.repeat(1_599), '🙂乙'])
+  })
+
   it('preserves a complete multi-paragraph source when it fits in one chunk', () => {
     const text = '# Ferry notes\n\nThe ferry leaves at noon!?\n\n!!\n\n- Later departures vary.'
     const chunks = splitTextIntoSentenceChunks(text)

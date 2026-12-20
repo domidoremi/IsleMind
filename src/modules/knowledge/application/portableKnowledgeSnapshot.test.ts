@@ -65,6 +65,22 @@ describe.each(['prepare', 'import'] as const)('%s knowledge backup', route => {
     expect(restored.documents[0]).toMatchObject(locations)
   })
 
+  it('recovers missing headings from CR-only lines without rewriting the saved chunk', async () => {
+    const f = fixture({})
+    const snapshot = await f.service.exportSnapshot()
+    snapshot.documents[0].chunkCount = 1
+    const content = '# Field notes\rBody\r## Meeting\rDetails'
+    snapshot.chunks.push({
+      id: 'chunk-1', documentId: 'document-1', title: 'Meeting notes', content, ordinal: 0, createdAt: 1_000,
+    })
+
+    const restored = await restore(f, snapshot)
+
+    expect(restored.chunks[0]).toMatchObject({
+      content, headingPath: ['Meeting notes', 'Field notes', 'Meeting'], semanticBoundary: 'heading',
+    })
+  })
+
   it('trims only surrounding whitespace from file locations', async () => {
     const locations = {
       rawPath: '/storage/emulated/0/Documents/Meeting  notes.txt',

@@ -1,0 +1,25 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-heading-and-chunk-boundaries",
+  "createdAtMs": 1797809774656,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/knowledge/application/knowledgeDocumentImporter.ts",
+    "src/modules/knowledge/application/ragOrchestration.ts",
+    "src/modules/knowledge/domain/knowledgeChunkMetadata.ts",
+    "src/modules/knowledge/domain/knowledgeSentenceSegmentation.ts",
+    "src/modules/knowledge/domain/knowledgeText.ts"
+  ],
+  "texts": {
+    "en": "Knowledge imports and backup restores now recognize Markdown headings in files with mixed line endings. Splitting long passages keeps emoji intact and avoids chunks made entirely of repeated sentences.",
+    "zh-CN": "导入知识库或恢复旧备份时，混用换行符的 Markdown 文件也能正确识别标题。拆分长段落时，会保留完整的表情符号，避免生成只有重复句子的片段。",
+    "ja": "ナレッジへの取り込みや古いバックアップの復元時に、改行コードが混在する Markdown の見出しを正しく認識します。長い文章を分割するときに絵文字が分断されたり、直前の文だけが繰り返されたりする問題も修正しました。"
+  }
+}
