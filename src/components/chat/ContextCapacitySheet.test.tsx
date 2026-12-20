@@ -438,6 +438,21 @@ describe('explicit saved-document context review', () => {
     expect(loadContextCapacity).toHaveBeenCalledTimes(1)
   })
 
+  it('explains the combined character limit and refreshes the estimate after removing one document', async () => {
+    const other = { ...selected, id: 'other-attachment', savedDocumentId: 'other-doc' }
+    mockGetDocument.mockImplementation(async (id: string) => ({ ...saved, id, body: 'a'.repeat(24_001) }))
+    const screen = await render(<ChatContextDraftProvider><Harness initialAttachments={[selected, other]} /></ChatContextDraftProvider>)
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await screen.findByText('chat.savedDocuments.totalTooLarge:48000')
+    expect(screen.queryByText('chat.contextCapacity.draftDocumentsFailed')).toBeNull()
+    expect(screen.queryByTestId('chat-context-draft-report')).toBeNull()
+    await fireEvent.press(screen.getAllByLabelText('chat.removeAttachment')[1])
+    await screen.findByTestId('chat-context-draft-report')
+    expect(screen.queryByText('chat.savedDocuments.totalTooLarge:48000')).toBeNull()
+    expect(screen.getByText('chat.contextCapacity.draftIdentity:18')).toBeTruthy()
+    expect(mockGetDocument.mock.calls.map(([id]) => id)).toEqual(['doc', 'other-doc', 'doc'])
+  })
+
   it('withholds a misleading estimate on a missing document and lets the user remove it without clearing the draft', async () => {
     mockGetDocument.mockResolvedValue(undefined)
     const screen = await render(<ChatContextDraftProvider><Harness /></ChatContextDraftProvider>)

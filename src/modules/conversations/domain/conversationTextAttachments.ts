@@ -32,22 +32,38 @@ export function isConversationTextAttachment(attachment: { savedDocumentId?: unk
   return attachment.savedDocumentId !== undefined || attachment.textSnapshot !== undefined
 }
 
+export class ConversationTextAttachmentLimitError extends TypeError {
+  constructor() {
+    super('invalid_document_attachments')
+    this.name = 'ConversationTextAttachmentLimitError'
+  }
+}
+
+/** Check each snapshot as it arrives so an over-budget draft requires no further reads. */
+export function createCapturedTextAttachmentValidator() {
+  let count = 0
+  let length = 0
+  return (attachment: { savedDocumentId?: unknown; textSnapshot?: unknown; type?: unknown; base64?: unknown; name?: unknown }) => {
+    if (attachment.savedDocumentId !== undefined) throw new TypeError('uncaptured_document_attachment')
+    if (attachment.textSnapshot === undefined) return
+    const snapshot = parseDocumentTextSnapshot(attachment.textSnapshot)
+    count += 1
+    if (attachment.type !== 'text' || attachment.base64 !== undefined || attachment.name !== snapshot.title
+      || count > CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT) {
+      throw new TypeError('invalid_document_attachments')
+    }
+    length += snapshot.text.length
+    if (length > CONVERSATION_TEXT_ATTACHMENT_LIMIT) throw new ConversationTextAttachmentLimitError()
+    return snapshot
+  }
+}
+
 export function assertCapturedTextAttachments(attachments: unknown): void {
   if (attachments === undefined) return
   if (!Array.isArray(attachments)) throw new TypeError('invalid_document_attachments')
-  let count = 0
-  let length = 0
+  const validate = createCapturedTextAttachmentValidator()
   for (const attachment of attachments) {
-    if (!attachment || typeof attachment !== 'object') continue
-    if (attachment.savedDocumentId !== undefined) throw new TypeError('uncaptured_document_attachment')
-    if (attachment.textSnapshot === undefined) continue
-    const snapshot = parseDocumentTextSnapshot(attachment.textSnapshot)
-    count += 1
-    length += snapshot.text.length
-    if (attachment.type !== 'text' || attachment.base64 !== undefined || attachment.name !== snapshot.title
-      || count > CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT || length > CONVERSATION_TEXT_ATTACHMENT_LIMIT) {
-      throw new TypeError('invalid_document_attachments')
-    }
+    if (attachment && typeof attachment === 'object') validate(attachment)
   }
 }
 

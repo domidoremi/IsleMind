@@ -1164,6 +1164,7 @@
       "emptyBody": "This document has no body yet. Save some content first.",
       "tooLarge": "The document exceeds {{count}} characters. Save a shorter document before adding it.",
       "missing": "The document was removed. Your draft is preserved; remove this attachment and try again.",
+      "totalTooLarge": "The documents exceed {{count}} characters in total. Your draft is unchanged. Shorten or remove a document and try again.",
       "missingPreview": "This document is no longer available.",
       "missingAttachment": "Missing: {{name}}",
       "removeMissingAttachment": "Remove missing attachment: {{name}}",

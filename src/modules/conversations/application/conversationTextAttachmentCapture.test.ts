@@ -47,6 +47,26 @@ it('rejects total size, too many documents and mismatched read identity', async 
   await expect(readSavedDocumentAttachment({ get: async () => document('other') }, 'doc')).rejects.toThrow('identity_mismatch')
 })
 
+it('counts restored snapshots toward the shared limit and skips reads after overflow', async () => {
+  const read = jest.fn(async (id: string) => readSavedDocumentAttachment({
+    get: async () => document(id, 'a'.repeat(id === 'extra' ? 1 : 24_000)),
+  }, id))
+  const [saved] = await captureConversationTextAttachments([reference('a')], read)
+  read.mockClear()
+  await expect(captureConversationTextAttachments([saved, reference('b')], read)).resolves.toHaveLength(2)
+  read.mockClear()
+
+  await expect(captureConversationTextAttachments([saved, reference('b'), reference('extra'), reference('later')], read))
+    .rejects.toMatchObject({ name: 'ConversationTextAttachmentLimitError' })
+  expect(read.mock.calls.map(([id]) => id)).toEqual(['b', 'extra'])
+  expect(saved.textSnapshot?.text).toHaveLength(24_000)
+
+  read.mockClear()
+  const sixMore = Array.from({ length: 6 }, (_, index) => reference(String(index)))
+  await expect(captureConversationTextAttachments([saved, ...sixMore], read)).rejects.toThrow('too_many')
+  expect(read).not.toHaveBeenCalled()
+})
+
 it('rejects invalid document identities and overlong non-derived attachment identities before reading', async () => {
   const read = jest.fn()
   const oversizedDocumentId = 'x'.repeat(513)

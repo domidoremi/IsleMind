@@ -1,0 +1,28 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "saved-document-attachment-total",
+  "createdAtMs": 1797810615977,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/conversationTextAttachments.ts",
+    "src/components/chat/Composer.tsx",
+    "src/components/chat/ContextCapacitySheet.tsx",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json",
+    "src/modules/conversations/application/conversationTextAttachmentCapture.ts",
+    "src/modules/conversations/domain/conversationTextAttachments.ts"
+  ],
+  "texts": {
+    "en": "When saved documents total more than 48,000 characters, the chat composer and context preview explain the limit. You can shorten or remove a document and retry without losing your draft.",
+    "zh-CN": "已保存文档的正文合计超过 48,000 字符时，发送消息和预览上下文都会提示超限。草稿会保留，缩短正文或移除部分文档即可重试。",
+    "ja": "保存済み文書の本文が合計 48,000 文字を超えると、送信時とコンテキストのプレビューで上限をお知らせします。下書きを残したまま、文書を短くするか添付を減らして再試行できます。"
+  }
+}

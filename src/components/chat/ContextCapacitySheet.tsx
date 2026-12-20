@@ -21,6 +21,7 @@ import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import { usageRouteIdentity } from '@/presentation/features/settings/usageNavigation'
+import { CONVERSATION_TEXT_ATTACHMENT_LIMIT, ConversationTextAttachmentLimitError } from '@/modules/conversations'
 import { ContextCapacitySources } from './ContextCapacitySources'
 import { ToolDeclarationReport } from './ToolDeclarationReport'
 import { useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
@@ -44,7 +45,7 @@ const KNOWN_SEGMENT_TYPES = new Set([
 const WARNING_RATIO = 0.7
 const DANGER_RATIO = 0.9
 
-type SheetState = { kind: 'loading' | 'draft-documents-failed' } | ContextCapacityLoadResult | Exclude<DraftContextCapacityResult, { kind: 'ready' }>
+type SheetState = { kind: 'loading' | 'draft-documents-failed' | 'draft-documents-too-large' } | ContextCapacityLoadResult | Exclude<DraftContextCapacityResult, { kind: 'ready' }>
 
 export function ContextCapacitySheet({
   visible,
@@ -67,7 +68,7 @@ export function ContextCapacitySheet({
   const [selectedType, setSelectedType] = useState<string>()
   const [draftSnapshot, setDraftSnapshot] = useState<{ conversationId: string; draft: ChatContextDraft | undefined; capturedAt: number }>()
   const [draftRequest, setDraftRequest] = useState(0)
-  const [draftRead, setDraftRead] = useState<{ conversationId: string; status: 'loading' | 'ready' | 'failed'; source: ChatContextDraft | undefined }>()
+  const [draftRead, setDraftRead] = useState<{ conversationId: string; status: 'loading' | 'ready' | 'failed' | 'too-large'; source: ChatContextDraft | undefined }>()
   const readDraft = useReadChatContextDraft()
   const conversation = useChatStore(state => state.conversations.find(item => item.id === conversationId))
   const providers = useSettingsStore(state => state.providers)
@@ -81,6 +82,7 @@ export function ContextCapacitySheet({
   }, [visible, mode, conversationId, conversation, providers, settings, draftSnapshot])
   const state: SheetState = mode === 'draft'
     ? draftRead?.conversationId !== conversationId || draftRead.status === 'loading' ? { kind: 'loading' }
+      : draftRead.status === 'too-large' ? { kind: 'draft-documents-too-large' }
       : draftRead.status === 'failed' ? { kind: 'draft-documents-failed' } : draftPreview ?? { kind: 'draft-unavailable' }
     : loaded?.conversationId === conversationId ? loaded.state : { kind: 'loading' }
 
@@ -114,7 +116,11 @@ export function ContextCapacitySheet({
       if (controller.signal.aborted) return
       setDraftSnapshot({ conversationId, draft: source ? { ...source, textAttachments } : undefined, capturedAt: Date.now() })
       setDraftRead({ conversationId, status: 'ready', source })
-    }).catch(() => { if (!controller.signal.aborted) setDraftRead({ conversationId, status: 'failed', source }) })
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      const status = error instanceof ConversationTextAttachmentLimitError ? 'too-large' : 'failed'
+      setDraftRead({ conversationId, status, source })
+    })
     return () => controller.abort()
   }, [conversationId, visible, mode, draftRequest, readDraft])
 
@@ -324,6 +330,10 @@ function SheetBody({ state, preview, selectedType, openReportedRequest, onSelect
         message={t('chat.contextCapacity.unreadableMessage')}
       />
     )
+  }
+  if (state.kind === 'draft-documents-too-large') {
+    return <Notice tone="neutral" title={t('chat.contextCapacity.draftUnavailableTitle')}
+      message={t('chat.savedDocuments.totalTooLarge', { count: CONVERSATION_TEXT_ATTACHMENT_LIMIT })} />
   }
   if (state.kind !== 'ready') {
     return <Notice tone="neutral" title={t('chat.contextCapacity.draftUnavailableTitle')}

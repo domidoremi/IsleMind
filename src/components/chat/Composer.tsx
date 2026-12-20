@@ -41,7 +41,13 @@ import { MessageInput, SendButton } from './FloatingComposerSurfaces'
 import { ChatComposerThemeSurface } from './theme-surfaces/ChatThemeSurfaces'
 import { CodeWorkspaceSheet } from './CodeWorkspaceSheet'
 import { SavedDocumentPicker } from './SavedDocumentPicker'
-import { CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH as COMPOSER_MAX_LENGTH, CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT, isConversationTextAttachment } from '@/modules/conversations'
+import {
+  CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH as COMPOSER_MAX_LENGTH,
+  CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT,
+  CONVERSATION_TEXT_ATTACHMENT_LIMIT,
+  ConversationTextAttachmentLimitError,
+  isConversationTextAttachment,
+} from '@/modules/conversations'
 import { DocumentAttachmentError } from '@/modules/documents'
 import { useComposerLongDraftEditor } from './useComposerLongDraftEditor'
 import type { ComposerSizeMode } from './composerLongDraftState'
@@ -494,6 +500,9 @@ export function Composer({
       dialog.toast({ title: t('chat.streamingQueueNotSaved'), tone: 'danger', dedupeKey: 'streaming-queue-not-saved' })
     } else if (error instanceof Error && error.message === 'composer_submission_not_saved') {
       dialog.toast({ title: t('chat.sendFailed'), message: t('chat.sendFailedMessage'), tone: 'danger', dedupeKey: 'composer-submission-not-saved' })
+    } else if (error instanceof ConversationTextAttachmentLimitError) {
+      dialog.toast({ title: t('chat.savedDocuments.totalTooLarge', { count: CONVERSATION_TEXT_ATTACHMENT_LIMIT }),
+        tone: 'warning', dedupeKey: 'saved-document-total-too-large' })
     } else if (error instanceof DocumentAttachmentError) {
       if (error.reason === 'missing') setMissingDocument(files.find(item => item.savedDocumentId === error.documentId))
       dialog.toast({ title: error.message, tone: 'danger', dedupeKey: `saved-document-send-${error.reason}` })

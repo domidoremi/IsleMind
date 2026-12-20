@@ -1174,6 +1174,7 @@
       "emptyBody": "这份文档还没有正文，请先保存内容。",
       "tooLarge": "文档正文超过 {{count}} 字符。请先整理为较短的文档，再添加。",
       "missing": "文档已被移除。草稿仍保留，请移除这份附件后重试。",
+      "totalTooLarge": "文档正文合计超过 {{count}} 字符。草稿仍保留，请缩短正文或移除部分文档后重试。",
       "missingPreview": "这份文档已不存在。",
       "missingAttachment": "已移除：{{name}}",
       "removeMissingAttachment": "移除已失效的附件：{{name}}",

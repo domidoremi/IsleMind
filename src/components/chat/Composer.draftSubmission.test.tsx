@@ -2592,7 +2592,7 @@ it.each(documentReopenCases)('keeps document sends distinct after reopening duri
   }
 })
 
-it.each(['deleted', 'read failure'] as const)('recovers a restored draft with two same-name documents: %s', async failure => {
+it.each(['deleted', 'read failure', 'combined size'] as const)('recovers a restored draft with two same-name documents: %s', async failure => {
   const key = 'restored-document-error'
   const content = 'Review these reports.'
   const title = 'Report.txt'
@@ -2630,11 +2630,14 @@ it.each(['deleted', 'read failure'] as const)('recovers a restored draft with tw
   mockToast.mockClear()
   try {
     const kept = await library.create({ title, body: 'Original body of kept document.' })
-    const other = await library.create({ title, body: 'Body of other document.' })
+    const oversized = failure === 'combined size'
+    const other = await library.create({ title, body: oversized ? 'b'.repeat(24_000) : 'Body of other document.' })
     const documents = [kept, other].map(doc => ({ id: `saved-document:${doc.id}`, documentId: doc.id, name: doc.title }))
     await restart().save(key, content, undefined, documents)
     if (failure === 'deleted') await library.remove(other.id, other.revision)
-    const latest = await library.save(kept.id, kept.revision, { title, body: 'Latest committed body of kept document.' })
+    let latest = await library.save(kept.id, kept.revision, {
+      title, body: oversized ? 'a'.repeat(24_001) : 'Latest committed body of kept document.',
+    })
     let failNextRead = failure === 'read failure'
     mockGetDocument.mockImplementation(async (id, options) => {
       if (id === other.id && failNextRead) { failNextRead = false; throw new Error('fixture: SQLite temporarily unavailable') }
@@ -2658,10 +2661,12 @@ it.each(['deleted', 'read failure'] as const)('recovers a restored draft with tw
       await fireEvent.press(view.getByRole('button', { name: 'chat.savedDocuments.removeMissingAttachment' }))
       expect(view.getAllByRole('button', { name: 'chat.removeAttachment' })).toHaveLength(1)
     } else {
-      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'chat.savedDocuments.readFailed' }))
+      const titleKey = oversized ? 'chat.savedDocuments.totalTooLarge' : 'chat.savedDocuments.readFailed'
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: titleKey }))
       expect(view.queryByText('chat.savedDocuments.missingAttachment')).toBeNull()
       expect(view.queryByRole('button', { name: 'chat.savedDocuments.removeMissingAttachment' })).toBeNull()
       expect(view.getAllByRole('button', { name: 'chat.removeAttachment' })).toHaveLength(2)
+      if (oversized) latest = await library.save(latest.id, latest.revision, { title, body: 'a'.repeat(24_000) })
     }
     await fireEvent.press(send())
     expect(dispatchLegacyMessage).toHaveBeenCalledTimes(1)
