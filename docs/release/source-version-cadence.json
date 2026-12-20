@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.314",
-  "sourceAndroidVersionCode": 439,
-  "includedThroughCommit": "0cb1342836e4aaa4b245efa39c3b28308ae71087",
+  "sourceVersion": "1.1.315",
+  "sourceAndroidVersionCode": 440,
+  "includedThroughCommit": "a7ea8f68f34097785690481be5f8ae032fe78a69",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.313",
-    "previousVersionCommit": "1e3f8b75c98c304d686c76bf6793877d8653e014",
-    "previousIncludedThroughCommit": "409ff74fe45bf2176c65b842fb0d7ee39ec4534c",
+    "previousVersion": "1.1.314",
+    "previousVersionCommit": "10fdb37e50ace7d48cdc420fcabe5828b697c514",
+    "previousIncludedThroughCommit": "0cb1342836e4aaa4b245efa39c3b28308ae71087",
     "verifiedLatestPushes": [
-      "f1f5ba00bde4fef85226dec3e7dd01df1a25b830",
-      "d42142a9f2826071742d831e072402231c7adb8b",
-      "0cb1342836e4aaa4b245efa39c3b28308ae71087"
+      "132e87b070e3c76cf7346ed0ee19143ce7d7c909",
+      "d18ec62e3b6851afbf4d54efc288d043b72d8def",
+      "a7ea8f68f34097785690481be5f8ae032fe78a69"
     ],
-    "checkpointReason": "设置操作可靠性修复支持本次源码补丁：设置撤销写盘失败后保留同一次撤销的重试入口；MCP变更成功后先同步已保存结果，列表回读失败不再遮住最新状态，删除也不关闭后来打开的其他连接详情；技能删除成功后，即使回读失败也移除已删卡片，读取重试不重复删除。沿用撤销40项、MCP设置85项验证，技能新增回归先红后绿，完整文件86项通过；修正成功删除fixture并保留确认生命周期与锁断言。相关独立只读复核无阻断项，受保护文件读取计数为0。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。源码版本与Android版本码同步更新，APK候选、历史发布身份保持不变。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "技能与工作流保存结果的可靠性修复支持本次源码补丁：剪贴板与文件导入技能后先显示仓储返回的规范化记录；工作流启停保存成功后立即同步新状态；模板安装保存或已存在时同步已安装记录，回读失败不再显示为可安装。三项修复均新增回归并先红后绿，最终技能设置完整文件100项通过，包含保存拒绝和异常、读取重试不重复保存、其他技能保留及既有确认生命周期与锁路径。相关独立只读复核无阻断项，测试guard监测到的受保护文件读取计数为0。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。源码版本与Android版本码同步更新，APK候选、历史发布身份保持不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
