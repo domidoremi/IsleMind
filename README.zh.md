@@ -54,68 +54,9 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 - 窄屏多选工具栏改为上下布局，操作按钮单独占一行。
 - 手动更新检查支持取消后立即重试；启动清理保留已准备的更新包。
 
-## 开发准备
+## 文档
 
-开发工具版本见 [mise.toml](mise.toml)。运行 Android 还需要 Android SDK、ADB，以及模拟器或连接的设备。
-
-依赖锁定在 `bun.lock`，请用 Bun 安装。
-
-## 获取源码
-
-```powershell
-git clone https://github.com/domidoremi/IsleMind.git
-cd IsleMind
-node scripts/prepare-animal-island-ui.js
-bun install --frozen-lockfile
-bun run doctor
-```
-
-应用使用配套的主题工作区。开发细节见[界面接入说明](src/components/ui/isle/README.md)。
-
-## 运行 Android
-
-启动 Metro：
-
-```powershell
-bun run start --localhost
-```
-
-连接 Android 设备并启动应用：
-
-```powershell
-adb devices
-adb reverse tcp:8081 tcp:8081
-bun run android --device <设备名称> --no-bundler
-```
-
-## 项目结构
-
-```text
-app/              Expo Router 页面与路由入口
-src/core/         共享纯类型、协议与基础契约
-src/modules/      业务模块及其公开 API
-src/platform/     存储、网络和原生平台适配
-src/bootstrap/    依赖装配与运行时组合根
-src/presentation/ 展示层控制器与用例桥接
-src/components/   React Native 界面组件
-scripts/          测试、审计、诊断与本地发布脚本
-plugins/          项目内 Expo / Android 原生插件
-docs/             架构、公共 API 与技术决策
-```
-
-[文档索引](docs/README.md) 汇集架构约束、模块公共 API、验证要求与技术决策。
-
-## 常用验证
-
-```powershell
-bun run type-check
-bun run test:architecture-boundary
-bun run test:architecture-contract
-bun run test:walking-skeleton
-bun run test:task-runtime
-bun run test:provider-intelligence
-bun run test:product-mobile-layout
-```
+架构、公共 API 和技术说明见[文档索引](docs/README.md)。
 
 ## 资源与署名
 
