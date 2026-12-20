@@ -401,16 +401,21 @@ async function requestProviderResults(
   isleMindEndpoint = ISLEMIND_SEARCH_ENDPOINT,
   attemptTimeoutMs?: number,
 ): Promise<Record<string, unknown>> {
+  throwIfAborted(signal)
   const attempt = createSearchAttemptSignal(signal, attemptTimeoutMs)
   const service = configuration.provider === 'islemind'
     ? isleMindEndpoint === ISLEMIND_SEARCH_FALLBACK_ENDPOINT ? 'duckduckgo-html' : 'bing-rss'
     : configuration.provider
   let stage: 'request' | 'response' = 'request'
-  try {
+  const requestAndRead = async () => {
     const request = buildProviderRequest(configuration, query, limit, attempt.signal, isleMindEndpoint)
     const response = await fetchImplementation(request.url, request.init)
     stage = 'response'
-    throwIfSearchAttemptUnavailable(signal, attempt)
+    if (attempt.signal.aborted || !response.ok) {
+      // A late or rejected response still owns its stream. Cleanup must not delay fallback.
+      void response.body?.cancel().catch(() => undefined)
+    }
+    throwIfAborted(attempt.signal)
     if (!response.ok) {
       throw new WebSearchProviderAdapterError(
         'http_failed',
@@ -427,10 +432,11 @@ async function requestProviderResults(
     if (configuration.provider === 'islemind') {
       const contentLength = Number(response.headers.get('Content-Length'))
       if (Number.isFinite(contentLength) && contentLength > ISLEMIND_SEARCH_RESPONSE_TEXT_LIMIT) {
+        void response.body?.cancel().catch(() => undefined)
         throw malformedResponse(configuration.provider, 'response exceeded the bounded RSS size')
       }
       const xml = await response.text()
-      throwIfSearchAttemptUnavailable(signal, attempt)
+      throwIfAborted(attempt.signal)
       if (xml.length > ISLEMIND_SEARCH_RESPONSE_TEXT_LIMIT) {
         throw malformedResponse(configuration.provider, 'response exceeded the bounded RSS size')
       }
@@ -443,7 +449,7 @@ async function requestProviderResults(
     try {
       payload = await response.json()
     } catch (error) {
-      throwIfSearchAttemptUnavailable(signal, attempt)
+      throwIfAborted(attempt.signal)
       // Fetch may reject while reading the body, not only before headers arrive.
       // Only a JSON syntax failure proves the service returned malformed JSON.
       if (!(error instanceof SyntaxError) && !(error && typeof error === 'object' && 'name' in error && error.name === 'SyntaxError')) throw error
@@ -453,7 +459,7 @@ async function requestProviderResults(
         configuration.provider,
       )
     }
-    throwIfSearchAttemptUnavailable(signal, attempt)
+    throwIfAborted(attempt.signal)
     if (!isPlainRecord(payload)) {
       throw new WebSearchProviderAdapterError(
         'malformed_response',
@@ -469,6 +475,17 @@ async function requestProviderResults(
       )
     }
     return payload
+  }
+
+  // Some transports ignore abort while waiting for headers or reading the body.
+  let onAbort: (() => void) | undefined
+  try {
+    throwIfAborted(attempt.signal)
+    const cancelled = new Promise<never>((_, reject) => {
+      onAbort = () => reject(attempt.signal.reason)
+      attempt.signal.addEventListener('abort', onAbort, { once: true })
+    })
+    return await Promise.race([requestAndRead(), cancelled])
   } catch (error) {
     throwIfAborted(signal)
     if (attempt.timedOut()) {
@@ -482,6 +499,7 @@ async function requestProviderResults(
     throw new WebSearchProviderAdapterError(code, 'Web search could not reach the service. Check the connection and search transport.',
       configuration.provider, undefined, code !== 'tls_failed', service, stage)
   } finally {
+    if (onAbort) attempt.signal.removeEventListener('abort', onAbort)
     attempt.dispose()
   }
 }
@@ -524,22 +542,6 @@ function createSearchAttemptSignal(
       clearExecutionTimeout(timer)
       parentSignal.removeEventListener('abort', abortFromParent)
     },
-  }
-}
-
-function throwIfSearchAttemptUnavailable(
-  parentSignal: AbortSignal,
-  attempt: { timedOut: () => boolean },
-): void {
-  throwIfAborted(parentSignal)
-  if (attempt.timedOut()) {
-    throw new WebSearchProviderAdapterError(
-      'http_failed',
-      'islemind web search provider attempt timed out.',
-      'islemind',
-      undefined,
-      true,
-    )
   }
 }
 

@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "web-search-attempt-cancellation",
+  "createdAtMs": 1797808030000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/integrations/webSearchProviderAdapter.ts"
+  ],
+  "texts": {
+    "en": "Built-in web search switches to the backup service when the first request times out. Canceling a search no longer waits for a stalled response.",
+    "zh-CN": "内置联网搜索超时后会及时切换到备用服务。取消搜索时，不再等待卡住的响应。",
+    "ja": "内蔵のウェブ検索は、最初のリクエストがタイムアウトすると予備のサービスに切り替わります。検索をキャンセルすると、止まった応答を待たずに終了します。"
+  }
+}

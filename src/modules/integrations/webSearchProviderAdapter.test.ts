@@ -51,10 +51,19 @@ it('preserves status and Retry-After without exposing a response body', async ()
   expect(fetch).toHaveBeenCalledTimes(2)
 })
 
-it('can recover from primary rejection through the independent fallback service', async () => {
-  const fetch = jest.fn().mockResolvedValueOnce(new Response('', { status: 403 })).mockResolvedValueOnce(new Response(resultHtml))
+it.each([
+  ['HTTP error', { status: 403 }],
+  ['oversize response', { headers: { 'Content-Length': '512001' } }],
+] as const)('releases the unread %s before fallback without waiting on cleanup', async (_case, init) => {
+  const cancel = jest.fn(() => new Promise<void>(() => undefined))
+  const primary = Object.assign(new Response('', init), { text: jest.fn() })
+  Object.defineProperty(primary, 'body', { value: { cancel } })
+  const fetch = jest.fn().mockResolvedValueOnce(primary).mockResolvedValueOnce(new Response(resultHtml))
   await expect(adapter(fetch).search({ query: 'IsleMind release' }, { signal: signal() })).resolves.toMatchObject({ ok: true })
   expect(fetch).toHaveBeenCalledTimes(2)
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[1])
+  expect(primary.text).not.toHaveBeenCalled()
 })
 
 it('distinguishes a valid empty response from malformed data', async () => {
@@ -83,6 +92,59 @@ it('reports attempt timeouts distinctly after bounded fallback', async () => {
     await pending
     expect(fetch).toHaveBeenCalledTimes(2)
   } finally { jest.useRealTimers() }
+})
+
+it('starts fallback on time and discards a late response when fetch ignores abort', async () => {
+  jest.useFakeTimers()
+  try {
+    const late = Promise.withResolvers<Response>()
+    const cancel = jest.fn().mockRejectedValue(new Error('already closed'))
+    const primary = Object.assign(new Response(''), { text: jest.fn() })
+    Object.defineProperty(primary, 'body', { value: { cancel } })
+    const fetch = jest.fn().mockReturnValueOnce(late.promise).mockResolvedValueOnce(new Response(resultHtml))
+    const search = adapter(fetch).search({ query: 'IsleMind release' }, { signal: signal() })
+    await jest.advanceTimersByTimeAsync(2500)
+    const callsAtDeadline = fetch.mock.calls.length
+    late.resolve(primary)
+    await expect(search).resolves.toMatchObject({ ok: true })
+    expect(callsAtDeadline).toBe(2)
+    expect(primary.text).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(jest.getTimerCount()).toBe(0)
+  } finally { jest.useRealTimers() }
+})
+
+it('stops waiting for a stalled response body on caller cancellation without trying fallback', async () => {
+  const controller = new AbortController()
+  const reason = new Error('search dismissed')
+  const body = Promise.withResolvers<string>()
+  const started = Promise.withResolvers<void>()
+  const response = Object.assign(new Response(), { text: () => { started.resolve(); return body.promise } })
+  const fetch = jest.fn().mockResolvedValue(response)
+  const search = adapter(fetch).search({ query: 'IsleMind release' }, { signal: controller.signal })
+  try {
+    await started.promise
+    controller.abort(reason)
+    await expect(search).rejects.toBe(reason)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally { body.resolve(emptyRss) }
+})
+
+it('reports a response timeout if both services stall while reading the body', async () => {
+  jest.useFakeTimers()
+  const body = Promise.withResolvers<string>()
+  try {
+    const fetch = jest.fn(async () => Object.assign(new Response(), { text: () => body.promise }))
+    const search = adapter(fetch).search({ query: 'IsleMind release' }, { signal: signal() })
+    const check = expect(search).rejects.toMatchObject({ code: 'timed_out', stage: 'response', retryable: true })
+    await jest.runAllTimersAsync()
+    await check
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(jest.getTimerCount()).toBe(0)
+  } finally {
+    body.resolve(emptyRss)
+    jest.useRealTimers()
+  }
 })
 
 it('rejects known browser-incompatible pages before any HTTP request', async () => {
