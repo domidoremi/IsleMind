@@ -677,6 +677,8 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
         dialog.toast({ title: t('skills.agentWorkflowStateBlocked'), message: result.reason, tone: 'amber' })
         return
       }
+      const saved = result.skill
+      if (saved) setSkills(current => [...current.filter(item => item.id !== saved.id), saved])
       await refresh()
       if (signal?.aborted) return
       dialog.toast({ title: t(nextState === 'enabled' ? 'skills.agentWorkflowEnabled' : 'skills.agentWorkflowDisabled'), message: skill.name, tone: 'mint' })

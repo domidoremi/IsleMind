@@ -634,6 +634,78 @@ it('requires an explicit cancelable confirmation before an import replaces a sav
   expect(mockSkills[0].systemPrompt).toBe('Existing prompt')
 })
 
+it.each(['enabled', 'disabled'] as const)('keeps a committed workflow state change visible after readback fails (initial: %s)', async initialState => {
+  const original = { ...mockSkills[0], workflow: true, workflowState: initialState }
+  const other = { ...mockSkills[0], id: 'other', name: 'Other saved skill' }
+  const nextState = initialState === 'enabled' ? 'disabled' : 'enabled'
+  const saved = { ...original, workflowState: nextState, updatedAt: 2 }
+  mockSkills = [original, other]
+  mockWorkflowStateSave.mockImplementationOnce(async () => {
+    mockSkills = [saved, other]
+    mockList.mockRejectedValueOnce(new Error('catalog temporarily unavailable'))
+    return { ok: true, status: 'saved', requiresUserApproval: true, skill: saved }
+  })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-workflows'))
+  const actionLabel = initialState === 'enabled' ? 'skills.disableWorkflow' : 'skills.enableWorkflow'
+  const nextActionLabel = initialState === 'enabled' ? 'skills.enableWorkflow' : 'skills.disableWorkflow'
+  await fireEvent.press(screen.getByLabelText(actionLabel))
+  expect(mockWorkflowStateSave).toHaveBeenCalledWith(expect.objectContaining({
+    skill: original, state: nextState, signal: expect.any(AbortSignal),
+    approval: expect.objectContaining({ approved: true, approvedBy: 'settings' }),
+  }))
+  expect(original.workflowState).toBe(initialState)
+  expect(screen.getByText(nextState === 'enabled' ? 'settings.enabled' : 'settings.disabled')).toBeTruthy()
+  expect(screen.getByLabelText(nextActionLabel)).toBeEnabled()
+  expect(screen.queryByLabelText(actionLabel)).toBeNull()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: nextState === 'enabled' ? 'skills.agentWorkflowEnabled' : 'skills.agentWorkflowDisabled' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  expect(screen.getByText(other.name)).toBeTruthy()
+  expect(screen.queryByText(saved.name)).toBeNull()
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-workflows'))
+  expect(screen.getByText(saved.name)).toBeTruthy()
+  expect(screen.getByLabelText(nextActionLabel)).toBeEnabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(mockList).toHaveBeenCalledTimes(reads + 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByLabelText(nextActionLabel)).toBeEnabled()
+  expect(mockWorkflowStateSave).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+})
+
+it.each((['enabled', 'disabled'] as const).flatMap(initialState =>
+  (['blocked', 'rejected'] as const).map(outcome => ({ initialState, outcome })),
+))('keeps the original workflow state when saving is $outcome (initial: $initialState)', async ({ initialState, outcome }) => {
+  const original = { ...mockSkills[0], workflow: true, workflowState: initialState }
+  mockSkills = [original]
+  if (outcome === 'blocked') mockWorkflowStateSave.mockResolvedValueOnce({ ok: false, status: 'blocked', requiresUserApproval: true, reason: 'missing_skill' })
+  else mockWorkflowStateSave.mockRejectedValueOnce(new Error('storage unavailable'))
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-workflows'))
+  const actionLabel = initialState === 'enabled' ? 'skills.disableWorkflow' : 'skills.enableWorkflow'
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText(actionLabel))
+  expect(screen.getByText(initialState === 'enabled' ? 'settings.enabled' : 'settings.disabled')).toBeTruthy()
+  expect(screen.getByLabelText(actionLabel)).toBeEnabled()
+  expect(mockSkills).toEqual([original])
+  expect(mockWorkflowStateSave).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  if (outcome === 'blocked') {
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.agentWorkflowStateBlocked', message: 'missing_skill' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  } else {
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+  }
+})
+
 describe('skill confirmation focus lifetime', () => {
   type Action = 'import' | 'delete' | 'state' | 'template'
   function deferred<T>() {
