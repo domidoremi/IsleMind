@@ -46,7 +46,7 @@ export function SettingsReferenceField({ label, labelAccessory, value, options, 
           onPress={() => change(selected.filter(item => item !== id).join('\n'))} />
       </View>
     })}
-    {unique.length > 8 ? <IsleInput accessibilityLabel={`${t('common.search')} ${label}`} placeholder={t('common.search')} value={query} onChangeText={setQuery} editable={!disabled} /> : null}
+    {unique.length > 8 || query.length > 0 ? <IsleInput accessibilityLabel={`${t('common.search')} ${label}`} placeholder={t('common.search')} value={query} onChangeText={setQuery} editable={!disabled} /> : null}
     <IsleSelect placeholder={t('settingsReferences.choose', { label })} disabled={disabled || !catalogReady || !candidates.length} options={candidates}
       onChange={id => { if (catalogReady && candidates.some(option => option.value === id) && change(multiple ? [...selected, id].join('\n') : id)) setQuery('') }} />
     {catalogReady && !unique.length ? <Text style={{ ...colors.design?.semantic.typography.body, color: colors.textSecondary }}>{t('settingsReferences.empty')}</Text> : null}

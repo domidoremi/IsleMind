@@ -92,3 +92,28 @@ it('ignores selection through a retained callback after the field is unmounted',
   await act(() => oldSelect('candidate'))
   expect(onChange).not.toHaveBeenCalled()
 })
+
+it.each([false, true])('keeps an active search clearable when the catalog shrinks (empty transition: %s)', async emptyTransition => {
+  const onChange = jest.fn()
+  const options = Array.from({ length: 9 }, (_, index) => ({ value: `model-${index}`, label: `Model ${index}` }))
+  const tree = (catalog: typeof options) => <SettingsReferenceField label="Models" value="" multiple={false} options={catalog} onChange={onChange} />
+  const screen = await render(tree(options))
+  await fireEvent.changeText(screen.getByLabelText('common.search Models'), 'Model 8')
+  expect(screen.getByLabelText('Model 8')).toBeTruthy()
+  expect(screen.queryByLabelText('Model 0')).toBeNull()
+  if (emptyTransition) {
+    await screen.rerender(tree([]))
+    expect(screen.getByLabelText('common.search Models').props.value).toBe('Model 8')
+    expect(screen.getByText('settingsReferences.empty')).toBeTruthy()
+  }
+  await screen.rerender(tree(options.slice(0, 8)))
+  expect(screen.getByLabelText('common.search Models').props.value).toBe('Model 8')
+  expect(screen.queryByLabelText('Model 0')).toBeNull()
+  expect(onChange).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('common.search Models'), '')
+  expect(screen.queryByLabelText('common.search Models')).toBeNull()
+  expect(screen.getByLabelText('Model 0')).toBeTruthy()
+  await fireEvent.press(screen.getByLabelText('Model 0'))
+  expect(onChange).toHaveBeenCalledTimes(1)
+  expect(onChange).toHaveBeenLastCalledWith('model-0')
+})
