@@ -35,18 +35,18 @@
   },
   "lastPublication": {
     "date": "2026-12-20",
-    "tag": "v1.1.325",
-    "sourceCommit": "85bcd3fb6acbd7c157269be632b993ceb6bbe646",
-    "publishedAt": "2026-12-20T12:24:22Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.325"
+    "tag": "v1.1.329",
+    "sourceCommit": "c3c31e7c6b2a929648971ad75be3e93752ddf06f",
+    "publishedAt": "2026-12-20T18:45:28Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.329"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-20",
-    "firstTag": "v1.1.259",
-    "lastTag": "v1.1.324",
-    "releaseCount": 66,
-    "firstSourceCommit": "51fe251de7e1752ffe04a08b1f8ba4f4022bfe4a",
-    "lastSourceCommit": "b56f8020b4695f638e9c88bd977533ebd731b69c",
-    "latestTag": "v1.1.325"
+    "firstTag": "v1.1.326",
+    "lastTag": "v1.1.328",
+    "releaseCount": 3,
+    "firstSourceCommit": "324e7dab65cc8361b7b21071f0ddd432d0de3ecc",
+    "lastSourceCommit": "d85d104081102124c0239ceaef78d04478dd7581",
+    "latestTag": "v1.1.329"
   }
 }
