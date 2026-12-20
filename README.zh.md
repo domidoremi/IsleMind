@@ -47,12 +47,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.333.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.334.md)
 
 ### 当前源码更新亮点
 
+- 导入知识库时，换行格式不一致也能正确识别 Markdown 标题。
 - 取消首次 MCP 连接后，其他请求不再卡住。
-- 内置联网搜索超时后会自动切换到备用服务。
 
 ## 文档
 

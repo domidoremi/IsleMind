@@ -47,12 +47,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.333.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.334.md)
 
 ### 現在のソースの主な変更
 
+- 改行コードが混在する Markdown でも、ナレッジへの取り込み時に見出しを正しく認識します。
 - 最初の MCP 接続をキャンセルしても、ほかのリクエストを続行できます。
-- 内蔵のウェブ検索がタイムアウトすると、予備のサービスに切り替わります。
 
 ## ドキュメント
 

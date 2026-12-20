@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.333.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.334.md)
 
 ### What’s new in the source
 
+- Knowledge imports now recognize Markdown headings even when line endings vary.
 - Canceling the first MCP connection no longer stalls other requests.
-- Built-in web search switches to a backup service if the first request times out.
 
 ## Documentation
 

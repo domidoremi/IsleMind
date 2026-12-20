@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.333",
-  "sourceAndroidVersionCode": 458,
-  "includedThroughCommit": "981c4eec48ebd5ae8fc309b08d44d9a2ffc3686e",
+  "sourceVersion": "1.1.334",
+  "sourceAndroidVersionCode": 459,
+  "includedThroughCommit": "4db4b19b4f7984ffe7e2190339cf42e68b5f23b1",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.332",
-    "previousVersionCommit": "ed19e5ceabfdc255578f6ea53dbd026914b030c2",
-    "previousIncludedThroughCommit": "2183edaba7e38c3f64e4b7e09b82bf26b38cf4df",
+    "previousVersion": "1.1.333",
+    "previousVersionCommit": "f826a40f20bdd3f5de18458725d2988a7c106a8f",
+    "previousIncludedThroughCommit": "981c4eec48ebd5ae8fc309b08d44d9a2ffc3686e",
     "verifiedLatestPushes": [
-      "981c4eec48ebd5ae8fc309b08d44d9a2ffc3686e"
+      "4db4b19b4f7984ffe7e2190339cf42e68b5f23b1"
     ],
-    "checkpointReason": "取消首次 MCP 连接时，其他请求可共用一次新协商，不再被已经取消的请求阻塞；取消正文读取也会停止等待并释放流锁。该修复影响工具连接和并发发现的可用性，按补丁版本升至 1.1.333，Android versionCode 从 457 递增至 458。MCP 生命周期 11/11、兼容性、传输、预设目录、任务运行时集成测试及全仓 TypeScript 检查通过。真实 MCP 服务和 Android 真机行为还没验证。"
+    "checkpointReason": "混用 CR、LF 和 CRLF 会让正文混入知识库标题。新导入和旧备份缺失标题的重建现已修复；导入和检索共用分块规则，防止重复片段及超长单句拆断 Unicode 字符。修复影响索引内容，按补丁版本升至 1.1.334，Android versionCode 从 458 递增至 459。5 套 Jest 测试 134/134、内存 SQLite 回归 66/66、检索评测、14 组连续分句检查及全仓 TypeScript 检查通过。Android 真机和浏览器实际文件导入还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
