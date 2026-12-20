@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
-import { Platform } from 'react-native'
+import { Dimensions, Platform } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
@@ -357,6 +357,31 @@ describe('Web selected-message copy', () => {
       finish(true)
       await copying
       await view.unmount()
+    }
+  })
+
+  it.each([
+    { width: 320, compact: true },
+    { width: 380, compact: false },
+  ])('keeps message-selection actions inside the toolbar at $width dp', async ({ width, compact }) => {
+    const previous = Dimensions.get('window')
+    await act(() => { Dimensions.set({ window: { ...previous, width, height: 568 } }) })
+    const view = await render(createElement(MessageMultiSelectBar, {
+      count: 3, bottomOffset: 0, onCancel: jest.fn(), onCopy: jest.fn(), onExport: jest.fn(), onDelete: jest.fn(),
+    }))
+    try {
+      expect(view.getByLabelText('messageBubble.multiSelectToolbar').props.style).toMatchObject({
+        flexDirection: compact ? 'column' : 'row',
+        alignItems: compact ? 'stretch' : 'center',
+      })
+      expect(view.getByTestId('message-multi-select-actions').props.style)
+        .toMatchObject(compact ? { width: '100%' } : { flex: 1 })
+      for (const name of ['common.copy', 'messageBubble.export', 'common.delete', 'common.cancel']) {
+        expect(view.getByRole('button', { name })).toBeTruthy()
+      }
+    } finally {
+      await view.unmount()
+      await act(() => { Dimensions.set({ window: previous }) })
     }
   })
 
