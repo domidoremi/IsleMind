@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.316` |
-| 源码 Android 版本码 | `441` |
+| 当前源码版本 | `1.1.317` |
+| 源码 Android 版本码 | `442` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 技能注册到工具链后，列表刷新失败仍会显示为已注册。
-- 关闭技能设置页面后，不再弹出延迟完成的工具链注册提示。
+- 工具链注册超过48项后，仍能准确统计数量并操作列表内的工具。
+- 超出展示范围的已注册技能，仍会正确显示为已注册。
 
-[完整更新说明](docs/release/v1.1.316.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.317.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
