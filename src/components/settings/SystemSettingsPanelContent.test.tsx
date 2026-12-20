@@ -71,6 +71,7 @@ const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilit
   neverRemindUpdates: false, ignoredApkUpdate: undefined as ApkUpdateIgnoreState | undefined, autoUpdateCheckEnabled: true,
   autoApkDownloadEnabled: false, apkUpdateBannerEnabled: true,
   lastApkUpdateCheckAt: undefined as number | undefined,
+  lastApkUpdateCheckChannel: undefined as 'stable' | 'every-release' | undefined,
   apkUpdateChannel: 'stable' as 'stable' | 'every-release',
   systemStatusNotificationsEnabled: false,
 } }
@@ -116,15 +117,17 @@ async function openRuntimeLogDetails(screen: Awaited<ReturnType<typeof render>>)
   await fireEvent.press(screen.container.queryAll(node => node.props.title === 'maintenanceExperience.logDetails')[0])
 }
 
-jest.mock('@/store/settingsStore', () => ({
-  useSettingsStore: Object.assign((select: (state: unknown) => unknown) => select(mockState), {
-    getState: () => ({ ...mockState, updateSettings: mockUpdateSettings }),
-    subscribe: (listener: (state: typeof mockState) => void) => {
-      mockSettingsListeners.add(listener)
-      return () => { mockSettingsListeners.delete(listener) }
-    },
-  }),
-}))
+jest.mock('@/store/settingsStore', () => {
+  const { useSyncExternalStore } = jest.requireActual<typeof import('react')>('react')
+  const subscribe = (listener: (state: typeof mockState) => void) => {
+    mockSettingsListeners.add(listener)
+    return () => { mockSettingsListeners.delete(listener) }
+  }
+  return { useSettingsStore: Object.assign((select: (state: typeof mockState) => unknown) =>
+    useSyncExternalStore(subscribe, () => select(mockState)), {
+    getState: () => ({ ...mockState, updateSettings: mockUpdateSettings }), subscribe,
+  }) }
+})
 jest.mock('@/presentation/features/settings/settingsStorePersistenceCommand', () => ({
   ...jest.requireActual('@/presentation/features/settings/settingsStorePersistenceCommand'),
   flushPersistedSettings: jest.fn().mockResolvedValue(undefined),
@@ -245,6 +248,7 @@ beforeEach(() => {
   mockState.settings.apkUpdateBannerEnabled = true
   mockState.settings.apkUpdateChannel = 'stable'
   mockState.settings.lastApkUpdateCheckAt = undefined
+  mockState.settings.lastApkUpdateCheckChannel = undefined
   mockState.settings.systemStatusNotificationsEnabled = false
   jest.mocked(androidStatusNotificationsAvailable).mockReset().mockReturnValue(true)
   jest.mocked(getAndroidStatusNotificationPermissionStatus).mockReset().mockResolvedValue({ available: true, granted: false, backgroundReliable: false })
@@ -253,7 +257,7 @@ beforeEach(() => {
   mockSettingsListeners.clear()
   appUpdateActivity.setForeground(true)
   mockUpdateSettings.mockImplementation((patch) => {
-    Object.assign(mockState.settings, patch)
+    mockState.settings = { ...mockState.settings, ...patch }
     for (const listener of mockSettingsListeners) listener(mockState)
   })
   Constants.expoConfig!.extra = { distributionChannel: 'github' }
@@ -561,7 +565,7 @@ it.each(['channel-change', 'panel-change', 'unmount'] as const)('cancels a manua
 
   if (interruption === 'channel-change') {
     await act(() => {
-      mockState.settings.apkUpdateChannel = 'every-release'
+      mockState.settings = { ...mockState.settings, apkUpdateChannel: 'every-release' }
       for (const listener of mockSettingsListeners) listener(mockState)
     })
   } else if (interruption === 'panel-change') {
@@ -581,6 +585,40 @@ it.each(['channel-change', 'panel-change', 'unmount'] as const)('cancels a manua
   if (interruption === 'channel-change') {
     expect(screen.getByRole('button', { name: 'settings.checkApk' })).toBeEnabled()
   }
+})
+
+it('clears completed manual feedback when the selected update channel changes', async () => {
+  mockState.settings.systemStatusNotificationsEnabled = true
+  jest.mocked(checkLatestApkRelease).mockResolvedValueOnce({ status: 'unavailable', message: 'Stable is current' })
+  const screen = await render(<UpdateRoot panel="updates" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  const completed = jest.mocked(updateAndroidStatusNotification).mock.calls.find(([payload]) => payload.state === 'completed')
+  expect(completed?.[1]?.owner).toMatch(/^apk-update:/)
+  expect(mockDialog.banner).toHaveBeenCalledWith(expect.objectContaining({ id: 'apk-update-progress', message: 'Stable is current' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'updates.channelEveryRelease' }))
+  expect(mockDialog.dismissBanner).toHaveBeenCalledWith('apk-update-progress')
+  expect(clearAndroidStatusNotification).toHaveBeenCalledWith({ owner: completed?.[1]?.owner })
+  expect(checkLatestApkRelease).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  [undefined, 'every-release', 'updates.channelStable'],
+  ['stable', 'every-release', 'updates.channelStable'],
+  ['every-release', 'stable', 'updates.channelEveryRelease'],
+] as const)('identifies a previous %s check after switching to %s', async (checked, selected, label) => {
+  const checkedAt = Date.UTC(2026, 4, 17, 13, 42, 18)
+  mockState.settings.lastApkUpdateCheckAt = checkedAt
+  mockState.settings.lastApkUpdateCheckChannel = checked
+  mockState.settings.apkUpdateChannel = selected
+  const time = new Date(checkedAt).toLocaleString('zh-CN')
+  const screen = await render(<SystemSettingsPanelContent panel="updates" />)
+  expect(screen.getByText(label + ' · ' + time)).toBeVisible()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: label }))
+  expect(screen.getByText(time)).toBeVisible()
+  expect(mockUpdateSettings).toHaveBeenCalledTimes(1)
+  expect(mockUpdateSettings).toHaveBeenCalledWith({ apkUpdateChannel: checked ?? 'stable' })
+  expect(checkLatestApkRelease).not.toHaveBeenCalled()
 })
 
 it('recovers from unexpected check exceptions without recording a successful check', async () => {

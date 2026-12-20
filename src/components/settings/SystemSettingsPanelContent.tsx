@@ -72,7 +72,7 @@ import { type SettingsControlPanel } from '@/presentation/features/settings/sett
 import type { RuntimeDiagnosticsSummary } from '@/bootstrap/runtimeDiagnostics'
 import type { PluginManifestCatalogSnapshot } from '@/bootstrap/pluginManifest'
 import { changeAppLanguage } from '@/i18n'
-import type { BedrockCacheTtl, CanonicalThemeId, Language, ObservabilitySinkHighFrequencyExportMode, ObservabilitySinkMode, ObservabilitySinkTarget, PayloadPolicyMode, ProxyMode, RemoteCompactMode, ThemeBackgroundIntensity, ThemeBackgroundMotion, ThemeBackgroundVariation, ThemeMode, UpstreamTransportMode } from '@/types/settingsContracts'
+import type { BedrockCacheTtl, CanonicalThemeId, Language, ObservabilitySinkHighFrequencyExportMode, ObservabilitySinkMode, ObservabilitySinkTarget, PayloadPolicyMode, ProxyMode, RemoteCompactMode, Settings, ThemeBackgroundIntensity, ThemeBackgroundMotion, ThemeBackgroundVariation, ThemeMode, UpstreamTransportMode } from '@/types/settingsContracts'
 import { useThemeMotion } from '@/hooks/useThemeMotion'
 import { resolveThemeComponentExpression } from '@/theme/themeExpression'
 import { createLazyComponent } from '@/utils/lazyLoad'
@@ -168,12 +168,16 @@ function getSettingsVersionSnapshot(): { appVersion: string; buildVersion: strin
   }
 }
 
-function formatSettingsUpdateCheckTime(value: number | undefined, language: string, t: ReturnType<typeof useTranslation>['t']): string {
-  if (!value) return t('updates.never')
+function formatSettingsUpdateCheckTime(settings: Settings, language: string, t: ReturnType<typeof useTranslation>['t']): string {
+  if (!settings.lastApkUpdateCheckAt) return t('updates.never')
   try {
-    const date = new Date(value)
+    const date = new Date(settings.lastApkUpdateCheckAt)
     if (!Number.isFinite(date.getTime())) return t('updates.unknown')
-    return date.toLocaleString(language)
+    const time = date.toLocaleString(language)
+    const checked = settings.lastApkUpdateCheckChannel ?? 'stable'
+    if (checked === (settings.apkUpdateChannel ?? 'stable')) return time
+    const label = t(checked === 'stable' ? 'updates.channelStable' : 'updates.channelEveryRelease')
+    return `${label} · ${time}`
   } catch {
     return t('updates.unknown')
   }
@@ -466,6 +470,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     systemStatusNotificationStatus.granted === true &&
     systemStatusNotificationStatus.promotedNotificationsAvailable === true &&
     systemStatusNotificationStatus.canPostPromotedNotifications === false
+  const apkUpdateChannel = settings.apkUpdateChannel ?? 'stable'
   const updatingApk = apkUpdateStage != null
   const googlePlayDistribution = isGooglePlayDistribution()
   const updateActionLabel = apkUpdateStage ? t(updateStageLabelKey(apkUpdateStage)) : t('settings.checkApk')
@@ -498,7 +503,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           .catch(() => undefined)
       }
     }
-  }, [panel]))
+  }, [panel, apkUpdateChannel]))
   useFocusEffect(useCallback(() => {
     const scope = { panel, controller: new AbortController(), busy: false }
     systemStatusNotificationScope.current = scope
@@ -2019,7 +2024,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           >
             <WorkspaceSurface role="support" style={{ gap: 10 }}>
               <VersionRow label={t('settings.appVersion')} value={`${version.appVersion} (${version.buildVersion})`} />
-              {!googlePlayDistribution ? <VersionRow label={t('settings.lastCheck')} value={formatSettingsUpdateCheckTime(settings.lastApkUpdateCheckAt, i18n.language, t)} /> : null}
+              {!googlePlayDistribution ? <VersionRow label={t('settings.lastCheck')} value={formatSettingsUpdateCheckTime(settings, i18n.language, t)} /> : null}
             </WorkspaceSurface>
             {googlePlayDistribution ? (
               <>
@@ -2088,7 +2093,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 {(['stable', 'every-release'] as const).map((channel) => (
                   <IsleButton key={channel} label={t(`updates.channel${channel === 'stable' ? 'Stable' : 'EveryRelease'}`)}
-                    tone={(settings.apkUpdateChannel ?? 'stable') === channel ? 'primary' : 'soft'}
+                    tone={apkUpdateChannel === channel ? 'primary' : 'soft'}
                     onPress={() => updateSettings({ apkUpdateChannel: channel })} />
                 ))}
               </View>
