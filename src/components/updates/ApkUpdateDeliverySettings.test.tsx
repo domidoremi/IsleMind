@@ -244,6 +244,44 @@ it('offers read-only cumulative notes while waiting without another consent or d
   expect(useSettingsStore.getState().settings.ignoredApkUpdate).toBeUndefined()
 })
 
+it('opens notes even when download progress changes during the request', async () => {
+  binding.publish({ stage: 'preparing', target, approved: false })
+  const screen = await render(<ApkUpdateDeliverySettings />)
+  const button = screen.getByRole('button', { name: 'updates.releaseNotes' })
+  await act(async () => {
+    const pressed = fireEvent.press(button)
+    binding.publish({ stage: 'preparing', target, approved: false,
+      progress: { stage: 'downloading', release: target, percent: 25 } })
+    await pressed
+  })
+  expect(mockDialog.notice).toHaveBeenCalledTimes(1)
+  expect(mockDialog.notice.mock.calls[0][0].title).toBe('updates.releaseNotes')
+})
+
+it.each(['replacement', 'cancellation', 'blur'] as const)('retires open notes on %s without changing delivery', async reason => {
+  binding.publish({ stage: 'preparing', target, approved: false })
+  const screen = await render(<ApkUpdateDeliverySettings />)
+  await fireEvent.press(screen.getByRole('button', { name: 'updates.releaseNotes' }))
+  const signal: AbortSignal = mockDialog.notice.mock.calls[0][0].signal
+  await act(() => binding.publish({ stage: 'prepared', target, approved: false }))
+  expect(signal.aborted).toBe(false)
+  if (reason === 'replacement') {
+    const next = { ...target, version: '1.2.1', versionCode: 13 }
+    await act(() => binding.publish({ stage: 'preparing', target: next, approved: false }))
+    await fireEvent.press(screen.getByRole('button', { name: 'updates.releaseNotes' }))
+    expect(mockDialog.notice.mock.calls[1][0].signal.aborted).toBe(false)
+  } else if (reason === 'cancellation') {
+    await act(() => binding.publish({ stage: 'cancelling', target, approved: false }))
+  } else {
+    mockFocused = false
+    await screen.rerender(<ApkUpdateDeliverySettings />)
+  }
+  expect(signal.aborted).toBe(true)
+  expect(install).not.toHaveBeenCalled()
+  expect(cancel).not.toHaveBeenCalled()
+  expect(mockDialog.confirm).not.toHaveBeenCalled()
+})
+
 it('keeps cancellation available during revalidation and shows the native-settlement fence', async () => {
   binding.publish({ stage: 'validating', target, approved: true })
   const screen = await render(<ApkUpdateDeliverySettings />)

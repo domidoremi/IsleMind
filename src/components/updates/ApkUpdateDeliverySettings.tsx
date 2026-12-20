@@ -9,8 +9,13 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { beginManualApkUpdateCheck } from '@/presentation/features/settings/apkUpdateInteraction'
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { ApkAutomaticDownloadConsent } from './ApkAutomaticDownloadConsent'
+import type { ApkDeliverySnapshot } from './apkUpdateDeliveryCoordinator'
 import { apkUpdateDeliverySession } from './apkUpdateDeliverySession'
 import { ApkUpdateReleaseNotes, useApkUpdatePrompt } from './useApkUpdatePrompt'
+
+function readableNotesTarget(snapshot: ApkDeliverySnapshot) {
+  return ['preparing', 'prepared', 'waiting', 'validating'].includes(snapshot.stage) ? snapshot.target : undefined
+}
 
 export function ApkUpdateDeliverySettings() {
   const settings = useSettingsStore((state) => state.settings)
@@ -21,6 +26,8 @@ export function ApkUpdateDeliverySettings() {
   const snapshot = useSyncExternalStore(apkUpdateDeliverySession.subscribe,
     apkUpdateDeliverySession.getSnapshot, apkUpdateDeliverySession.getSnapshot)
   const review = useRef<{ controller: AbortController; approved: boolean; snapshot: typeof snapshot } | undefined>(undefined)
+  const notesTarget = readableNotesTarget(snapshot)
+  const notesRequest = useRef<AbortController | undefined>(undefined)
   const downloadConsent = useRef<AbortSignal | undefined>(undefined)
   const [reviewing, setReviewing] = useState(false)
   const focus = useRef<AbortSignal | undefined>(undefined)
@@ -36,6 +43,10 @@ export function ApkUpdateDeliverySettings() {
       review.current = undefined
     }
   }, []))
+  useFocusEffect(useCallback(() => () => {
+    notesRequest.current?.abort()
+    notesRequest.current = undefined
+  }, [notesTarget]))
   useEffect(() => {
     const request = review.current
     if (!request || request.snapshot === snapshot) return
@@ -86,21 +97,25 @@ export function ApkUpdateDeliverySettings() {
     }
   }
   const readNotes = async () => {
-    const signal = focus.current
-    const target = snapshot.target
-    if (!signal || !target) return
+    // Progress publishes new snapshots without replacing the frozen delivery target.
+    const target = notesTarget
+    const isCurrent = () => readableNotesTarget(apkUpdateDeliverySession.getSnapshot()) === target
+    if (!focus.current || !target || !isCurrent()) return
+    notesRequest.current?.abort()
+    notesRequest.current = new AbortController()
+    const { signal } = notesRequest.current
     try {
       const native = await import('@/platform/native/androidApkUpdates')
-      if (signal.aborted || apkUpdateDeliverySession.getSnapshot() !== snapshot) return
+      if (signal.aborted || !isCurrent()) return
       const baseline = native.getVersionSnapshot()
       dialog.notice({ title: t('updates.releaseNotes'), message: t('updates.preparedNotInstalled'), signal,
         renderBody: () => <ApkUpdateReleaseNotes release={target}
           installedVersion={baseline.appVersion} installedBuildVersion={baseline.buildVersion} /> })
     } catch {
-      if (!signal.aborted && apkUpdateDeliverySession.getSnapshot() === snapshot) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' })
+      if (!signal.aborted && isCurrent()) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger', signal })
     }
   }
-  const pending = snapshot.target && ['preparing', 'prepared', 'waiting', 'validating', 'cancelling', 'opening'].includes(snapshot.stage)
+  const pending = snapshot.target && (notesTarget || snapshot.stage === 'cancelling' || snapshot.stage === 'opening')
   const progressLabel = snapshot.progress ? t(snapshot.progress.stage === 'downloading' ? 'settings.apkUpdateProgressDownloading'
     : snapshot.progress.stage === 'verifying' ? 'settings.apkUpdateProgressVerifying' : 'settings.apkUpdateProgressOpeningInstaller')
     : t(`updates.deliveryStage.${snapshot.stage}`)
@@ -115,7 +130,7 @@ export function ApkUpdateDeliverySettings() {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {snapshot.stage === 'prepared' ? <IsleButton label={t('updates.reviewPrepared')} disabled={reviewing}
           onPress={() => void reviewPrepared()} /> : null}
-        {snapshot.stage !== 'opening' && snapshot.stage !== 'cancelling' ? <IsleButton tone="soft" label={t('updates.releaseNotes')}
+        {notesTarget ? <IsleButton tone="soft" label={t('updates.releaseNotes')}
           onPress={() => void readNotes()} /> : null}
         {snapshot.stage !== 'opening' ? <IsleButton tone="soft" disabled={snapshot.stage === 'cancelling'}
           label={t(snapshot.stage === 'cancelling' ? 'updates.cancelling' : 'updates.cancelPending')}
