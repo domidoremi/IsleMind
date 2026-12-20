@@ -55,7 +55,6 @@ import {
   importPortableDataFromJsonFile,
 } from '@/presentation/features/settings/portableDataCommand'
 import { formatImportSizeLimit, MAX_IMPORT_JSON_FILE_BYTES } from '@/platform/native/boundedImportFile'
-import type { ApkInstallProgress, ApkInstallProgressStage, ApkReleaseInfo } from '@/platform/native/androidApkUpdates'
 import { isGooglePlayDistribution, openGooglePlayListing } from '@/platform/native/appDistribution'
 import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { useIsleDialog } from '@/components/ui/isle'
@@ -136,7 +135,6 @@ const BACKGROUND_INTENSITY_OPTIONS: readonly { id: ThemeBackgroundIntensity; lab
 
 const settingsChipPressableStyle = { minWidth: 44, minHeight: 44, justifyContent: 'center' as const }
 const themeModeCardHeight = 58
-type ApkUpdateUiStage = 'checking' | ApkInstallProgressStage
 const APK_UPDATE_BANNER_ID = 'apk-update-progress'
 const APK_UPDATE_FEEDBACK_CLEAR_DELAY_MS = 12_000
 let apkNotificationSequence = 0
@@ -183,13 +181,6 @@ function formatSettingsUpdateCheckTime(settings: Settings, language: string, t: 
   }
 }
 
-function formatSettingsApkSizeBytes(sizeBytes: number | undefined, unknownLabel: string): string {
-  if (sizeBytes == null || !Number.isFinite(sizeBytes) || sizeBytes < 0) return unknownLabel
-  if (sizeBytes >= 1024 * 1024) return `${(sizeBytes / 1024 / 1024).toFixed(1)} MB`
-  if (sizeBytes >= 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`
-  return `${sizeBytes} B`
-}
-
 function normalizeBoundedIntegerDraft(value: string, fallback: number, min: number, max: number): string {
   const parsed = Number.parseInt(value, 10)
   return String(Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : fallback)
@@ -206,13 +197,6 @@ function normalizeTrimmedDraft(value: string): string {
 
 function normalizeSettingsListDraft(value: string): string {
   return joinSettingsList(parseSettingsList(value))
-}
-
-function updateStageLabelKey(stage: ApkUpdateUiStage): string {
-  if (stage === 'checking') return 'settings.checkingUpdate'
-  if (stage === 'downloading') return 'settings.downloadingApk'
-  if (stage === 'verifying') return 'settings.verifyingApk'
-  return 'settings.openingInstaller'
 }
 
 const TRANSPORT_OPTIONS: { value: UpstreamTransportMode; labelKey: string }[] = [
@@ -369,7 +353,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const apkFocusedRef = useRef(false)
   const apkDialogRef = useRef(dialog)
   apkDialogRef.current = dialog
-  const [cancellingApk, setCancellingApk] = useState(false)
+  const [apkCheck, setApkCheck] = useState<AbortController | null>(null)
   const diagnosticsOperation = useSettingsOperation(panel)
   const logOperation = useSettingsOperation(panel)
   const logClearConfirmation = useRef<AbortController | undefined>(undefined)
@@ -396,9 +380,6 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const maintenanceBusy = maintenanceOperation.busy || deletingConversations
   const maintenanceFailed = maintenanceOperation.failed || maintenanceOutcome === 'clearRecoveryPending' || maintenanceOutcome === 'resetRecoveryPending'
   useSettingsDraft(false, maintenanceBusy, () => undefined)
-  const [apkUpdateStage, setApkUpdateStage] = useState<ApkUpdateUiStage | null>(null)
-  const [activeApkRelease, setActiveApkRelease] = useState<ApkReleaseInfo | null>(null)
-  const [apkInstallProgress, setApkInstallProgress] = useState<ApkInstallProgress | null>(null)
   const [diagnostics, setDiagnostics] = useState<RuntimeDiagnosticsSummary | null>(null)
   const [pluginCatalog, setPluginCatalog] = useState<PluginManifestCatalogSnapshot | null>(null)
   const refreshingDiagnostics = diagnosticsOperation.busy
@@ -471,24 +452,11 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     systemStatusNotificationStatus.promotedNotificationsAvailable === true &&
     systemStatusNotificationStatus.canPostPromotedNotifications === false
   const apkUpdateChannel = settings.apkUpdateChannel ?? 'stable'
-  const updatingApk = apkUpdateStage != null
   const googlePlayDistribution = isGooglePlayDistribution()
-  const updateActionLabel = apkUpdateStage ? t(updateStageLabelKey(apkUpdateStage)) : t('settings.checkApk')
-  const updateProgressDetail = apkUpdateStage
-    ? activeApkRelease
-      ? formatApkUpdateProgressDetail(apkUpdateStage, activeApkRelease, apkInstallProgress, t)
-      : t('settings.apkUpdateProgressChecking')
-    : null
-  const updateProgressPercent = apkUpdateStage === 'downloading' ? apkInstallProgress?.percent ?? 0 : 0
-  const updateProgressIndeterminate = apkUpdateStage != null && (
-    apkUpdateStage !== 'downloading' || apkInstallProgress?.percent == null
-  )
+  const updateActionLabel = t(apkCheck ? 'settings.checkingUpdate' : 'settings.checkApk')
   useFocusEffect(useCallback(() => {
     apkFocusedRef.current = true
-    setCancellingApk(false)
-    setApkUpdateStage(null)
-    setActiveApkRelease(null)
-    setApkInstallProgress(null)
+    setApkCheck(null)
     return () => {
       apkFocusedRef.current = false
       apkOperationRef.current?.abort()
@@ -857,50 +825,37 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       .catch(() => undefined)
   }
 
-  function publishApkUpdateProgress(
-    stage: ApkUpdateUiStage,
-    release: ApkReleaseInfo | null = null,
-    progress: ApkInstallProgress | null = null,
-  ) {
+  function publishApkCheckProgress() {
     cancelApkUpdateFeedbackClear()
     const owner = apkNotificationOwnerRef.current ?? createApkNotificationOwner()
     apkNotificationOwnerRef.current = owner
-    const title = t(updateStageLabelKey(stage))
-    const detail = release
-      ? formatApkUpdateProgressDetail(stage, release, progress, t)
-      : t('settings.apkUpdateProgressChecking')
-    const determinate = stage === 'downloading' && progress?.percent != null
-    const percent = determinate ? Math.min(100, Math.max(0, progress.percent ?? 0)) : 0
-    dialog.banner({
-      id: APK_UPDATE_BANNER_ID,
-      title,
-      message: detail,
-      tone: stage === 'checking' ? 'default' : stage === 'opening-installer' ? 'mint' : 'amber',
-    })
+    const title = t('settings.checkingUpdate')
+    const message = t('settings.apkUpdateProgressChecking')
+    dialog.banner({ id: APK_UPDATE_BANNER_ID, title, message, tone: 'default' })
     void loadAndroidStatusNotification()
       .then(async ({ updateAndroidStatusNotification }) => {
         if (!apkFocusedRef.current || apkNotificationOwnerRef.current !== owner) return
         await updateAndroidStatusNotification({
-          state: 'running',
-          title,
-          message: detail,
-          shortText: determinate ? `${percent}%` : title,
-          deepLink: 'islemind://settings',
-          progress: determinate ? percent / 100 : 0,
-          indeterminate: !determinate,
-          ongoing: true,
-          requestPromotedOngoing: stage !== 'checking',
-          foregroundService: stage !== 'checking',
+          state: 'running', title, message, shortText: title,
+          deepLink: 'islemind://settings', progress: 0, indeterminate: true,
+          ongoing: true, requestPromotedOngoing: false, foregroundService: false,
         }, { enabled: settings.systemStatusNotificationsEnabled === true, owner })
       })
       .catch(() => undefined)
+  }
+
+  function cancelApkCheck() {
+    if (!apkCheck || apkOperationRef.current !== apkCheck) return
+    apkOperationRef.current = null
+    apkCheck.abort()
+    dismissApkUpdateFeedback()
+    setApkCheck(null)
   }
 
   function publishApkUpdateTerminalFeedback(options: {
     title: string
     message: string
     tone: 'mint' | 'amber' | 'danger'
-    installFlow?: boolean
   }) {
     cancelApkUpdateFeedbackClear()
     const owner = apkNotificationOwnerRef.current ?? createApkNotificationOwner()
@@ -924,7 +879,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           indeterminate: false,
           ongoing: false,
           requestPromotedOngoing: false,
-          foregroundService: options.installFlow === true,
+          foregroundService: false,
         }, { enabled: settings.systemStatusNotificationsEnabled === true, owner })
       })
       .catch(() => undefined)
@@ -951,12 +906,9 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     })
     controller.signal.addEventListener('abort', unsubscribeChannel, { once: true })
     const isCurrent = () => apkFocusedRef.current && apkOperationRef.current === controller
-    setCancellingApk(false)
-    setApkUpdateStage('checking')
-    setActiveApkRelease(null)
-    setApkInstallProgress(null)
+    setApkCheck(controller)
     try {
-      publishApkUpdateProgress('checking')
+      publishApkCheckProgress()
       const { checkLatestApkRelease } = await import('@/platform/native/androidApkUpdates')
       if (!isCurrent() || controller.signal.aborted) return
       const result = await checkLatestApkRelease({ channel: checkedChannel, signal: controller.signal })
@@ -980,7 +932,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         })
         return
       }
-      setActiveApkRelease(result.release)
+      setApkCheck(null)
       dismissApkUpdateFeedback()
       const approved = await promptApkUpdate(result.release, result.currentVersion ?? getSettingsVersionSnapshot(), {
         signal: controller.signal,
@@ -1010,10 +962,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       if (isCurrent()) {
         if (controller.signal.aborted && apkNotificationOwnerRef.current) dismissApkUpdateFeedback()
         apkOperationRef.current = null
-        setCancellingApk(false)
-        setApkUpdateStage(null)
-        setActiveApkRelease(null)
-        setApkInstallProgress(null)
+        setApkCheck(null)
       }
     }
   }
@@ -2039,31 +1988,19 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: narrowLayout ? '100%' : '45%', minWidth: 0 }}>
                 <DataButton
                   label={updateActionLabel}
-                  icon={foreground => updatingApk ? <HighFrameSpinner color={foreground} size={16} /> : <AppIcon name="device" color={foreground} size={18} />}
+                  icon={foreground => apkCheck ? <HighFrameSpinner color={foreground} size={16} /> : <AppIcon name="device" color={foreground} size={18} />}
                   onPress={() => void checkApkUpdate()}
-                  disabled={updatingApk}
+                  disabled={apkCheck !== null}
                 />
               </View>
             </View>
-            {updateProgressDetail ? (
+            {apkCheck ? (
               <WorkspaceSurface role="task" style={{ gap: 8 }}>
-                <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{updateActionLabel}</Text>
-                <IsleProgress
-                  percent={updateProgressPercent}
-                  size="small"
-                  showInfo={!updateProgressIndeterminate}
-                  infoPosition="right"
-                  indeterminate={updateProgressIndeterminate}
-                  accessibilityLabel={updateActionLabel}
-                  style={{ marginTop: 8 }}
-                />
-                <Text style={{ marginTop: 4, color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{updateProgressDetail}</Text>
-                {apkUpdateStage === 'downloading' || apkUpdateStage === 'verifying' ? (
-                  <IsleButton label={t(cancellingApk ? 'updates.cancelling' : 'updates.cancelDownload')} tone="soft" disabled={cancellingApk} onPress={() => {
-                    setCancellingApk(true)
-                    apkOperationRef.current?.abort()
-                  }} style={{ marginTop: 8 }} />
-                ) : null}
+                <IsleProgress percent={0} size="small" showInfo={false} indeterminate accessibilityLabel={updateActionLabel} />
+                <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>
+                  {t('settings.apkUpdateProgressChecking')}
+                </Text>
+                <IsleButton label={t('updates.cancelCheck')} tone="soft" onPress={cancelApkCheck} />
               </WorkspaceSurface>
             ) : null}
             <SettingsSection id="apk-update-delivery">
@@ -2552,31 +2489,6 @@ function parseSettingsList(value: string): string[] {
 
 function joinSettingsList(value: string[] | undefined): string {
   return (value ?? []).join('\n')
-}
-
-function formatApkUpdateProgressDetail(
-  stage: ApkUpdateUiStage,
-  release: ApkReleaseInfo,
-  progress: ApkInstallProgress | null,
-  t: ReturnType<typeof useTranslation>['t']
-): string {
-  const stageLabel = t(updateStageLabelKey(stage))
-  const releaseSize = release.sizeBytes ? formatSettingsApkSizeBytes(release.sizeBytes, t('updates.unknown')) : t('updates.unknown')
-  if (stage === 'downloading' && progress?.bytesWritten != null) {
-    const written = formatSettingsApkSizeBytes(progress.bytesWritten, t('updates.unknown'))
-    const expected = progress.bytesExpected ? formatSettingsApkSizeBytes(progress.bytesExpected, t('updates.unknown')) : releaseSize
-    const percent = progress.percent != null ? `${progress.percent}% · ` : ''
-    return t('settings.apkUpdateDownloadProgressDetail', {
-      stage: stageLabel,
-      name: release.apkName,
-      progress: `${percent}${written} / ${expected}`,
-    })
-  }
-  return t('settings.apkUpdateProgressDetail', {
-    stage: stageLabel,
-    name: release.apkName,
-    size: releaseSize,
-  })
 }
 
 function formatRuntimeRepairTaskButtonLabel(

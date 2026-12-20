@@ -443,6 +443,66 @@ it('cancels download, ignores stale progress and allows retry without an error d
   expect(checkLatestApkRelease).toHaveBeenCalledTimes(2)
 })
 
+it('cancels a slow manual check and can retry before the previous request settles', async () => {
+  const first = deferred<ApkUpdateResult>()
+  const second = deferred<ApkUpdateResult>()
+  jest.mocked(checkLatestApkRelease).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const screen = await render(<UpdateRoot panel="updates" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  const signal = jest.mocked(checkLatestApkRelease).mock.calls[0][0]?.signal
+  const owner = jest.mocked(updateAndroidStatusNotification).mock.calls[0][1]?.owner
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'updates.cancelCheck' }))
+    expect(signal?.aborted).toBe(true)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(mockDialog.dismissBanner).toHaveBeenCalledWith('apk-update-progress')
+    expect(clearAndroidStatusNotification).toHaveBeenCalledWith({ owner })
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+    expect(checkLatestApkRelease).toHaveBeenCalledTimes(2)
+    await act(() => first.resolve({ status: 'available', message: 'Old result', release }))
+    expect(screen.getByRole('progressbar', { name: 'settings.checkingUpdate' })).toBeVisible()
+    expect(mockUpdateSettings).not.toHaveBeenCalled()
+    expect(mockDialog.confirm).not.toHaveBeenCalled()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+    expect(prepareApkRelease).not.toHaveBeenCalled()
+    await act(() => second.resolve({ status: 'unavailable', message: 'Current result' }))
+    expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ message: 'Current result' }))
+    expect(mockUpdateSettings).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'updates.cancelCheck' })).toBeNull()
+  } finally {
+    await act(() => {
+      first.resolve({ status: 'cancelled', message: '' })
+      second.resolve({ status: 'cancelled', message: '' })
+    })
+  }
+})
+
+it('keeps an approved download running when cancelling a separate manual check', async () => {
+  const download = deferred<ApkUpdateResult>()
+  const check = deferred<ApkUpdateResult>()
+  jest.mocked(prepareApkRelease).mockReturnValueOnce(download.promise)
+  const screen = await render(<UpdateRoot panel="updates" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  const downloadSignal = jest.mocked(prepareApkRelease).mock.calls[0][1]?.signal
+  jest.mocked(checkLatestApkRelease).mockReturnValueOnce(check.promise)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'updates.cancelCheck' }))
+    expect(jest.mocked(checkLatestApkRelease).mock.calls[1][0]?.signal?.aborted).toBe(true)
+    expect(downloadSignal?.aborted).toBe(false)
+    expect(screen.getByRole('button', { name: 'updates.cancelPending' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'settings.checkApk' })).toBeEnabled()
+    await act(() => check.reject(new Error('Cancelled check')))
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+  } finally {
+    await act(() => {
+      check.resolve({ status: 'cancelled', message: '' })
+      download.resolve({ status: 'cancelled', message: '' })
+    })
+  }
+})
+
 it('releases a manual update check on blur and isolates the next check from its late result', async () => {
   const first = deferred<ApkUpdateResult>()
   const second = deferred<ApkUpdateResult>()
