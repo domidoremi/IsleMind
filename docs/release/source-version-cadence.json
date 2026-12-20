@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.330",
-  "sourceAndroidVersionCode": 455,
-  "includedThroughCommit": "d056d3e6db80be87f1f1cefbf17513b21b69f6ab",
+  "sourceVersion": "1.1.331",
+  "sourceAndroidVersionCode": 456,
+  "includedThroughCommit": "f50580c7223c6590c1e04895d22fecb4c64b62cf",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.329",
-    "previousVersionCommit": "c3c31e7c6b2a929648971ad75be3e93752ddf06f",
-    "previousIncludedThroughCommit": "66f6957085a43ba99ffd15cc17ec61a10932f3ec",
+    "previousVersion": "1.1.330",
+    "previousVersionCommit": "6ffa98da94673c16ab9cd9a40ecb00659093821c",
+    "previousIncludedThroughCommit": "d056d3e6db80be87f1f1cefbf17513b21b69f6ab",
     "verifiedLatestPushes": [
-      "d056d3e6db80be87f1f1cefbf17513b21b69f6ab"
+      "f50580c7223c6590c1e04895d22fecb4c64b62cf"
     ],
-    "checkpointReason": "窄屏多选工具栏在 380 dp 以下改为上下布局，操作按钮单独占一行。新增 320 dp 与 380 dp 宽度回归覆盖；多选状态测试 79/79 与全仓 TypeScript 检查通过。产品移动端布局契约检查因工作区既有 settings panel 改动未通过，未改写该未提交文件。真机视觉和读屏还没验证。更新 README 与三语 Release 说明，源码补丁版本升至 1.1.330，Android versionCode 从 454 递增至 455；未构建或上传程序包。"
+    "checkpointReason": "文档列表、单篇文档和快照读取取消后，SQLite 队列会跳过未派发的查询；已派发的快照读取返回后会在解析前检查取消状态。修复影响文档预览和文档库的响应性，按补丁版本升至 1.1.331，Android versionCode 从 455 递增至 456。SQLite 集成测试 404/404、文档选择器和队列等测试 59/59、全仓 TypeScript 检查通过。Android 真机和浏览器实际存储行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

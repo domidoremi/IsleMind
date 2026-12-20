@@ -47,12 +47,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [更新内容の全文](docs/release/v1.1.330.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.331.md)
 
 ### 現在のソースの主な変更
 
+- 文書の読み込みをキャンセルすると、実行待ちの読み取りをスキップします。
 - 狭い画面では複数選択ツールバーを上下に分け、操作ボタンを専用の行にまとめます。
-- 手動の更新確認をキャンセルしてすぐ再試行でき、起動時の整理では準備済みの更新ファイルを残します。
 
 ## ドキュメント
 

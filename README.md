@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Full update notes](docs/release/v1.1.330.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.331.md)
 
 ### What’s new in the source
 
+- Canceling a document load skips any reads still waiting in the queue.
 - On narrow screens, the multi-select toolbar puts its actions on a dedicated second row.
-- Update checks can be canceled and retried immediately, and startup cleanup keeps prepared update packages.
 
 ## Documentation
 
