@@ -174,6 +174,60 @@ it('does not restore approval from a late busy result after cancellation', async
   expect(f.onResult).not.toHaveBeenCalled()
 })
 
+it.each(['error', 'cancelled handoff', 'cancelled wait'] as const)(
+  'does not report a stale %s after disposal during cleanup', async phase => {
+    const f = fixture()
+    const cleaning = deferred<void>()
+    const discarded = deferred<void>()
+    f.discard.mockImplementationOnce(() => { cleaning.resolve(); return discarded.promise })
+    if (phase === 'cancelled wait') f.wait.mockImplementationOnce(async () => f.coordinator.cancel())
+    else f.open.mockImplementationOnce(async () => {
+      if (phase === 'cancelled handoff') f.coordinator.cancel()
+      return { status: 'error', message: 'Failed to open' }
+    })
+    const running = f.coordinator.start(target)
+    await cleaning.promise
+    f.coordinator.dispose()
+    discarded.resolve()
+    await running
+    expect(f.discard).toHaveBeenCalledTimes(1)
+    expect(f.coordinator.getSnapshot()).toEqual({ stage: 'idle', approved: false })
+    expect(f.onResult).not.toHaveBeenCalled()
+    expect(f.onCancelled).not.toHaveBeenCalled()
+    expect(f.onFailure).not.toHaveBeenCalled()
+  },
+)
+
+it('honors cancellation during cleanup instead of showing the superseded handoff error', async () => {
+  const f = fixture()
+  const cleaning = deferred<void>()
+  const discarded = deferred<void>()
+  f.discard.mockImplementationOnce(() => { cleaning.resolve(); return discarded.promise })
+  f.open.mockResolvedValueOnce({ status: 'error', message: 'Failed to open' })
+  const running = f.coordinator.start(target)
+  await cleaning.promise
+  f.coordinator.cancel()
+  expect(await f.coordinator.start(target)).toBe(false)
+  discarded.resolve()
+  await running
+  expect(f.coordinator.getSnapshot().stage).toBe('idle')
+  expect(f.onCancelled).toHaveBeenCalledTimes(1)
+  expect(f.onResult).not.toHaveBeenCalled()
+})
+
+it('keeps a completed native handoff when cancellation arrives before the result', async () => {
+  const f = fixture()
+  f.open.mockImplementationOnce(async () => {
+    f.coordinator.cancel()
+    return { status: 'downloaded', message: 'Handed off' }
+  })
+  await f.coordinator.start(target)
+  expect(f.coordinator.getSnapshot().stage).toBe('handed-off')
+  expect(f.discard).not.toHaveBeenCalled()
+  expect(f.onCancelled).not.toHaveBeenCalled()
+  expect(f.onResult).toHaveBeenCalledWith(expect.objectContaining({ status: 'downloaded' }))
+})
+
 it('does not overwrite cancellation when a progress observer cancels synchronously', async () => {
   const f = fixture()
   const coordinator = createApkUpdateDeliveryCoordinator({

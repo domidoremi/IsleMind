@@ -87,21 +87,22 @@ export function createApkUpdateDeliveryCoordinator(input: {
         if (!options.canOpenInstaller?.()) continue
         const result = await input.open(prepared, options)
         if (!current()) return true
-        if (!valid() && result.status !== 'downloaded') {
+        if (result.status === 'downloaded') {
+          // Native handoff already succeeded; a late cancellation cannot undo it.
+          prepared = undefined
+        } else {
+          if (!valid()) break
+          if (result.status === 'prepared') continue
+          if (result.status === 'busy') { publish('prepared'); input.onResult?.(result); return true }
           await dropPrepared()
-          input.onCancelled?.()
-          publish('idle')
-          return true
+          if (!valid()) break
         }
-        if (result.status === 'prepared' && !operation.controller.signal.aborted) continue
-        if (result.status === 'busy') { publish('prepared'); input.onResult?.(result); return true }
-        if (result.status !== 'downloaded') await dropPrepared()
-        else prepared = undefined
         publish(result.status === 'downloaded' ? 'handed-off' : result.status === 'cancelled' ? 'idle' : 'error')
         input.onResult?.(result)
         return true
       }
-      if (current()) { await dropPrepared(); input.onCancelled?.(); publish('idle') }
+      if (current() && prepared) await dropPrepared()
+      if (current()) { input.onCancelled?.(); publish('idle') }
     } catch (error) {
       await dropPrepared()
       if (current()) {
