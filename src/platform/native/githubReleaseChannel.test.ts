@@ -276,6 +276,39 @@ it.each([403, 429, 503])('degrades optional history on HTTP %s without inventing
   expect(aborted).toHaveBeenCalledTimes(1)
 })
 
+it('stops dispatching metadata after rate limiting while keeping in-flight and later target notes', async () => {
+  const fetchImplementation = jest.fn(async (url: string | URL | Request) => {
+    if (String(url) === historyUrl(1)) return response(sourceOnlyPage(1))
+    if (String(url) === historyUrl(2)) return response([release('v1.9.1', '- queued'), release(target.tagName, '- target')])
+    if (String(url) === configUrl('v2.1.1')) return response(config('1.9.0'))
+    return response('', 429)
+  })
+  const result = await fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation })
+  expect(result.complete).toBe(false)
+  expect(result.entries.map(entry => entry.notes)).toEqual(['- newer source', '- target'])
+  expect(fetchImplementation.mock.calls.filter(([url]) => String(url).endsWith('/app.json'))).toHaveLength(4)
+})
+
+it.each([
+  { status: 429, remaining: '0', retry: '15', expected: 120_000 },
+  { status: 403, remaining: '0', retry: 'invalid', expected: 120_000 },
+  { status: 429, remaining: '8', retry: '', expected: 60_000 },
+  { status: 429, remaining: '8', retry: '75', expected: 75_000 },
+  { status: 503, remaining: '8', retry: '', expected: undefined },
+  { status: 503, remaining: '8', retry: 'Wed, 21 Oct 2026 12:03:00 GMT', expected: 180_000 },
+  { status: 429, remaining: '0', retry: '999999', expected: 48 * 3_600_000 },
+])('uses server retry timing for HTTP $status with quota $remaining and Retry-After "$retry"', async ({ status, remaining, retry, expected }) => {
+  const serverTime = Date.UTC(2026, 9, 21, 12)
+  jest.useFakeTimers().setSystemTime(serverTime + 86_400_000)
+  const headers = new Headers({ date: new Date(serverTime).toUTCString(),
+    'x-ratelimit-remaining': remaining, 'x-ratelimit-reset': String(serverTime / 1000 + 120) })
+  if (retry) headers.set('retry-after', retry)
+  await expect(fetchGithubApkTagVersionCandidates({
+    fetchImplementation: async () => new Response(null, { status, headers }),
+  })).rejects.toMatchObject({ reason: status === 503 ? 'network' : 'rate_limited', retryAfterMs: expected })
+  expect(jest.getTimerCount()).toBe(0)
+})
+
 it('retains available notes when one historical metadata request fails', async () => {
   const fetchImplementation = fixtureFetch({
     [historyUrl(1)]: [release(target.tagName, 'c'), release('v1.9.0', 'b'), release('v1.9.1', '- unknown version')],

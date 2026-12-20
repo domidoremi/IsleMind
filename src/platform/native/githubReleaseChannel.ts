@@ -224,6 +224,7 @@ export async function fetchGithubReleaseNotesSnapshot(
   const seenSources = new Map<string, Set<string>>()
   const metadata = new Map<string, Promise<ReturnType<typeof parseTaggedAppVersion>>>()
   let metadataWork = Promise.resolve()
+  let metadataRateLimited = false
   const installed = typeof installedVersion === 'string' ? { version: installedVersion } : installedVersion
   const targetBoundary = { version: target.versionName, versionCode: target.versionCode }
   const discovered = options.notesByCandidate?.get(target)
@@ -282,7 +283,7 @@ export async function fetchGithubReleaseNotesSnapshot(
   async function loadMetadata(releases: { tagName: string; notes: string; sourceId: string }[]): Promise<void> {
     let nextIndex = 0
     await Promise.all(Array.from({ length: Math.min(RELEASE_NOTES_METADATA_CONCURRENCY, releases.length) }, async () => {
-      while (nextIndex < releases.length && !controller.signal.aborted) {
+      while (nextIndex < releases.length && !controller.signal.aborted && !metadataRateLimited) {
         const { tagName, sourceId, notes } = releases[nextIndex++]
         try {
           // Legacy tags may differ from the app's versionName; label notes using tagged app metadata.
@@ -297,8 +298,9 @@ export async function fetchGithubReleaseNotesSnapshot(
           }
           const version = await versionPromise
           entries.push({ sourceId, version: version.versionName, versionCode: version.versionCode, notes })
-        } catch {
+        } catch (error) {
           complete = false
+          if (error instanceof GithubReleaseChannelError && error.reason === 'rate_limited') metadataRateLimited = true
         }
       }
     }))
@@ -512,12 +514,8 @@ async function requestBoundedText(
       const reason: GithubReleaseChannelFailureReason = response.status === 403 || response.status === 429
         ? 'rate_limited'
         : 'network'
-      const retry = response.headers?.get?.('retry-after')
-      const reset = Number(response.headers?.get?.('x-ratelimit-reset'))
-      const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000
-        : retry ? Date.parse(retry) - Date.now() : reset > 0 ? reset * 1000 - Date.now() : undefined
       throw new GithubReleaseChannelError(reason, `GitHub release channel returned HTTP ${response.status}.`,
-        Number.isFinite(retryAfterMs) ? Math.max(0, Math.min(48 * 3_600_000, retryAfterMs!)) : undefined)
+        readRetryAfterMs(response.headers, reason === 'rate_limited'))
     }
     const declaredLength = Number.parseInt(response.headers?.get?.('content-length') ?? '', 10)
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
@@ -539,6 +537,21 @@ async function requestBoundedText(
     options.signal?.removeEventListener('abort', abortFromParent)
     controller.abort()
   }
+}
+
+function readRetryAfterMs(headers: Headers, rateLimited: boolean): number | undefined {
+  // Absolute deadlines come from GitHub's clock, which may differ from the device clock.
+  const serverDate = Date.parse(headers.get('date') ?? '')
+  const now = Number.isFinite(serverDate) ? serverDate : Date.now()
+  const retry = headers.get('retry-after')?.trim() ?? ''
+  const retryMs = /^[0-9]+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - now
+  // GitHub also reports a reset time when the current quota is not exhausted.
+  const remaining = headers.get('x-ratelimit-remaining')
+  const resetMs = remaining === '0' || (rateLimited && remaining === null)
+    ? Number(headers.get('x-ratelimit-reset')) * 1000 - now : 0
+  const delay = Math.max(Number.isFinite(retryMs) ? retryMs : 0, Number.isFinite(resetMs) ? resetMs : 0)
+  if (delay > 0) return Math.min(48 * 3_600_000, delay)
+  return rateLimited ? 60_000 : undefined
 }
 
 function normalizeTimeout(value: number | undefined): number {
