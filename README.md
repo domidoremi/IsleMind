@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.322` |
-| Source Android versionCode | `447` |
+| Current source version | `1.1.323` |
+| Source Android versionCode | `448` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Removing or reconfiguring an MCP server stops its pending discovery and tool requests.
-- Cancelling one MCP tool call no longer closes other calls or replacement connections.
+- Late failures from an old MCP request no longer interrupt a reconnected server.
+- Failed MCP discovery retries with a fresh connection and preserves other pending calls.
 
-[Full update notes](docs/release/v1.1.322.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.323.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

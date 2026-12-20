@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.322",
-  "sourceAndroidVersionCode": 447,
-  "includedThroughCommit": "ff4a1091240778e643f5db51a39361b4bd775f6e",
+  "sourceVersion": "1.1.323",
+  "sourceAndroidVersionCode": 448,
+  "includedThroughCommit": "17093981b61a82235d9b80308cc3e8d85837f09a",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.321",
-    "previousVersionCommit": "150974bcab99026666c39b56da7e62bc7bba70a2",
-    "previousIncludedThroughCommit": "95bffe92327a99500849eb9b4dbe8fd82590b75a",
+    "previousVersion": "1.1.322",
+    "previousVersionCommit": "19323ebb74bad89f8be5ad16cc557cfa5cbd01d4",
+    "previousIncludedThroughCommit": "ff4a1091240778e643f5db51a39361b4bd775f6e",
     "verifiedLatestPushes": [
-      "ff4a1091240778e643f5db51a39361b4bd775f6e"
+      "17093981b61a82235d9b80308cc3e8d85837f09a"
     ],
-    "checkpointReason": "MCP目录移除或重配时按实例中止在途发现和工具调用，同步abort重入前撤下旧所有者；工具调用取消不再在bootstrap错误处理中按ID清理新连接或其他调用。adapter基础3组、失效生命周期5例、同步重入2例及caller取消2项探针通过；隔离无关assistant-runtime等依赖后，真实bootstrap调用和目录清空组合共5项Jest通过，取消入口修复前2例失败、修复后通过。5个代码与测试文件解析转译、LF和精确差异检查通过，用户WIP读取均被保护。修复提交已推送并核对远端main，远端6个工作流SHA未变，无普通push触发；完整Actions任务清单还没验证。完整bootstrap transport、全仓类型检查、完整应用和Android真机还没验证。依据工具取消隔离和目录失效可靠性修复及上述定向验证更新源码补丁版本和Android版本码；APK候选及历史发布身份不变，不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "MCP普通失败清理移到仍拥有连接实例的adapter内，防止旧工具请求或目录错误持久化完成后按ID清理替代连接；发现失败只驱逐缓存，保留其他在途调用和已协商会话。bootstrap同址与异址迟到失败、目录持久化等待期间重连三项回归修复前失败，修复后通过；覆盖旧缓存驱逐后的并行旧调用失败，三组Jest共26项、adapter传输5组及受影响兼容性块8项断言通过。6个改动文件解析转译、LF和精确差异检查通过，用户WIP读取均被保护。修复提交已推送并核对远端main，远端6个工作流SHA未变，无普通push触发；完整Actions任务清单还没验证。完整兼容性harness、全仓语义类型检查、完整应用和Android真机还没验证。依据MCP重连可靠性修复和定向验证更新源码补丁版本及Android版本码；APK候选和历史发布身份不变，不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
