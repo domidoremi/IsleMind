@@ -84,7 +84,7 @@ jest.mock('./toolchainControlPlane', () => ({
     androidControlPlane: { registeredToolCards: [] },
   })),
   createPortableSkillToolchainManifest: (skill: SkillDefinition) => ({ id: `skill:${skill.id}` }),
-  createControlPlaneActionRequest: (...args: unknown[]) => mockExecute(...args),
+  createPortableSkillRegistrationActionRequest: (...args: unknown[]) => mockExecute(...args),
   applyAndPersistToolchainControlPlaneAction: (...args: unknown[]) => mockExecute(...args),
 }))
 jest.mock('./pluginManifest', () => ({
