@@ -416,7 +416,8 @@ it.each((['session snapshot', 'session access'] as const).flatMap(phase =>
 
 it.each(['send', 'stop'] as const)('retains the durable outbox for %s when an old acknowledgement fails after reconnecting', async operation => {
   const f = fixture()
-  if (operation === 'stop') f.session = { ...f.session, state: 3, activeTurnId: 'remote-turn' }
+  const stopTarget = { runtimeEpoch: 'runtime-a', turnId: 'remote-turn' }
+  if (operation === 'stop') f.session = { ...f.session, state: 3, runtimeEpoch: stopTarget.runtimeEpoch, activeTurnId: stopTarget.turnId }
   const execute = f.execute.getMockImplementation()!
   let failOld!: () => void
   const old = new Promise<unknown>((_, reject) => { failOld = () => reject(new Error('Connection lost after outbox commit')) })
@@ -429,7 +430,7 @@ it.each(['send', 'stop'] as const)('retains the durable outbox for %s when an ol
     await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Submitted text')
     await fireEvent.press(actionButton())
     f.state = { ...f.state, pendingCommands: [receipt.commandId], receipts: [receipt] as unknown as DesktopNativeView['receipts'], stopTargets: operation === 'stop'
-      ? [{ commandId: receipt.commandId, sessionId: f.session.sessionId, runtimeEpoch: f.session.runtimeEpoch, turnId: f.session.activeTurnId! }] : [] }
+      ? [{ commandId: receipt.commandId, sessionId: f.session.sessionId, ...stopTarget }] : [] }
     await screen.rerender(view(false))
     await screen.rerender(view(true))
     await fireEvent.changeText(screen.getByLabelText('desktopAgent.message'), 'Next message')

@@ -70,6 +70,14 @@ it.each(CANONICAL_THEME_IDS.flatMap(family => (['light', 'dark'] as const).map(m
   },
 )
 
+const listedSession: DesktopNativeView['sessionSummaries'][number] = {
+  sessionId: 'one', displayTitle: 'Fix the calendar', state: 2,
+  environmentId: 'env', projectId: 'project', agentProfileId: 'opaque-agent-id',
+  agentInstanceId: null, runtimeEpoch: null, capabilityRevision: '1', activeTurnId: null,
+  scopeRevision: '1', sessionRevision: '1', controlRevision: '1', lastActivityUnixMs: '0',
+  pendingApprovals: 0, pendingQuestions: 0, modelRevision: '0', modelStatus: 0,
+}
+
 function connectedView(permissions = [1, 2]): DesktopNativeView {
   return {
     connected: true, pendingCommands: [], receipts: [], sessions: [], sessionSummaries: [], drafts: [], devices: [], relayRoutes: [], sas: null,
@@ -88,7 +96,7 @@ it('connects from the focused offline page, then opens a listed session', async 
   const execute = jest.fn(async (action: DesktopAction) => {
     if (action.type === 'connect') view = connectedView()
     if (action.type === 'sessions') {
-      view = { ...view, sessionSummaries: [{ sessionId: 'one', displayTitle: 'Fix the calendar', state: 2 }] as unknown as DesktopNativeView['sessionSummaries'] }
+      view = { ...view, sessionSummaries: [listedSession] }
       return { message: { sessionsPage: { sessions: view.sessionSummaries, nextPageCursor: '' } } }
     }
     if (action.type === 'session') {
@@ -272,7 +280,7 @@ it('keeps reading session snapshots while an earlier command receipt is delayed'
   try {
     const sessionId = 'waiting-session'
     const session = { sessionId, state: 4 } as DesktopNativeView['sessions'][number]
-    const summary = { sessionId, displayTitle: 'Review project changes', state: 4 } as DesktopNativeView['sessionSummaries'][number]
+    const summary = { ...listedSession, sessionId, displayTitle: 'Review project changes', state: 4 }
     let view = { ...connectedView(), pendingCommands: ['earlier-answer'] }
     let releaseStatus!: (value: unknown) => void
     const delayedStatus = new Promise(resolve => { releaseStatus = resolve })
@@ -486,7 +494,7 @@ it('shows session titles and an empty-state hint without exposing creation for r
   await screen.findByText('desktopAgent.emptySessionsReadOnly')
   expect(screen.queryByRole('button', { name: 'desktopAgent.newSession' })).toBeNull()
   await screen.unmount()
-  const withSession = port(true, { ...view, sessionSummaries: [{ sessionId: 'one', displayTitle: 'Fix the calendar', state: 2, agentProfileId: 'opaque-agent-id' }] as unknown as DesktopNativeView['sessionSummaries'] })
+  const withSession = port(true, { ...view, sessionSummaries: [listedSession] })
   const list = await render(<DesktopAgentScreen port={withSession} />)
   await list.findByRole('button', { name: 'Fix the calendar' })
   expect(list.queryByText(/opaque-agent-id/)).toBeNull()
@@ -814,10 +822,11 @@ it.each((['initial snapshot', 'final snapshot'] as const).flatMap(phase =>
       } else {
         // Catalog replacement covers the port contract, not a same-page reconnect flow.
         const changed = boundary === 'project changed'
+        const projectId = changed ? 'project-b' : entry.project!.projectId
         view = { ...view, bootstrap: { ...view.bootstrap!, agentCatalog: { ...catalog,
           capabilityCatalogRevision: changed ? '2' : catalog.capabilityCatalogRevision,
-          entries: [{ ...entry, project: { ...entry.project!, projectId: changed ? 'project-b' : entry.project!.projectId } }],
-        } }, sessionSummaries: [{ sessionId: 'listed-session', displayTitle: 'Updated session list', state: 2 }] as DesktopNativeView['sessionSummaries'] }
+          entries: [{ ...entry, project: { ...entry.project!, projectId } }],
+        } }, sessionSummaries: [{ ...listedSession, projectId, sessionId: 'listed-session', displayTitle: 'Updated session list' }] }
       }
       await act(() => { jest.advanceTimersByTime(750) })
       if (boundary === 'disconnected') expect(screen.getByText('desktopAgent.offline')).toBeTruthy()
