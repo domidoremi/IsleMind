@@ -31,19 +31,19 @@
     "checkpointReason": "MCP设置详情刷新后，服务器开关、刷新和删除操作使用当前连接快照；工具切换按最新授权状态反转，已移除工具的迟到操作不保存。新增6项回归修复前失败、修复后通过；McpSettingsContent完整Jest 91项通过。用户未提交文件未参与改动或提交。完整应用、全仓语义类型检查、Android真机及完整Actions任务清单还没验证。依据MCP设置操作避免旧配置与孤立授权名称的修复和定向验证，递增源码补丁版本及Android版本码；APK候选与历史发布身份保持不变。源码修复已提交并推送到main，不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
-    "date": "2026-12-18",
-    "tag": "v1.1.258",
-    "sourceCommit": "62720e2733a4a76f2882b7ae3be8f41b1bfa4402",
-    "publishedAt": "2026-12-18T09:08:31Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.258"
+    "date": "2026-12-20",
+    "tag": "v1.1.325",
+    "sourceCommit": "85bcd3fb6acbd7c157269be632b993ceb6bbe646",
+    "publishedAt": "2026-12-20T12:24:22Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.325"
   },
   "lastHistoricalPublication": {
-    "date": "2026-12-17",
-    "firstTag": "v1.1.47",
-    "lastTag": "v1.1.206",
-    "releaseCount": 160,
-    "firstSourceCommit": "4f6d370f8ba63b243f8c8bc68f8148c035429b52",
-    "lastSourceCommit": "a365d26112edd3abefa199cdf7fb9f8fd0376b6b",
-    "latestTag": "v1.1.207"
+    "date": "2026-12-20",
+    "firstTag": "v1.1.259",
+    "lastTag": "v1.1.324",
+    "releaseCount": 66,
+    "firstSourceCommit": "51fe251de7e1752ffe04a08b1f8ba4f4022bfe4a",
+    "lastSourceCommit": "b56f8020b4695f638e9c88bd977533ebd731b69c",
+    "latestTag": "v1.1.325"
   }
 }
