@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "sqlite-document-read-cancellation",
+  "createdAtMs": 1797804604000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/documents/adapters/sqliteDocumentRepository.ts",
+    "src/platform/storage/contracts.ts",
+    "src/platform/storage/expoSqliteDatabase.ts"
+  ],
+  "texts": {
+    "en": "Canceling a document or library load now skips reads that are still in the queue.",
+    "zh-CN": "取消加载文档或文档库后，应用会跳过还在排队的读取任务。",
+    "ja": "文書やライブラリの読み込みをキャンセルすると、実行待ちの読み取りをスキップします。"
+  }
+}

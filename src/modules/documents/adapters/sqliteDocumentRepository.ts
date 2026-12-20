@@ -1,4 +1,4 @@
-import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
+import { applySqliteMigrations, type SqliteDatabase, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
 import {
   DocumentConflictError,
   DocumentRecoveryCursor,
@@ -123,7 +123,11 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
       cancelled(options.signal)
       const db = await database()
       cancelled(options.signal)
-      const rows = await db.getAll<DocumentSummary>('SELECT id, title, createdAt, updatedAt FROM saved_documents ORDER BY updatedAt DESC, id')
+      const rows = await db.getAll<DocumentSummary>(
+        'SELECT id, title, createdAt, updatedAt FROM saved_documents ORDER BY updatedAt DESC, id',
+        [],
+        options.signal,
+      )
       cancelled(options.signal)
       return [...rows]
     },
@@ -131,7 +135,9 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
       cancelled(options.signal)
       const db = await database()
       cancelled(options.signal)
-      const row = await db.getFirst<DocumentRow>('SELECT id, revision, payloadJson FROM saved_documents WHERE id = ?', [id])
+      const row = await db.getFirst<DocumentRow>(
+        'SELECT id, revision, payloadJson FROM saved_documents WHERE id = ?', [id], options.signal,
+      )
       cancelled(options.signal)
       return row ? decode(row) : undefined
     },
@@ -183,7 +189,7 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
       cancelled(options.signal)
       const db = await database()
       cancelled(options.signal)
-      const documents = await readSnapshot(db)
+      const documents = await readSnapshot(db, options.signal)
       cancelled(options.signal)
       return documents
     },
@@ -218,8 +224,9 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
   }
 }
 
-async function readSnapshot(db: SqliteExecutor): Promise<SavedDocument[]> {
-  const rows = await db.getAll<DocumentRow>('SELECT id, revision, payloadJson FROM saved_documents ORDER BY id')
+async function readSnapshot(db: Pick<SqliteDatabase, 'getAll'>, signal?: AbortSignal): Promise<SavedDocument[]> {
+  const rows = await db.getAll<DocumentRow>('SELECT id, revision, payloadJson FROM saved_documents ORDER BY id', [], signal)
+  cancelled(signal)
   return parseSavedDocuments(rows.map(decode))
 }
 

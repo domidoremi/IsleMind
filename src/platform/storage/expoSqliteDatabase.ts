@@ -23,6 +23,7 @@ const databaseOperationQueues = new Map<string, Promise<void>>()
 function enqueueDatabaseOperation<Value>(
   databaseName: string,
   operation: () => Promise<Value>,
+  signal?: AbortSignal,
 ): Promise<Value> {
   const previous = databaseOperationQueues.get(databaseName) ?? Promise.resolve()
   let release!: () => void
@@ -33,7 +34,10 @@ function enqueueDatabaseOperation<Value>(
 
   return previous
     .catch(() => undefined)
-    .then(operation)
+    .then(() => {
+      if (signal?.aborted) throw Object.assign(new Error('SQLite read was aborted.'), { name: 'AbortError' })
+      return operation()
+    })
     .finally(() => {
       release()
       if (databaseOperationQueues.get(databaseName) === current) {
@@ -182,15 +186,12 @@ function createSqliteDatabase(
       return enqueueDatabaseOperation(databaseName, () => executor.run(source, parameters))
     },
 
-    getFirst<Row extends object>(source: string, parameters: readonly SqliteValue[] = []) {
-      return enqueueDatabaseOperation(databaseName, () => executor.getFirst<Row>(source, parameters))
+    getFirst<Row extends object>(source: string, parameters: readonly SqliteValue[] = [], signal?: AbortSignal) {
+      return enqueueDatabaseOperation(databaseName, () => executor.getFirst<Row>(source, parameters), signal)
     },
 
     getAll<Row extends object>(source: string, parameters: readonly SqliteValue[] = [], signal?: AbortSignal) {
-      return enqueueDatabaseOperation(databaseName, () => {
-        if (signal?.aborted) throw Object.assign(new Error('SQLite read was aborted.'), { name: 'AbortError' })
-        return executor.getAll<Row>(source, parameters)
-      })
+      return enqueueDatabaseOperation(databaseName, () => executor.getAll<Row>(source, parameters), signal)
     },
 
     async transaction<Value>(work: (transaction: SqliteExecutor) => Promise<Value>): Promise<Value> {
