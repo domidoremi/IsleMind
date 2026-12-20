@@ -5,7 +5,7 @@
 <h1 align="center">IsleMind</h1>
 
 <p align="center">
-  A local-first, execution-controlled on-device Agent platform for Android
+  Chat with AI, search your files, and summarize documents on Android
 </p>
 
 <p align="center">
@@ -14,13 +14,11 @@
 
 ## What IsleMind is
 
-IsleMind is a React Native + Expo on-device Agent platform combining model providers, conversations, knowledge, memory, and governed tool execution. Conversations, settings, and provider credentials are stored locally. Configured services and automatic public model-catalog refreshes use the network within the boundaries described below.
+IsleMind is an AI assistant for Android. Add your AI provider, choose a model, and start a chat.
 
-### The Agent loop
+For example, attach your meeting notes and ask, “What are the action items? List who’s responsible for each one and when it’s due.”
 
-**LLM decision → Harness scheduling and constraints → on-device execution → receipt → LLM decision.**
-
-The LLM proposes actions; the Harness freezes context/tool scope, checks arguments, permission and budgets, and owns durable execution, confirmation, cancellation and recovery. Tasks and platform adapters execute authorized local capabilities and return attributable results. There is no unrestricted shell, permission bypass or automatic replay of uncertain effects. On-device control does not mean all LLM inference is offline: configured providers and network tools still use the network. See [architecture and execution boundaries](docs/architecture/architecture.md#16-agent-harness).
+Chats and settings stay on your device by default. When you use an online model, your provider receives your question and the relevant context. IsleMind checks permissions before running a tool. If an action needs your approval, it waits for you to confirm. [How tools work](docs/architecture/architecture.md#16-agent-harness)
 
 ## Capabilities at a glance
 
