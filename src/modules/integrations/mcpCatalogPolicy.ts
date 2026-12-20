@@ -110,6 +110,7 @@ export interface McpCatalogPolicyDependencies<TServer extends McpCatalogServer> 
 export interface McpCatalogPolicy<TServer extends McpCatalogServer> {
   listServers(options?: McpCatalogOperationOptions): Promise<TServer[]>
   saveServers(servers: readonly TServer[], options?: McpCatalogOperationOptions): Promise<void>
+  clearServers(clearRecord: () => Promise<void>): Promise<void>
   upsertServer(server: TServer, options?: McpCatalogMutationOptions): Promise<TServer>
   removeServer(serverId: string, options?: McpCatalogMutationOptions): Promise<boolean>
   refreshManifest(server: TServer, options?: McpCatalogOperationOptions): Promise<TServer>
@@ -220,6 +221,11 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
     const snapshot = servers.map(normalizeServer).filter(isServer)
     return mutate(() => persistServers(snapshot, { signal }))
   }
+
+  const clearServers = (clearRecord: () => Promise<void>): Promise<void> => mutate(async () => {
+    await clearRecord()
+    dependencies.reconcileSessions([])
+  })
 
   const assertExpected = (servers: readonly TServer[], id: string, expected: McpCatalogServer | null) => {
     const current = servers.find(item => item.id === id)
@@ -387,6 +393,7 @@ export function createMcpCatalogPolicy<TServer extends McpCatalogServer>(
   return {
     listServers,
     saveServers,
+    clearServers,
     upsertServer,
     removeServer,
     refreshManifest,

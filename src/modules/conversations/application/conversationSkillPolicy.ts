@@ -103,6 +103,7 @@ export interface ConversationSkillRecordPort {
 export interface ConversationSkillRepository {
   listSkills(): Promise<SkillDefinition[]>
   saveSkills(skills: readonly SkillDefinition[]): Promise<void>
+  clearSkills(clearRecord: () => Promise<void>): Promise<void>
   upsertSkill(skill: SkillDefinition, options?: ConversationSkillMutationOptions): Promise<SkillDefinition>
   deleteSkill(id: string, options?: ConversationSkillMutationOptions): Promise<void>
 }
@@ -520,6 +521,10 @@ export function createConversationSkillRepository(input: {
     return runMutation(() => writeNormalized(skills))
   }
 
+  function clearSkills(clearRecord: () => Promise<void>): Promise<void> {
+    return runMutation(clearRecord)
+  }
+
   function snapshotSkill(skill: Readonly<SkillDefinition>): SkillDefinition {
     const normalized = input.normalizeSkill(skill)
     if (!normalized) throw new ConversationSkillRecordDataError()
@@ -568,6 +573,7 @@ export function createConversationSkillRepository(input: {
   return Object.freeze({
     listSkills,
     saveSkills,
+    clearSkills,
     upsertSkill,
     deleteSkill,
   })

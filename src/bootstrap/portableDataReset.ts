@@ -32,6 +32,8 @@ import { clearConversationComposerDraftPersistence } from './conversationCompose
 import { documentLibrary } from './documentLibrary'
 import { assistantRunBudgetStore } from './assistantRunGovernance'
 import { clearToolchainRegistrationRecords } from './toolchainControlPlane'
+import { clearConversationSkillRecords } from './conversationSkills'
+import { clearMcpServerRecords } from './mcpCatalog'
 
 interface PortableDataResetSnapshot {
   providers: readonly AIProvider[]
@@ -43,7 +45,7 @@ const assistantRunPersistence = createSqliteAssistantRunPersistence(
 const agentDefinitions = createSqliteAgentDefinitionRepository(createExpoSqliteDatabaseProvider())
 
 const RESET_RAW_STORAGE_KEYS = Object.freeze([
-  // Chat, Composer, Settings, and toolchain registrations clear through their write queues.
+  // Queued record owners clear their own persisted data after any pending writes.
   // Provider metadata supplies the secure key inventory until credential cleanup succeeds.
   // Local embedding model state is cleared by its own artifact cleanup.
   ...Object.values(APPLICATION_DATA_STORAGE_KEYS).filter(key => (
@@ -52,6 +54,8 @@ const RESET_RAW_STORAGE_KEYS = Object.freeze([
     && key !== APPLICATION_DATA_STORAGE_KEYS.PROVIDERS
     && key !== APPLICATION_DATA_STORAGE_KEYS.SETTINGS
     && key !== APPLICATION_DATA_STORAGE_KEYS.TOOLCHAIN_REGISTERED_CATALOG
+    && key !== APPLICATION_DATA_STORAGE_KEYS.SKILLS
+    && key !== APPLICATION_DATA_STORAGE_KEYS.MCP_SERVERS
   )),
   '@islemind/provider-health',
 ])
@@ -75,6 +79,14 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
     {
       id: 'toolchain-registrations',
       clear: clearToolchainRegistrationRecords,
+    },
+    {
+      id: 'skills',
+      clear: clearConversationSkillRecords,
+    },
+    {
+      id: 'mcp-servers',
+      clear: clearMcpServerRecords,
     },
     {
       id: 'settings',

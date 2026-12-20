@@ -2,6 +2,8 @@ import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
 import { APPLICATION_DATA_STORAGE_KEYS, removeRawApplicationDataRecords } from './applicationDataRecords'
 import { clearAllData } from './portableDataReset'
 import { clearToolchainRegistrationRecords } from './toolchainControlPlane'
+import { clearConversationSkillRecords } from './conversationSkills'
+import { clearMcpServerRecords } from './mcpCatalog'
 
 // Keep the reset composition and participant runtime real. Unrelated reset ports
 // do not need provider runtimes, stores, native files, or databases in this suite.
@@ -49,6 +51,8 @@ jest.mock('./conversationComposerDrafts', () => ({ clearConversationComposerDraf
 jest.mock('./documentLibrary', () => ({ documentLibrary: { clear: async () => undefined } }))
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { clear: async () => undefined } }))
 jest.mock('./toolchainControlPlane', () => ({ clearToolchainRegistrationRecords: jest.fn() }))
+jest.mock('./conversationSkills', () => ({ clearConversationSkillRecords: jest.fn() }))
+jest.mock('./mcpCatalog', () => ({ clearMcpServerRecords: jest.fn() }))
 
 function barrier() {
   let release!: () => void
@@ -56,7 +60,11 @@ function barrier() {
   return { reached, release }
 }
 
-const toolchainCatalogKey = APPLICATION_DATA_STORAGE_KEYS.TOOLCHAIN_REGISTERED_CATALOG
+const catalogResets = [
+  { name: 'toolchain registrations', key: APPLICATION_DATA_STORAGE_KEYS.TOOLCHAIN_REGISTERED_CATALOG, clear: clearToolchainRegistrationRecords },
+  { name: 'skills', key: APPLICATION_DATA_STORAGE_KEYS.SKILLS, clear: clearConversationSkillRecords },
+  { name: 'MCP servers', key: APPLICATION_DATA_STORAGE_KEYS.MCP_SERVERS, clear: clearMcpServerRecords },
+]
 const records = new Map<string, string>()
 
 beforeEach(() => {
@@ -65,63 +73,63 @@ beforeEach(() => {
   jest.mocked(removeRawApplicationDataRecords).mockReset().mockImplementation(async keys => {
     for (const key of keys) records.delete(key)
   })
-  jest.mocked(clearToolchainRegistrationRecords).mockReset().mockImplementation(async () => {
-    records.delete(toolchainCatalogKey)
-  })
+  for (const catalog of catalogResets) {
+    jest.mocked(catalog.clear).mockReset().mockImplementation(async () => { records.delete(catalog.key) })
+  }
   jest.mocked(logStorageOperationFailure).mockClear()
 })
 
 afterEach(() => { jest.useRealTimers() })
 
-it('excludes toolchain registrations from raw reset and waits for their owner to delete them', async () => {
+it.each(catalogResets)('excludes $name from raw reset and waits for their owner to delete them', async catalog => {
   const savedCatalog = JSON.stringify({ records: [{ toolId: 'synthetic-reset-tool' }] })
-  records.set(toolchainCatalogKey, savedCatalog)
-  records.set(APPLICATION_DATA_STORAGE_KEYS.SKILLS, 'synthetic-raw-record')
+  records.set(catalog.key, savedCatalog)
+  records.set(APPLICATION_DATA_STORAGE_KEYS.SETTINGS_SEARCH, 'synthetic-raw-record')
   const clearStarted = barrier()
   const finishClear = barrier()
-  jest.mocked(clearToolchainRegistrationRecords).mockImplementationOnce(async () => {
+  jest.mocked(catalog.clear).mockImplementationOnce(async () => {
     clearStarted.release()
     await finishClear.reached
-    records.delete(toolchainCatalogKey)
+    records.delete(catalog.key)
   })
   const clearing = clearAllData()
   let settled = false
   void clearing.then(() => { settled = true }, () => { settled = true })
   try {
     await Promise.race([clearStarted.reached, clearing.then(() => {
-      throw new Error('Data reset completed without clearing toolchain registrations')
+      throw new Error(`Data reset completed without clearing ${catalog.name}`)
     })])
     await jest.advanceTimersByTimeAsync(0)
     expect(removeRawApplicationDataRecords).toHaveBeenCalledTimes(1)
-    expect(jest.mocked(removeRawApplicationDataRecords).mock.calls.flatMap(([keys]) => keys)).not.toContain(toolchainCatalogKey)
-    expect(records.has(APPLICATION_DATA_STORAGE_KEYS.SKILLS)).toBe(false)
-    expect(clearToolchainRegistrationRecords).toHaveBeenCalledTimes(1)
-    expect(records.get(toolchainCatalogKey)).toBe(savedCatalog)
+    expect(jest.mocked(removeRawApplicationDataRecords).mock.calls.flatMap(([keys]) => keys)).not.toContain(catalog.key)
+    expect(records.has(APPLICATION_DATA_STORAGE_KEYS.SETTINGS_SEARCH)).toBe(false)
+    expect(catalog.clear).toHaveBeenCalledTimes(1)
+    expect(records.get(catalog.key)).toBe(savedCatalog)
     expect(settled).toBe(false)
 
     finishClear.release()
     await expect(clearing).resolves.toBeUndefined()
-    expect(records.has(toolchainCatalogKey)).toBe(false)
+    expect(records.has(catalog.key)).toBe(false)
   } finally {
     finishClear.release()
     await clearing.catch(() => undefined)
   }
 })
 
-it('rejects reset when the toolchain owner fails and retries its deletion on the next reset', async () => {
+it.each(catalogResets)('rejects reset when the $name owner fails and retries its deletion on the next reset', async catalog => {
   const savedCatalog = JSON.stringify({ records: [{ toolId: 'synthetic-reset-retry-tool' }] })
-  records.set(toolchainCatalogKey, savedCatalog)
+  records.set(catalog.key, savedCatalog)
   const failure = new Error('Synthetic toolchain catalog deletion failure')
-  jest.mocked(clearToolchainRegistrationRecords).mockRejectedValueOnce(failure)
+  jest.mocked(catalog.clear).mockRejectedValueOnce(failure)
 
   await expect(clearAllData()).rejects.toThrow('Application data could not be cleared completely.')
-  expect(clearToolchainRegistrationRecords).toHaveBeenCalledTimes(1)
-  expect(records.get(toolchainCatalogKey)).toBe(savedCatalog)
+  expect(catalog.clear).toHaveBeenCalledTimes(1)
+  expect(records.get(catalog.key)).toBe(savedCatalog)
   expect(logStorageOperationFailure).toHaveBeenCalledWith(expect.objectContaining({
     operation: 'clear', detail: 'portableDataResetRuntime', error: failure,
   }))
 
   await expect(clearAllData()).resolves.toBeUndefined()
-  expect(clearToolchainRegistrationRecords).toHaveBeenCalledTimes(2)
-  expect(records.has(toolchainCatalogKey)).toBe(false)
+  expect(catalog.clear).toHaveBeenCalledTimes(2)
+  expect(records.has(catalog.key)).toBe(false)
 })

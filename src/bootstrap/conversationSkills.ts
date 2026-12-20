@@ -7,6 +7,7 @@ import {
   resolveConversationGenerationParameterRanges,
 } from '@/bootstrap/providerConversationGeneration'
 import {
+  deleteApplicationDataRecord,
   readApplicationDataRecord,
   writeApplicationDataRecord,
 } from '@/bootstrap/applicationDataRecords'
@@ -46,6 +47,10 @@ export const {
   extractSkillVariables,
   renderSkillTemplate,
 } = conversationSkillApplication
+
+export function clearConversationSkillRecords(): Promise<void> {
+  return conversationSkillApplication.clearSkills(() => deleteApplicationDataRecord('SKILLS'))
+}
 
 let initialized = false
 

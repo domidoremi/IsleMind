@@ -89,6 +89,9 @@ jest.mock('./tavernWorkspace', () => ({
   loadTavernRestoreSource: async () => { throw new Error('Unexpected workspace restore') },
 }))
 jest.mock('./conversationComposerDrafts', () => ({ clearConversationComposerDraftPersistence: () => mockClearDrafts() }))
+jest.mock('./conversationSkills', () => ({ clearConversationSkillRecords: jest.fn() }))
+jest.mock('./mcpCatalog', () => ({ clearMcpServerRecords: jest.fn() }))
+jest.mock('./toolchainControlPlane', () => ({ clearToolchainRegistrationRecords: jest.fn() }))
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { clear: jest.fn() } }))
 jest.mock('./providerHealthRepository', () => ({ clearProviderHealthSnapshot: jest.fn() }))
 jest.mock('./providerModelAvailabilityRuntime', () => ({ providerModelAvailabilityRuntime: {

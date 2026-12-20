@@ -1,5 +1,6 @@
 import type { McpServerConfig } from '@/types/mcpContracts'
 import {
+  deleteApplicationDataRecord,
   readApplicationDataRecord,
   writeApplicationDataRecord,
 } from '@/bootstrap/applicationDataRecords'
@@ -134,6 +135,8 @@ export const mcpCatalog = createMcpCatalogPolicy<McpServerConfig>({
 export const listMcpServers = (options?: McpCatalogOperationOptions) => mcpCatalog.listServers(options)
 export const saveMcpServers = (servers: McpServerConfig[], options?: McpCatalogOperationOptions) =>
   mcpCatalog.saveServers(servers, options)
+export const clearMcpServerRecords = (): Promise<void> =>
+  mcpCatalog.clearServers(() => deleteApplicationDataRecord('MCP_SERVERS'))
 export const upsertMcpServer = (server: McpServerConfig, options?: McpCatalogMutationOptions) =>
   mcpCatalog.upsertServer(server, options)
 export const removeMcpServer = (serverId: string, options?: McpCatalogMutationOptions) =>

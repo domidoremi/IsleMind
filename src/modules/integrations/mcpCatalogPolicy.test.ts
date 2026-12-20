@@ -17,10 +17,12 @@ function server(id = 'remote'): McpCatalogServer {
 function fixture(initial = [server()]) {
   let saved = initial
   const write = jest.fn(async (next: readonly McpCatalogServer[]) => { saved = [...next] })
+  const clearRecord = jest.fn(async () => { saved = [] })
   const discover = jest.fn(async (_value: McpCatalogServer): Promise<McpCatalogDiscovery> => ({
     tools: [], resources: [], prompts: [],
   }))
   const invalidate = jest.fn()
+  const reconcile = jest.fn()
   const catalog = createMcpCatalogPolicy({
     builtinServerId: 'builtin',
     loadServers: async () => saved,
@@ -28,14 +30,14 @@ function fixture(initial = [server()]) {
     builtinServer: () => ({ ...server('builtin'), url: 'islemind://builtin' }),
     discover,
     invalidateSession: invalidate,
-    reconcileSessions: jest.fn(),
+    reconcileSessions: reconcile,
     normalizeServerUrl: value => value.url,
     isAllowedServerUrl: value => value.id === 'builtin' || value.url.startsWith('https://'),
     explicitHttpOnlyErrorText: () => 'HTTP transport required',
     logOperation: async () => {},
     now: () => 100,
   })
-  return { catalog, write, discover, invalidate, saved: () => saved }
+  return { catalog, write, clearRecord, discover, invalidate, reconcile, saved: () => saved }
 }
 
 it('does not delete stored configuration when an explicit refresh rejects its endpoint', async () => {
@@ -65,6 +67,85 @@ it('serializes read-modify-write mutations so concurrent additions preserve unre
   release.resolve()
   await Promise.all([first, second])
   expect(f.saved().map(item => item.id).sort()).toEqual(['first', 'remote', 'second'])
+})
+
+it('clears after an in-flight write and reconciles sessions only after durable deletion', async () => {
+  const f = fixture()
+  const writeEntered = deferred<void>()
+  const releaseWrite = deferred<void>()
+  const clearEntered = deferred<void>()
+  const releaseClear = deferred<void>()
+  const persist = f.write.getMockImplementation()!
+  const remove = f.clearRecord.getMockImplementation()!
+  f.write.mockImplementationOnce(async next => {
+    writeEntered.resolve()
+    await releaseWrite.promise
+    await persist(next)
+  })
+  f.clearRecord.mockImplementationOnce(async () => {
+    clearEntered.resolve()
+    await releaseClear.promise
+    await remove()
+  })
+  const writing = f.catalog.upsertServer(server('first'))
+  await writeEntered.promise
+  const clearing = f.catalog.clearServers(f.clearRecord)
+  try {
+    for (let index = 0; index < 8; index += 1) await Promise.resolve()
+    expect(f.clearRecord).not.toHaveBeenCalled()
+    expect(f.reconcile).not.toHaveBeenCalled()
+    releaseWrite.resolve()
+    await writing
+    await clearEntered.promise
+    expect(f.saved().map(item => item.id).sort()).toEqual(['first', 'remote'])
+    expect(f.reconcile).toHaveBeenCalledTimes(1)
+    expect(f.reconcile.mock.calls[0][0]).toEqual(f.saved())
+    releaseClear.resolve()
+    await clearing
+    expect(f.saved()).toEqual([])
+    expect(f.clearRecord).toHaveBeenCalledTimes(1)
+    expect(f.reconcile).toHaveBeenLastCalledWith([])
+    expect(f.reconcile).toHaveBeenCalledTimes(2)
+  } finally {
+    releaseWrite.resolve()
+    releaseClear.resolve()
+    await Promise.all([writing, clearing])
+  }
+})
+
+it('preserves configuration and sessions after a failed deletion, then resumes mutations and retries clearing', async () => {
+  const f = fixture()
+  const failure = new Error('catalog deletion failed')
+  f.clearRecord.mockRejectedValueOnce(failure)
+  await expect(f.catalog.clearServers(f.clearRecord)).rejects.toBe(failure)
+  expect(f.saved()).toEqual([server()])
+  expect(f.reconcile).not.toHaveBeenCalled()
+
+  await f.catalog.upsertServer(server('later'))
+  expect(f.saved().map(item => item.id)).toEqual(['later', 'remote'])
+  f.reconcile.mockClear()
+  await f.catalog.clearServers(f.clearRecord)
+  expect(f.saved()).toEqual([])
+  expect(f.clearRecord).toHaveBeenCalledTimes(2)
+  expect(f.reconcile.mock.calls).toEqual([[[]]])
+})
+
+it('does not restore a cleared catalog when an earlier manifest discovery completes', async () => {
+  const f = fixture()
+  const original = (await f.catalog.listServers()).find(item => item.id === 'remote')!
+  const discovery = deferred<McpCatalogDiscovery>()
+  const entered = deferred<void>()
+  f.discover.mockImplementationOnce(() => { entered.resolve(); return discovery.promise })
+  const refreshing = f.catalog.refreshManifest(original)
+  const outcome = refreshing.catch(error => error)
+  await entered.promise
+  await f.catalog.clearServers(f.clearRecord)
+  discovery.resolve({ tools: [{ name: 'read' }], resources: [], prompts: [] })
+  expect(await outcome).toEqual(expect.objectContaining({ message: 'mcp_catalog_conflict' }))
+  expect(f.saved()).toEqual([])
+  expect(f.write).not.toHaveBeenCalled()
+  expect(f.invalidate).not.toHaveBeenCalled()
+  expect(f.reconcile.mock.calls).toEqual([[[]]])
 })
 
 it.each(['endpoint', 'approval', 'deleted'] as const)(

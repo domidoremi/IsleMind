@@ -59,6 +59,12 @@ jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { clear:
 jest.mock('./providerCompactStateRepository', () => ({ clearAllCompactStates: jest.fn(), invalidateAllCompactStates: jest.fn() }))
 jest.mock('./localModelRuntime', () => ({ clearLocalEmbeddingModelData: jest.fn() }))
 jest.mock('./toolchainControlPlane', () => ({ clearToolchainRegistrationRecords: jest.fn() }))
+jest.mock('./conversationSkills', () => ({
+  clearConversationSkillRecords: () => jest.requireActual('./applicationDataRecords').deleteApplicationDataRecord('SKILLS'),
+}))
+jest.mock('./mcpCatalog', () => ({
+  clearMcpServerRecords: () => jest.requireActual('./applicationDataRecords').deleteApplicationDataRecord('MCP_SERVERS'),
+}))
 jest.mock('@/platform/native/runtimeLog', () => ({ clearRuntimeLog: jest.fn() }))
 jest.mock('@/services/apkInstallCache', () => ({ clearStagedApkDownloads: jest.fn() }))
 jest.mock('./providerModelAvailabilityRuntime', () => ({
