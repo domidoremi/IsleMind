@@ -4,7 +4,21 @@ const APK_CLEANUP_MARKER_PREFIX = 'islemind-apk-cleanup-'
 
 export async function discardDownloadedApk(uri: string): Promise<void> {
   if (!isCacheFileUri(uri)) return
-  await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)
+  const markerUri = isCacheApkUri(uri) ? stagedApkCleanupMarkerUri(uri) : undefined
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true })
+  } catch {
+    // A partial download can fail before the normal cleanup marker is written.
+    if (markerUri) {
+      const marker = await FileSystem.getInfoAsync(markerUri).catch(() => undefined)
+      if (marker?.exists === false) await markDownloadedApkForCleanup(uri)
+    }
+    return
+  }
+  if (!markerUri) return
+  // The marker filename is derived from a hash. Only remove our own record.
+  const stagedUri = await FileSystem.readAsStringAsync(markerUri, { encoding: FileSystem.EncodingType.UTF8 }).catch(() => undefined)
+  if (stagedUri === uri) await FileSystem.deleteAsync(markerUri, { idempotent: true }).catch(() => undefined)
 }
 
 export async function markDownloadedApkForCleanup(uri: string): Promise<void> {

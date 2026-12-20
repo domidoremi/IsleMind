@@ -1,14 +1,18 @@
 import * as FileSystem from 'expo-file-system/legacy'
-import { clearStagedApkDownloads } from './apkInstallCache'
+import { clearStagedApkDownloads, discardDownloadedApk, markDownloadedApkForCleanup } from './apkInstallCache'
 
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///cache/',
   EncodingType: { UTF8: 'utf8' },
+  getInfoAsync: jest.fn(),
+  writeAsStringAsync: jest.fn(),
   readDirectoryAsync: jest.fn(),
   readAsStringAsync: jest.fn(),
   deleteAsync: jest.fn(),
 }))
 
+const getInfo = jest.mocked(FileSystem.getInfoAsync)
+const writeMarker = jest.mocked(FileSystem.writeAsStringAsync)
 const readDirectory = jest.mocked(FileSystem.readDirectoryAsync)
 const readMarker = jest.mocked(FileSystem.readAsStringAsync)
 const removeFile = jest.mocked(FileSystem.deleteAsync)
@@ -20,9 +24,52 @@ const firstApk = 'file:///cache/first.apk'
 const secondApk = 'file:///cache/second.apk'
 
 beforeEach(() => {
+  getInfo.mockReset().mockImplementation(async uri => ({ exists: false, uri, isDirectory: false }))
+  writeMarker.mockReset().mockResolvedValue(undefined)
   readDirectory.mockReset().mockResolvedValue([firstName, secondName])
   readMarker.mockReset().mockImplementation(async (uri) => uri === firstMarker ? firstApk : secondApk)
   removeFile.mockReset().mockResolvedValue(undefined)
+})
+
+it('removes the matching cleanup marker after discarding a prepared download', async () => {
+  await markDownloadedApkForCleanup(firstApk)
+  const [marker, uri] = writeMarker.mock.calls[0]
+  readMarker.mockResolvedValueOnce(uri)
+  await discardDownloadedApk(firstApk)
+  expect(readMarker).toHaveBeenCalledWith(marker, { encoding: 'utf8' })
+  expect(removeFile.mock.calls.map(([file]) => file)).toEqual([firstApk, marker])
+})
+
+it('leaves a cleanup marker for another download untouched', async () => {
+  readMarker.mockResolvedValueOnce(secondApk)
+  await discardDownloadedApk(firstApk)
+  expect(removeFile.mock.calls.map(([file]) => file)).toEqual([firstApk])
+  expect(writeMarker).not.toHaveBeenCalled()
+})
+
+it('registers a failed partial download removal for retry on startup', async () => {
+  removeFile.mockRejectedValueOnce(new Error('Download still closing'))
+  await discardDownloadedApk(firstApk)
+  expect(writeMarker).toHaveBeenCalledWith(expect.any(String), firstApk, { encoding: 'utf8' })
+  const [marker, uri] = writeMarker.mock.calls[0]
+  readDirectory.mockResolvedValueOnce([marker.slice('file:///cache/'.length)])
+  readMarker.mockResolvedValueOnce(uri)
+  await expect(clearStagedApkDownloads()).resolves.toBe(1)
+  expect(removeFile.mock.calls.map(([file]) => file)).toEqual([firstApk, firstApk, marker])
+})
+
+it('keeps an existing cleanup record intact when the APK cannot be discarded', async () => {
+  removeFile.mockRejectedValueOnce(new Error('File busy'))
+  getInfo.mockResolvedValueOnce({ exists: true, uri: firstMarker, isDirectory: false, size: 16, modificationTime: 0 })
+  await discardDownloadedApk(firstApk)
+  expect(writeMarker).not.toHaveBeenCalled()
+  expect(removeFile.mock.calls.map(([file]) => file)).toEqual([firstApk])
+})
+
+it('does not mask cancellation if the cleanup marker is unavailable', async () => {
+  readMarker.mockRejectedValueOnce(new Error('No marker'))
+  await expect(discardDownloadedApk(firstApk)).resolves.toBeUndefined()
+  expect(removeFile.mock.calls.map(([file]) => file)).toEqual([firstApk])
 })
 
 it('cleans each staged APK and its marker and reports completed removals', async () => {
