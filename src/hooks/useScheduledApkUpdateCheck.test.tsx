@@ -4,7 +4,7 @@ import * as Network from 'expo-network'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { ApkUpdateResult } from '@/platform/native/androidApkUpdates'
-import { useScheduledApkUpdateCheck } from './useScheduledApkUpdateCheck'
+import { publishManualApkUpdateCheckResult, useScheduledApkUpdateCheck } from './useScheduledApkUpdateCheck'
 
 const mockCheck = jest.fn<Promise<ApkUpdateResult>, [{
   channel: 'stable' | 'every-release'
@@ -185,5 +185,55 @@ it.each(['disabled', 'offline', 'background'] as const)('cancels an interrupted 
 
   expect(mockCheck).toHaveBeenCalledTimes(2)
   expect(useSettingsStore.getState().settings.lastApkUpdateCheckAt).toBe(Date.now())
+  await hook.unmount()
+})
+
+it('syncs manual check outcomes on the active channel and fences older in-flight automatic checks', async () => {
+  const candidate: ApkUpdateResult = {
+    status: 'available',
+    message: 'Available',
+    currentVersion: { appVersion: '1.1.4', buildVersion: '129', updateMode: 'apk', hotUpdateMode: 'disabled' },
+    release: {
+      version: '1.2.0', versionCode: 130, tagName: 'v1.2.0', name: 'Release 1.2.0',
+      htmlUrl: 'https://example.test/r', apkUrl: 'https://example.test/a.apk',
+      apkName: 'a.apk', publishedAt: null, sha256: 'a'.repeat(64),
+    },
+  }
+  mockCheck.mockResolvedValueOnce(candidate)
+  const hook = await renderHook(() => useScheduledApkUpdateCheck(true))
+  await tick()
+  expect(hook.result.current).toEqual(candidate)
+
+  await act(() => publishManualApkUpdateCheckResult('every-release', null))
+  expect(hook.result.current).toEqual(candidate)
+
+  await act(() => publishManualApkUpdateCheckResult('stable', null))
+  expect(hook.result.current).toBeNull()
+
+  let resolveSlowAuto!: (value: ApkUpdateResult) => void
+  mockCheck.mockImplementationOnce(() => new Promise((resolve) => { resolveSlowAuto = resolve }))
+  await act(() => useSettingsStore.setState({
+    settings: { ...useSettingsStore.getState().settings, apkUpdateChannel: 'every-release' },
+  }))
+  await tick()
+  const manualTime = Date.now() + 5_000
+  jest.setSystemTime(manualTime)
+  await act(() => {
+    useSettingsStore.setState({
+      settings: {
+        ...useSettingsStore.getState().settings,
+        lastApkUpdateCheckAt: manualTime,
+        lastApkUpdateCheckChannel: 'every-release',
+      },
+    })
+    publishManualApkUpdateCheckResult('every-release', candidate)
+  })
+  expect(hook.result.current).toEqual(candidate)
+
+  jest.setSystemTime(manualTime + 5_000)
+  await act(() => resolveSlowAuto({ status: 'unavailable', message: 'Stale response' }))
+  await tick()
+  expect(hook.result.current).toEqual(candidate)
+  expect(useSettingsStore.getState().settings.lastApkUpdateCheckAt).toBe(manualTime)
   await hook.unmount()
 })

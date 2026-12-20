@@ -63,6 +63,7 @@ import { useApkUpdatePrompt } from '@/components/updates/useApkUpdatePrompt'
 import { ApkUpdateDeliverySettings } from '@/components/updates/ApkUpdateDeliverySettings'
 import { apkUpdateDeliverySession } from '@/components/updates/apkUpdateDeliverySession'
 import { beginManualApkUpdateCheck } from '@/presentation/features/settings/apkUpdateInteraction'
+import { publishManualApkUpdateCheckResult } from '@/hooks/useScheduledApkUpdateCheck'
 
 
 import { type SettingsControlSearchDocument } from '@/presentation/features/settings/settingsControlSearch'
@@ -913,8 +914,15 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       if (!isCurrent() || controller.signal.aborted) return
       const result = await checkLatestApkRelease({ channel: checkedChannel, signal: controller.signal })
       if (!isCurrent() || controller.signal.aborted) return
+      const currentVersion = result.currentVersion ?? {
+        ...getSettingsVersionSnapshot(),
+        updateMode: googlePlayDistribution ? 'google-play' as const : 'apk' as const,
+        hotUpdateMode: 'disabled' as const,
+      }
       if (result.status === 'available' || result.status === 'unavailable') {
         updateSettings({ lastApkUpdateCheckAt: Date.now(), lastApkUpdateCheckChannel: checkedChannel })
+        publishManualApkUpdateCheckResult(checkedChannel, result.status === 'available' && result.release
+          ? { ...result, currentVersion } : null)
       }
       if (result.status !== 'available' || !result.release) {
         const message = result.status === 'error'
@@ -934,7 +942,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       }
       setApkCheck(null)
       dismissApkUpdateFeedback()
-      const approved = await promptApkUpdate(result.release, result.currentVersion ?? getSettingsVersionSnapshot(), {
+      const approved = await promptApkUpdate(result.release, currentVersion, {
         signal: controller.signal,
         onApproved: () => { approvalCaptured = true },
       })

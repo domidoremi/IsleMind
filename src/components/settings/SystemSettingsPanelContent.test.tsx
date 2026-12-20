@@ -11,6 +11,7 @@ import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { checkLatestApkRelease, prepareApkRelease, openPreparedApkInstaller, downloadAndOpenApkInstaller,
   type ApkReleaseInfo, type ApkUpdateResult } from '@/platform/native/androidApkUpdates'
 import { useAutomaticApkUpdateInstall } from '@/components/updates/useAutomaticApkUpdateInstall'
+import * as scheduledApkUpdateCheck from '@/hooks/useScheduledApkUpdateCheck'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import {
   androidStatusNotificationsAvailable, clearAndroidStatusNotification, getAndroidStatusNotificationPermissionStatus,
@@ -659,6 +660,30 @@ it('clears completed manual feedback when the selected update channel changes', 
   expect(mockDialog.dismissBanner).toHaveBeenCalledWith('apk-update-progress')
   expect(clearAndroidStatusNotification).toHaveBeenCalledWith({ owner: completed?.[1]?.owner })
   expect(checkLatestApkRelease).toHaveBeenCalledTimes(1)
+})
+
+it('syncs authoritative manual update check outcomes without publishing errors', async () => {
+  const publishSpy = jest.spyOn(scheduledApkUpdateCheck, 'publishManualApkUpdateCheckResult')
+  mockDialog.confirm.mockResolvedValueOnce(false)
+  const screen = await render(<UpdateRoot panel="updates" />)
+
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  expect(publishSpy).toHaveBeenCalledTimes(1)
+  expect(publishSpy).toHaveBeenLastCalledWith('stable', expect.objectContaining({
+    status: 'available',
+    release,
+    currentVersion: expect.objectContaining({ appVersion: '1.0.0', buildVersion: '1', updateMode: 'apk' }),
+  }))
+
+  jest.mocked(checkLatestApkRelease).mockResolvedValueOnce({ status: 'unavailable', message: 'Current' })
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  expect(publishSpy).toHaveBeenCalledTimes(2)
+  expect(publishSpy).toHaveBeenLastCalledWith('stable', null)
+
+  jest.mocked(checkLatestApkRelease).mockResolvedValueOnce({ status: 'error', reason: 'manifest_invalid', message: 'Bad manifest' })
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  expect(publishSpy).toHaveBeenCalledTimes(2)
+  publishSpy.mockRestore()
 })
 
 it.each([

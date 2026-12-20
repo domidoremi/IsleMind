@@ -8,6 +8,16 @@ import type { ApkUpdateResult } from '@/platform/native/androidApkUpdates'
 import { isGooglePlayDistribution } from '@/platform/native/appDistribution'
 import { useSettingsStore } from '@/store/settingsStore'
 
+type ManualCheckListener = (channel: 'stable' | 'every-release', result: ApkUpdateResult | null) => void
+const manualCheckListeners = new Set<ManualCheckListener>()
+
+export function publishManualApkUpdateCheckResult(
+  channel: 'stable' | 'every-release',
+  result: ApkUpdateResult | null,
+): void {
+  for (const listener of [...manualCheckListeners]) listener(channel, result)
+}
+
 /** Enabled only after settings hydration and staged-file cleanup, not merely UI readiness. */
 export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | null {
   const [available, setAvailable] = useState<ApkUpdateResult | null>(null)
@@ -17,6 +27,7 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
     let disposed = false
     let online: boolean | undefined
     let networkRevision = 0
+    let checkRevision = 0
     let observedChannel = useSettingsStore.getState().settings.apkUpdateChannel ?? 'stable'
     void import('@/platform/native/androidApkUpdates').then((native) => {
       if (disposed) return
@@ -40,10 +51,11 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
         }
       },
       check: async (channel, signal) => {
+        const revision = ++checkRevision
         const native = await import('@/platform/native/androidApkUpdates')
-        if (signal.aborted) return { success: false }
+        if (disposed || signal.aborted || revision !== checkRevision) return { success: false }
         const result = await native.checkLatestApkReleaseSilently({ channel, signal })
-        if (signal.aborted) return { success: false }
+        if (disposed || signal.aborted || revision !== checkRevision) return { success: false }
         const store = useSettingsStore.getState()
         const success = native.shouldRecordApkUpdateCheck(result)
         if (success) {
@@ -72,10 +84,18 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
       const channel = state.settings.apkUpdateChannel ?? 'stable'
       if (channel !== observedChannel) {
         observedChannel = channel
+        checkRevision += 1
         setAvailable(null)
       }
       scheduler.refresh()
     })
+    const manual: ManualCheckListener = (channel, result) => {
+      if (disposed || (useSettingsStore.getState().settings.apkUpdateChannel ?? 'stable') !== channel) return
+      checkRevision += 1
+      setAvailable(result?.status === 'available' ? result : null)
+      scheduler.refresh()
+    }
+    manualCheckListeners.add(manual)
     const activity = appUpdateActivity.subscribe(scheduler.refresh)
     scheduler.refresh()
     return () => {
@@ -83,6 +103,7 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
       scheduler.dispose()
       network.remove()
       settings()
+      manualCheckListeners.delete(manual)
       activity()
     }
   }, [enabled])
