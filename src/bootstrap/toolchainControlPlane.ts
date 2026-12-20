@@ -2,6 +2,7 @@ import type { SkillDefinition } from '@/types/skillContracts'
 import { listMcpServers } from '@/bootstrap/mcpCatalog'
 import { listSkills } from '@/bootstrap/conversationSkills'
 import {
+  deleteApplicationDataRecord,
   readApplicationDataRecord,
   writeApplicationDataRecord,
 } from '@/bootstrap/applicationDataRecords'
@@ -31,6 +32,14 @@ import type {
 } from '@/modules/integrations'
 
 const TOOLCHAIN_CATALOG_STORAGE_KEY = 'TOOLCHAIN_REGISTERED_CATALOG'
+let catalogMutationTail: Promise<unknown> = Promise.resolve()
+
+function mutateRegisteredCatalog<T>(operation: () => Promise<T>): Promise<T> {
+  const result = catalogMutationTail.then(operation)
+  catalogMutationTail = result.catch(() => undefined)
+  return result
+}
+
 const { createToolchainManifestFromPortableSkill } = TOOLCHAIN_PORTABLE_SKILL_MANIFEST_ASSEMBLY
 const { createActionRequest: createToolchainControlPlaneActionRequest } = TOOLCHAIN_ANDROID_CONTROL_PLANE_ACTION_REQUEST_POLICY
 const { applyControlPlaneAction: applyToolchainControlPlaneAction } = TOOLCHAIN_ANDROID_CONTROL_PLANE_APPLICATION_POLICY
@@ -160,43 +169,49 @@ export async function applyAndPersistToolchainControlPlaneAction(input: {
   runtimePreference?: ToolchainRuntimeKind[]
   now?: number
 }): Promise<ToolchainControlPlaneActionApplicationResult & { catalogSnapshot?: ToolchainControlPlaneCatalogSnapshot }> {
-  const [skills, mcpServers, existingRegistrationRecords] = await Promise.all([
-    listSkills(),
-    listMcpServers(),
-    loadToolchainRegistrationRecords(),
-  ])
-  const result = applyControlPlaneAction({
-    actionRequest: input.actionRequest,
-    skills,
-    mcpServers,
-    runtimes: input.runtimes,
-    existingRegistrationRecords,
-    permissionGrants: input.permissionGrants,
-    requestedScopesByToolId: input.requestedScopesByToolId,
-    payloadsByToolId: input.payloadsByToolId,
-    runtimePreference: input.runtimePreference,
-    now: input.now,
-  })
-  const application = result.application
-  if (result.ok && application?.registrationEnvelope) {
-    const catalogSnapshot = application.status === 'applied' ? buildControlPlaneCatalogSnapshot({
+  return mutateRegisteredCatalog(async () => {
+    const [skills, mcpServers, existingRegistrationRecords] = await Promise.all([
+      listSkills(),
+      listMcpServers(),
+      loadToolchainRegistrationRecords(),
+    ])
+    const result = applyControlPlaneAction({
+      actionRequest: input.actionRequest,
       skills,
       mcpServers,
-      registrationRecords: application.registrationEnvelope.records,
       runtimes: input.runtimes,
+      existingRegistrationRecords,
       permissionGrants: input.permissionGrants,
       requestedScopesByToolId: input.requestedScopesByToolId,
+      payloadsByToolId: input.payloadsByToolId,
       runtimePreference: input.runtimePreference,
-      projectId: input.actionRequest.projectId,
-      now: application.appliedAt,
-    }) : undefined
-    await writeApplicationDataRecord(
-      TOOLCHAIN_CATALOG_STORAGE_KEY,
-      application.registrationEnvelope,
-    )
-    if (catalogSnapshot) return { ...result, catalogSnapshot }
-  }
-  return result
+      now: input.now,
+    })
+    const application = result.application
+    if (result.ok && application?.registrationEnvelope) {
+      const catalogSnapshot = application.status === 'applied' ? buildControlPlaneCatalogSnapshot({
+        skills,
+        mcpServers,
+        registrationRecords: application.registrationEnvelope.records,
+        runtimes: input.runtimes,
+        permissionGrants: input.permissionGrants,
+        requestedScopesByToolId: input.requestedScopesByToolId,
+        runtimePreference: input.runtimePreference,
+        projectId: input.actionRequest.projectId,
+        now: application.appliedAt,
+      }) : undefined
+      await writeApplicationDataRecord(
+        TOOLCHAIN_CATALOG_STORAGE_KEY,
+        application.registrationEnvelope,
+      )
+      if (catalogSnapshot) return { ...result, catalogSnapshot }
+    }
+    return result
+  })
+}
+
+export function clearToolchainRegistrationRecords(): Promise<void> {
+  return mutateRegisteredCatalog(() => deleteApplicationDataRecord(TOOLCHAIN_CATALOG_STORAGE_KEY))
 }
 
 export function createControlPlaneCatalogBuildInput(

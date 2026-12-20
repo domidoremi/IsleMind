@@ -19,6 +19,9 @@ let storageReadFailure = null
 let storageWriteFailure = null
 let storageReadFailureAfterWrite = null
 let persistedSkillsOverride = null
+let activeCatalogWriteProbe = null
+let storageDeleteFailure = null
+let storageDeleteCalls = 0
 
 registerTypeScriptSupport()
 
@@ -27,6 +30,7 @@ const {
   applyAndPersistToolchainControlPlaneAction,
   buildControlPlaneCatalogSnapshot,
   buildPersistedToolchainCatalogSnapshot,
+  clearToolchainRegistrationRecords,
   createPortableSkillRegistrationActionRequest,
   createPortableSkillToolchainManifest,
   createControlPlaneActionRequest: createToolchainControlPlaneActionRequest,
@@ -68,9 +72,15 @@ function registerTypeScriptSupport() {
         },
         writeApplicationDataRecord: async (key, value) => {
           storageSaveCalls += 1
+          await activeCatalogWriteProbe?.wait()
           if (storageWriteFailure) throw storageWriteFailure
           persistedValues.set(key, value)
           if (storageReadFailureAfterWrite) storageReadFailure = storageReadFailureAfterWrite
+        },
+        deleteApplicationDataRecord: async (key) => {
+          storageDeleteCalls += 1
+          if (storageDeleteFailure) throw storageDeleteFailure
+          persistedValues.delete(key)
         },
       }
     }
@@ -163,6 +173,33 @@ function createCatalogLoadProbe() {
       if (started.size === 3) resolveAllStarted()
       await released
     },
+  }
+}
+
+function createCatalogWriteProbe() {
+  let resolveStarted
+  let release
+  let fail
+  const started = new Promise(resolve => { resolveStarted = resolve })
+  const released = new Promise((resolve, reject) => { release = resolve; fail = reject })
+  return {
+    started, release, fail,
+    async wait() {
+      resolveStarted()
+      await released
+    },
+  }
+}
+
+async function waitForProbe(started) {
+  let timeout
+  try {
+    await Promise.race([
+      started,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Catalog probe did not start')), 1_000) }),
+    ])
+  } finally {
+    clearTimeout(timeout)
   }
 }
 
@@ -498,6 +535,132 @@ async function run() {
       assert.equal(persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG'), selectedEnvelope, 'a rejected stale request leaves durable registrations unchanged')
     }
   } finally {
+    persistedSkillsOverride = null
+  }
+
+  const concurrentSkills = boundarySkills.slice(0, 4).map((skill, index) => ({
+    ...skill, id: `catalog-concurrent-${index}`,
+  }))
+  persistedSkillsOverride = concurrentSkills
+  const concurrentRequests = concurrentSkills.map(skill => createPortableSkillRegistrationActionRequest(skill))
+  assert.equal(concurrentRequests.every(result => result.ok), true, 'both concurrent skills can create registration requests')
+  const envelopeBeforeConcurrentRegistrations = persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')
+  const concurrentLoadProbe = createCatalogLoadProbe()
+  activeCatalogLoadProbe = concurrentLoadProbe
+  try {
+    const registrations = concurrentRequests.slice(0, 2).map(({ request }) => applyAndPersistToolchainControlPlaneAction({
+      actionRequest: request, now: request.generatedAt + 1,
+    }))
+    const loadsStarted = await Promise.race([
+      concurrentLoadProbe.allStarted.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 100)),
+    ])
+    concurrentLoadProbe.release()
+    const results = await Promise.all(registrations)
+    assert.equal(loadsStarted, true, 'the first concurrent registration loads its sources before continuing')
+    assert.equal(results.every(result => result.ok && result.application?.status === 'applied'), true, 'both concurrent registrations apply')
+    const concurrentToolIds = concurrentSkills.slice(0, 2).map(skill => createPortableSkillToolchainManifest(skill).id)
+    const expectedToolIds = [...envelopeBeforeConcurrentRegistrations.records.map(record => record.toolId), ...concurrentToolIds]
+    assert.deepEqual(
+      importRegisteredCatalog(persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')).map(record => record.toolId).sort(),
+      expectedToolIds.slice().sort(),
+      'concurrent registrations preserve both new records and every existing record',
+    )
+    assert.deepEqual(
+      results[1].catalogSnapshot?.registeredToolIds.slice().sort(),
+      expectedToolIds.slice().sort(),
+      'the later queued registration returns the complete persisted identity set',
+    )
+  } finally {
+    concurrentLoadProbe.release()
+    activeCatalogLoadProbe = null
+    persistedSkillsOverride = null
+  }
+
+  persistedSkillsOverride = concurrentSkills
+  const writeFailureProbe = createCatalogWriteProbe()
+  activeCatalogWriteProbe = writeFailureProbe
+  const failedWrite = new Error('Synthetic queued registration write failure')
+  const failedRegistration = applyAndPersistToolchainControlPlaneAction({
+    actionRequest: concurrentRequests[2].request, now: concurrentRequests[2].request.generatedAt + 1,
+  })
+  const failedRegistrationExpectation = assert.rejects(failedRegistration, error => error === failedWrite, 'the original write error reaches its caller')
+  let queuedRegistration
+  try {
+    await waitForProbe(writeFailureProbe.started)
+    activeCatalogWriteProbe = null
+    const envelopeBeforeFailedWrite = persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')
+    queuedRegistration = applyAndPersistToolchainControlPlaneAction({
+      actionRequest: concurrentRequests[3].request, now: concurrentRequests[3].request.generatedAt + 1,
+    })
+    writeFailureProbe.fail(failedWrite)
+    const [, queuedResult] = await Promise.all([failedRegistrationExpectation, queuedRegistration])
+    assert.equal(queuedResult.ok, true, 'an already queued registration still applies after the preceding write fails')
+    assert.deepEqual(
+      importRegisteredCatalog(persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')).map(record => record.toolId).sort(),
+      [...envelopeBeforeFailedWrite.records.map(record => record.toolId), createPortableSkillToolchainManifest(concurrentSkills[3]).id].sort(),
+      'failure recovery preserves earlier records and saves only the successful queued registration',
+    )
+  } finally {
+    writeFailureProbe.fail(failedWrite)
+    activeCatalogWriteProbe = null
+    await failedRegistrationExpectation
+    await queuedRegistration
+    persistedSkillsOverride = null
+  }
+
+  persistedSkillsOverride = concurrentSkills
+  const resetWriteProbe = createCatalogWriteProbe()
+  activeCatalogWriteProbe = resetWriteProbe
+  const registrationBeforeClear = applyAndPersistToolchainControlPlaneAction({
+    actionRequest: concurrentRequests[2].request, now: concurrentRequests[2].request.generatedAt + 2,
+  })
+  let clearing
+  try {
+    await waitForProbe(resetWriteProbe.started)
+    activeCatalogWriteProbe = null
+    const deletesBeforeClear = storageDeleteCalls
+    clearing = clearToolchainRegistrationRecords()
+    let clearSettled = false
+    void clearing.then(() => { clearSettled = true }, () => { clearSettled = true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(clearSettled, false, 'catalog clearing waits for an in-flight registration write')
+    assert.equal(storageDeleteCalls, deletesBeforeClear, 'catalog clearing does not delete ahead of an in-flight registration')
+    resetWriteProbe.release()
+    const [registered] = await Promise.all([registrationBeforeClear, clearing])
+    assert.equal(registered.ok, true, 'the earlier registration finishes before catalog clearing')
+    assert.equal(storageDeleteCalls, deletesBeforeClear + 1, 'catalog clearing performs one strict delete')
+    assert.equal(persistedValues.has('TOOLCHAIN_REGISTERED_CATALOG'), false, 'an earlier registration cannot recreate the catalog after clearing')
+
+    const registrationAfterClear = await applyAndPersistToolchainControlPlaneAction({
+      actionRequest: concurrentRequests[0].request, now: concurrentRequests[0].request.generatedAt + 3,
+    })
+    assert.equal(registrationAfterClear.ok, true, 'new registrations can run after catalog clearing')
+    assert.deepEqual(registrationAfterClear.catalogSnapshot?.registeredToolIds, [createPortableSkillToolchainManifest(concurrentSkills[0]).id], 'a new registration reads the empty catalog after clearing')
+
+    const envelopeBeforeFailedClear = persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')
+    const deleteFailure = new Error('Synthetic toolchain catalog delete failure')
+    storageDeleteFailure = deleteFailure
+    await assert.rejects(clearToolchainRegistrationRecords(), error => error === deleteFailure, 'catalog deletion propagates the original storage failure')
+    assert.equal(persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG'), envelopeBeforeFailedClear, 'failed catalog clearing preserves the saved registrations')
+    const registrationAfterFailedClear = await applyAndPersistToolchainControlPlaneAction({
+      actionRequest: concurrentRequests[1].request, now: concurrentRequests[1].request.generatedAt + 4,
+    })
+    assert.equal(registrationAfterFailedClear.ok, true, 'a failed catalog deletion does not poison the mutation queue')
+    assert.deepEqual(
+      registrationAfterFailedClear.catalogSnapshot?.registeredToolIds.slice().sort(),
+      concurrentSkills.slice(0, 2).map(skill => createPortableSkillToolchainManifest(skill).id).sort(),
+      'registration after a failed delete retains the existing record',
+    )
+    storageDeleteFailure = null
+    await clearToolchainRegistrationRecords()
+    assert.equal(persistedValues.has('TOOLCHAIN_REGISTERED_CATALOG'), false, 'catalog deletion can be retried successfully')
+  } finally {
+    resetWriteProbe.release()
+    activeCatalogWriteProbe = null
+    storageDeleteFailure = null
+    await registrationBeforeClear
+    await clearing
     persistedSkillsOverride = null
   }
 

@@ -31,6 +31,7 @@ import { clearTavernSnapshot } from './tavernWorkspace'
 import { clearConversationComposerDraftPersistence } from './conversationComposerDrafts'
 import { documentLibrary } from './documentLibrary'
 import { assistantRunBudgetStore } from './assistantRunGovernance'
+import { clearToolchainRegistrationRecords } from './toolchainControlPlane'
 
 interface PortableDataResetSnapshot {
   providers: readonly AIProvider[]
@@ -42,7 +43,7 @@ const assistantRunPersistence = createSqliteAssistantRunPersistence(
 const agentDefinitions = createSqliteAgentDefinitionRepository(createExpoSqliteDatabaseProvider())
 
 const RESET_RAW_STORAGE_KEYS = Object.freeze([
-  // Chat, Composer, and Settings clear their records through their write queues.
+  // Chat, Composer, Settings, and toolchain registrations clear through their write queues.
   // Provider metadata supplies the secure key inventory until credential cleanup succeeds.
   // Local embedding model state is cleared by its own artifact cleanup.
   ...Object.values(APPLICATION_DATA_STORAGE_KEYS).filter(key => (
@@ -50,6 +51,7 @@ const RESET_RAW_STORAGE_KEYS = Object.freeze([
     && key !== APPLICATION_DATA_STORAGE_KEYS.COMPOSER_DRAFTS
     && key !== APPLICATION_DATA_STORAGE_KEYS.PROVIDERS
     && key !== APPLICATION_DATA_STORAGE_KEYS.SETTINGS
+    && key !== APPLICATION_DATA_STORAGE_KEYS.TOOLCHAIN_REGISTERED_CATALOG
   )),
   '@islemind/provider-health',
 ])
@@ -69,6 +71,10 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
     {
       id: 'raw-application-records',
       clear: async () => removeRawApplicationDataRecords(RESET_RAW_STORAGE_KEYS),
+    },
+    {
+      id: 'toolchain-registrations',
+      clear: clearToolchainRegistrationRecords,
     },
     {
       id: 'settings',
