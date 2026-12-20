@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.334",
-  "sourceAndroidVersionCode": 459,
-  "includedThroughCommit": "4db4b19b4f7984ffe7e2190339cf42e68b5f23b1",
+  "sourceVersion": "1.1.335",
+  "sourceAndroidVersionCode": 460,
+  "includedThroughCommit": "6bb163450dc367d39436cc2380ab690e65f7452b",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.333",
-    "previousVersionCommit": "f826a40f20bdd3f5de18458725d2988a7c106a8f",
-    "previousIncludedThroughCommit": "981c4eec48ebd5ae8fc309b08d44d9a2ffc3686e",
+    "previousVersion": "1.1.334",
+    "previousVersionCommit": "994680900ccc49e33d5bb5bdb603090cca11423b",
+    "previousIncludedThroughCommit": "4db4b19b4f7984ffe7e2190339cf42e68b5f23b1",
     "verifiedLatestPushes": [
-      "4db4b19b4f7984ffe7e2190339cf42e68b5f23b1"
+      "6bb163450dc367d39436cc2380ab690e65f7452b"
     ],
-    "checkpointReason": "混用 CR、LF 和 CRLF 会让正文混入知识库标题。新导入和旧备份缺失标题的重建现已修复；导入和检索共用分块规则，防止重复片段及超长单句拆断 Unicode 字符。修复影响索引内容，按补丁版本升至 1.1.334，Android versionCode 从 458 递增至 459。5 套 Jest 测试 134/134、内存 SQLite 回归 66/66、检索评测、14 组连续分句检查及全仓 TypeScript 检查通过。Android 真机和浏览器实际文件导入还没验证。"
+    "checkpointReason": "多份文档合计超限时，发送和上下文预览此前提示读取失败，可能让用户反复重试。现在两处都明确提示 48,000 字符限制，保留草稿并跳过后续文档读取。调整影响聊天发送和预览的错误恢复，按补丁版本升至 1.1.335，Android versionCode 从 459 递增至 460。6 套 Jest 测试 237/237、SQLite 回归 148/148、三语提示插值和全仓 TypeScript 检查通过。Android 真机和浏览器实际交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

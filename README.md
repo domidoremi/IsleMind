@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.334.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.335.md)
 
 ### What’s new in the source
 
+- Chat and context preview now tell you when saved documents exceed 48,000 characters in total.
 - Knowledge imports now recognize Markdown headings even when line endings vary.
-- Canceling the first MCP connection no longer stalls other requests.
 
 ## Documentation
 
