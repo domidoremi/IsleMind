@@ -265,6 +265,48 @@ it.each([
   }
 })
 
+it('retains a failed undo for durable retry through the settings header', async () => {
+  let action: SettingsUndoAction | undefined
+  const setUndoAction: Dispatch<SetStateAction<SettingsUndoAction | undefined>> = next => { action = typeof next === 'function' ? next(action) : next }
+  const Wrapper = ({ children }: PropsWithChildren) => <SettingsSectionContext.Provider value={{ register: () => undefined, setUndoAction }}>{children}</SettingsSectionContext.Provider>
+  const hook = await renderHook(() => {
+    const preference = usePreferenceUndo()
+    useSettingsUndoAction(preference.canUndo, preference.undo)
+    return preference
+  }, { wrapper: Wrapper })
+  try {
+    await act(() => hook.result.current.updateSettings({ hapticsEnabled: false }))
+    const undo = action?.onPress
+    if (!undo) throw new Error('Settings header undo control is missing')
+    mockSave.mockRejectedValueOnce(new Error('disk unavailable'))
+    await act(() => undo())
+    expect(storedSettings.hapticsEnabled).toBe(false)
+    expect(mockSettings.hapticsEnabled).toBe(true)
+    expect(hook.result.current.canUndo).toBe(true)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' }))
+    const failure = mockToast.mock.calls[mockToast.mock.calls.length - 1][0]
+    const retry = action?.onPress
+    if (!retry) throw new Error('Failed undo retry control is missing')
+    mockUpdate.mockClear()
+    let finish!: () => void
+    mockSave.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    await act(() => { retry(); retry() })
+    try {
+      expect(hook.result.current.canUndo).toBe(false)
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenCalledWith({ hapticsEnabled: true })
+      expect(storedSettings.hapticsEnabled).toBe(false)
+      expect(mockToast).toHaveBeenLastCalledWith(failure)
+    } finally { await act(() => finish()) }
+    expect(storedSettings.hapticsEnabled).toBe(true)
+    expect(mockSettings.hapticsEnabled).toBe(true)
+    expect(hook.result.current.canUndo).toBe(false)
+    expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saved', tone: 'mint', replaceKey: failure.replaceKey })
+  } finally {
+    await hook.unmount()
+  }
+})
+
 it('keeps failure feedback for an admitted undo when its control is pressed twice in one batch', async () => {
   const hook = await renderHook(usePreferenceUndo)
   try {
@@ -276,8 +318,61 @@ it('keeps failure feedback for an admitted undo when its control is pressed twic
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(storedSettings.hapticsEnabled).toBe(false)
     expect(mockSettings.hapticsEnabled).toBe(true)
-    expect(hook.result.current.canUndo).toBe(false)
+    expect(hook.result.current.canUndo).toBe(true)
     expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saveFailed', tone: 'danger', replaceKey: expect.any(String) })
+  } finally {
+    await hook.unmount()
+  }
+})
+
+it.each(['changed', 'changed and restored', 'all changed'] as const)('retries only unchanged fields after a failed undo with an external edit (%s)', async change => {
+  const hook = await renderHook(usePreferenceUndo)
+  try {
+    await act(() => hook.result.current.updateSettings({ hapticsEnabled: false, commandPaletteEnabled: false }))
+    let fail!: (error: Error) => void
+    mockSave.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail = reject }))
+    await act(() => hook.result.current.undo())
+    try {
+      await act(() => {
+        mockUpdate({ hapticsEnabled: false })
+        if (change === 'changed and restored') mockUpdate({ hapticsEnabled: true })
+        if (change === 'all changed') mockUpdate({ commandPaletteEnabled: false })
+      })
+    } finally { await act(() => fail(new Error('disk unavailable'))) }
+    expect(hook.result.current.canUndo).toBe(change !== 'all changed')
+    mockUpdate.mockClear()
+    await act(() => hook.result.current.undo())
+    expect(mockUpdate).toHaveBeenCalledTimes(change === 'all changed' ? 0 : 1)
+    if (change !== 'all changed') expect(mockUpdate).toHaveBeenCalledWith({ commandPaletteEnabled: true })
+    expect(storedSettings).toMatchObject({ hapticsEnabled: change === 'changed and restored', commandPaletteEnabled: change !== 'all changed' })
+    expect(hook.result.current.canUndo).toBe(false)
+  } finally {
+    await hook.unmount()
+  }
+})
+
+it.each(['superseded', 'unmounted'] as const)('does not restore a failed undo after its operation is %s', async lifecycle => {
+  const hook = await renderHook(usePreferenceUndo)
+  try {
+    await act(() => hook.result.current.updateSettings({ hapticsEnabled: false }))
+    let fail!: (error: Error) => void
+    mockSave.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail = reject }))
+    await act(() => hook.result.current.undo())
+    try {
+      if (lifecycle === 'superseded') await act(() => hook.result.current.updateSettings({ commandPaletteEnabled: false }))
+      else await hook.unmount()
+    } finally { await act(() => fail(new Error('late undo failure'))) }
+    expect(mockToast).not.toHaveBeenCalled()
+    if (lifecycle === 'superseded') {
+      expect(hook.result.current.canUndo).toBe(true)
+      mockUpdate.mockClear()
+      await act(() => hook.result.current.undo())
+      expect(mockUpdate).toHaveBeenCalledWith({ commandPaletteEnabled: true })
+      expect(storedSettings).toMatchObject({ hapticsEnabled: true, commandPaletteEnabled: true })
+    } else {
+      expect(mockListeners.size).toBe(0)
+      expect(storedSettings.hapticsEnabled).toBe(false)
+    }
   } finally {
     await hook.unmount()
   }

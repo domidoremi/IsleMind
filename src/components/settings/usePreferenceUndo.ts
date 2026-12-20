@@ -76,7 +76,12 @@ export function usePreferenceUndo() {
     setPending(null)
     if (!keys.length) return
     const write = useSettingsStore.getState().updateSettings(Object.fromEntries(keys.map(key => [key, pending.previous[key]])) as Partial<Settings>)
-    void write.then(() => reportSaved(operation), () => reportFailed(operation))
+    const versions = new Map(keys.map(key => [key, revisions.current.get(key) ?? 0]))
+    void write.then(() => reportSaved(operation), () => {
+      // A failed undo already changed memory; retry its original target, not the inverse.
+      if (operation === sequence.current && [...versions].some(([key, version]) => (revisions.current.get(key) ?? 0) === version)) setPending({ operation, previous: pending.previous, versions })
+      reportFailed(operation)
+    })
   }
   return { updateSettings, undo, canUndo: pending !== null }
 }
