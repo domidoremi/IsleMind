@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.320` |
-| 源码 Android 版本码 | `445` |
+| 当前源码版本 | `1.1.321` |
+| 源码 Android 版本码 | `446` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复同时注册多个工具时，部分已注册记录丢失的问题。
-- 清空资料会等待正在保存的工具注册完成，避免旧记录重新出现。
+- 清空资料会等待正在保存的技能与 MCP 服务，避免旧配置重新出现。
+- 清空 MCP 服务时同步清理已有连接；删除失败会提示清空未完成，支持重试。
 
-[完整更新说明](docs/release/v1.1.320.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.321.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

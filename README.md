@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.320` |
-| Source Android versionCode | `445` |
+| Current source version | `1.1.321` |
+| Source Android versionCode | `446` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Fixed saved tool registrations being lost when multiple tools are registered at the same time.
-- Clearing app data now waits for pending tool registrations so old records do not reappear.
+- Clearing app data now waits for pending Skill and MCP server saves so old settings do not reappear.
+- Clearing MCP servers closes existing connections and reports failed deletions so cleanup can be retried.
 
-[Full update notes](docs/release/v1.1.320.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.321.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
