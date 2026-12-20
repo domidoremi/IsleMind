@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook } from '@testing-library/react-nativ
 import { SavedSettingsField, useSettingsFieldSession } from './SettingsFieldSession'
 import type { Settings } from '@/types/settingsContracts'
 import type { SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
-let mockSettings: Record<string, unknown>
+let mockSettings: Settings
 const mockFlush = jest.fn()
 const mockToast = jest.fn()
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: mockSettings }) } }))
@@ -23,7 +23,11 @@ jest.mock('@/components/ui/isle', () => {
   }
 })
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-beforeEach(() => { jest.clearAllMocks(); mockSettings = {}; mockFlush.mockResolvedValue(undefined) })
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockSettings = { theme: 'light', language: 'en', defaultProvider: null, fontSize: 16, hapticsEnabled: false }
+  mockFlush.mockResolvedValue(undefined)
+})
 it('retains parent-owned input and detects an external change from an undefined baseline', async () => {
   const hook = await renderHook(useSettingsFieldSession)
   await act(() => hook.result.current.edit('proxyBaseUrl', 'https://draft.invalid', ''))
@@ -67,7 +71,7 @@ it('retains a failed write for retry when later edits return to its optimistic m
   mockFlush.mockImplementation(() => persistenceCommands.flushPersistedSettings())
   const commit = jest.fn((value: string) => {
     mockSettings.sessionConcurrencyLimit = Number(value)
-    return persistenceCommands.savePersistedSettings({ ...mockSettings } as Settings)
+    return persistenceCommands.savePersistedSettings({ ...mockSettings })
   })
   function Editor() {
     const session = useSettingsFieldSession()
@@ -181,7 +185,7 @@ it('selects saved references without committing until Save and preserves legacy 
   function Editor() {
     const session = useSettingsFieldSession()
     return <SavedSettingsField session={session} settingKey="providerAllowlist" label="Providers"
-      value={(mockSettings.providerAllowlist as string[]).join('\n')}
+      value={mockSettings.providerAllowlist?.join('\n') ?? ''}
       referenceOptions={[{ value: 'configured-provider', label: 'My provider' }]}
       onCommit={value => { mockSettings.providerAllowlist = value.split('\n') }} />
   }
