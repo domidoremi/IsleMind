@@ -1,7 +1,15 @@
 import { act, renderHook } from '@testing-library/react-native'
 import { usePreventRemove } from 'expo-router/react-navigation'
-import { DocumentRecoveryCursor, SAVED_DOCUMENT_SCHEMA, type DocumentRecoveryContent, type DocumentRepository } from '@/modules/documents/document'
-import { DocumentRecoveryConflictError, documentRecoveryKey, encodeDocumentRecoveryContent, parseDocumentRecoveryContent } from '@/modules/documents/documentRecovery'
+import {
+  DocumentRecoveryConflictError,
+  DocumentRecoveryCursor,
+  documentRecoveryKey,
+  encodeDocumentRecoveryContent,
+  parseDocumentRecoveryContent,
+  SAVED_DOCUMENT_SCHEMA,
+  type DocumentRecoveryContent,
+  type DocumentRepository,
+} from '@/modules/documents'
 import { useDocumentEditorController } from './useDocumentEditorController'
 
 const mockConfirm = jest.fn(async () => true)

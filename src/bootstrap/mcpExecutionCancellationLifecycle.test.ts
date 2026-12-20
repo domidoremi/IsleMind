@@ -1,5 +1,5 @@
 import { callMcpTool } from './mcpExecutionRuntime'
-import { createMcpClientAdapter, type McpClientAdapter } from '@/modules/integrations/mcpClientAdapter'
+import { createMcpClientAdapter, type McpClientAdapter } from '@/modules/integrations'
 import type { McpServerConfig } from '@/types/mcpContracts'
 
 let mockClient: McpClientAdapter

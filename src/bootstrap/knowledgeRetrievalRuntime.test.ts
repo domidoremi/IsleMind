@@ -1,17 +1,17 @@
 import { searchAgenticKnowledgeWithScope, searchKnowledgeWithFallback } from './knowledgeRetrievalRuntime'
-import { buildExactKnowledgeScope } from '@/modules/knowledge/domain/knowledgeScope'
-import type { KnowledgeFtsSearchHit, KnowledgeFtsSearchInput, KnowledgeRepositoryOperationOptions } from '@/modules/knowledge/contracts'
-import type { KnowledgeHybridSearchRequest } from '@/modules/knowledge/application/knowledgeRetrievalUseCase'
-import type { KnowledgeHybridSearchHit } from '@/modules/knowledge/adapters/sqliteKnowledgeHybridIndex'
+import {
+  buildExactKnowledgeScope,
+  type KnowledgeAgenticSearchHit,
+  type KnowledgeColbertSearchHit,
+  type KnowledgeColbertSearchInput,
+  type KnowledgeFtsSearchHit,
+  type KnowledgeFtsSearchInput,
+  type KnowledgeHybridSearchHit,
+  type KnowledgeHybridSearchRequest,
+  type KnowledgeRepositoryOperationOptions,
+  type SqliteKnowledgeAgenticSearchInput,
+} from '@/modules/knowledge'
 import type { AIProvider } from '@/types/providerContracts'
-import type {
-  KnowledgeColbertSearchHit,
-  KnowledgeColbertSearchInput,
-} from '@/modules/knowledge/adapters/sqliteKnowledgeColbertIndex'
-import type {
-  KnowledgeAgenticSearchHit,
-  SqliteKnowledgeAgenticSearchInput,
-} from '@/modules/knowledge/adapters/sqliteKnowledgeAgenticIndex'
 
 const mockColbertSearch = jest.fn<Promise<readonly KnowledgeColbertSearchHit[]>, [KnowledgeColbertSearchInput]>()
 const mockAgenticSearch = jest.fn<Promise<readonly KnowledgeAgenticSearchHit[]>, [SqliteKnowledgeAgenticSearchInput]>()
@@ -23,6 +23,7 @@ const mockMarkFtsHits = jest.fn(), mockLog = jest.fn()
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/adapters/indexedKnowledgeSearch'),
   ...jest.requireActual('@/modules/knowledge/application/knowledgeRetrievalUseCase'),
+  ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
   ...jest.requireActual('@/modules/knowledge/domain/retrievalReranking'),
 }))
 jest.mock('./knowledgeRepository', () => ({
