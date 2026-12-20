@@ -55,6 +55,59 @@ it('discovers actual APK releases independently of newer source-only tags and pu
   expect(fetchImplementation.mock.calls.map(([url]) => String(url))).not.toContain(configUrl('v2.0.0'))
 })
 
+function sourceOnlyPage(page: number) {
+  return Array.from({ length: 100 }, (_, index) => release(`v2.${page}.${index}`, '- newer source'))
+}
+
+it('finds the APK on page four without requesting app metadata for newer source-only pages', async () => {
+  const fetchImplementation = fixtureFetch({
+    [historyUrl(1)]: sourceOnlyPage(1),
+    [historyUrl(2)]: sourceOnlyPage(2),
+    [historyUrl(3)]: sourceOnlyPage(3),
+    [historyUrl(4)]: [release(target.tagName, '- delivered', { assets: [{ name: 'app.apk', state: 'uploaded' }] })],
+    [configUrl(target.tagName)]: config(target.versionName, target.versionCode),
+  })
+  const candidates = await fetchGithubApkTagVersionCandidates({ fetchImplementation })
+  expect(candidates.map(candidate => candidate.tagName)).toEqual([target.tagName])
+  expect(fetchImplementation).toHaveBeenCalledTimes(5)
+})
+
+it('keeps page-four target notes when earlier source metadata stalls until the history deadline', async () => {
+  jest.useFakeTimers()
+  const requests: AbortSignal[] = []
+  const fetchImplementation = jest.fn(async (url: string | URL | Request, options?: RequestInit) => {
+    for (const page of [1, 2, 3]) if (String(url) === historyUrl(page)) return response(sourceOnlyPage(page))
+    if (String(url) === historyUrl(4)) return response([release(target.tagName, '- delivered', { id: 90 })])
+    if (options?.signal) requests.push(options.signal)
+    return new Promise<Response>(() => undefined)
+  })
+  const pending = fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation, timeoutMs: 50 })
+  await jest.advanceTimersByTimeAsync(50)
+  expect(await pending).toEqual({
+    complete: false,
+    entries: [{ sourceId: 'github:/domidoremi/IsleMind:release:90', version: '1.10.0', versionCode: 130, notes: '- delivered' }],
+  })
+  expect(requests).toHaveLength(4)
+  expect(requests.every(signal => signal.aborted)).toBe(true)
+  expect(jest.getTimerCount()).toBe(0)
+})
+
+it('keeps earlier resolved notes when a later release page stalls', async () => {
+  jest.useFakeTimers()
+  const fetchImplementation = jest.fn(async (url: string | URL | Request) => {
+    if (String(url) === historyUrl(1)) return response(Array.from({ length: 100 }, () => release('v0.0.9', '- earlier')))
+    if (String(url) === configUrl('v0.0.9')) return response(config('1.9.0'))
+    return new Promise<Response>(() => undefined)
+  })
+  const pending = fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation, timeoutMs: 50 })
+  await jest.advanceTimersByTimeAsync(50)
+  expect(await pending).toEqual({
+    complete: false,
+    entries: [{ sourceId: sourceId('v0.0.9'), version: '1.9.0', versionCode: 129, notes: '- earlier' }],
+  })
+  expect(jest.getTimerCount()).toBe(0)
+})
+
 it('every-release admits published previews but never drafts, unpublished or unsafe tag paths', async () => {
   const fetchImplementation = fixtureFetch({
     [historyUrl(1)]: [
@@ -233,7 +286,8 @@ it('rejects an oversized declared history response before reading its body', asy
   const text = jest.fn(async () => '[]')
   const fetchImplementation = jest.fn(async (_url: string | URL | Request, options?: RequestInit) => {
     options?.signal?.addEventListener('abort', aborted, { once: true })
-    return { ...response([]), headers: { get: () => String(4 * 1024 * 1024 + 1) }, text } as Response
+    const headers = new Headers({ 'content-length': String(4 * 1024 * 1024 + 1) })
+    return { ...response([]), headers, text }
   })
   expect(await fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation })).toEqual({
     entries: [], complete: false,

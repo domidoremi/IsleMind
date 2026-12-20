@@ -205,7 +205,7 @@ export async function fetchGithubReleaseNotesSnapshot(
   const entries: AppReleaseNotes[] = []
   const seenSources = new Map<string, Set<string>>()
   const metadata = new Map<string, Promise<ReturnType<typeof parseTaggedAppVersion>>>()
-  metadata.set(target.tagName, Promise.resolve(target))
+  let metadataWork = Promise.resolve()
   const installed = typeof installedVersion === 'string' ? { version: installedVersion } : installedVersion
   const targetBoundary = { version: target.versionName, versionCode: target.versionCode }
   const controller = new AbortController()
@@ -219,7 +219,8 @@ export async function fetchGithubReleaseNotesSnapshot(
   try {
     for (let page = 1; page <= RELEASE_NOTES_MAX_PAGES; page += 1) {
       if (controller.signal.aborted) { complete = false; break }
-      const payload = await readGithubReleasePage(page, requestOptions)
+      const payload = await readGithubReleasePage(page, requestOptions).catch(() => null)
+      if (!payload) { complete = false; break }
       const releases = payload.flatMap((record) => {
         if (!isRecord(record)) { complete = false; return [] }
         if (record.draft === true || (record.prerelease === true && options.channel !== 'every-release')) return []
@@ -236,44 +237,51 @@ export async function fetchGithubReleaseNotesSnapshot(
         if (snapshots.size) complete = false
         snapshots.add(snapshotId)
         seenSources.set(sourceId, snapshots)
+        // The target already has verified app metadata. Keep its notes even if other lookups time out.
+        if (tagName === target.tagName) {
+          entries.push({ sourceId, ...targetBoundary, notes })
+          return []
+        }
         return [{ tagName, notes, sourceId }]
       })
-      let nextIndex = 0
-      await Promise.all(Array.from({ length: Math.min(RELEASE_NOTES_METADATA_CONCURRENCY, releases.length) }, async () => {
-        while (nextIndex < releases.length && !controller.signal.aborted) {
-          const release = releases[nextIndex++]
-          try {
-            // Legacy tags may differ from the app's versionName; label notes using tagged app metadata.
-            let versionPromise = metadata.get(release.tagName)
-            if (!versionPromise) {
-              versionPromise = requestBoundedJson(
-                `${RAW_GITHUB_ORIGIN}${REPOSITORY_PATH}/${release.tagName}/app.json`,
-                APP_CONFIG_RESPONSE_LIMIT_BYTES,
-                requestOptions,
-              ).then(parseTaggedAppVersion)
-              metadata.set(release.tagName, versionPromise)
-            }
-            const version = await versionPromise
-            entries.push(...selectReleaseNotesRange(installed, targetBoundary, [
-              { sourceId: release.sourceId, version: version.versionName, versionCode: version.versionCode, notes: release.notes },
-            ]))
-          } catch {
-            complete = false
-          }
-        }
-      }))
-      if (controller.signal.aborted) { complete = false; break }
+      // Keep paging while older batches resolve, but run only one bounded metadata batch at a time.
+      metadataWork = metadataWork.then(() => loadMetadata(releases))
       // GitHub release order is chronological, not semantic. Do not stop at an older-looking tag.
       if (payload.length < RELEASE_NOTES_PAGE_SIZE) break
       if (page === RELEASE_NOTES_MAX_PAGES) complete = false
     }
-  } catch {
-    complete = false
+    await metadataWork
+    if (controller.signal.aborted) complete = false
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', abortFromParent)
   }
   return { entries: selectReleaseNotesRange(installed, targetBoundary, entries), complete }
+
+  async function loadMetadata(releases: { tagName: string; notes: string; sourceId: string }[]): Promise<void> {
+    let nextIndex = 0
+    await Promise.all(Array.from({ length: Math.min(RELEASE_NOTES_METADATA_CONCURRENCY, releases.length) }, async () => {
+      while (nextIndex < releases.length && !controller.signal.aborted) {
+        const { tagName, sourceId, notes } = releases[nextIndex++]
+        try {
+          // Legacy tags may differ from the app's versionName; label notes using tagged app metadata.
+          let versionPromise = metadata.get(tagName)
+          if (!versionPromise) {
+            versionPromise = requestBoundedJson(
+              `${RAW_GITHUB_ORIGIN}${REPOSITORY_PATH}/${tagName}/app.json`,
+              APP_CONFIG_RESPONSE_LIMIT_BYTES,
+              requestOptions,
+            ).then(parseTaggedAppVersion)
+            metadata.set(tagName, versionPromise)
+          }
+          const version = await versionPromise
+          entries.push({ sourceId, version: version.versionName, versionCode: version.versionCode, notes })
+        } catch {
+          complete = false
+        }
+      }
+    }))
+  }
 }
 
 async function readGithubReleasePage(page: number, options: GithubReleaseChannelRequestOptions): Promise<unknown[]> {
