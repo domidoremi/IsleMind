@@ -199,7 +199,7 @@ it('keeps the viewport measured before the first asynchronous catalog snapshot',
 it('ignores restoration cancellation from a retired visit to the same library', async () => {
   const first = { list: jest.fn(async () => [{ id: 'note', title: 'Note', createdAt: 1, updatedAt: 1 }]) } as unknown as DocumentRepository
   const second = { list: jest.fn(async () => []) } as unknown as DocumentRepository
-  const view = await renderHook(({ repository }) => useDocumentCatalogController(repository), { initialProps: { repository: first } })
+  const view = await renderHook(({ repository }: { repository: DocumentRepository }) => useDocumentCatalogController(repository), { initialProps: { repository: first } })
   const retired = view.result.current
   retired.setScrollOffset(900)
   const scrollToOffset = jest.fn()

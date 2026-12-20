@@ -105,7 +105,7 @@ it('preserves the new route draft when the previous document read completes late
     expect(view.result.current.draft).toBeNull()
     expect(get).toHaveBeenNthCalledWith(1, oldDocument.id, expect.objectContaining({ signal: expect.anything() }))
 
-    await act(async () => { mockDocumentId = newDocument.id; await view.rerender() })
+    await act(async () => { mockDocumentId = newDocument.id; await view.rerender(undefined) })
     expect(get).toHaveBeenNthCalledWith(2, newDocument.id, expect.objectContaining({ signal: expect.anything() }))
     await act(() => view.result.current.editDraft({ body: 'New unsaved body' }))
     await act(async () => { oldRead.resolve(oldDocument); await oldRead.promise })
@@ -135,7 +135,7 @@ it.each(['success', 'failure'])('keeps the new route loading when the previous r
   const view = await renderHook(() => useDocumentEditorController(repository))
   try {
     expect(get).toHaveBeenNthCalledWith(1, oldDocument.id, expect.objectContaining({ signal: expect.anything() }))
-    await act(async () => { mockDocumentId = newDocument.id; await view.rerender() })
+    await act(async () => { mockDocumentId = newDocument.id; await view.rerender(undefined) })
     expect(get).toHaveBeenNthCalledWith(2, newDocument.id, expect.objectContaining({ signal: expect.anything() }))
 
     await act(async () => {
@@ -183,7 +183,7 @@ it.each(['success', 'failure'])('preserves a new document save when the previous
       title: oldDocument.title, body: oldResult.body, reviewContext: null,
     })
 
-    await act(async () => { mockDocumentId = newDocument.id; await view.rerender() })
+    await act(async () => { mockDocumentId = newDocument.id; await view.rerender(undefined) })
     expect(view.result.current.saved).toEqual(newDocument)
     expect(view.result.current.dirty).toBe(false)
     expect(view.result.current.busy).toBe(false)
@@ -285,7 +285,7 @@ it.each(['success', 'failure'])('isolates a new document save from previous-rout
     expect(write).toHaveBeenNthCalledWith(2, oldCursor, null)
     expect(view.result.current.operation).toBe('reload')
 
-    await act(async () => { mockDocumentId = newDocument.id; await view.rerender() })
+    await act(async () => { mockDocumentId = newDocument.id; await view.rerender(undefined) })
     expect(load).toHaveBeenNthCalledWith(2, newKey)
     expect(get).toHaveBeenNthCalledWith(3, newDocument.id, expect.objectContaining({ signal: expect.anything() }))
     await act(() => view.result.current.editDraft({ body: newDraft.body }))
