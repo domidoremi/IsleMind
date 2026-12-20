@@ -153,6 +153,7 @@ export function createAndroidControlPlaneSnapshotPolicy<
     const registeredCounts = asRecord(registeredCatalog.counts) ?? {}
     const registryCounts = asRecord(registry.counts) ?? {}
     const doctorStatus = typeof doctor.status === 'string' ? doctor.status : 'blocked'
+    const runtimeBadges = dependencies.buildRuntimeBadges(trustedRuntimes)
     return {
       schema: dependencies.schemas.snapshot,
       generatedAt: now,
@@ -172,14 +173,14 @@ export function createAndroidControlPlaneSnapshotPolicy<
         registeredLaunchCards,
         gatewayCards,
         pairingAcceptanceCards,
-        runtimes: trustedRuntimes,
+        runtimes: runtimeBadges,
       }),
       installCounts,
       registeredCounts,
       registryCounts,
       doctorStatus,
       actionBadges: dependencies.buildActionBadges(asArray(installPlan.actions)),
-      runtimeBadges: dependencies.buildRuntimeBadges(trustedRuntimes),
+      runtimeBadges,
       toolCards: asArray(installPlan.tools).slice(0, dependencies.limits.cards).map((tool) => {
         const registryEntry = registryById.get(tool.id as string)
         return {

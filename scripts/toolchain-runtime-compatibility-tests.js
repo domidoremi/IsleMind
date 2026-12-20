@@ -2780,6 +2780,59 @@ async function run() {
   assert.ok(controlPlane.taskCards.some((card) => card.logCount === TOOLCHAIN_TASK_LOG_LIMIT), 'Android control-plane snapshot exposes log counts without log bodies')
   assert.equal(controlPlane.toolCards.length <= TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT, true, 'Android control-plane tool cards are bounded')
   assert.equal(controlPlane.runtimeBadges.length <= TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT, true, 'Android control-plane runtime badges are bounded')
+
+  const androidAppRuntime = runtimes.find((runtime) => runtime.id === 'android-app')
+  assert.ok(androidAppRuntime, 'runtime summary boundary cases have the default Android runtime')
+  for (const count of [TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT + 1, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT * 2]) {
+    for (const otherRuntimesOnline of [true, false]) {
+      const boundaryRuntimes = [
+        ...Array.from({ length: count - 1 }, (_, index) => ({
+          ...trustedRuntime,
+          id: `runtime-summary-${index}`,
+          name: `Runtime Summary ${index}`,
+          online: otherRuntimesOnline,
+        })),
+        { ...androidAppRuntime, online: true },
+      ]
+      const context = `${count} runtimes with other runtimes ${otherRuntimesOnline ? 'online' : 'offline'}`
+      assert.equal(runtimeSnapshotPolicy.createTrustedRuntimeSnapshots(boundaryRuntimes).length, count, `${context} use valid distinct runtime snapshots`)
+      const manifest = tool('islemind.runtime.health')
+      const snapshot = buildToolchainAndroidControlPlaneSnapshot({
+        manifests: [manifest],
+        runtimes: boundaryRuntimes,
+        permissionGrants: grants(['context.read']),
+        now: 2000000050050,
+      })
+      const visibleRuntimes = boundaryRuntimes.slice(0, TOOLCHAIN_CONTROL_PLANE_CARD_LIMIT)
+      const onlineCount = visibleRuntimes.filter((runtime) => runtime.online).length
+      assert.deepEqual(snapshot.runtimeBadges.map((badge) => badge.runtimeId), visibleRuntimes.map((runtime) => runtime.id), `${context} retain the bounded runtime display order`)
+      assert.equal(snapshot.summary.includes(`${onlineCount} runtime(s) online;`), true, `${context} summarize only displayed runtime readiness`)
+      assert.equal(snapshot.installCounts.installable, 1, `${context} preserve installation resolution across all runtimes`)
+      assert.equal(snapshot.toolCards[0].runtimeId, 'android-app', `${context} can still resolve the last runtime beyond the display window`)
+      assert.equal(TOOLCHAIN_ANDROID_CONTROL_PLANE_TRUST_POLICY.isTrustedSnapshot(snapshot), true, `${context} produce a trusted Android snapshot`)
+      const action = createToolchainControlPlaneActionRequest({
+        snapshot,
+        actionKind: 'register-app-action',
+        toolId: manifest.id,
+        now: 2000000050051,
+      })
+      assert.equal(action.ok, true, `${context} allow a visible tool's ordinary registration action`)
+      assert.deepEqual(action.request.runtimeIds, ['android-app'], `${context} keep the selected runtime in the action route`)
+      const registration = createToolchainRegistrationRecord({
+        manifest,
+        actionRequest: action.request,
+        runtime: boundaryRuntimes.at(-1),
+        now: 2000000050052,
+      })
+      assert.equal(registration.ok, true, `${context} allow registration using the full runtime set`)
+      const catalog = buildToolchainRegisteredCatalogSnapshot({
+        records: [registration.record],
+        runtimes: boundaryRuntimes,
+        now: 2000000050053,
+      })
+      assert.equal(catalog.counts.ready, 1, `${context} keep registrations ready even when their runtime is outside the display window`)
+    }
+  }
   assert.equal(JSON.stringify(controlPlane).includes('islemind mcp serve'), false, 'Android control-plane snapshot omits raw MCP commands')
   assert.equal(JSON.stringify(controlPlane).includes('islemind skill validate'), false, 'Android control-plane snapshot omits raw skill commands')
   assert.equal(JSON.stringify(controlPlane).includes('sk-should-not-leak'), false, 'Android control-plane snapshot omits task log secrets')
