@@ -1737,6 +1737,26 @@ describe('conversation summaries through host SQLite', () => {
     } finally { native.close() }
   })
 
+  it.each([
+    { name: 'NFC titles with an NFD query', title: 'Caf\u00e9', query: 'Cafe\u0301' },
+    { name: 'NFD titles with an NFC query', title: 'Cafe\u0301', query: 'Caf\u00e9' },
+  ])('finds $name without changing stored titles or ignoring accents', async ({ title, query }) => {
+    const { native, repository, queries } = referenceDatabase()
+    try {
+      const saved = { ...referenceRecord('accented'), title }
+      await repository.replaceAll([saved, { ...referenceRecord('plain'), title: 'Cafe' }])
+      queries.length = 0
+      expect(await repository.loadSummaryPage({ query })).toEqual({
+        summaries: [{ id: saved.id, title, updatedAt: saved.updatedAt }], hasMore: false,
+      })
+      expect(queries.length).toBeGreaterThan(0)
+      expect(queries.every(isSummaryRead)).toBe(true)
+      expect(queries.join('\n')).not.toMatch(/stateJson|messageJson|conversation_message_records|payloadJson/)
+      expect((await repository.loadRecord(saved.id))?.title).toBe(title)
+      expect(saved.title).toBe(title)
+    } finally { native.close() }
+  })
+
   it('lists migrated legacy records but leaves unresolved legacy titles and payloads out of browsing and search', async () => {
     const { native, repository } = referenceDatabase()
     try {

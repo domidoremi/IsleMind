@@ -578,7 +578,7 @@ export function createSqliteConversationRepository(
     async loadSummaryPage({ cursor: pageCursor, limit: pageLimit, query, untitledTitle, signal } = {}) {
       throwIfConversationReadAborted(signal)
       const limit = normalizeConversationPageLimit(pageLimit ?? DEFAULT_CONVERSATION_SUMMARY_PAGE_SIZE)
-      const needle = normalizeSearchText(query)
+      const needle = normalizeSearchText(query).normalize('NFC')
       const batchSize = needle ? DEFAULT_CONVERSATION_PAGE_SIZE : limit + 1
       let cursor = decodeConversationPageCursor(pageCursor)
       const value = await database()
@@ -594,7 +594,7 @@ export function createSqliteConversationRepository(
         )
         throwIfConversationReadAborted(signal)
         for (const row of rows) {
-          if (needle && !normalizeSearchText(row.title.trim() || untitledTitle).includes(needle)) continue
+          if (needle && !normalizeSearchText(row.title.trim() || untitledTitle).normalize('NFC').includes(needle)) continue
           matches.push(row)
           if (matches.length > limit) break
         }
