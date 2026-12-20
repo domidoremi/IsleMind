@@ -62,6 +62,17 @@ export function createControlPlaneActionRequest(input: {
   return createToolchainControlPlaneActionRequest(input)
 }
 
+export function createPortableSkillRegistrationActionRequest(skill: SkillDefinition) {
+  const manifest = createPortableSkillToolchainManifest(skill)
+  const now = Date.now()
+  return createControlPlaneActionRequest({
+    snapshot: buildToolchainAndroidControlPlaneSnapshot({ manifests: [manifest], now }),
+    actionKind: 'register-app-action',
+    toolId: manifest.id,
+    now,
+  })
+}
+
 export function buildControlPlaneCatalogSnapshot(
   input: ToolchainAndroidControlPlaneBuildInput,
 ): ToolchainControlPlaneCatalogSnapshot {

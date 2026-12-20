@@ -18,6 +18,7 @@ let activeCatalogLoadProbe = null
 let storageReadFailure = null
 let storageWriteFailure = null
 let storageReadFailureAfterWrite = null
+let persistedSkillsOverride = null
 
 registerTypeScriptSupport()
 
@@ -26,6 +27,7 @@ const {
   applyAndPersistToolchainControlPlaneAction,
   buildControlPlaneCatalogSnapshot,
   buildPersistedToolchainCatalogSnapshot,
+  createPortableSkillRegistrationActionRequest,
   createPortableSkillToolchainManifest,
   createControlPlaneActionRequest: createToolchainControlPlaneActionRequest,
   exportRegisteredCatalog,
@@ -77,6 +79,7 @@ function registerTypeScriptSupport() {
         listSkills: async () => {
           skillLoadCalls += 1
           await activeCatalogLoadProbe?.wait('skills')
+          if (persistedSkillsOverride !== null) return persistedSkillsOverride
           return [{
             id: 'research-helper',
             name: 'Research helper',
@@ -419,6 +422,84 @@ async function run() {
   const persistedBoundaryCatalog = await buildPersistedToolchainCatalogSnapshot({ now: boundaryInput.now })
   assert.deepEqual(persistedBoundaryCatalog.registeredToolIds?.slice().sort(), expectedRegisteredIds, 'persisted catalog reads retain every registered identity')
   assert.deepEqual(registrationCatalog.registeredToolIds?.slice().sort(), additionalEnvelope.records.map(record => record.toolId).sort(), 'successful registration returns the complete trusted identity set')
+
+  try {
+    for (const skillCount of [41, 42, 80]) {
+      const persistedSkills = Array.from({ length: skillCount }, (_, index) => ({
+        id: `catalog-selection-${skillCount}-${index}`,
+        name: `Catalog selection ${skillCount} skill ${index}`,
+        systemPrompt: 'Summarize local notes.',
+        version: '1.0.0',
+        tags: [],
+        layer: 'base',
+        priority: 0,
+        createdAt: 2_000_000_000_000,
+        updatedAt: 2_000_000_000_000,
+      }))
+      persistedSkillsOverride = persistedSkills
+      const selectedSkill = persistedSkills[persistedSkills.length - 1]
+      const selectedToolId = createPortableSkillToolchainManifest(selectedSkill).id
+      const sharedCatalog = await buildPersistedToolchainCatalogSnapshot()
+      assert.equal(sharedCatalog.androidControlPlane.toolCards.length, 48, `${skillCount} persisted skills retain the shared display limit`)
+      assert.equal(
+        sharedCatalog.androidControlPlane.toolCards.some(card => card.id === selectedToolId),
+        skillCount === 41,
+        `the selected skill has the expected visibility at the ${skillCount}-skill boundary`,
+      )
+      if (skillCount === 80) {
+        assert.equal(sharedCatalog.installPlan.tools.some(tool => tool.id === selectedToolId), false, 'the last of 80 persisted skills is also beyond the shared install-plan capacity')
+      }
+
+      const savesBeforeRequest = storageSaveCalls
+      const selectedRegistrationRequest = createPortableSkillRegistrationActionRequest(selectedSkill)
+      assert.equal(selectedRegistrationRequest.ok, true, `the last of ${skillCount} persisted skills can create its own registration request`)
+      assert.deepEqual(selectedRegistrationRequest.request.toolIds, [selectedToolId], 'a selected-skill request targets only the selected skill')
+      assert.equal(selectedRegistrationRequest.request.actionKind, 'register-app-action', 'selected-skill registration uses the Android app-action route')
+      assert.equal(selectedRegistrationRequest.request.route, 'registry-registration', 'selected-skill registration preserves the registry-registration contract')
+      assert.equal(storageSaveCalls, savesBeforeRequest, 'creating a selected-skill registration request does not write storage')
+
+      const loadsBeforeSelection = { skills: skillLoadCalls, mcp: mcpLoadCalls, storage: storageLoadCalls }
+      const envelopeBeforeSelection = persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')
+      const selectedRegistrationResult = await applyAndPersistToolchainControlPlaneAction({
+        actionRequest: selectedRegistrationRequest.request,
+        now: selectedRegistrationRequest.request.generatedAt + 1,
+      })
+      assert.equal(selectedRegistrationResult.ok, true, `the last of ${skillCount} persisted skills registers through the real persisted application path`)
+      assert.equal(selectedRegistrationResult.application?.status, 'applied', 'selected-skill registration reaches the applied state')
+      assert.deepEqual(
+        { skills: skillLoadCalls, mcp: mcpLoadCalls, storage: storageLoadCalls },
+        { skills: loadsBeforeSelection.skills + 1, mcp: loadsBeforeSelection.mcp + 1, storage: loadsBeforeSelection.storage + 1 },
+        'selected-skill registration reloads each persisted source exactly once',
+      )
+      assert.equal(storageSaveCalls, savesBeforeRequest + 1, 'selected-skill registration performs exactly one durable write')
+      assert.deepEqual(selectedRegistrationResult.application.registrationRecords.map(record => record.toolId), [selectedToolId], 'selected-skill registration creates only the selected record')
+      const selectedEnvelope = persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')
+      assert.equal(selectedEnvelope.recordCount, envelopeBeforeSelection.recordCount + 1, 'selected-skill registration preserves all earlier records')
+      assert.equal(selectedEnvelope.records.some(record => record.toolId === selectedToolId), true, 'the selected skill is durably registered')
+      assert.ok(selectedRegistrationResult.catalogSnapshot, 'selected-skill registration returns its catalog snapshot')
+      assert.deepEqual(
+        selectedRegistrationResult.catalogSnapshot.registeredToolIds?.slice().sort(),
+        selectedEnvelope.records.map(record => record.toolId).sort(),
+        'selected-skill registration returns every persisted identity beyond the display window',
+      )
+
+      persistedSkillsOverride = persistedSkills.slice(0, -1)
+      const savesBeforeRemovedSelection = storageSaveCalls
+      const skillLoadsBeforeRemovedSelection = skillLoadCalls
+      const removedSelectionResult = await applyAndPersistToolchainControlPlaneAction({
+        actionRequest: selectedRegistrationRequest.request,
+        now: selectedRegistrationRequest.request.generatedAt + 2,
+      })
+      assert.equal(removedSelectionResult.ok, false, 'a stale selected-skill request is rejected after the persisted skill is removed')
+      assert.equal(removedSelectionResult.errorCode, 'tool_unavailable', 'a removed selected skill fails through normal manifest availability validation')
+      assert.equal(skillLoadCalls, skillLoadsBeforeRemovedSelection + 1, 'a stale selected-skill request reloads the persisted skill list')
+      assert.equal(Object.hasOwn(removedSelectionResult, 'catalogSnapshot'), false, 'a rejected stale request does not return a new catalog snapshot')
+      assert.equal(storageSaveCalls, savesBeforeRemovedSelection, 'a removed selected skill cannot write registration storage')
+      assert.equal(persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG'), selectedEnvelope, 'a rejected stale request leaves durable registrations unchanged')
+    }
+  } finally {
+    persistedSkillsOverride = null
+  }
 
   console.log('Toolchain persisted catalog tests passed')
 }

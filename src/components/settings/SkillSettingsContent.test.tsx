@@ -91,7 +91,7 @@ jest.mock('@/bootstrap/pluginManifest', () => ({}))
 jest.mock('@/bootstrap/toolchainControlPlane', () => ({
   buildPersistedToolchainCatalogSnapshot: () => mockToolchainCatalogRead(),
   createPortableSkillToolchainManifest: (skill: any) => ({ id: skill.id }),
-  createControlPlaneActionRequest: (...args: unknown[]) => mockToolchainActionRequest(...args),
+  createPortableSkillRegistrationActionRequest: (...args: unknown[]) => mockToolchainActionRequest(...args),
   applyAndPersistToolchainControlPlaneAction: (...args: unknown[]) => mockToolchainRegister(...args),
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ providers: mockProviders, settings: { skillsEnabled: mockEnabled }, updateSettings: jest.fn() }) }))
@@ -590,6 +590,41 @@ it('keeps an older skill registered when its catalog card is outside the display
   await screen.unmount()
 })
 
+it('registers a selected skill outside the shared tool card window', async () => {
+  const original = mockSkills[0]
+  const selected = { ...original, id: 'selected-outside-window', name: 'Selected skill' }
+  mockSkills = [...Array.from({ length: 41 }, (_, index) => ({ ...original, id: `earlier-${index}`, name: `Earlier skill ${index}` })), selected]
+  const catalog = {
+    registeredToolIds: [] as string[],
+    androidControlPlane: {
+      registeredToolCards: [],
+      toolCards: Array.from({ length: 48 }, (_, index) => ({ id: `visible-tool-${index}` })),
+    },
+  }
+  mockToolchainCatalogRead.mockResolvedValue(catalog)
+  mockToolchainRegister.mockImplementationOnce(async () => {
+    const savedCatalog = { ...catalog, registeredToolIds: [selected.id] }
+    mockToolchainCatalogRead.mockResolvedValue(savedCatalog)
+    return { ok: true, application: { status: 'applied' }, catalogSnapshot: savedCatalog }
+  })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  try {
+    await fireEvent.press(screen.getByTestId('settings-task-saved'))
+    const selectedCard = () => within(screen.getByTestId(`skill-card-${selected.id}`))
+    await fireEvent.press(selectedCard().getByLabelText('capabilityExperience.moreActions'))
+    expect(selectedCard().getByLabelText('skills.registerToolchain')).toBeEnabled()
+    await fireEvent.press(selectedCard().getByLabelText('skills.registerToolchain'))
+    expect(mockToolchainActionRequest).toHaveBeenCalledTimes(1)
+    expect(mockToolchainActionRequest).toHaveBeenCalledWith(selected)
+    expect(mockToolchainRegister).toHaveBeenCalledTimes(1)
+    expect(mockToolchainRegister).toHaveBeenCalledWith({ actionRequest: { actionId: 'register-skill' } })
+    expect(selectedCard().queryByLabelText('skills.registerToolchain')).toBeNull()
+    expect(selectedCard().getByText('skills.toolchainRegistered')).toBeTruthy()
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.toolchainRegistered', tone: 'mint' }))
+    expect(mockUpsert).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
+})
+
 it.each(['skills', 'toolchain'] as const)('keeps a committed toolchain registration visible after %s readback fails and retries only the read', async readSource => {
   const original = mockSkills[0]
   const other = { ...original, id: 'other', name: 'Other skill' }
@@ -608,9 +643,7 @@ it.each(['skills', 'toolchain'] as const)('keeps a committed toolchain registrat
   const otherCard = () => within(screen.getByTestId(`skill-card-${other.id}`))
   await fireEvent.press(targetCard().getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(targetCard().getByLabelText('skills.registerToolchain'))
-  expect(mockToolchainActionRequest).toHaveBeenCalledWith({
-    snapshot: { registeredToolCards: [] }, actionKind: 'register-app-action', toolId: original.id,
-  })
+  expect(mockToolchainActionRequest).toHaveBeenCalledWith(original)
   expect(mockToolchainRegister).toHaveBeenCalledWith({ actionRequest: { actionId: 'register-skill' } })
   expect(targetCard().queryByLabelText('skills.registerToolchain')).toBeNull()
   expect(targetCard().getByText('skills.toolchainRegistered')).toBeTruthy()

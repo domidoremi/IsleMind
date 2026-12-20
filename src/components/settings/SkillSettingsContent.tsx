@@ -62,7 +62,7 @@ import { createPluginManifestFromWorkflowSkill, validatePluginManifest } from '@
 import {
   applyAndPersistToolchainControlPlaneAction,
   buildPersistedToolchainCatalogSnapshot,
-  createControlPlaneActionRequest,
+  createPortableSkillRegistrationActionRequest,
   createPortableSkillToolchainManifest,
   type ToolchainControlPlaneCatalogSnapshot,
 } from '@/bootstrap/toolchainControlPlane'
@@ -340,12 +340,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       await refresh()
       return
     }
-    const manifest = createPortableSkillToolchainManifest(skill)
-    const actionRequest = createControlPlaneActionRequest({
-      snapshot: toolchainCatalog.androidControlPlane,
-      actionKind: 'register-app-action',
-      toolId: manifest.id,
-    })
+    const actionRequest = createPortableSkillRegistrationActionRequest(skill)
     if (!actionRequest.ok || !actionRequest.request) {
       dialog.toast({ title: t('skills.toolchainRegistrationFailed'), tone: 'amber' })
       return
