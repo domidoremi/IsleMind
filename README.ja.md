@@ -47,12 +47,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.332.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.333.md)
 
 ### 現在のソースの主な変更
 
+- 最初の MCP 接続をキャンセルしても、ほかのリクエストを続行できます。
 - 内蔵のウェブ検索がタイムアウトすると、予備のサービスに切り替わります。
-- 文書の読み込みをキャンセルすると、実行待ちの読み取りをスキップします。
 
 ## ドキュメント
 

@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.332.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.333.md)
 
 ### What’s new in the source
 
+- Canceling the first MCP connection no longer stalls other requests.
 - Built-in web search switches to a backup service if the first request times out.
-- Canceling a document load skips any reads still waiting in the queue.
 
 ## Documentation
 

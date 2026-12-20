@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.332",
-  "sourceAndroidVersionCode": 457,
-  "includedThroughCommit": "2183edaba7e38c3f64e4b7e09b82bf26b38cf4df",
+  "sourceVersion": "1.1.333",
+  "sourceAndroidVersionCode": 458,
+  "includedThroughCommit": "981c4eec48ebd5ae8fc309b08d44d9a2ffc3686e",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.331",
-    "previousVersionCommit": "0eb1503fa38660b4ea2a234fd19e576df2835ebe",
-    "previousIncludedThroughCommit": "f50580c7223c6590c1e04895d22fecb4c64b62cf",
+    "previousVersion": "1.1.332",
+    "previousVersionCommit": "ed19e5ceabfdc255578f6ea53dbd026914b030c2",
+    "previousIncludedThroughCommit": "2183edaba7e38c3f64e4b7e09b82bf26b38cf4df",
     "verifiedLatestPushes": [
-      "2183edaba7e38c3f64e4b7e09b82bf26b38cf4df"
+      "981c4eec48ebd5ae8fc309b08d44d9a2ffc3686e"
     ],
-    "checkpointReason": "内置联网搜索在首个请求或响应读取卡住时能按时切换备用服务，取消后不再等待底层请求结束。该修复直接影响搜索可用性，按补丁版本升至 1.1.332，Android versionCode 从 456 递增至 457。搜索适配器 17/17、运行时 15/15 离线测试和全仓 TypeScript 检查通过。真实网络和 Android 真机行为还没验证。"
+    "checkpointReason": "取消首次 MCP 连接时，其他请求可共用一次新协商，不再被已经取消的请求阻塞；取消正文读取也会停止等待并释放流锁。该修复影响工具连接和并发发现的可用性，按补丁版本升至 1.1.333，Android versionCode 从 457 递增至 458。MCP 生命周期 11/11、兼容性、传输、预设目录、任务运行时集成测试及全仓 TypeScript 检查通过。真实 MCP 服务和 Android 真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
