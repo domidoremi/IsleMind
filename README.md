@@ -28,7 +28,7 @@ Chats and settings stay on your device by default. When you use an online model,
 - **Knowledge and context** – Import documents, manage personal memory and conversation context, run retrieval-augmented generation with local embedding models.
 - **Agents and tasks** – Step state, cancel/resume, tool authorization, execution evidence; structured artifacts include quality gates, copyable handoffs, and continuation prompts.
 - **Tools and integrations** – MCP, Skills, built-in workspace tools, web retrieval, speech, and Android device capabilities. Tools follow their configuration and authorization rules.
-- **Themes and languages** – Minimal, Monet, Material 3, Liquid Glass, and Animal Island UI themes with light, dark, system, and custom-accent modes. The UI ships in English, Simplified Chinese, and Japanese.
+- **Themes and languages** – Choose a light, dark, or system theme and adjust the accent color. The app is available in English, Simplified Chinese, and Japanese.
 - **Android experience** – Safe-area and keyboard handling, background notifications, in-app update checks, runtime diagnostics, and recovery entry points.
 
 ## Data and network boundaries
@@ -47,29 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-| Item | Value |
-|---|---|
-| Current source version | `1.1.329` |
-| Source Android versionCode | `454` |
-| APK candidate version | `1.1.2` |
-| APK candidate Android versionCode | `127` |
-| APK candidate channel | Preview |
-
-The source version may lead the APK candidate. The website and update catalog currently record the 1.1.2 preview candidate; the catalog has no published assets or publication date. Available downloads depend on the actual attachments on the [1.1.2 Release page](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2).
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Full update notes](docs/release/v1.1.329.md)
 
 ### What’s new in the source
 
 - Manual update checks can be canceled and retried right away; switching channels clears old prompts and labels the last checked channel.
 - Startup cleanup keeps newly prepared update packages, and leftover interrupted downloads are removed on the next launch.
-
-[Full update notes](docs/release/v1.1.329.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
-
-### APK variants
-
-- `no-model` – Default build; no bundled local embedding model. Local full-text retrieval remains available.
-- `with-model-small` – Includes the standard small local RAG embedding model; native qualification is required for the target device.
-- Multilingual embeddings are **EXPERIMENTAL / OPT-IN** and do not block default candidate qualification.
-- Architecture-specific and `universal-64` downloads are available only when the release actually attaches those APKs and matching `.sha256` files.
 
 ## Development setup
 
@@ -87,9 +70,7 @@ bun install --frozen-lockfile
 bun run doctor
 ```
 
-The RN theme fork must be a sibling directory. `bun install` links it and builds its declarations; fix reusable theme components in that fork, not in IsleMind. See [UI integration](src/components/ui/isle/README.md) for ownership and CI/EAS setup.
-
-The preparation script pins the saved UI revision paired with these sources by default. An optional `ANIMAL_ISLAND_UI_REF` override must be a full compatible commit SHA, not a moving branch. Preparation checks HEAD and source cleanliness without resetting existing work. If overriding the pin for GitHub jobs, configure the same value separately for EAS; an unset variable uses the checked-in default in both. See [release prerequisites](docs/release/google-play.md#配套构建输入与并发边界) for final-source validation requirements.
+The app uses a companion theme workspace. See the [UI integration guide](src/components/ui/isle/README.md) for development details.
 
 ## Run on Android
 

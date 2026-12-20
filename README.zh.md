@@ -28,7 +28,7 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 - **知识与个人上下文**——导入知识文档，维护个人记忆和对话上下文，并通过本地索引与 embedding 模型完成检索增强。
 - **Agent 与任务执行**——提供步骤状态、取消与恢复、工具授权、执行证据，以及结构化工作产物的质量门槛、复制交接和继续提示。
 - **工具与集成**——支持 MCP、Skills、内置工作区工具、联网检索、语音和 Android 设备能力；工具按配置与授权规则执行。
-- **主题与语言**——提供极简、莫奈、Material 3、液态玻璃和 Animal Island UI 主题，支持浅色、深色、跟随系统和自定义强调色；界面支持简体中文、English 和日本語。
+- **主题与语言**——支持浅色、深色、跟随系统和自定义强调色；界面提供简体中文、English 和日本語。
 - **Android 体验**——包含安全区与键盘适配、后台状态通知、应用内更新检查、运行时诊断和故障恢复入口。
 
 ## 数据与网络边界
@@ -47,29 +47,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-| 项目 | 值 |
-|---|---|
-| 当前源码版本 | `1.1.329` |
-| 源码 Android 版本码 | `454` |
-| APK 候选版本 | `1.1.2` |
-| APK 候选 Android 版本码 | `127` |
-| APK 候选渠道 | 预览版 |
-
-源码版本可以领先于 APK 候选版本。官网与更新清单当前记录 1.1.2 预览候选，清单尚未登记已发布资产或发布日期；可下载文件以 [1.1.2 Release 页面](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2) 的实际附件为准。
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [完整更新说明](docs/release/v1.1.329.md)
 
 ### 当前源码更新亮点
 
 - 手动检查更新可中途取消并立即重试；切换频道会清除旧提示，并标明上次检查所属频道。
 - 启动清理会保留刚准备好的安装包；未能立即删除的中断下载会在下次启动自动清理。
-
-[完整更新说明](docs/release/v1.1.329.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
-
-### APK 变体
-
-- `no-model`——默认构建，不内置本地 embedding 模型，本地全文检索仍可用。
-- `with-model-small`——内置标准小型 RAG embedding 模型，需在目标设备完成原生资格验证。
-- 多语言 embedding 标记为 **EXPERIMENTAL / OPT-IN（实验性／主动启用）**，不阻塞默认候选资格验证。
-- 架构分包与 `universal-64` 仅在 Release 实际附带对应 APK 和 `.sha256` 时可下载。
 
 ## 开发准备
 
@@ -87,9 +70,7 @@ bun install --frozen-lockfile
 bun run doctor
 ```
 
-RN 主题 fork 必须与 IsleMind 位于同级目录。`bun install` 直接链接并构建其声明；通用主题组件问题在 fork 修复，不在 IsleMind 重复移植。职责边界与 CI/EAS 配置见 [UI 接入说明](src/components/ui/isle/README.md)。
-
-准备脚本默认固定与当前源码配套、已保存的 UI 提交。可用 `ANIMAL_ISLAND_UI_REF` 覆盖，但必须是兼容的完整提交 SHA，不得使用浮动分支。脚本检查 HEAD 和源码干净状态，不重置已有工作。如果为 GitHub 工作流覆盖默认值，EAS 环境也需单独设置同一值；未设置变量时两者均使用源码中的固定值。最终源码验证要求见[发布前提](docs/release/google-play.md#配套构建输入与并发边界)。
+应用使用配套的主题工作区。开发细节见[界面接入说明](src/components/ui/isle/README.md)。
 
 ## 运行 Android
 
