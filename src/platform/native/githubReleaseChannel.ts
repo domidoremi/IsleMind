@@ -29,11 +29,19 @@ export interface GithubReleaseNotesSnapshot {
   complete: boolean
 }
 
+interface ReleaseNotesCatalog {
+  channel: 'stable' | 'every-release'
+  records: { id: unknown; tag_name: string; body: unknown }[]
+  versions: ReadonlyMap<string, GithubTagVersionSnapshot>
+}
+
 export interface GithubReleaseChannelRequestOptions {
   channel?: 'stable' | 'every-release'
   fetchImplementation?: typeof fetch
   signal?: AbortSignal
   timeoutMs?: number
+  /** Shared only by discovery and notes within one APK check. */
+  notesByCandidate?: WeakMap<GithubTagVersionSnapshot, ReleaseNotesCatalog>
 }
 
 export const GITHUB_TAGS_ATOM_URL = 'https://github.com/domidoremi/IsleMind/tags.atom'
@@ -149,6 +157,7 @@ export async function fetchGithubApkTagVersionCandidates(
   const requestOptions = { ...options, signal: controller.signal }
   const records = new Map<string, { tagName: string; name: string; publishedAt: string | null }>()
   const candidates: GithubTagVersionSnapshot[] = []
+  const noteRecords: ReleaseNotesCatalog['records'] = []
   try {
     for (let page = 1; page <= RELEASE_NOTES_MAX_PAGES; page += 1) {
       const payload = await readGithubReleasePage(page, requestOptions)
@@ -160,6 +169,8 @@ export async function fetchGithubApkTagVersionCandidates(
         const tagName = readOptionalText(record.tag_name)
         if (!tagName) throw invalidChannelPayload('GitHub release tags must be nonempty strings.')
         if (!isEligibleReleaseTag(tagName, options.channel)) continue
+        // Preserve source-only changes too, without retaining entire asset and author payloads.
+        if (options.notesByCandidate) noteRecords.push({ id: record.id, tag_name: tagName, body: record.body })
         if (!Array.isArray(record.assets)) throw invalidChannelPayload('GitHub release assets must be an array.')
         if (record.assets.some((asset) => !isRecord(asset) || typeof asset.name !== 'string' || !asset.name.trim())) {
           throw invalidChannelPayload('GitHub release assets must have valid names.')
@@ -187,6 +198,13 @@ export async function fetchGithubApkTagVersionCandidates(
         candidates.push({ ...record, ...version, htmlUrl: `${GITHUB_ORIGIN}${REPOSITORY_PATH}/releases/tag/${record.tagName}` })
       }
     }))
+    if (options.notesByCandidate) {
+      const catalog: ReleaseNotesCatalog = {
+        channel: options.channel ?? 'stable', records: noteRecords,
+        versions: new Map(candidates.map(candidate => [candidate.tagName, candidate])),
+      }
+      for (const candidate of candidates) options.notesByCandidate.set(candidate, catalog)
+    }
     return candidates.sort((a, b) => b.versionCode - a.versionCode
       || compareAppVersions(b.versionName, a.versionName) || a.tagName.localeCompare(b.tagName))
   } finally {
@@ -208,6 +226,8 @@ export async function fetchGithubReleaseNotesSnapshot(
   let metadataWork = Promise.resolve()
   const installed = typeof installedVersion === 'string' ? { version: installedVersion } : installedVersion
   const targetBoundary = { version: target.versionName, versionCode: target.versionCode }
+  const discovered = options.notesByCandidate?.get(target)
+  const catalog = discovered?.channel === (options.channel ?? 'stable') ? discovered : undefined
   const controller = new AbortController()
   const abortFromParent = () => controller.abort(options.signal?.reason)
   if (options.signal?.aborted) return { entries, complete: false }
@@ -219,7 +239,7 @@ export async function fetchGithubReleaseNotesSnapshot(
   try {
     for (let page = 1; page <= RELEASE_NOTES_MAX_PAGES; page += 1) {
       if (controller.signal.aborted) { complete = false; break }
-      const payload = await readGithubReleasePage(page, requestOptions).catch(() => null)
+      const payload = catalog?.records ?? await readGithubReleasePage(page, requestOptions).catch(() => null)
       if (!payload) { complete = false; break }
       const releases = payload.flatMap((record) => {
         if (!isRecord(record)) { complete = false; return [] }
@@ -237,9 +257,10 @@ export async function fetchGithubReleaseNotesSnapshot(
         if (snapshots.size) complete = false
         snapshots.add(snapshotId)
         seenSources.set(sourceId, snapshots)
-        // The target already has verified app metadata. Keep its notes even if other lookups time out.
-        if (tagName === target.tagName) {
-          entries.push({ sourceId, ...targetBoundary, notes })
+        // Keep notes for already resolved tags even if other metadata lookups time out.
+        const known = tagName === target.tagName ? target : catalog?.versions.get(tagName)
+        if (known) {
+          entries.push({ sourceId, version: known.versionName, versionCode: known.versionCode, notes })
           return []
         }
         return [{ tagName, notes, sourceId }]
@@ -247,7 +268,7 @@ export async function fetchGithubReleaseNotesSnapshot(
       // Keep paging while older batches resolve, but run only one bounded metadata batch at a time.
       metadataWork = metadataWork.then(() => loadMetadata(releases))
       // GitHub release order is chronological, not semantic. Do not stop at an older-looking tag.
-      if (payload.length < RELEASE_NOTES_PAGE_SIZE) break
+      if (catalog || payload.length < RELEASE_NOTES_PAGE_SIZE) break
       if (page === RELEASE_NOTES_MAX_PAGES) complete = false
     }
     await metadataWork

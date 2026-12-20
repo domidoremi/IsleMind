@@ -204,6 +204,40 @@ describe('direct APK update lifecycle', () => {
       expect.objectContaining({ channel: 'stable', signal: expect.anything() }))
   })
 
+  it('uses the release pages from discovery for notes and refreshes them on the next check', async () => {
+    const channel = jest.requireActual<typeof import('./githubReleaseChannel')>('./githubReleaseChannel')
+    const catalog = 'https://api.github.com/repos/domidoremi/IsleMind/releases?per_page=100&page='
+    const metadata = 'https://raw.githubusercontent.com/domidoremi/IsleMind/'
+    const current = { tag_name: currentTag.tagName, draft: false, prerelease: false, published_at: '2026-10-27T00:00:00Z',
+      id: 1, body: '- installed', assets: [{ name: 'app.apk' }] }
+    for (const body of ['- First snapshot', '- Revised notes']) {
+      const responses = new Map<string, unknown>([
+        [catalog + '1', Array.from({ length: 100 }, () => current)],
+        [catalog + '2', [{ ...current, id: 2, tag_name: newerTag.tagName, body }]],
+        [metadata + currentTag.tagName + '/app.json', { expo: { version: '1.1.2', android: { versionCode: 127 } } }],
+        [metadata + newerTag.tagName + '/app.json', { expo: { version: '1.1.3', android: { versionCode: 128 } } }],
+      ])
+      const fetchImplementation = jest.fn(async (url: string | URL | Request) => {
+        const payload = responses.get(String(url))
+        if (!responses.delete(String(url))) throw new Error('Request repeated or unexpected: ' + url)
+        return new Response(JSON.stringify(payload))
+      })
+      jest.mocked(fetchGithubApkTagVersionCandidates).mockImplementationOnce(options =>
+        channel.fetchGithubApkTagVersionCandidates({ ...options, fetchImplementation }))
+      jest.mocked(fetchGithubTaggedAndroidReleaseSnapshot).mockResolvedValueOnce(verifiedTaggedRelease)
+      jest.mocked(fetchGithubReleaseNotesSnapshot).mockImplementationOnce((installed, target, options) =>
+        channel.fetchGithubReleaseNotesSnapshot(installed, target, { ...options, fetchImplementation }))
+
+      expect(await checkLatestApkRelease()).toMatchObject({
+        status: 'available', release: { version: '1.1.3', releaseNotesComplete: true, releaseNotes: [
+          { sourceId: 'github:/domidoremi/IsleMind:release:2', version: '1.1.3', versionCode: 128, notes: body },
+        ] },
+      })
+      expect(fetchImplementation).toHaveBeenCalledTimes(4)
+      expect(responses.size).toBe(0)
+    }
+  })
+
   it('does not fetch notes for a non-installable qualification release', async () => {
     jest.mocked(fetchLatestGithubTagVersionSnapshot).mockResolvedValueOnce(newerTag)
     jest.mocked(fetchGithubTaggedAndroidReleaseSnapshot).mockResolvedValueOnce({

@@ -3,6 +3,7 @@ import {
   fetchLatestGithubTagVersionSnapshot,
   fetchGithubApkTagVersionCandidates,
   type GithubTagVersionSnapshot,
+  type GithubReleaseChannelRequestOptions,
 } from './githubReleaseChannel'
 
 const target: GithubTagVersionSnapshot = {
@@ -144,6 +145,34 @@ it('bounds APK catalog pages and cancellation even when a transport ignores Abor
   })
   controller.abort()
   await expect(pending).rejects.toThrow()
+})
+
+it('keeps source-only notes for a fallback APK without reusing discovery across channels', async () => {
+  const assets = [{ name: 'app.apk' }]
+  const fetchImplementation = fixtureFetch({
+    [historyUrl(1)]: [
+      release('v1.11.0', '- newer APK', { assets }),
+      release(target.tagName, '- fallback APK', { assets }),
+      release('v0.0.9', '- intermediate source'),
+      release('v1.9.1-rc.1', '- preview', { prerelease: true }),
+      release('v1.9.2', '- draft', { draft: true }),
+    ],
+    [configUrl('v1.11.0')]: config('1.11.0', 131),
+    [configUrl(target.tagName)]: config(target.versionName, target.versionCode),
+    [configUrl('v0.0.9')]: config('1.9.0'),
+    [configUrl('v1.9.1-rc.1')]: config('1.9.1'),
+  })
+  const options: GithubReleaseChannelRequestOptions = { channel: 'every-release', fetchImplementation, notesByCandidate: new WeakMap() }
+  const [, fallback] = await fetchGithubApkTagVersionCandidates(options)
+  const preview = await fetchGithubReleaseNotesSnapshot('1.8.0', fallback, options)
+  expect(preview.complete).toBe(true)
+  expect(preview.entries.map(entry => entry.notes)).toEqual(['- intermediate source', '- preview', '- fallback APK'])
+  expect(fetchImplementation).toHaveBeenCalledTimes(5)
+
+  const stable = await fetchGithubReleaseNotesSnapshot('1.8.0', fallback, { ...options, channel: 'stable' })
+  expect(stable.complete).toBe(true)
+  expect(stable.entries.map(entry => entry.notes)).toEqual(['- intermediate source', '- fallback APK'])
+  expect(fetchImplementation.mock.calls.filter(([url]) => url === historyUrl(1))).toHaveLength(2)
 })
 
 it('retains conflicting note snapshots under stable release identities and reuses tagged metadata', async () => {

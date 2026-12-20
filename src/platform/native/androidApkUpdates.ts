@@ -225,7 +225,7 @@ async function performApkUpdateCheck(
 ): Promise<ApkUpdateResult> {
   try {
     const snapshot = getVersionSnapshot()
-    const requestOptions = { channel, signal }
+    const requestOptions: GithubReleaseChannelRequestOptions = { channel, signal, notesByCandidate: new WeakMap() }
     const allReleases = await fetchGithubApkTagVersionCandidates(requestOptions)
     if (signal.aborted) return cancelledUpdateCheck()
     const tag = allReleases[0]
