@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.312",
-  "sourceAndroidVersionCode": 437,
-  "includedThroughCommit": "0e973ce49a232c6421c51ce5ef2a1f9a03c711d8",
+  "sourceVersion": "1.1.313",
+  "sourceAndroidVersionCode": 438,
+  "includedThroughCommit": "409ff74fe45bf2176c65b842fb0d7ee39ec4534c",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.311",
-    "previousVersionCommit": "cae3ebe14e146fa161cb9787525194e98728f3ee",
-    "previousIncludedThroughCommit": "6715b21bf062fa5f883d33f4c158103a2e70cf38",
+    "previousVersion": "1.1.312",
+    "previousVersionCommit": "087f44a4bdaeacb9aaf65a52032b1171dd5340cd",
+    "previousIncludedThroughCommit": "0e973ce49a232c6421c51ce5ef2a1f9a03c711d8",
     "verifiedLatestPushes": [
-      "ffe9a1f0c9b924d804d4365e63b6089104d702cd",
-      "e57c3e7e7d6d7f83b0b5869d17bd501a33514b25",
-      "7a03b59dba4003be29ca755996ffe59dd12e6c23",
-      "0e973ce49a232c6421c51ce5ef2a1f9a03c711d8"
+      "11ad7c2f8eab4281a4828b5b6c7d1cb9b6589841",
+      "409ff74fe45bf2176c65b842fb0d7ee39ec4534c"
     ],
-    "checkpointReason": "桌面会话创建可靠性修复支持本次源码补丁：租约前与提交前均复核返回快照和最新展示目标，离线或目标变化时停止旧操作，相同目标的新对象不误拦；仅在真正尝试create后启用outbox恢复。已静态确认socket关闭或读取失败可独立发布离线状态。项目替换用例仅作Port契约覆盖，普通UI重连替换bootstrap的链路未证实。生产改动此前通过两个文件合计204项隔离回归；补充断线后theme首轮88/89通过，既有minimal/light概览用例5000ms超时，在相同阈值下单例复查1通过、88跳过。新矩阵6项均通过，未取得单次89/89全绿；未变的117项SessionView沿用既有通过结果。两次补充运行的两类act警告与指定保护路径guard计数均为0，guard不代表绝对文件隔离。独立静态审查无阻塞项。未改跨端契约，不声称旧实现后端误建项目。独立语义类型检查、全仓检查、Native桥乱序时序与真机表现还没验证。所列源码提交已推送并核对远端main；工作流树未变且无push触发器，完整Actions运行清单因只读API的HTTP403限流还没验证。APK候选保持1.1.2 / 127，历史发布身份不变。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "设置写入可靠性修复支持本次源码补丁：写盘失败后继续编辑并回到内存值，仍保留重试入口与离开保护；成功写盘后的外部冲突允许输入当前值解除草稿，不改变普通回退行为。新增两条回归先红后绿，普通与browser两文件16项全部通过；其中重试用例调用真实持久化命令端口，浏览器用例覆盖同批输入、离开确认及显式放弃。独立只读复核无阻断项。模型目录缩小后保留搜索框的369项结果沿用既有验证。版本包含上个检查点后已推送的名称与标题匹配、日期显示等修复，本轮未重跑这些模块的既有检查。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。源码版本与Android版本码同步更新，APK候选、历史发布身份保持不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
