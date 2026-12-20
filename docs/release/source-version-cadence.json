@@ -17,20 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.315",
-  "sourceAndroidVersionCode": 440,
-  "includedThroughCommit": "a7ea8f68f34097785690481be5f8ae032fe78a69",
+  "sourceVersion": "1.1.316",
+  "sourceAndroidVersionCode": 441,
+  "includedThroughCommit": "7b8a5d0091cb5d206a8da74a53f0277f2b5fc38e",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.314",
-    "previousVersionCommit": "10fdb37e50ace7d48cdc420fcabe5828b697c514",
-    "previousIncludedThroughCommit": "0cb1342836e4aaa4b245efa39c3b28308ae71087",
+    "previousVersion": "1.1.315",
+    "previousVersionCommit": "4ec4150fc8483d017a6460ee6413d8e7bfd1714f",
+    "previousIncludedThroughCommit": "a7ea8f68f34097785690481be5f8ae032fe78a69",
     "verifiedLatestPushes": [
-      "132e87b070e3c76cf7346ed0ee19143ce7d7c909",
-      "d18ec62e3b6851afbf4d54efc288d043b72d8def",
-      "a7ea8f68f34097785690481be5f8ae032fe78a69"
+      "7b8a5d0091cb5d206a8da74a53f0277f2b5fc38e"
     ],
-    "checkpointReason": "技能与工作流保存结果的可靠性修复支持本次源码补丁：剪贴板与文件导入技能后先显示仓储返回的规范化记录；工作流启停保存成功后立即同步新状态；模板安装保存或已存在时同步已安装记录，回读失败不再显示为可安装。三项修复均新增回归并先红后绿，最终技能设置完整文件100项通过，包含保存拒绝和异常、读取重试不重复保存、其他技能保留及既有确认生命周期与锁路径。相关独立只读复核无阻断项，测试guard监测到的受保护文件读取计数为0。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。源码版本与Android版本码同步更新，APK候选、历史发布身份保持不变。不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "技能工具链注册的状态与生命周期修复支持本次源码补丁：持久化服务从完整注册记录生成目录快照，保存成功后才返回；技能页先采用快照再刷新，回读失败仍显示已注册；注册或刷新等待期间卸载页面后不再更新界面或弹出延迟提示，不发起额外回读，已开始的保存不取消。真实服务脚本与页面回归均先红后绿，最终技能设置完整文件107项通过，覆盖回读失败、只读重试、blocked/denied/reject和卸载边界；服务脚本覆盖完整目录一致性、旧记录保留、无额外回读及写入失败传播。独立只读复核无阻断项，测试guard监测到的受保护文件读取计数为0。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。源码版本与Android版本码同步更新，APK候选、历史发布身份保持不变。不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
