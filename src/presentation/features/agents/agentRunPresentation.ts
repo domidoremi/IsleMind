@@ -2,6 +2,13 @@ import { measureJsonCharacters, sanitizeTraceMetadataValue, sanitizeTraceDisplay
 import { decodeModelOperationBatch, isModelOperationConfirmationExpired, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantRun } from '@/modules/assistant-runtime'
 import type { TaskEffectActivity } from '@/modules/tasks'
 
+/** Preserve stored metadata even when its timestamp is outside the displayable date range. */
+export function agentRunDateLabel(timestamp: number, language?: string, format: 'date' | 'date-time' = 'date-time'): string {
+  const date = new Date(timestamp)
+  if (!Number.isFinite(date.getTime())) return '—'
+  return format === 'date' ? date.toLocaleDateString(language) : date.toLocaleString(language)
+}
+
 /** Display data only; approval still submits the exact rendered continuation identity. */
 export function agentConfirmationPreview(run: AssistantRun) {
   const pending = run.pendingModelOperation

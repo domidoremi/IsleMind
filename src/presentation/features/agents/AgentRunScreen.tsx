@@ -12,7 +12,7 @@ import type { AgentTaskPort } from './agentTaskPort'
 import type { AssistantRun, PendingModelOperation } from '@/modules/assistant-runtime'
 import { runBudgetTotals, type RunBudgetSnapshot } from '@/modules/assistant-runtime'
 import { sanitizeTraceDisplayText, stripPrivateProtocolText } from '@/core'
-import { agentConfirmationExpiry, agentConfirmationPreview, agentRecoveryMode, agentRunStatusLabelKey, agentRunTone } from './agentRunPresentation'
+import { agentConfirmationExpiry, agentConfirmationPreview, agentRecoveryMode, agentRunDateLabel, agentRunStatusLabelKey, agentRunTone } from './agentRunPresentation'
 import { AgentNotice } from './AgentNotice'
 import { AgentOperationActivities } from './AgentOperationActivities'
 import { AgentTaskEffects } from './AgentTaskEffects'
@@ -300,7 +300,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       </AgentSection> : null}
       <AgentSection title={t('taskExperience.executionDetails')} testID="agent-run-metadata">
         <Text selectable style={body}>{run.id}</Text>
-        <Text style={body}>{new Date(run.createdAt).toLocaleString(locale)}</Text>
+        <Text style={body}>{agentRunDateLabel(run.createdAt, locale)}</Text>
         <Text selectable style={body}>{run.providerId} · {run.model}</Text>
         {run.failure?.code ? <Text selectable style={body}>{sanitizeTraceDisplayText(run.failure.code, 120)}</Text> : null}
         {totals && budget ? <WorkspaceSurface role="support" style={{ gap: 8 }}>

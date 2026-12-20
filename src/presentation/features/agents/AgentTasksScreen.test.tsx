@@ -124,6 +124,36 @@ it('updates visible run dates after a language change without reloading or chang
   } finally { await view.unmount() }
 })
 
+it.each([
+  { name: 'outside the date range', createdAt: Number.MAX_SAFE_INTEGER, date: '—', dateTime: '—' },
+  ...[0, 8_640_000_000_000_000].map(createdAt => ({ name: `at ${createdAt}`, createdAt,
+    date: new Date(createdAt).toLocaleDateString('en'), dateTime: new Date(createdAt).toLocaleString('en') })),
+])('keeps saved run creation times readable $name', async ({ createdAt, date, dateTime }) => {
+  mockLanguage = 'en'; mockResolvedLanguage = 'en'
+  const fx = fixture({ createdAt, completedAt: createdAt, status: 'succeeded', lifecycleCheckpoint: undefined })
+  const listedRun = { ...fx.run, agentName: 'Research' }
+  fx.mocks.listRuns.mockResolvedValue([listedRun])
+  const open = jest.fn()
+  const view = await render(<>
+    <AgentTasksScreen runtime={fx.runtime} onOpenRun={open} onManageAgents={() => {}} />
+    <AgentRunScreen runtime={fx.runtime} runId={fx.run.id} onFreshRun={() => {}} onOpenRun={() => {}} />
+  </>)
+  try {
+    const row = await view.findByTestId('agent-task-run-1')
+    expect(row).toHaveProp('accessibilityLabel', `Research · agentTasks.status.succeeded · ${date}`)
+    expect(within(row).getByText(`taskExperience.conversationRun · ${date}`)).toBeTruthy()
+    await fireEvent.press(view.getByTestId('agent-run-metadata-toggle'))
+    expect(within(view.getByTestId('agent-run-metadata')).getByText(dateTime)).toBeTruthy()
+    expect(view.queryByText(/Invalid Date/)).toBeNull()
+    await fireEvent.press(row)
+    expect(open).toHaveBeenCalledWith(fx.run.id)
+    expect(fx.run.createdAt).toBe(createdAt)
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+    expect(fx.mocks.resume).not.toHaveBeenCalled()
+    expect(fx.mocks.approve).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it.each(['rejects', 'returns no diff'])('retries the same workspace edit preview after it %s without approving it', async outcome => {
   const pending = workspaceEditProposal('first')
   const fx = fixture({ status: 'awaiting-confirmation', pendingModelOperation: pending })
