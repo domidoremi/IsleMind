@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { AccessibilityInfo, Platform, TextInput } from 'react-native'
 import type { ConversationSummary, ConversationSummaryPage, ConversationSummaryPageInput, ConversationSummaryReader } from '@/modules/conversations'
 import { AgentTaskSourcePicker } from './AgentTaskSourcePicker'
@@ -27,6 +27,28 @@ async function setup(loadSummaryPage: ConversationSummaryReader['loadSummaryPage
   return { onClose, onSelect, onOpenChat, view: await render(<AgentTaskSourcePicker repository={{ loadSummaryPage }}
     onClose={onClose} onSelect={onSelect} onOpenChat={onOpenChat} />) }
 }
+
+it.each([
+  { name: 'an invalid future date', updatedAt: Number.MAX_SAFE_INTEGER, expected: '—' },
+  { name: 'an invalid past date', updatedAt: -Number.MAX_SAFE_INTEGER, expected: '—' },
+  ...[0, -8_640_000_000_000_000, 8_640_000_000_000_000].map(updatedAt => ({
+    name: `a valid date ${updatedAt}`, updatedAt, expected: new Date(updatedAt).toLocaleDateString('en'),
+  })),
+])('keeps the saved source selectable with $name', async ({ updatedAt, expected }) => {
+  const source = { ...summary('saved-date', 'Saved notes'), updatedAt }
+  const load = jest.fn(async () => ({ summaries: [source], hasMore: false }))
+  const picker = await setup(load)
+  try {
+    const row = await picker.view.findByTestId('agent-task-source-saved-date')
+    expect(within(row).getByText(expected)).toBeTruthy()
+    expect(within(row).queryByText('Invalid Date')).toBeNull()
+    await fireEvent.press(row)
+    expect(picker.onSelect).toHaveBeenCalledTimes(1)
+    expect(picker.onSelect).toHaveBeenCalledWith(source.id)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(source.updatedAt).toBe(updatedAt)
+  } finally { await picker.view.unmount() }
+})
 
 it('searches all saved titles from a fresh cursor and selects exactly the tapped ID', async () => {
   const load = jest.fn(async ({ query }: ConversationSummaryPageInput = {}) => query === 'budget notes'

@@ -166,18 +166,22 @@ function AgentTaskSourceResults({ repository, query, untitledTitle, titleRef, on
       </View> : <IsleButton compact testID="agent-task-sources-more" label={t('taskExperience.moreSources')}
         style={{ alignSelf: 'center', marginTop: 8 }} onPress={requestPage} />}
     </View> : null}
-    renderItem={({ item }) => <IslePressable ref={web && item.id === lastId ? lastRowRef : undefined}
+    renderItem={({ item }) => {
+      const date = new Date(item.updatedAt)
+      const dateLabel = Number.isFinite(date.getTime()) ? date.toLocaleDateString(i18n?.resolvedLanguage ?? i18n?.language) : '—'
+      return <IslePressable ref={web && item.id === lastId ? lastRowRef : undefined}
       testID={`agent-task-source-${item.id}`} accessibilityRole="button"
       onPress={() => onSelect(item.id)} style={[styles.row, { borderBottomColor: colors.ui.section.divider }]}>
       <AppIcon name="conversation" size={18} color={colors.textSecondary} />
       <View style={styles.rowCopy}>
         <Text numberOfLines={2} style={[design.semantic.typography.label, { color: colors.text }]}>{item.title.trim() || untitledTitle}</Text>
         <Text style={[design.semantic.typography.caption, { color: colors.textSecondary }]}>
-          {new Date(item.updatedAt).toLocaleDateString(i18n?.resolvedLanguage ?? i18n?.language)}
+          {dateLabel}
         </Text>
       </View>
       <AppIcon name="back-next" size={16} color={colors.textTertiary} />
-    </IslePressable>} />
+    </IslePressable>
+    }} />
   </>
 }
 
