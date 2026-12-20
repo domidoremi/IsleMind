@@ -143,7 +143,7 @@ export async function applyAndPersistToolchainControlPlaneAction(input: {
   payloadsByToolId?: Record<string, Record<string, unknown>>
   runtimePreference?: ToolchainRuntimeKind[]
   now?: number
-}): Promise<ToolchainControlPlaneActionApplicationResult> {
+}): Promise<ToolchainControlPlaneActionApplicationResult & { catalogSnapshot?: ToolchainControlPlaneCatalogSnapshot }> {
   const [skills, mcpServers, existingRegistrationRecords] = await Promise.all([
     listSkills(),
     listMcpServers(),
@@ -161,11 +161,24 @@ export async function applyAndPersistToolchainControlPlaneAction(input: {
     runtimePreference: input.runtimePreference,
     now: input.now,
   })
-  if (result.ok && result.application?.registrationEnvelope) {
+  const application = result.application
+  if (result.ok && application?.registrationEnvelope) {
+    const catalogSnapshot = application.status === 'applied' ? buildControlPlaneCatalogSnapshot({
+      skills,
+      mcpServers,
+      registrationRecords: application.registrationEnvelope.records,
+      runtimes: input.runtimes,
+      permissionGrants: input.permissionGrants,
+      requestedScopesByToolId: input.requestedScopesByToolId,
+      runtimePreference: input.runtimePreference,
+      projectId: input.actionRequest.projectId,
+      now: application.appliedAt,
+    }) : undefined
     await writeApplicationDataRecord(
       TOOLCHAIN_CATALOG_STORAGE_KEY,
-      result.application.registrationEnvelope,
+      application.registrationEnvelope,
     )
+    if (catalogSnapshot) return { ...result, catalogSnapshot }
   }
   return result
 }

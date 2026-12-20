@@ -337,6 +337,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   }
 
   async function registerSkillInToolchain(skill: SkillDefinition) {
+    const signal = lifetime.current?.signal
     if (!toolchainCatalog) {
       await refresh()
       return
@@ -352,7 +353,12 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       return
     }
     const result = await applyAndPersistToolchainControlPlaneAction({ actionRequest: actionRequest.request })
+    if (signal?.aborted) return
+    if (result.ok && result.application?.status === 'applied' && result.catalogSnapshot) {
+      setToolchainCatalog(result.catalogSnapshot)
+    }
     await refresh()
+    if (signal?.aborted) return
     dialog.toast({
       title: result.ok && result.application?.status === 'applied'
         ? t('skills.toolchainRegistered')

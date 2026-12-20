@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { Platform } from 'react-native'
 import { SkillSettingsContent } from './SkillSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
@@ -27,6 +27,9 @@ const mockPicker = jest.fn()
 const mockImportRead = jest.fn()
 const mockImportCleanup = jest.fn()
 const mockReferences = jest.fn()
+const mockToolchainCatalogRead = jest.fn()
+const mockToolchainActionRequest = jest.fn()
+const mockToolchainRegister = jest.fn()
 let mockSkillActions: Record<string, () => void> = {}
 // Keep provider selection and parameter policies real without loading unrelated runtimes.
 jest.mock('@/modules/providers', () => ({
@@ -85,7 +88,12 @@ jest.mock('@/bootstrap/workflowSkills', () => ({
   saveApprovedWorkflowSkillSuggestion: (...args: unknown[]) => mockWorkflowSuggestionSave(...args),
 }))
 jest.mock('@/bootstrap/pluginManifest', () => ({}))
-jest.mock('@/bootstrap/toolchainControlPlane', () => ({ buildPersistedToolchainCatalogSnapshot: async () => ({ androidControlPlane: { registeredToolCards: [] } }), createPortableSkillToolchainManifest: (skill: any) => ({ id: skill.id }) }))
+jest.mock('@/bootstrap/toolchainControlPlane', () => ({
+  buildPersistedToolchainCatalogSnapshot: () => mockToolchainCatalogRead(),
+  createPortableSkillToolchainManifest: (skill: any) => ({ id: skill.id }),
+  createControlPlaneActionRequest: (...args: unknown[]) => mockToolchainActionRequest(...args),
+  applyAndPersistToolchainControlPlaneAction: (...args: unknown[]) => mockToolchainRegister(...args),
+}))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ providers: mockProviders, settings: { skillsEnabled: mockEnabled }, updateSettings: jest.fn() }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal'), canonicalThemeId: 'minimal' }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
@@ -150,6 +158,9 @@ beforeEach(() => {
   mockImportRead.mockResolvedValue('payload')
   mockImportCleanup.mockResolvedValue(undefined)
   mockReferences.mockReset().mockResolvedValue({ tools: [], knowledge: [] })
+  mockToolchainCatalogRead.mockReset().mockResolvedValue({ androidControlPlane: { registeredToolCards: [] } })
+  mockToolchainActionRequest.mockReset().mockReturnValue({ ok: true, request: { actionId: 'register-skill' } })
+  mockToolchainRegister.mockReset().mockResolvedValue({ ok: true, application: { status: 'applied' } })
   mockWorkflowStateSave.mockReset().mockResolvedValue({ ok: true })
   mockWorkflowSuggestionSave.mockReset().mockResolvedValue({ ok: true, status: 'saved' })
   mockSkills = [{ id: 'existing', name: 'Saved skill', systemPrompt: 'Existing prompt', tags: [], layer: 'base', priority: 0, updatedAt: 1 }]
@@ -553,6 +564,95 @@ it.each((['clipboard', 'file'] as const).flatMap(source =>
   expect(mockImportRead).toHaveBeenCalledTimes(source === 'file' ? 1 : 0)
   expect(mockImportCleanup).toHaveBeenCalledTimes(source === 'file' ? 1 : 0)
   expect(mockDelete).not.toHaveBeenCalled()
+})
+
+it.each(['skills', 'toolchain'] as const)('keeps a committed toolchain registration visible after %s readback fails and retries only the read', async readSource => {
+  const original = mockSkills[0]
+  const other = { ...original, id: 'other', name: 'Other skill' }
+  mockSkills.push(other)
+  const registeredCatalog = { androidControlPlane: { registeredToolCards: [{ kind: 'skill', toolId: original.id }] } }
+  mockToolchainRegister.mockImplementationOnce(async () => {
+    mockToolchainCatalogRead.mockResolvedValue(registeredCatalog)
+    const failure = new Error('catalog temporarily unavailable')
+    if (readSource === 'skills') mockList.mockRejectedValueOnce(failure)
+    else mockToolchainCatalogRead.mockRejectedValueOnce(failure)
+    return { ok: true, application: { status: 'applied' }, catalogSnapshot: registeredCatalog }
+  })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  const targetCard = () => within(screen.getByTestId(`skill-card-${original.id}`))
+  const otherCard = () => within(screen.getByTestId(`skill-card-${other.id}`))
+  await fireEvent.press(targetCard().getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(targetCard().getByLabelText('skills.registerToolchain'))
+  expect(mockToolchainActionRequest).toHaveBeenCalledWith({
+    snapshot: { registeredToolCards: [] }, actionKind: 'register-app-action', toolId: original.id,
+  })
+  expect(mockToolchainRegister).toHaveBeenCalledWith({ actionRequest: { actionId: 'register-skill' } })
+  expect(targetCard().queryByLabelText('skills.registerToolchain')).toBeNull()
+  expect(targetCard().getByText('skills.toolchainRegistered')).toBeTruthy()
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.toolchainRegistered', tone: 'mint' }))
+  await fireEvent.press(otherCard().getByLabelText('capabilityExperience.moreActions'))
+  expect(otherCard().getByLabelText('skills.registerToolchain')).toBeEnabled()
+  const skillReads = mockList.mock.calls.length
+  const catalogReads = mockToolchainCatalogRead.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(mockList).toHaveBeenCalledTimes(skillReads + 1)
+  expect(mockToolchainCatalogRead).toHaveBeenCalledTimes(catalogReads + 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(targetCard().getByText('skills.toolchainRegistered')).toBeTruthy()
+  expect(otherCard().getByLabelText('skills.registerToolchain')).toBeEnabled()
+  expect(mockToolchainRegister).toHaveBeenCalledTimes(1)
+  expect(mockToolchainActionRequest).toHaveBeenCalledTimes(1)
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it.each(['blocked', 'denied', 'reject'] as const)('does not mark a skill registered when toolchain persistence is %s', async outcome => {
+  if (outcome === 'reject') mockToolchainRegister.mockRejectedValueOnce(new Error('storage unavailable'))
+  else mockToolchainRegister.mockResolvedValueOnce({ ok: outcome === 'blocked', application: { status: 'blocked' } })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+  const reads = mockToolchainCatalogRead.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('skills.registerToolchain'))
+  expect(screen.getByLabelText('skills.registerToolchain')).toBeEnabled()
+  expect(screen.queryByText('skills.toolchainRegistered')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.toolchainRegistered' }))
+  expect(mockToolchainRegister).toHaveBeenCalledTimes(1)
+  expect(mockToolchainCatalogRead).toHaveBeenCalledTimes(reads + (outcome === 'reject' ? 0 : 1))
+  if (outcome === 'reject') expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+  else expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.toolchainRegistrationFailed', tone: 'amber' }))
+  await screen.unmount()
+})
+
+it.each(['registration', 'readback'] as const)('does not notify or start another read after unmounting during toolchain %s', async stage => {
+  const registeredCatalog = { androidControlPlane: { registeredToolCards: [{ kind: 'skill', toolId: mockSkills[0].id }] } }
+  const result = { ok: true, application: { status: 'applied' }, catalogSnapshot: registeredCatalog }
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+  const initialSkillReads = mockList.mock.calls.length
+  const initialCatalogReads = mockToolchainCatalogRead.mock.calls.length
+  if (stage === 'registration') {
+    mockToolchainRegister.mockImplementationOnce(async () => { await pending; return result })
+  } else {
+    mockToolchainRegister.mockResolvedValueOnce(result)
+    mockToolchainCatalogRead.mockImplementationOnce(async () => { await pending; return registeredCatalog })
+  }
+  await fireEvent.press(screen.getByLabelText('skills.registerToolchain'))
+  expect(mockToolchainRegister).toHaveBeenCalledTimes(1)
+  const readbackCount = stage === 'readback' ? 1 : 0
+  expect(mockList).toHaveBeenCalledTimes(initialSkillReads + readbackCount)
+  expect(mockToolchainCatalogRead).toHaveBeenCalledTimes(initialCatalogReads + readbackCount)
+  await screen.unmount()
+  await act(async () => { finish(); await pending })
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockList).toHaveBeenCalledTimes(initialSkillReads + readbackCount)
+  expect(mockToolchainCatalogRead).toHaveBeenCalledTimes(initialCatalogReads + readbackCount)
+  expect(mockToolchainRegister).toHaveBeenCalledTimes(1)
 })
 
 it('does not persist clipboard input that arrives after its screen unmounts', async () => {

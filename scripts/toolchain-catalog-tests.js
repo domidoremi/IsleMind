@@ -16,6 +16,8 @@ let skillLoadCalls = 0
 let mcpLoadCalls = 0
 let activeCatalogLoadProbe = null
 let storageReadFailure = null
+let storageWriteFailure = null
+let storageReadFailureAfterWrite = null
 
 registerTypeScriptSupport()
 
@@ -27,6 +29,7 @@ const {
   exportRegisteredCatalog,
   importRegisteredCatalog,
 } = toolchainControlPlane
+const { createDefaultToolchainRuntimes } = require('../src/bootstrap/toolchainComposition.ts')
 
 function registerTypeScriptSupport() {
   Module._resolveFilename = function resolveAlias(request, parent, isMain, options) {
@@ -61,7 +64,9 @@ function registerTypeScriptSupport() {
         },
         writeApplicationDataRecord: async (key, value) => {
           storageSaveCalls += 1
+          if (storageWriteFailure) throw storageWriteFailure
           persistedValues.set(key, value)
+          if (storageReadFailureAfterWrite) storageReadFailure = storageReadFailureAfterWrite
         },
       }
     }
@@ -256,6 +261,89 @@ async function run() {
   assert.equal(restoredCatalog.androidControlPlane.registeredToolCards.some((card) => card.toolId === portableSkill.id), true, 'persisted registration records feed Android control-plane cards')
   assert.equal(JSON.stringify(persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')).includes(CATALOG_SECRET), false, 'persisted registration state omits skill prompts, endpoint queries, and secrets')
 
+  const additionalRegistrationRequest = createToolchainControlPlaneActionRequest({
+    snapshot: snapshot.androidControlPlane,
+    actionKind: 'register-app-action',
+    toolId: 'islemind.registry.list',
+    now: 2_000_000_000_010,
+  })
+  assert.equal(additionalRegistrationRequest.ok, true, 'the existing official registry tool supports another real registration')
+  const registrationContext = {
+    runtimes: createDefaultToolchainRuntimes(2_000_000_000_011).filter((runtime) => runtime.id !== 'termux-local'),
+    permissionGrants: [{ permission: 'task.run' }],
+    requestedScopesByToolId: { [mcpTool.id]: { networkHosts: ['mcp.example.test'] } },
+    runtimePreference: ['desktop', 'android-app', 'remote'],
+    now: 2_000_000_000_011,
+  }
+  const loadsBeforeAdditionalRegistration = { skills: skillLoadCalls, mcp: mcpLoadCalls, storage: storageLoadCalls }
+  const savesBeforeAdditionalRegistration = storageSaveCalls
+  storageReadFailureAfterWrite = new Error('injected read failure after a successful registration write')
+  let additionalRegistrationResult
+  try {
+    additionalRegistrationResult = await applyAndPersistToolchainControlPlaneAction({
+      ...registrationContext,
+      actionRequest: additionalRegistrationRequest.request,
+    })
+  } finally {
+    storageReadFailureAfterWrite = null
+    storageReadFailure = null
+  }
+  assert.equal(additionalRegistrationResult.ok, true, 'successful registration does not depend on a storage readback')
+  assert.equal(additionalRegistrationResult.application?.status, 'applied', 'the additional registration reaches the applied state')
+  assert.equal(storageSaveCalls, savesBeforeAdditionalRegistration + 1, 'registration with a returned catalog performs one durable write')
+  assert.deepEqual(
+    { skills: skillLoadCalls, mcp: mcpLoadCalls, storage: storageLoadCalls },
+    {
+      skills: loadsBeforeAdditionalRegistration.skills + 1,
+      mcp: loadsBeforeAdditionalRegistration.mcp + 1,
+      storage: loadsBeforeAdditionalRegistration.storage + 1,
+    },
+    'preparing the post-registration catalog performs no additional skills, MCP, or storage read',
+  )
+  const registrationCatalog = additionalRegistrationResult.catalogSnapshot
+  assert.ok(registrationCatalog, 'an applied persisted registration returns its complete catalog snapshot')
+  const additionalEnvelope = persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')
+  assert.equal(additionalEnvelope.recordCount, 2, 'another real registration preserves the previously persisted record')
+  assert.deepEqual(
+    additionalEnvelope.records.find((record) => record.toolId === portableSkill.id),
+    persistedRegistrationEnvelope.records[0],
+    'the existing registration record remains unchanged',
+  )
+  assert.deepEqual(
+    registrationCatalog.androidControlPlane.registeredToolCards.map((card) => card.toolId).sort(),
+    [portableSkill.id, 'islemind.registry.list'].sort(),
+    'the returned catalog includes both the existing and newly registered tools',
+  )
+  assert.equal(registrationCatalog.androidControlPlane.registeredCounts.total, additionalEnvelope.recordCount, 'returned registration counts include the full persisted envelope')
+  assert.deepEqual(registrationCatalog.androidControlPlane.registryCounts, registrationCatalog.registry.counts, 'returned registry and control-plane counts agree')
+  assert.deepEqual(registrationCatalog.androidControlPlane.installCounts, registrationCatalog.installPlan.counts, 'returned install-plan and control-plane counts agree')
+  assert.equal(registrationCatalog.androidControlPlane.doctorStatus, registrationCatalog.doctor.status, 'returned doctor and control-plane status agree')
+  const restoredRegistrationCatalog = await buildPersistedToolchainCatalogSnapshot({
+    ...registrationContext,
+    projectId: additionalRegistrationRequest.request.projectId,
+    now: additionalRegistrationResult.application.appliedAt,
+  })
+  assert.deepEqual(registrationCatalog, restoredRegistrationCatalog, 'the returned complete catalog matches a later persisted build with the mutation inputs')
+
+  const envelopeBeforeWriteFailure = persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG')
+  const savesBeforeWriteFailure = storageSaveCalls
+  storageWriteFailure = new Error('injected toolchain registration write failure')
+  try {
+    await assert.rejects(
+      () => applyAndPersistToolchainControlPlaneAction({
+        ...registrationContext,
+        actionRequest: additionalRegistrationRequest.request,
+        now: 2_000_000_000_012,
+      }),
+      (error) => error === storageWriteFailure,
+      'a rejected registration write propagates instead of returning a successful catalog',
+    )
+  } finally {
+    storageWriteFailure = null
+  }
+  assert.equal(storageSaveCalls, savesBeforeWriteFailure + 1, 'a rejected registration write is attempted exactly once')
+  assert.equal(persistedValues.get('TOOLCHAIN_REGISTERED_CATALOG'), envelopeBeforeWriteFailure, 'a rejected write leaves the persisted registrations unchanged')
+
   const noGrantSnapshot = await buildPersistedToolchainCatalogSnapshot({
     now: 2_000_000_000_004,
     permissionGrants: [],
@@ -277,6 +365,7 @@ async function run() {
   })
   assert.equal(grantPermissionResult.ok, true, 'non-registration control-plane action still applies')
   assert.equal(grantPermissionResult.application?.registrationEnvelope, undefined, 'non-registration action produces no registration envelope')
+  assert.equal(Object.hasOwn(grantPermissionResult, 'catalogSnapshot'), false, 'an action without a registration envelope does not attach a catalog snapshot')
   assert.equal(storageSaveCalls, savesBeforeNoEnvelope, 'successful action without a registration envelope does not write catalog storage')
 
   const savesBeforeFailure = storageSaveCalls
@@ -285,6 +374,7 @@ async function run() {
     now: 2_000_000_000_007,
   })
   assert.equal(rejectedApplication.ok, false, 'forged control-plane request fails closed')
+  assert.equal(Object.hasOwn(rejectedApplication, 'catalogSnapshot'), false, 'a failed action does not attach a catalog snapshot')
   assert.equal(storageSaveCalls, savesBeforeFailure, 'failed control-plane application does not write catalog storage')
 
   console.log('Toolchain persisted catalog tests passed')
