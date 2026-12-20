@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.331",
-  "sourceAndroidVersionCode": 456,
-  "includedThroughCommit": "f50580c7223c6590c1e04895d22fecb4c64b62cf",
+  "sourceVersion": "1.1.332",
+  "sourceAndroidVersionCode": 457,
+  "includedThroughCommit": "2183edaba7e38c3f64e4b7e09b82bf26b38cf4df",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.330",
-    "previousVersionCommit": "6ffa98da94673c16ab9cd9a40ecb00659093821c",
-    "previousIncludedThroughCommit": "d056d3e6db80be87f1f1cefbf17513b21b69f6ab",
+    "previousVersion": "1.1.331",
+    "previousVersionCommit": "0eb1503fa38660b4ea2a234fd19e576df2835ebe",
+    "previousIncludedThroughCommit": "f50580c7223c6590c1e04895d22fecb4c64b62cf",
     "verifiedLatestPushes": [
-      "f50580c7223c6590c1e04895d22fecb4c64b62cf"
+      "2183edaba7e38c3f64e4b7e09b82bf26b38cf4df"
     ],
-    "checkpointReason": "文档列表、单篇文档和快照读取取消后，SQLite 队列会跳过未派发的查询；已派发的快照读取返回后会在解析前检查取消状态。修复影响文档预览和文档库的响应性，按补丁版本升至 1.1.331，Android versionCode 从 455 递增至 456。SQLite 集成测试 404/404、文档选择器和队列等测试 59/59、全仓 TypeScript 检查通过。Android 真机和浏览器实际存储行为还没验证。"
+    "checkpointReason": "内置联网搜索在首个请求或响应读取卡住时能按时切换备用服务，取消后不再等待底层请求结束。该修复直接影响搜索可用性，按补丁版本升至 1.1.332，Android versionCode 从 456 递增至 457。搜索适配器 17/17、运行时 15/15 离线测试和全仓 TypeScript 检查通过。真实网络和 Android 真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
