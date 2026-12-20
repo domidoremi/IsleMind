@@ -28,6 +28,15 @@ const mockImportRead = jest.fn()
 const mockImportCleanup = jest.fn()
 const mockReferences = jest.fn()
 let mockSkillActions: Record<string, () => void> = {}
+// Keep provider selection and parameter policies real without loading unrelated runtimes.
+jest.mock('@/modules/providers', () => ({
+  ...jest.requireActual('@/modules/providers/providerRegistry'),
+  ...jest.requireActual('@/modules/providers/providerParameterDefaults'),
+  ...jest.requireActual('@/modules/providers/providerModelSelection'),
+  ...jest.requireActual('@/modules/providers/providerModelCatalog'),
+  ...jest.requireActual('@/modules/providers/providerCompatibilityCatalog'),
+  ...jest.requireActual('@/modules/providers/providerFireworksReasoning'),
+}))
 jest.mock('expo-router', () => ({
   useNavigation: jest.fn(),
   useFocusEffect: (callback: () => void | (() => void)) => {
@@ -532,6 +541,47 @@ it('does not delete a skill after the pending confirmation loses its screen life
   expect(options.signal?.aborted).toBe(true)
 })
 
+it('keeps a committed skill deletion visible when catalog readback fails and retries only the read', async () => {
+  const original = mockSkills[0]
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+  mockDelete.mockImplementationOnce(async id => { mockSkills = mockSkills.filter(skill => skill.id !== id) })
+  mockList.mockRejectedValueOnce(new Error('catalog temporarily unavailable'))
+  await fireEvent.press(screen.getByLabelText('common.delete'))
+  expect(mockSkills).toEqual([])
+  expect(screen.queryByText(original.name)).toBeNull()
+  expect(screen.queryByLabelText('common.delete')).toBeNull()
+  expect(screen.getByText('skills.empty')).toBeTruthy()
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  expect(mockDelete).toHaveBeenCalledWith(original.id, { expectedSkill: original, signal: expect.any(AbortSignal) })
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.deleted', message: original.name }))
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(mockList).toHaveBeenCalledTimes(reads + 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByText('skills.empty')).toBeTruthy()
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockUpsert).not.toHaveBeenCalled()
+})
+
+it('keeps the saved skill visible when its deletion is rejected before persistence', async () => {
+  const original = mockSkills[0]
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+  mockDelete.mockRejectedValueOnce(Object.assign(new Error('concurrent edit'), { name: 'ConversationSkillConflictError' }))
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('common.delete'))
+  expect(mockSkills).toEqual([original])
+  expect(screen.getByText(original.name)).toBeTruthy()
+  expect(screen.getByLabelText('common.delete')).toBeEnabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict')
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.deleted' }))
+})
+
 it('requires an explicit cancelable confirmation before an import replaces a saved ID', async () => {
   mockClipboard.mockResolvedValue('payload')
   mockImport.mockReturnValue({ ok: true, skill: { ...mockSkills[0], systemPrompt: 'Imported replacement' } })
@@ -578,6 +628,7 @@ describe('skill confirmation focus lifetime', () => {
   it.each(['import', 'delete', 'state', 'template'] as const)('retires an old %s approval on blur without releasing its pending lock', async action => {
     const confirmation = deferred<boolean>()
     mockConfirm.mockReturnValueOnce(confirmation.promise)
+    if (action === 'delete') mockDelete.mockImplementationOnce(async id => { mockSkills = mockSkills.filter(skill => skill.id !== id) })
     const { screen, label, press, adapter, focus } = await confirmationScreen(action)
     try {
       await act(async () => { press() })
@@ -606,7 +657,14 @@ describe('skill confirmation focus lifetime', () => {
       expect(mockConfirm).toHaveBeenCalledTimes(2)
       expect(mockConfirm.mock.calls[1][0].signal).not.toBe(signal)
       expect(mockConfirm.mock.calls[1][0].signal.aborted).toBe(false)
-      expect(screen.getByLabelText(label)).toBeEnabled()
+      if (action === 'delete') {
+        await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.deleted' })))
+        expect(mockSkills).toEqual([])
+        expect(screen.getByText('skills.empty')).toBeTruthy()
+        expect(screen.queryByLabelText(label)).toBeNull()
+      } else {
+        expect(screen.getByLabelText(label)).toBeEnabled()
+      }
     } finally {
       await act(async () => { confirmation.resolve(false); await confirmation.promise.catch(() => undefined) })
       await screen.unmount()

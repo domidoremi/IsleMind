@@ -631,6 +631,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     }), async () => {
       await deleteSkill(skill.id, { expectedSkill: expected, signal })
       if (signal?.aborted) return
+      setSkills(current => current.filter(item => item.id !== skill.id))
       if (editingSkillId === skill.id) resetForm()
       await refresh()
       if (signal?.aborted) return
