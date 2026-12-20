@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Full update notes](docs/release/v1.1.329.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Full update notes](docs/release/v1.1.330.md)
 
 ### What’s new in the source
 
-- Manual update checks can be canceled and retried right away; switching channels clears old prompts and labels the last checked channel.
-- Startup cleanup keeps newly prepared update packages, and leftover interrupted downloads are removed on the next launch.
+- On narrow screens, the multi-select toolbar puts its actions on a dedicated second row.
+- Update checks can be canceled and retried immediately, and startup cleanup keeps prepared update packages.
 
 ## Development setup
 
