@@ -263,7 +263,9 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
         return response
       } catch (error) {
         throwIfAborted(input.signal)
-        if (server.transport === 'streamable-http' && shouldInvalidateMcpNegotiation(error)) {
+        // A parallel request may already have replaced this negotiation or
+        // started its successor. An old response only owns its captured session.
+        if (server.transport === 'streamable-http' && session === negotiatedSession && shouldInvalidateMcpNegotiation(error)) {
           session = undefined
           initialization = undefined
           sessionGeneration += 1

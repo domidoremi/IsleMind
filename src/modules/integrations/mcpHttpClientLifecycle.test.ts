@@ -1,0 +1,105 @@
+import { createMcpHttpClient } from './mcpHttpClient'
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(settle => { resolve = settle })
+  return { promise, resolve }
+}
+
+function fixture(mode: 'latest' | 'legacy', holdReplacement: boolean) {
+  const oldStarted = deferred<void>()
+  const releaseOld = deferred<void>()
+  const replacementStarted = deferred<void>()
+  const releaseReplacement = deferred<void>()
+  const requests: { method: string; name?: string; sessionId?: string }[] = []
+  let negotiations = 0
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    const request = JSON.parse(String(init?.body))
+    requests.push({
+      method: request.method, name: request.params.name,
+      sessionId: (init?.headers as Record<string, string>)['Mcp-Session-Id'],
+    })
+    const respond = (result: Record<string, unknown>, sessionId?: string) => ({
+      ok: true, status: 200,
+      headers: { get: (name: string) => name.toLowerCase() === 'mcp-session-id' ? sessionId ?? null : null },
+      text: async () => JSON.stringify({ jsonrpc: '2.0', id: request.id, result }),
+    }) as unknown as Response
+    if (request.method === 'server/discover') {
+      negotiations += 1
+      if (negotiations === 2) {
+        replacementStarted.resolve()
+        if (holdReplacement) await releaseReplacement.promise
+      }
+      if (mode === 'legacy') {
+        return { ok: false, status: 404, headers: { get: () => null }, text: async () => '' } as unknown as Response
+      }
+      return respond({ supportedVersions: ['2026-07-28'], capabilities: { tools: {} } })
+    }
+    if (request.method === 'initialize') {
+      return respond({ protocolVersion: '2025-03-26', capabilities: { tools: {} } }, `session-${negotiations}`)
+    }
+    if (request.method === 'notifications/initialized') return respond({})
+    if (request.method !== 'tools/call') throw new Error(`Unexpected MCP request: ${request.method}`)
+    if (request.params.name === 'old') {
+      oldStarted.resolve()
+      await releaseOld.promise
+    }
+    if (request.params.name === 'old' || request.params.name === 'expire') {
+      return {
+        ok: true, status: 200, headers: { get: () => null },
+        text: async () => JSON.stringify({
+          jsonrpc: '2.0', id: request.id,
+          error: { code: -32000, message: 'No valid session ID provided' },
+        }),
+      } as unknown as Response
+    }
+    return respond({ content: [{ type: 'text', text: 'ready' }] })
+  }
+  const client = createMcpHttpClient({
+    id: 'remote', url: 'https://example.invalid/mcp', transport: 'streamable-http',
+  }, { fetch })
+  const call = (name: string) => client.request('tools/call', { name, arguments: {} })
+  return {
+    client, call, requests, oldStarted, releaseOld, replacementStarted, releaseReplacement,
+    negotiations: () => negotiations,
+  }
+}
+
+describe.each(['latest', 'legacy'] as const)('%s MCP negotiation ownership', mode => {
+  it.each([false, true])('preserves a replacement when an old failure arrives (pending: %s)', async pending => {
+    const f = fixture(mode, pending)
+    await f.client.initialize()
+    const old = f.call('old').then(
+      value => ({ value, error: undefined }),
+      (error: unknown) => ({ value: undefined, error }),
+    )
+    let replacement: ReturnType<typeof f.client.initialize> | undefined
+    try {
+      await f.oldStarted.promise
+      await expect(f.call('expire')).rejects.toThrow('No valid session ID provided')
+      expect(f.client.getNegotiatedProtocolVersion()).toBeUndefined()
+
+      replacement = f.client.initialize()
+      await f.replacementStarted.promise
+      if (!pending) await replacement
+
+      f.releaseOld.resolve()
+      expect((await old).error).toMatchObject({ message: 'No valid session ID provided' })
+      if (!pending) {
+        expect(f.client.getNegotiatedProtocolVersion()).toBe(mode === 'latest' ? '2026-07-28' : '2025-03-26')
+      }
+      f.releaseReplacement.resolve()
+      await replacement
+      await expect(f.call('read')).resolves.toMatchObject({ result: { content: [{ text: 'ready' }] } })
+
+      expect(f.negotiations()).toBe(2)
+      expect(f.requests.filter(request => request.method === 'tools/call').map(request => request.name))
+        .toEqual(['old', 'expire', 'read'])
+      expect(f.requests.at(-1)?.sessionId).toBe(mode === 'legacy' ? 'session-2' : undefined)
+    } finally {
+      f.releaseOld.resolve()
+      f.releaseReplacement.resolve()
+      await Promise.allSettled([old, replacement])
+    }
+  })
+})
