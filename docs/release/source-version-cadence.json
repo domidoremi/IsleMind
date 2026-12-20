@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.319",
-  "sourceAndroidVersionCode": 444,
-  "includedThroughCommit": "4620963a151ab16d00d1a4f4991f209d94f428e8",
+  "sourceVersion": "1.1.320",
+  "sourceAndroidVersionCode": 445,
+  "includedThroughCommit": "f351d672510325cbd1caf7e57bfc6c9d929227c3",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.318",
-    "previousVersionCommit": "77b95ede09d3e0bb8e87af37ddd3046367350abd",
-    "previousIncludedThroughCommit": "49961be8cc1955a06c21f26799b6061aa8323a64",
+    "previousVersion": "1.1.319",
+    "previousVersionCommit": "8011b8fd2ff51d6626a5bc563e34113c7e0654dc",
+    "previousIncludedThroughCommit": "4620963a151ab16d00d1a4f4991f209d94f428e8",
     "verifiedLatestPushes": [
-      "4620963a151ab16d00d1a4f4991f209d94f428e8"
+      "696e5b94af66b90f42966cff4b51553998e0b78b",
+      "f351d672510325cbd1caf7e57bfc6c9d929227c3"
     ],
-    "checkpointReason": "技能页改为按选中技能生成单项工具链注册请求，修复普通技能超过共享展示窗口后仍有按钮却无法注册的问题；共享48张卡片、80个技能上限及既有快照、请求和持久化来源校验保持不变。原42技能请求已动态复现失败，新增页面回归先红后绿，技能页109项测试及完整持久化目录脚本通过；41/42/80技能覆盖单目标请求、持久化回读、一次保存、完整注册标识保留和目标删除后拒绝旧请求，保护guard拦截计数均为0，独立只读复核无阻断项。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。依据技能注册核心操作的用户可见修复更新源码补丁版本和Android版本码，APK候选及历史发布身份保持不变；不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "工具链注册的完整读改写与目录清理共用串行队列，修复多个成功注册互相覆盖，以及清空资料后在途旧写入恢复注册记录的问题；原始存储错误仍传回调用者，失败后队列和清理可以重试。新增并发回归在修复前复现记录丢失，修复后完整持久化目录脚本通过；独立reset组合根2项测试验证清理等待、失败保留和重试，解析转译与暂存差异检查通过，WIP读取拦截计数均为0，独立只读复核无阻断项。修复提交已推送并核对远端main；远端6个工作流与本地一致，未配置普通push触发，Actions完整任务清单查询因GitHub API限流还没验证。原provider reset完整suite因依赖用户WIP未验证，全仓类型检查、完整应用及Android真机还没验证。依据数据正确性和清空资料可靠性的修复更新源码补丁版本及Android版本码；APK候选和历史发布身份保持不变，不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

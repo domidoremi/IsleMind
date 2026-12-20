@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.319` |
-| ソースの Android バージョンコード | `444` |
+| 現在のソースバージョン | `1.1.320` |
+| ソースの Android バージョンコード | `445` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,9 +61,10 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
-- スキルが多い場合に、一部のスキルをツールチェーンに登録できない問題を修正しました。
+- 複数のツールを同時に登録すると、一部の登録が失われる問題を修正しました。
+- データを消去する際は処理中のツール登録を待ち、古い記録が再び現れないようにしました。
 
-[更新内容の全文](docs/release/v1.1.319.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.320.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 
