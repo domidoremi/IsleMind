@@ -706,6 +706,79 @@ it.each((['enabled', 'disabled'] as const).flatMap(initialState =>
   }
 })
 
+it.each(['saved', 'already_saved'] as const)('keeps a committed workflow template visible after readback fails (%s)', async status => {
+  const original = mockSkills[0]
+  const workflow = { id: 'fixture-workflow', name: 'Fixture workflow', description: 'Reviewed workflow', acceptanceChecks: [], permissionCeiling: 'read-only', steps: [] }
+  const saved = { ...original, id: `${workflow.id}-skill`, name: 'Normalized saved workflow', systemPrompt: 'Normalized workflow instructions', workflow: true, workflowId: workflow.id, workflowState: 'disabled', updatedAt: 2 }
+  mockWorkflowTemplates = [workflow]
+  mockSkills = status === 'already_saved' ? [original, saved] : [original]
+  mockList.mockResolvedValueOnce([original])
+  mockWorkflowSuggestionSave.mockImplementationOnce(async () => {
+    if (status === 'saved') mockSkills = [...mockSkills, saved]
+    mockList.mockRejectedValueOnce(new Error('catalog temporarily unavailable'))
+    return { ok: true, status, requiresUserApproval: true, skill: saved, approvalSummary: 'Workflow approval' }
+  })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-templates'))
+  await fireEvent.press(screen.getByLabelText('skills.installWorkflowTemplate'))
+  expect(mockWorkflowSuggestionSave).toHaveBeenCalledWith(expect.objectContaining({
+    suggestion: expect.objectContaining({ skill: expect.objectContaining({ id: saved.id, name: workflow.name }) }),
+    signal: expect.any(AbortSignal),
+    approval: expect.objectContaining({ approved: true, approvedBy: 'settings-template' }),
+  }))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: status === 'already_saved' ? 'skills.workflowTemplateAlreadyInstalled' : 'skills.workflowTemplateInstalled' }))
+  expect(screen.getByLabelText('skills.workflowTemplateAlreadyInstalled')).toBeDisabled()
+  expect(screen.queryByLabelText('skills.installWorkflowTemplate')).toBeNull()
+  expect(screen.queryByText('skills.workflowTemplateAvailable')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  await fireEvent.press(screen.getByLabelText('skills.workflowTemplateAlreadyInstalled'))
+  expect(mockWorkflowSuggestionSave).toHaveBeenCalledTimes(1)
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-workflows'))
+  expect(screen.getByText(saved.name)).toBeTruthy()
+  expect(screen.getByText(saved.systemPrompt)).toBeTruthy()
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  expect(screen.getByText(original.name)).toBeTruthy()
+  expect(screen.queryByText(saved.name)).toBeNull()
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(mockList).toHaveBeenCalledTimes(reads + 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-templates'))
+  expect(screen.getByLabelText('skills.workflowTemplateAlreadyInstalled')).toBeDisabled()
+  expect(mockWorkflowSuggestionSave).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+})
+
+it.each(['blocked', 'rejected'] as const)('keeps a workflow template available when saving is %s', async outcome => {
+  const original = mockSkills[0]
+  mockWorkflowTemplates = [{ id: 'fixture-workflow', name: 'Fixture workflow', description: 'Reviewed workflow', acceptanceChecks: [], permissionCeiling: 'read-only', steps: [] }]
+  if (outcome === 'blocked') mockWorkflowSuggestionSave.mockResolvedValueOnce({ ok: false, status: 'blocked', requiresUserApproval: true, reason: 'skill_id_conflict', approvalSummary: 'Workflow approval' })
+  else mockWorkflowSuggestionSave.mockRejectedValueOnce(new Error('storage unavailable'))
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-templates'))
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('skills.installWorkflowTemplate'))
+  expect(screen.getByLabelText('skills.installWorkflowTemplate')).toBeEnabled()
+  expect(screen.getByText('skills.workflowTemplateAvailable')).toBeTruthy()
+  expect(screen.queryByLabelText('skills.workflowTemplateAlreadyInstalled')).toBeNull()
+  expect(mockSkills).toEqual([original])
+  expect(mockWorkflowSuggestionSave).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  if (outcome === 'blocked') {
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.workflowTemplateUnavailable', message: 'skill_id_conflict' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  } else {
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+  }
+})
+
 describe('skill confirmation focus lifetime', () => {
   type Action = 'import' | 'delete' | 'state' | 'template'
   function deferred<T>() {
