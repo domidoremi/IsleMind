@@ -112,10 +112,81 @@ function prepareMcpDetailServers() {
     mockServers = mockServers.map(item => item.id === server.id ? next : item)
     return next
   })
-  mockRemove.mockImplementation(async id => { mockServers = mockServers.filter(item => item.id !== id) })
+  mockRemove.mockImplementation(async id => {
+    mockServers = mockServers.filter(item => item.id !== id)
+    return true
+  })
   mockConfirm.mockResolvedValue(true)
   return { original, other }
 }
+
+it.each(['server toggle', 'tool toggle', 'delete'] as const)('keeps the committed MCP %s visible when catalog readback fails and retries only the read', async action => {
+  const { original } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByLabelText(original.name))
+  mockList.mockRejectedValueOnce(new Error('catalog temporarily unavailable'))
+  await act(() => captureMcpDetailAction(action)())
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  const saved = mockServers.find(server => server.id === original.id)
+  if (action === 'server toggle') {
+    expect(saved.enabled).toBe(false)
+    expect(screen.getByLabelText('mcp.enableServer')).toBeTruthy()
+    expect(screen.queryByLabelText('mcp.disableServer')).toBeNull()
+  } else if (action === 'tool toggle') {
+    expect(saved.approvedToolNames).toEqual(['selected'])
+    expect(screen.getByRole('switch', { name: 'selected' }).props.accessibilityState.checked).toBe(true)
+  } else {
+    expect(saved).toBeUndefined()
+    expect(screen.queryByLabelText(original.name)).toBeNull()
+    expect(screen.getByLabelText('Other MCP')).toBeTruthy()
+  }
+  expect(mockUpsert).toHaveBeenCalledTimes(action === 'delete' ? 0 : 1)
+  expect(mockRemove).toHaveBeenCalledTimes(action === 'delete' ? 1 : 0)
+  const reads = mockList.mock.calls.length
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(mockList).toHaveBeenCalledTimes(reads + 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(mockUpsert).toHaveBeenCalledTimes(action === 'delete' ? 0 : 1)
+  expect(mockRemove).toHaveBeenCalledTimes(action === 'delete' ? 1 : 0)
+  expect(mockRefreshManifest).not.toHaveBeenCalled()
+})
+
+it('keeps a new MCP connection detail open when a committed removal finishes its catalog readback', async () => {
+  const { original, other } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByLabelText(original.name))
+  const read = deferred<any[]>()
+  mockList.mockReturnValueOnce(read.promise)
+  try {
+    await act(() => captureMcpDetailAction('delete')())
+    expect(mockRemove).toHaveBeenCalledTimes(1)
+    expect(mockServers).toEqual([other])
+    expect(screen.queryByTestId(`mcp-server-detail-${original.id}`)).toBeNull()
+    await fireEvent.press(screen.getByLabelText(other.name))
+    expect(screen.getByTestId(`mcp-server-detail-${other.id}`)).toBeTruthy()
+    expect(screen.getByLabelText('mcp.refreshing')).toBeDisabled()
+    await fireEvent.press(screen.getByLabelText('mcp.refreshing'))
+    expect(mockRefreshManifest).not.toHaveBeenCalled()
+    await act(async () => { read.resolve(mockServers); await read.promise })
+    expect(screen.getByTestId(`mcp-server-detail-${other.id}`)).toBeTruthy()
+    expect(screen.getByLabelText('settingsSubsystem.refreshManifest')).toBeEnabled()
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.deleted', message: original.name }))
+  } finally { read.resolve(mockServers) }
+})
+
+it('keeps the MCP connection and does not report deletion when the catalog declines removal', async () => {
+  const { original } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByLabelText(original.name))
+  mockRemove.mockResolvedValueOnce(false)
+  mockList.mockRejectedValueOnce(new Error('catalog temporarily unavailable'))
+  await act(() => captureMcpDetailAction('delete')())
+  expect(mockServers).toContain(original)
+  expect(screen.getByTestId(`mcp-server-detail-${original.id}`)).toBeTruthy()
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.deleted' }))
+  expect(screen.getByLabelText('common.delete')).toBeEnabled()
+})
 
 it.each((['refresh', 'server toggle', 'tool toggle', 'delete'] as const).flatMap(action => [false, true].map(sameServer => ({ action, sameServer }))))(
   'retires retained MCP detail $action on a new connection visit (same server: $sameServer)', async ({ action, sameServer }) => {
@@ -811,7 +882,7 @@ it('retires removal consent on blur and accepts a fresh confirmation after refoc
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.deleted' }))
   expect(screen.getByLabelText('common.delete')).toBeEnabled()
   mockConfirm.mockResolvedValueOnce(true)
-  mockRemove.mockImplementationOnce(async () => { mockServers = [] })
+  mockRemove.mockImplementationOnce(async () => { mockServers = []; return true })
   await fireEvent.press(screen.getByLabelText('common.delete'))
   expect(mockConfirm).toHaveBeenCalledTimes(2)
   expect(mockRemove).toHaveBeenCalledTimes(1)
@@ -825,7 +896,7 @@ it('finishes removal persistence already started before blur and keeps the opera
   mockServers = [remoteServer()]
   const write = deferred<void>()
   mockConfirm.mockResolvedValueOnce(true)
-  mockRemove.mockImplementationOnce(async () => { await write.promise; mockServers = [] })
+  mockRemove.mockImplementationOnce(async () => { await write.promise; mockServers = []; return true })
   const screen = await render(<McpSettingsContent />)
   await fireEvent.press(screen.getByLabelText('Example MCP'))
   const remove = mockButtonPresses['common.delete']

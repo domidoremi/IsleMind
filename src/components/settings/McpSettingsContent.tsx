@@ -315,8 +315,9 @@ export function McpSettingsContent() {
     setPendingServerId(server.id)
     setOperationError(undefined)
     try {
-      await upsertMcpServer({ ...server, enabled: !server.enabled, updatedAt: Date.now() }, { expectedServer: server, signal })
+      const saved = await upsertMcpServer({ ...server, enabled: !server.enabled, updatedAt: Date.now() }, { expectedServer: server, signal })
       if (signal?.aborted) return
+      setServers(current => current.map(item => item.id === saved.id ? saved : item))
       await refresh()
       if (signal?.aborted) return
       dialog.toast({ title: server.enabled ? t('mcp.disabled') : t('mcp.enabled'), message: server.name, tone: server.enabled ? 'amber' : 'mint' })
@@ -345,8 +346,9 @@ export function McpSettingsContent() {
     const approvedToolNames = new Set(server.approvedToolNames)
     if (enabled) approvedToolNames.add(tool.name)
     else approvedToolNames.delete(tool.name)
-    await upsertMcpServer({ ...server, tools, approvedToolNames: [...approvedToolNames], updatedAt: Date.now() }, { expectedServer: server, signal })
+    const saved = await upsertMcpServer({ ...server, tools, approvedToolNames: [...approvedToolNames], updatedAt: Date.now() }, { expectedServer: server, signal })
     if (signal?.aborted) return
+    setServers(current => current.map(item => item.id === saved.id ? saved : item))
     await refresh()
     } catch (error) {
       if (signal?.aborted) return
@@ -378,11 +380,14 @@ export function McpSettingsContent() {
       } finally { if (removalConfirmation.current === controller) removalConfirmation.current = undefined }
       readGeneration.current += 1
       setOperationError(undefined)
-      await removeMcpServer(server.id, { expectedServer: server, signal })
+      const removed = await removeMcpServer(server.id, { expectedServer: server, signal })
       if (signal?.aborted) return
+      if (removed) {
+        setServers(current => current.filter(item => item.id !== server.id))
+        setSelectedServerId(current => current === server.id ? null : current)
+      }
       await refresh()
-      if (signal?.aborted) return
-      setSelectedServerId(null)
+      if (signal?.aborted || !removed) return
       dialog.toast({ title: t('mcp.deleted'), message: server.name, tone: 'mint' })
     } catch (error) {
       if (signal?.aborted) return
