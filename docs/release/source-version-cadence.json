@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.318",
-  "sourceAndroidVersionCode": 443,
-  "includedThroughCommit": "49961be8cc1955a06c21f26799b6061aa8323a64",
+  "sourceVersion": "1.1.319",
+  "sourceAndroidVersionCode": 444,
+  "includedThroughCommit": "4620963a151ab16d00d1a4f4991f209d94f428e8",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.317",
-    "previousVersionCommit": "0f74dce15ba6fd1647e942693a4e077392c2de3e",
-    "previousIncludedThroughCommit": "630b83f1b6a7592d14b3281453a9dc3a9c279cce",
+    "previousVersion": "1.1.318",
+    "previousVersionCommit": "77b95ede09d3e0bb8e87af37ddd3046367350abd",
+    "previousIncludedThroughCommit": "49961be8cc1955a06c21f26799b6061aa8323a64",
     "verifiedLatestPushes": [
-      "49961be8cc1955a06c21f26799b6061aa8323a64"
+      "4620963a151ab16d00d1a4f4991f209d94f428e8"
     ],
-    "checkpointReason": "运行环境超过48张展示卡片时，Android控制面摘要与卡片复用同一份运行环境列表，避免快照被自身契约拒绝、普通工具动作不可用；安装、注册、诊断和任务解析继续使用完整运行环境集合。48/49/96个合法运行环境、全部在线及仅末尾Android环境在线的回归覆盖展示顺序、摘要、窗口外环境的安装解析、普通动作、注册与目录就绪状态；新增回归先红后绿，完整runtime兼容脚本和持久化目录脚本通过，保护guard拦截计数均为0，独立只读复核无阻断项。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。依据运行环境数量边界导致工具动作不可用的用户可见修复更新源码补丁版本和Android版本码，APK候选及历史发布身份保持不变；不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "技能页改为按选中技能生成单项工具链注册请求，修复普通技能超过共享展示窗口后仍有按钮却无法注册的问题；共享48张卡片、80个技能上限及既有快照、请求和持久化来源校验保持不变。原42技能请求已动态复现失败，新增页面回归先红后绿，技能页109项测试及完整持久化目录脚本通过；41/42/80技能覆盖单目标请求、持久化回读、一次保存、完整注册标识保留和目标删除后拒绝旧请求，保护guard拦截计数均为0，独立只读复核无阻断项。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。依据技能注册核心操作的用户可见修复更新源码补丁版本和Android版本码，APK候选及历史发布身份保持不变；不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",
