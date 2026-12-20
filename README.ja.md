@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.317` |
-| ソースの Android バージョンコード | `442` |
+| 現在のソースバージョン | `1.1.318` |
+| ソースの Android バージョンコード | `443` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -61,10 +61,9 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ### 現在のソースの主な変更
 
-- ツールチェーンの登録が48件を超えても、件数を正しく集計し、一覧内のツールを操作できます。
-- 表示上限を超えてカードが省略されたスキルも、登録済みと表示します。
+- ランタイムが48件を超えても、一覧内のツールを通常どおり登録できます。
 
-[更新内容の全文](docs/release/v1.1.317.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.318.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 

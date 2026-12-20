@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.317",
-  "sourceAndroidVersionCode": 442,
-  "includedThroughCommit": "630b83f1b6a7592d14b3281453a9dc3a9c279cce",
+  "sourceVersion": "1.1.318",
+  "sourceAndroidVersionCode": 443,
+  "includedThroughCommit": "49961be8cc1955a06c21f26799b6061aa8323a64",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.316",
-    "previousVersionCommit": "424e6c9b3ea9a7c0291879aec754390ce9a9c25c",
-    "previousIncludedThroughCommit": "7b8a5d0091cb5d206a8da74a53f0277f2b5fc38e",
+    "previousVersion": "1.1.317",
+    "previousVersionCommit": "0f74dce15ba6fd1647e942693a4e077392c2de3e",
+    "previousIncludedThroughCommit": "630b83f1b6a7592d14b3281453a9dc3a9c279cce",
     "verifiedLatestPushes": [
-      "630b83f1b6a7592d14b3281453a9dc3a9c279cce"
+      "49961be8cc1955a06c21f26799b6061aa8323a64"
     ],
-    "checkpointReason": "注册目录超过48张展示卡片时，状态和注册类型计数改为覆盖全部去重合法记录，展示仍保持48张；bootstrap目录提供完整、经现有信任过滤并去重的工具身份，技能页不再把展示窗口外的注册技能误判为未注册。48/49/96条真实合法注册的完整runtime兼容脚本、持久化目录脚本及技能设置108项回归通过，新增缺陷回归先红后绿，独立只读复核无阻断项。持久化组合测试在导入用户正在修改的localModelArtifactInstaller.ts前被guard拦截，未读取该文件内容，该项还没验证；同次运行其余108项通过，guard拦截计数为1，独立脚本运行计数为0。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。依据注册数量边界的用户可见修复更新源码补丁版本和Android版本码，APK候选及历史发布身份保持不变；不创建标签或Release，不构建或上传包。"
+    "checkpointReason": "运行环境超过48张展示卡片时，Android控制面摘要与卡片复用同一份运行环境列表，避免快照被自身契约拒绝、普通工具动作不可用；安装、注册、诊断和任务解析继续使用完整运行环境集合。48/49/96个合法运行环境、全部在线及仅末尾Android环境在线的回归覆盖展示顺序、摘要、窗口外环境的安装解析、普通动作、注册与目录就绪状态；新增回归先红后绿，完整runtime兼容脚本和持久化目录脚本通过，保护guard拦截计数均为0，独立只读复核无阻断项。相关源码已推送并核对远端main，工作流树未变且无普通push触发器；完整Actions运行清单仍未验证。全仓类型检查、完整应用及Android真机还没验证。依据运行环境数量边界导致工具动作不可用的用户可见修复更新源码补丁版本和Android版本码，APK候选及历史发布身份保持不变；不创建标签或Release，不构建或上传包。"
   },
   "lastPublication": {
     "date": "2026-12-18",

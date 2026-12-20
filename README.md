@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.317` |
-| Source Android versionCode | `442` |
+| Current source version | `1.1.318` |
+| Source Android versionCode | `443` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- With more than 48 toolchain registrations, counts stay accurate and visible tools remain usable.
-- Registered skills stay marked as registered even when their toolchain cards are outside the display limit.
+- Tools in the list remain usable when more than 48 runtimes are configured.
 
-[Full update notes](docs/release/v1.1.317.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.318.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
