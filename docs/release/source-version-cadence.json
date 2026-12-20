@@ -17,19 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.328",
-  "sourceAndroidVersionCode": 453,
-  "includedThroughCommit": "c68c28d46feb9cd2eba9aa67d9b73c6e612bf7a9",
+  "sourceVersion": "1.1.329",
+  "sourceAndroidVersionCode": 454,
+  "includedThroughCommit": "66f6957085a43ba99ffd15cc17ec61a10932f3ec",
   "lastUpdate": {
     "date": "2026-12-20",
-    "previousVersion": "1.1.327",
-    "previousVersionCommit": "1aa276819135e202243ad3f7fd50ea2463d10809",
-    "previousIncludedThroughCommit": "ce2a82b3b28f75aa4379144ef7522854ab3cf35c",
+    "previousVersion": "1.1.328",
+    "previousVersionCommit": "d85d104081102124c0239ceaef78d04478dd7581",
+    "previousIncludedThroughCommit": "c68c28d46feb9cd2eba9aa67d9b73c6e612bf7a9",
     "verifiedLatestPushes": [
-      "02cef9fc29264d249f8bd7cdf48245500eb80ae5",
-      "c68c28d46feb9cd2eba9aa67d9b73c6e612bf7a9"
+      "f7505efc307d791bf36b593428fead1fab448fae",
+      "93bbf9a7b324c88b15cd5a4e595fae9a408b003c",
+      "118d92e4c5a2f32c4bebbad32f20464d09e2adb5",
+      "66f6957085a43ba99ffd15cc17ec61a10932f3ec"
     ],
-    "checkpointReason": "下载进度刷新不再打断更新说明，目标切换或离开设置页后关闭旧说明。清理期间取消或退出任务时抑制过期反馈，保留已完成的原生交接。更新界面 47 项、对话框和提示 47 项、更新协调与自动安装 31 项测试及全仓类型检查通过。Android 真机安装交接还没验证。两项修复改善更新流程可靠性，递增源码补丁版本和 Android 版本码，实际发布与 APK 候选记录不变。"
+    "checkpointReason": "手动更新检查支持中途取消并立即重试；切换更新频道清除旧提示并标明上次检查所属频道；启动清理保留当前会话已准备的 APK；取消或中断且暂未删掉的下载在下次启动补清。缓存、启动和更新链路 111 项，设置、更新界面和官网契约 318 项测试及全仓 TypeScript 检查通过。Android 真机安装与实机启动回收还没验证。四项修复改善更新检查与缓存清理可靠性，递增源码补丁版本和 Android 版本码，保留实际发布与 APK 候选记录。"
   },
   "lastPublication": {
     "date": "2026-12-20",

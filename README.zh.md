@@ -49,8 +49,8 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.328` |
-| 源码 Android 版本码 | `453` |
+| 当前源码版本 | `1.1.329` |
+| 源码 Android 版本码 | `454` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -59,10 +59,10 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ### 当前源码更新亮点
 
-- 下载进度刷新时，仍能打开更新说明。切换版本或离开设置页后，旧说明会自动关闭。
-- 取消更新后，不再弹出该任务的安装错误提示。
+- 手动检查更新可中途取消并立即重试；切换频道会清除旧提示，并标明上次检查所属频道。
+- 启动清理会保留刚准备好的安装包；未能立即删除的中断下载会在下次启动自动清理。
 
-[完整更新说明](docs/release/v1.1.328.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.329.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 
