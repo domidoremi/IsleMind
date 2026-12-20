@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.313` |
-| 源码 Android 版本码 | `438` |
+| 当前源码版本 | `1.1.314` |
+| 源码 Android 版本码 | `439` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 设置保存失败后，继续编辑仍可重试保存。
-- 可选模型减少后，保留已有搜索词的搜索框。
+- 设置撤销保存失败后，可直接重试。
+- MCP 连接变更、技能删除成功后，列表刷新失败也会显示最新状态。
 
-[完整更新说明](docs/release/v1.1.313.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[完整更新说明](docs/release/v1.1.314.md) · [最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK 变体
 

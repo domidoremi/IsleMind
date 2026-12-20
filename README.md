@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.313` |
-| Source Android versionCode | `438` |
+| Current source version | `1.1.314` |
+| Source Android versionCode | `439` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Keeps failed settings saves available for retry after further editing.
-- Keeps model search visible when the available model list shrinks.
+- Retry a settings undo if saving it fails.
+- MCP connection changes and skill deletions stay visible if refreshing the list fails.
 
-[Full update notes](docs/release/v1.1.313.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.314.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
