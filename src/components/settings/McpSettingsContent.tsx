@@ -569,8 +569,8 @@ function McpServerDetails({
   const actionButtonStyle = actionCompact ? { alignSelf: 'stretch' as const } : { flexGrow: 1, flexShrink: 1, flexBasis: '47%' as const, minWidth: 0 }
   const actions = (
     <View style={{ flexDirection: actionCompact ? 'column' : 'row', flexWrap: actionCompact ? 'nowrap' : 'wrap', gap: 8, justifyContent: 'flex-end', alignItems: actionCompact ? 'stretch' : 'center' }}>
-      {!readonly ? <IsleButton label={t(server.enabled ? 'mcp.disableServer' : 'mcp.enableServer')} disabled={busy} compact tone={server.enabled ? 'mint' : 'soft'} onPress={() => runServerAction(() => onToggleServer(server))} style={actionButtonStyle} /> : null}
-      <IsleButton label={t(busy ? 'mcp.refreshing' : 'settingsSubsystem.refreshManifest')} disabled={busy || !server.enabled} compact icon={foreground => <AppIcon name="refresh" color={foreground} size={14} />} onPress={() => runServerAction(() => onRefresh(server))} style={actionButtonStyle} />
+      {!readonly ? <IsleButton label={t(server.enabled ? 'mcp.disableServer' : 'mcp.enableServer')} disabled={busy} compact tone={server.enabled ? 'mint' : 'soft'} onPress={() => runServerAction(onToggleServer)} style={actionButtonStyle} /> : null}
+      <IsleButton label={t(busy ? 'mcp.refreshing' : 'settingsSubsystem.refreshManifest')} disabled={busy || !server.enabled} compact icon={foreground => <AppIcon name="refresh" color={foreground} size={14} />} onPress={() => runServerAction(onRefresh)} style={actionButtonStyle} />
     </View>
   )
   return (
@@ -603,7 +603,10 @@ function McpServerDetails({
                   active={tool.enabled && server.approvedToolNames.includes(tool.name)}
                   disabled={readonly || busy}
                   icon={foreground => <AppIcon name="shield" color={foreground} size={18} />}
-                  onPress={() => readonly || busy ? undefined : runServerAction(() => onToggleTool(server, tool))}
+                  onPress={() => readonly || busy ? undefined : runServerAction(current => {
+                    const currentTool = current.tools.find(item => item.name === tool.name)
+                    if (currentTool) void onToggleTool(current, currentTool)
+                  })}
                 />
               ))}
               {!server.tools.length ? <McpEmptyRow icon={<AppIcon name="shield" color={colors.textTertiary} size={15} />} label={t(server.status === 'disconnected' ? 'capabilityExperience.noToolsYet' : 'mcp.noTools')} /> : null}
@@ -661,7 +664,7 @@ function McpServerDetails({
         </View>
       </View> : null}
       {!pluginValidation.ok && !informationOpen ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{pluginPreview}</Text> : null}
-      {!readonly ? <IsleButton label={t('common.delete')} disabled={busy} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => runServerAction(() => onDelete(server))} style={{ alignSelf: 'flex-start' }} /> : null}
+      {!readonly ? <IsleButton label={t('common.delete')} disabled={busy} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => runServerAction(onDelete)} style={{ alignSelf: 'flex-start' }} /> : null}
     </WorkspaceSurface>
     </>
   )

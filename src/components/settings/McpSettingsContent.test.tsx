@@ -346,6 +346,66 @@ function McpDetailCommitProbe({ onCommit }: { onCommit?: () => void }) {
   return null
 }
 
+it.each(['refresh', 'server toggle', 'tool toggle', 'delete'] as const)(
+  'uses the current MCP snapshot from a retained %s control in the same detail view', async action => {
+    const { original } = prepareMcpDetailServers()
+    const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+    await fireEvent.press(screen.getByLabelText(original.name))
+    const retained = captureMcpDetailAction(action)
+    await fireEvent.press(screen.getByLabelText('settingsSubsystem.refreshManifest'))
+    const current = mockServers.find(server => server.id === original.id)
+    expect(current.status).toBe('connected')
+    expect(current).not.toBe(original)
+
+    await act(() => retained())
+    if (action === 'refresh') expect(mockRefreshManifest).toHaveBeenLastCalledWith(current, { signal: expect.any(AbortSignal) })
+    if (action === 'server toggle' || action === 'tool toggle') {
+      expect(mockUpsert).toHaveBeenLastCalledWith(expect.anything(), { expectedServer: current, signal: expect.any(AbortSignal) })
+    }
+    if (action === 'delete') expect(mockRemove).toHaveBeenCalledWith(current.id, { expectedServer: current, signal: expect.any(AbortSignal) })
+    await screen.unmount()
+  },
+)
+
+it('toggles the current MCP approval from a retained tool control in the same detail view', async () => {
+  const { original } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByLabelText(original.name))
+  const retainedToggle = captureMcpDetailAction('tool toggle')
+  await fireEvent.press(screen.getByRole('switch', { name: 'selected' }))
+  const current = mockServers.find(server => server.id === original.id)
+  expect(current.approvedToolNames).toEqual(['selected'])
+  expect(current.tools[0].enabled).toBe(true)
+
+  await act(() => retainedToggle())
+  expect(mockUpsert).toHaveBeenLastCalledWith(expect.objectContaining({
+    approvedToolNames: [], tools: [{ name: 'selected', enabled: false }],
+  }), { expectedServer: current, signal: expect.any(AbortSignal) })
+  expect(screen.getByRole('switch', { name: 'selected' }).props.accessibilityState.checked).toBe(false)
+  await screen.unmount()
+})
+
+it('retires a retained MCP tool control when refresh removes that tool', async () => {
+  const { original } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByLabelText(original.name))
+  const retainedToggle = captureMcpDetailAction('tool toggle')
+  mockRefreshManifest.mockImplementationOnce(async server => {
+    const next = { ...server, status: 'connected', tools: [] }
+    mockServers = mockServers.map(item => item.id === server.id ? next : item)
+    return next
+  })
+  await fireEvent.press(screen.getByLabelText('settingsSubsystem.refreshManifest'))
+  expect(screen.queryByRole('switch', { name: 'selected' })).toBeNull()
+  const reads = mockList.mock.calls.length
+
+  await act(() => retainedToggle())
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  expect(mockServers.find(server => server.id === original.id)?.approvedToolNames).toEqual([])
+  await screen.unmount()
+})
+
 it('rejects a retired MCP action in the replacement layout', async () => {
   const { original, other } = prepareMcpDetailServers()
   const screen = await render(<SettingsEditBoundary><McpSettingsContent /><McpDetailCommitProbe /></SettingsEditBoundary>)
