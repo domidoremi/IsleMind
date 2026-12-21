@@ -43,7 +43,14 @@ describe.each([
         set src(_uri: string) { this.onload?.() }
       } },
       document: { configurable: true, value: {
-        createElement: () => {
+        createElement: (tag: string) => {
+          if (tag === 'video') return new class {
+            videoWidth = 320
+            videoHeight = 240
+            duration = 1
+            onloadedmetadata?: () => void
+            set src(_url: string) { this.onloadedmetadata?.() }
+          }()
           const input = makeInput()
           inputs.push(input)
           return input
@@ -72,7 +79,7 @@ describe.each([
     input.dispatchEvent(new Event('change'))
   }
 
-  it.each(['', 'text/plain'])('releases a rejected %s file URL and allows a successful retry', async type => {
+  it.each(['', 'text/plain', 'video/mp4'])('releases a rejected %s file URL and allows a successful retry', async type => {
     const invalid = new File(['unrecognized'], 'selection.png', { type })
     const read = jest.spyOn(invalid, 'arrayBuffer')
     const rejected = pick()

@@ -1,0 +1,20 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "web-attachment-image-type",
+  "createdAtMs": 1797820124324,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/services/attachment.ts"
+  ],
+  "texts": {
+    "en": "On the web, selecting a video from the photo or camera picker no longer adds it to the message as an image.",
+    "zh-CN": "网页版从相册或相机选到视频时，不再把它当成图片添加到消息里。",
+    "ja": "Web 版で写真やカメラの選択画面から動画を選んでも、画像としてメッセージに添付されなくなりました。"
+  }
+}

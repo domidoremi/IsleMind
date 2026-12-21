@@ -150,6 +150,10 @@ async function buildCompressedImageAttachment(
   // Web pickers expose a File; the native filesystem cannot read its blob URL.
   if (asset.file) {
     try {
+      throwIfAborted(signal)
+      // The browser's accept filter is a hint. Expo can also return a video here.
+      const mimeType = asset.file.type || asset.mimeType
+      if (!mimeType?.startsWith('image/')) throw new Error('Unsupported file type: expected an image.')
       const payload = await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES, signal)
       throwIfAborted(signal)
       return {
@@ -157,7 +161,7 @@ async function buildCompressedImageAttachment(
         type: 'image',
         uri: asset.uri,
         name: asset.fileName || asset.file.name || defaultName,
-        mimeType: asset.mimeType || asset.file.type || 'image/jpeg',
+        mimeType,
         ...payload,
       }
     } finally {
