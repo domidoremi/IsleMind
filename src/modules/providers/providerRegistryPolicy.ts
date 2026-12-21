@@ -141,7 +141,13 @@ async function probeModelsEndpoint(fetcher: typeof fetch, endpoint: string, head
   throwIfRegistryProbeAborted(signal)
   try {
     return await withProviderOperationTimeout(timeoutMs, signal, async (requestSignal, wait) => {
-      const response = await wait(fetcher(endpoint, { method: 'GET', headers, signal: requestSignal, redirect: 'error' }))
+      const response = await wait(fetcher(endpoint, { method: 'GET', headers, signal: requestSignal, redirect: 'error' }).then(arrived => {
+        if (requestSignal.aborted) {
+          void arrived.body?.cancel().catch(() => undefined)
+          throwIfRegistryProbeAborted(requestSignal)
+        }
+        return arrived
+      }))
       try {
         throwIfRegistryProbeAborted(requestSignal)
         if (!response.ok || response.redirected) return { ok: false, status: response.status }

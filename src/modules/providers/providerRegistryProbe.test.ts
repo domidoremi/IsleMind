@@ -147,6 +147,28 @@ it('cancels a stalled catalog reader when the deadline expires', async () => {
   } finally { jest.useRealTimers() }
 })
 
+it('disposes headers delivered after a probe deadline', async () => {
+  jest.useFakeTimers()
+  try {
+    let returnHeaders!: (response: Response) => void
+    const cancel = jest.fn(() => Promise.resolve())
+    const fetcher = jest.fn()
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { returnHeaders = resolve }))
+      .mockImplementation(async () => response({ data: [{ id: 'fallback-model' }] }))
+    const outcome = registry.probeProviderPreset(
+      { baseUrl: 'https://api.anthropic.com/v1', apiKey },
+      { fetch: fetcher as unknown as typeof fetch, timeoutMs: 25 },
+    )
+    await jest.advanceTimersByTimeAsync(25)
+    await expect(outcome).resolves.toMatchObject({ ok: true })
+    const lateResponse = response({ data: [{ id: 'late-model' }] })
+    Object.defineProperty(lateResponse, 'body', { value: { cancel } })
+    returnHeaders(lateResponse)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(cancel).toHaveBeenCalledTimes(1)
+  } finally { jest.useRealTimers() }
+})
+
 it('rejects cancellation promptly and releases a locked catalog reader', async () => {
   const abort = new AbortController(), reason = new Error('cancel catalog read')
   const reading = Promise.withResolvers<void>()
