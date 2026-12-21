@@ -1,4 +1,24 @@
-import { MAX_PROVIDER_RESPONSE_CHARACTERS, safeProviderResponseJson, safeProviderResponseText } from './providerTransportUtils'
+import { fetchProviderWithTimeout, MAX_PROVIDER_RESPONSE_CHARACTERS, safeProviderResponseJson, safeProviderResponseText } from './providerTransportUtils'
+
+test('cancels an unread response returned after its request deadline', async () => {
+  jest.useFakeTimers()
+  try {
+    let deliver!: (response: Response) => void
+    const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockImplementation(() => new Promise<Response>(resolve => { deliver = resolve }))
+    const pending = fetchProviderWithTimeout(fetcher, 'https://provider.invalid/models', undefined, 1_000)
+    const timedOut = expect(pending).rejects.toMatchObject({ name: 'TimeoutError' })
+    const signal = fetcher.mock.calls[0][1]?.signal
+    await jest.advanceTimersByTimeAsync(1_000)
+    expect(signal?.aborted).toBe(true)
+    await timedOut
+
+    const cancel = jest.fn(() => Promise.resolve())
+    deliver({ body: { cancel } } as unknown as Response)
+    await Promise.resolve()
+    expect(cancel).toHaveBeenCalledTimes(1)
+  } finally { jest.useRealTimers() }
+})
 
 test('rejects a buffered huge JSON before parsing instead of treating it as empty content', async () => {
   await expect(safeProviderResponseText({ text: async () => 'x'.repeat(MAX_PROVIDER_RESPONSE_CHARACTERS + 1) })).rejects.toThrow('parsing limit')

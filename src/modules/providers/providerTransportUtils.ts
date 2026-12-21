@@ -20,17 +20,20 @@ export async function fetchProviderWithTimeout(
   init: RequestInit | undefined,
   timeoutMs: number,
 ): Promise<Response> {
-  const controller = new AbortController()
-  // Keep caller/whole-operation cancellation connected after headers, as for streams.
-  const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal
-  const timeout = setExecutionTimeout(() => controller.abort(), timeoutMs)
-  try {
+  return withProviderOperationTimeout(timeoutMs, init?.signal ?? undefined, async (signal, wait) => {
     // Never forward provider credentials or prompt bodies to a redirect target.
     // Manual callers (e.g. quota queries) inspect the original 3xx themselves.
-    return await fetchImplementation(input, { ...init, signal, redirect: init?.redirect === 'manual' ? 'manual' : 'error' })
-  } finally {
-    clearExecutionTimeout(timeout)
-  }
+    // Bound transports that ignore abort and discard any response they deliver later.
+    const request = fetchImplementation(input, { ...init, signal, redirect: init?.redirect === 'manual' ? 'manual' : 'error' })
+      .then(response => {
+        if (signal.aborted) {
+          void response.body?.cancel().catch(() => undefined)
+          throwIfProviderRetryAborted(signal)
+        }
+        return response
+      })
+    return wait(request)
+  })
 }
 
 /** One configured deadline for headers, body consumption and every page of an operation. */
