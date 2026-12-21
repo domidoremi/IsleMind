@@ -1,6 +1,18 @@
 import type { ConversationContextPolicyOverride } from '@/core'
+import type { Conversation } from '@/types/chatContracts'
 
 export const CONVERSATION_CONTEXT_POLICY_SCHEMA = 'islemind.conversation-context-policy.v1' as const
+
+export type ConversationContextSummary = Pick<Conversation, 'id' | 'title' | 'providerId' | 'model' | 'contextPolicyOverride'>
+
+/** Keep the editor's revision fields without retaining the transcript or system prompt. */
+export function projectConversationContextSummary(source: ConversationContextSummary): ConversationContextSummary {
+  const { id, title, providerId, model, contextPolicyOverride } = source
+  return {
+    id, title, providerId: providerId ?? null, model: model ?? null,
+    ...(contextPolicyOverride === undefined ? {} : { contextPolicyOverride }),
+  }
+}
 
 export function normalizeConversationContextPolicy(value: unknown): ConversationContextPolicyOverride | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined

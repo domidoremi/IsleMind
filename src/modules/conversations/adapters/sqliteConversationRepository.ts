@@ -17,6 +17,7 @@ import type {
   ConversationSearchPageReader, ConversationSummary, ConversationSummaryReader, ConversationTitleReader, ProviderConversationRecencyReader,
 } from '../contracts'
 import { parseConversationSnapshot } from '../domain/conversationSnapshot'
+import { projectConversationContextSummary, type ConversationContextSummary } from '../domain/conversationContextPolicy'
 import { sameConversationReplacementSnapshot } from '../domain/conversationReplacementSnapshot'
 import {
   CONVERSATION_COMPOSER_DRAFT_TTL_MS, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX, type ConversationComposerDraftOwner,
@@ -81,6 +82,11 @@ const SEARCH_CURSOR_PREFIX = 'search-v1:'
 const MAX_SQLITE_REVISION = '9223372036854775807'
 const SELECT_SEARCH_REVISION = 'SELECT CAST(revision AS TEXT) AS searchRevision FROM conversation_search_revision WHERE id = 1'
 const SELECT_RECORD_REVISION = 'SELECT CAST(snapshotRevision AS TEXT) FROM conversation_record_state WHERE conversationId = ?'
+const SELECT_ADDRESSED_CONVERSATION_STATE = `SELECT record.id AS recordId, state.conversationId, state.stateJson, state.messageCount,
+    CAST(state.snapshotRevision AS TEXT) AS snapshotRevision
+  FROM (SELECT ? AS id) AS target
+  LEFT JOIN conversation_records AS record ON record.id = target.id
+  LEFT JOIN conversation_record_state AS state ON state.conversationId = target.id`
 const CONVERSATION_MESSAGE_COLUMNS = 'conversationId, id, ordinal, messageJson'
 const SELECT_CONVERSATION_MESSAGES = `SELECT ${CONVERSATION_MESSAGE_COLUMNS} FROM conversation_message_records`
 const SELECT_HISTORY_CANDIDATES = `SELECT record.id, record.title, record.updatedAt, state.messageCount
@@ -253,6 +259,7 @@ export function createSqliteConversationRepository(
 ): ConversationRepository & ConversationProviderReferenceReader & ConversationRecordRemoval
   & Required<ConversationRecordTitleWriter> & ConversationSummaryReader & ConversationSearchPageReader & ConversationHistoryPageReader
   & ProviderConversationRecencyReader & ConversationTitleReader & ConversationRecoveredWorkspaceWritebackTraceWriter & {
+    loadContextSummary(id: string, signal?: AbortSignal): Promise<ConversationContextSummary | undefined>
     hasAcceptedComposerSubmission(id: string, conversationId?: string): Promise<boolean>
     readComposerDraftOwner(conversationId: string): Promise<ConversationComposerDraftOwner | null>
     compareAndReplaceSnapshot(
@@ -455,6 +462,18 @@ export function createSqliteConversationRepository(
     async loadRecord(conversationId, signal) {
       throwIfConversationReadAborted(signal)
       return readNormalizedConversationRecord(await database(), conversationId, signal)
+    },
+    async loadContextSummary(conversationId, signal) {
+      throwIfConversationReadAborted(signal)
+      const db = await database()
+      throwIfConversationReadAborted(signal)
+      const row = await db.getFirst<AddressedConversationRow>(SELECT_ADDRESSED_CONVERSATION_STATE, [conversationId], signal)
+      throwIfConversationReadAborted(signal)
+      const state = addressedConversationState(row, conversationId)
+      if (!state) return undefined
+      const metadata = parseConversationBase(state, state.messageCount)
+      if (!metadata || !isFullConversationRecord(metadata)) throw new ConversationRepositoryDataError()
+      return projectConversationContextSummary(metadata)
     },
     async readComposerDraftOwner(conversationId) {
       const db = await database()
@@ -978,6 +997,12 @@ function isComposerSubmissionId(id: string): boolean {
     && id.length > CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX.length && id.length <= 128
 }
 
+function addressedConversationState(row: AddressedConversationRow | null, conversationId: string) {
+  if (!row || (row.recordId === null && row.conversationId === null)) return undefined
+  if (row.recordId !== conversationId || row.conversationId !== conversationId) throw new ConversationRepositoryDataError()
+  return row
+}
+
 async function readNormalizedConversationRecord(
   database: SqliteDatabase,
   conversationId: string,
@@ -987,17 +1012,10 @@ async function readNormalizedConversationRecord(
     throwIfConversationReadAborted(signal)
     const snapshot = await database.transaction(async transaction => {
       throwIfConversationReadAborted(signal)
-      const state = await transaction.getFirst<AddressedConversationRow>(
-        `SELECT record.id AS recordId, state.conversationId, state.stateJson, state.messageCount,
-           CAST(state.snapshotRevision AS TEXT) AS snapshotRevision
-         FROM (SELECT ? AS id) AS target
-         LEFT JOIN conversation_records AS record ON record.id = target.id
-         LEFT JOIN conversation_record_state AS state ON state.conversationId = target.id`,
-        [conversationId],
-      )
+      const row = await transaction.getFirst<AddressedConversationRow>(SELECT_ADDRESSED_CONVERSATION_STATE, [conversationId])
       throwIfConversationReadAborted(signal)
-      if (!state || (state.recordId === null && state.conversationId === null)) return undefined
-      if (state.recordId !== conversationId || state.conversationId !== conversationId) throw new ConversationRepositoryDataError()
+      const state = addressedConversationState(row, conversationId)
+      if (!state) return undefined
       const firstBatch = await readFirstConversationMessageBatch(transaction, [conversationId])
       throwIfConversationReadAborted(signal)
       return { state, firstBatch }

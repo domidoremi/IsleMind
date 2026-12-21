@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "conversation-context-settings-summary",
+  "createdAtMs": 1797812780354,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "improvements",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/conversationContextPolicyRuntime.ts",
+    "src/components/settings/ConversationContextWorkspace.tsx",
+    "src/modules/conversations/adapters/sqliteConversationRepository.ts",
+    "src/modules/conversations/domain/conversationContextPolicy.ts"
+  ],
+  "texts": {
+    "en": "Opening or previewing context settings no longer loads the entire chat history. Leaving the page cancels any queued settings read.",
+    "zh-CN": "打开会话的上下文设置或预览压缩阈值时，无需加载整段聊天记录。离开页面会取消排队中的设置查询。",
+    "ja": "会話のコンテキスト設定を開いたり、圧縮のしきい値をプレビューしたりするときに、チャット履歴全体を読み込まなくなりました。画面を閉じると、待機中の設定の読み込みを取り消します。"
+  }
+}

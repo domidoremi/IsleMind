@@ -3,15 +3,15 @@ import { useEffect, useRef, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { router } from 'expo-router'
 import { useTranslation } from 'react-i18next'
-import type { Conversation } from '@/types/chatContracts'
 import {
   CONVERSATION_CONTEXT_POLICY_BUSY, CONVERSATION_CONTEXT_POLICY_CONFLICT,
   CONVERSATION_CONTEXT_POLICY_SCHEMA, conversationContextPolicyRevision, normalizeConversationContextPolicy,
+  projectConversationContextSummary, type ConversationContextSummary,
 } from '@/modules/conversations'
 import { previewContextCompactionThreshold } from '@/modules/assistant-runtime'
 import { resolveProviderRemoteCompactThreshold } from '@/modules/providers'
 import { loadContextCapacity } from '@/bootstrap/contextCapacityRuntime'
-import { loadConversationContextTarget, saveConversationContextPolicy } from '@/bootstrap/conversationContextPolicyRuntime'
+import { loadConversationContextSummary, saveConversationContextPolicy } from '@/bootstrap/conversationContextPolicyRuntime'
 import { ContextCapacityContent } from '@/components/chat/ContextCapacitySheet'
 import { useRecordedContextCapacity } from '@/components/chat/useRecordedContextCapacity'
 import { Text, TextInput } from '@/components/ui/AppText'
@@ -31,13 +31,13 @@ type EditorSession = Readonly<{ conversationId: string }>
 type SaveAttempt = { session: EditorSession }
 
 export function ConversationContextWorkspace({
-  conversationId, onOpenGlobal, loadCapacity = loadContextCapacity, loadTarget = loadConversationContextTarget,
+  conversationId, onOpenGlobal, loadCapacity = loadContextCapacity, loadTarget = loadConversationContextSummary,
   savePolicy = saveConversationContextPolicy,
 }: {
   conversationId: string
   onOpenGlobal: () => void
   loadCapacity?: typeof loadContextCapacity
-  loadTarget?: typeof loadConversationContextTarget
+  loadTarget?: typeof loadConversationContextSummary
   savePolicy?: typeof saveConversationContextPolicy
 }) {
   const { t, i18n } = useTranslation()
@@ -50,8 +50,8 @@ export function ConversationContextWorkspace({
   const editorSession = useRef<EditorSession>({ conversationId })
   if (editorSession.current.conversationId !== conversationId) editorSession.current = { conversationId }
   const renderedSession = editorSession.current
-  const [loadedConversation, setLoadedConversation] = useState<Conversation>()
-  const conversation = liveConversation ?? loadedConversation
+  const [loadedConversation, setLoadedConversation] = useState<ConversationContextSummary>()
+  const conversation = liveConversation ?? (loadedConversation?.id === conversationId ? loadedConversation : undefined)
   const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
   const [refresh, setRefresh] = useState(0)
   const [capacity, refreshCapacity] = useRecordedContextCapacity(conversationId, loadCapacity, refresh)
@@ -98,7 +98,7 @@ export function ConversationContextWorkspace({
     return value?.editor === current && value.revision === context.revision
       && (!current.draft.inherit || value.globalThreshold === context.globalThreshold)
   }
-  function readBase(source: Conversation): Base {
+  function readBase(source: ConversationContextSummary): Base {
     const override = normalizeConversationContextPolicy(source.contextPolicyOverride)
     return {
       inherit: !override,
@@ -121,16 +121,17 @@ export function ConversationContextWorkspace({
   useSettingsDraft(dirty, saving, () => resetEditor(), editor, () => latestEditor.current, () => isEditorDirty(latestEditor.current))
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
+    const { signal } = controller
     setState('loading')
-    void loadTarget(conversationId).then(target => {
-      if (!active) return
+    void loadTarget(conversationId, signal).then(target => {
+      if (signal.aborted) return
       setLoadedConversation(target)
       if (!target) { setState('missing'); return }
       resetEditor(target)
       setState('ready')
-    }, () => { if (active) setState('error') })
-    return () => { active = false }
+    }, () => { if (!signal.aborted) setState('error') })
+    return () => controller.abort()
   }, [conversationId, loadTarget, refresh])
 
   function previewDraft() {
@@ -159,7 +160,7 @@ export function ConversationContextWorkspace({
         schema: CONVERSATION_CONTEXT_POLICY_SCHEMA, remoteCompactThreshold: threshold,
       }, current.base.revision)
       if (!isCurrentSession(signal)) return
-      setLoadedConversation(result.conversation)
+      setLoadedConversation(projectConversationContextSummary(result.conversation))
       if (latestEditor.current !== current) {
         updateEditor({ ...latestEditor.current, base: readBase(result.conversation) })
         updatePreview()

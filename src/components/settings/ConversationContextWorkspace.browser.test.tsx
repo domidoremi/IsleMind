@@ -14,7 +14,7 @@ const mockNavigation = { dispatch: jest.fn() }
 const mockTranslate = (key: string) => key
 const mockSettingsState = { settings: { remoteCompactThreshold: 0.9, remoteCompactMode: 'local' } }
 const mockChatState = { conversations: [] as Conversation[] }
-const mockLoadTarget = jest.fn<Promise<Conversation | undefined>, [string]>()
+const mockLoadTarget = jest.fn<Promise<Conversation | undefined>, [string, AbortSignal?]>()
 const mockLoadCapacity = jest.fn<Promise<ContextCapacityLoadResult>, [string]>()
 const mockSavePolicy = jest.fn<ReturnType<typeof saveConversationContextPolicy>, Parameters<typeof saveConversationContextPolicy>>()
 jest.mock('@/components/ui/isle', () => ({
@@ -46,7 +46,7 @@ jest.mock('@/store/chatStore', () => ({
 }))
 jest.mock('@/bootstrap/contextCapacityRuntime', () => ({ loadContextCapacity: jest.fn() }))
 jest.mock('@/bootstrap/conversationContextPolicyRuntime', () => ({
-  loadConversationContextTarget: jest.fn(), saveConversationContextPolicy: jest.fn(),
+  loadConversationContextSummary: jest.fn(), saveConversationContextPolicy: jest.fn(),
 }))
 
 function conversationFixture(inherit = false): Conversation {
@@ -105,6 +105,24 @@ async function prepareApply() {
   expect(screen.getByTestId('context-policy-apply')).not.toBeDisabled()
   return screen
 }
+
+it('cancels pending settings reads on switch and unmount, ignoring a late result', async () => {
+  const pending = Promise.withResolvers<Conversation>()
+  mockLoadTarget.mockReturnValueOnce(pending.promise)
+  const screen = await render(workspace(conversationFixture().id))
+  const firstSignal = mockLoadTarget.mock.calls[0][1]
+  expect(firstSignal?.aborted).toBe(false)
+  const next = otherConversationFixture()
+  await switchTarget(screen, next)
+  expect(firstSignal?.aborted).toBe(true)
+  const nextSignal = mockLoadTarget.mock.calls[1][1]
+  expect(nextSignal?.aborted).toBe(false)
+  await act(() => pending.resolve(conversationFixture()))
+  expect(screen.getByText(next.title)).toBeOnTheScreen()
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '65')
+  await screen.unmount()
+  expect(nextSignal?.aborted).toBe(true)
+})
 
 it('previews the current threshold input before the same batch renders', async () => {
   const screen = await setup()

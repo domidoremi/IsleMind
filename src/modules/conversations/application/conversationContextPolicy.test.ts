@@ -1,5 +1,5 @@
 import type { Conversation } from '@/types/chatContracts'
-import { normalizeConversationContextPolicy, conversationContextPolicyRevision } from '../domain/conversationContextPolicy'
+import { normalizeConversationContextPolicy, conversationContextPolicyRevision, projectConversationContextSummary } from '../domain/conversationContextPolicy'
 import { createConversationContextPolicyCommand, resolveConversationContextSettings } from './conversationContextPolicy'
 import { parseConversationSnapshot } from '../domain/conversationSnapshot'
 import { createConversationBranchDraft } from './conversationBranch'
@@ -13,6 +13,16 @@ const conversation: Conversation = {
     usageExecution: { schema: 'islemind.message-usage-reference.v1', responseExecutionId: 'response-a', requestIds: ['call-a'] } }],
 }
 const override = { schema: 'islemind.conversation-context-policy.v1' as const, remoteCompactThreshold: 0.65 }
+
+it('preserves the policy revision without retaining message content or the prompt', () => {
+  const source = { ...conversation, systemPrompt: 'Long prompt', contextPolicyOverride: override }
+  const summary = projectConversationContextSummary(source)
+  expect(summary).toStrictEqual({ id: 'conversation', title: 'Conversation', providerId: 'provider', model: 'model', contextPolicyOverride: override })
+  expect(conversationContextPolicyRevision(summary)).toEqual(conversationContextPolicyRevision(source))
+  expect(projectConversationContextSummary({ ...conversation, providerId: null, model: null })).toStrictEqual({
+    id: 'conversation', title: 'Conversation', providerId: null, model: null,
+  })
+})
 
 it('applies only the conversation threshold and retains global network/summary opt-ins', () => {
   const settings = { remoteCompactThreshold: 0.8, remoteCompactMode: 'off', modelContextCompressionEnabled: false }

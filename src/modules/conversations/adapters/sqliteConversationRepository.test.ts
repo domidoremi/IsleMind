@@ -983,6 +983,82 @@ describe('conversation snapshot reads through host SQLite', () => {
   })
 })
 
+describe('addressed conversation context summaries through host SQLite', () => {
+  it('reads only the selected settings metadata even when the transcript is unreadable', async () => {
+    const { native, repository, queries } = referenceDatabase()
+    const selected = referenceRecord('selected')
+    selected.contextPolicyOverride = { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.65 }
+    const other = { ...referenceRecord('other', 2), providerId: null, model: null, routingPlan: undefined }
+    try {
+      await repository.replaceAll([selected, other])
+      native.query('UPDATE conversation_message_records SET messageJson = ? WHERE conversationId = ?').run('{broken', selected.id)
+      queries.length = 0
+      expect(await repository.loadContextSummary(selected.id)).toStrictEqual({
+        id: selected.id, title: selected.title, providerId: selected.providerId, model: selected.model,
+        contextPolicyOverride: selected.contextPolicyOverride,
+      })
+      expect(queries).toHaveLength(1)
+      expect(queries[0]).not.toMatch(/conversation_message_records|messageJson|payloadJson/i)
+      expect(await repository.loadContextSummary(other.id)).toStrictEqual({
+        id: other.id, title: other.title, providerId: null, model: null,
+      })
+      await expect(repository.loadRecord(selected.id)).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
+    } finally { native.close() }
+  })
+
+  it('uses the editable state rather than stale index fields and retains historical policy values', async () => {
+    const { native, repository } = referenceDatabase()
+    const record = referenceRecord('legacy')
+    record.contextPolicyOverride = { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 3 }
+    try {
+      await repository.save(record)
+      native.query('UPDATE conversation_records SET providerId = ? WHERE id = ?').run('stale', record.id)
+      expect(await repository.loadContextSummary(record.id)).toMatchObject({
+        providerId: record.providerId, contextPolicyOverride: record.contextPolicyOverride,
+      })
+    } finally { native.close() }
+  })
+
+  it('distinguishes absent context from incomplete or invalid metadata', async () => {
+    const { native, repository } = referenceDatabase()
+    const ids = ['missing-state', 'orphan', 'broken', 'wrong-id', 'invalid-count', 'missing-title']
+    try {
+      await repository.replaceAll(ids.map(id => referenceRecord(id)))
+      native.query('DELETE FROM conversation_record_state WHERE conversationId = ?').run('missing-state')
+      native.query('DELETE FROM conversation_records WHERE id = ?').run('orphan')
+      native.query('UPDATE conversation_record_state SET stateJson = ? WHERE conversationId = ?').run('{broken', 'broken')
+      native.query("UPDATE conversation_record_state SET stateJson = json_set(stateJson, '$.id', 'other') WHERE conversationId = ?").run('wrong-id')
+      native.query('UPDATE conversation_record_state SET messageCount = -1 WHERE conversationId = ?').run('invalid-count')
+      native.query("UPDATE conversation_record_state SET stateJson = json_remove(stateJson, '$.title') WHERE conversationId = ?").run('missing-title')
+      expect(await repository.loadContextSummary('absent')).toBeUndefined()
+      for (const id of ids) {
+        await expect(repository.loadContextSummary(id)).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
+      }
+    } finally { native.close() }
+  })
+
+  it('passes cancellation to the queued read and stops before decoding a late result', async () => {
+    const { native, repository, queries, provider } = referenceDatabase()
+    const controller = new AbortController()
+    try {
+      await repository.save(referenceRecord('selected'))
+      native.query('UPDATE conversation_record_state SET stateJson = ? WHERE conversationId = ?').run('{broken', 'selected')
+      const db = await provider.get()
+      const read = db.getFirst
+      db.getFirst = async <Row extends object>(sql: string, values?: readonly SqliteValue[], signal?: AbortSignal) => {
+        expect(signal).toBe(controller.signal)
+        const row = await read<Row>(sql, values, signal)
+        controller.abort()
+        return row
+      }
+      await expect(repository.loadContextSummary('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      queries.length = 0
+      await expect(repository.loadContextSummary('selected', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(queries).toEqual([])
+    } finally { native.close() }
+  })
+})
+
 describe('addressed conversation titles through host SQLite', () => {
   it('updates only the target title and order without replacing messages written by a queued save', async () => {
     const { native, repository, queries, nextTransactionQueued } = referenceDatabase()

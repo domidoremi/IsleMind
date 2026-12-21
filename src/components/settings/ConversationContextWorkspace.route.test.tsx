@@ -162,6 +162,8 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
     await usage.append(makeAttempt('attempt/part', other.id, 'other-model', 80))
     const beforeTarget = await mockRepository.loadRecord(target.id)
     const beforeOther = await mockRepository.loadRecord(other.id)
+    const readTranscript = jest.spyOn(mockRepository, 'loadRecord')
+    const readSummary = jest.spyOn(mockRepository, 'loadContextSummary')
     // Only the colliding ID is loaded; the settings screen must read the addressed record from SQLite.
     useChatStore.setState({ conversations: [other], draftConversationIds: new Set(), currentId: other.id })
     const query = new URLSearchParams({ conversationId: encodeURIComponent(target.id), view: 'requests' })
@@ -182,6 +184,10 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
     await fireEvent.press(view.getByRole('button', { name: 'usage.contextPreview' }))
     expect(view.getByTestId('context-policy-preview')).toHaveTextContent(/550\/800/)
     expect(view.getByTestId('context-policy-apply')).toBeDisabled()
+    expect(readSummary).toHaveBeenCalledWith(target.id, expect.objectContaining({ aborted: false }))
+    expect(readTranscript).not.toHaveBeenCalled()
+    readSummary.mockRestore()
+    readTranscript.mockRestore()
     expect(await mockRepository.loadRecord(target.id)).toEqual(beforeTarget)
     await fireEvent.changeText(view.getByTestId('context-threshold-input'), '75')
     expect(view.getByTestId('context-policy-apply')).toBeDisabled()
@@ -233,6 +239,34 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
     expect(mockConfirmDiscard).toHaveBeenCalledTimes(2)
     expect(await mockRepository.loadRecord(target.id)).toEqual(saved)
     expect(await mockRepository.loadRecord(other.id)).toEqual(beforeOther)
+  } finally {
+    await view?.unmount()
+    useChatStore.setState(previous, true)
+    releaseConversationStorePersistence(conversationStorePersistence)
+    storage.close()
+  }
+})
+
+it('edits an unsent conversation from memory without reading or creating SQLite history', async () => {
+  const storage = openSqlite()
+  const previous = useChatStore.getState()
+  const target = { ...conversation('draft-context', 'Unsent conversation', 0.6), messages: [] }
+  const database = jest.spyOn(storage.provider, 'get')
+  mockRepository = createSqliteConversationRepository(storage.provider)
+  mockLoadCapacity.mockResolvedValueOnce({ kind: 'empty' })
+  bindConversationStorePersistence(conversationStorePersistence)
+  let view: Awaited<ReturnType<typeof renderRouter>> | undefined
+  try {
+    useChatStore.setState({ conversations: [target], draftConversationIds: new Set([target.id]), currentId: target.id })
+    view = await renderRouter({ 'settings/context': ContextRoute }, { initialUrl: `/settings/context?conversationId=${target.id}` })
+    expect(await view.findByText(target.title)).toBeVisible()
+    await fireEvent.changeText(view.getByTestId('context-threshold-input'), '70')
+    await fireEvent.press(view.getByRole('button', { name: 'usage.contextPreview' }))
+    await fireEvent.press(view.getByTestId('context-policy-apply'))
+    expect(await view.findByTestId('context-policy-feedback')).toHaveTextContent('usage.contextDraftSaved')
+    expect(useChatStore.getState().conversations[0].contextPolicyOverride?.remoteCompactThreshold).toBe(0.7)
+    expect(useChatStore.getState().draftConversationIds.has(target.id)).toBe(true)
+    expect(database).not.toHaveBeenCalled()
   } finally {
     await view?.unmount()
     useChatStore.setState(previous, true)
