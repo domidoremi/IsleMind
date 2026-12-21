@@ -47,12 +47,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.339.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.340.md)
 
 ### 当前源码更新亮点
 
+- 草稿预览在发送时会锁定文档。重新选择文档后，之前的点击不会误删它。
 - 返回会话设置后，压缩阈值预览会按最新记录重新计算。
-- 请求详情页不再反复整理时间线，退出时会取消排队中的用量查询。
 
 ## 文档
 

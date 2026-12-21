@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.339.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.340.md)
 
 ### What’s new in the source
 
+- Draft preview protects documents while sending. A delayed click will not remove a document you selected again.
 - Returning to conversation settings refreshes the compression preview using the latest context record.
-- Request details reuse timelines and cancel queued usage lookups when you leave.
 
 ## Documentation
 

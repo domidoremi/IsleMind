@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.339",
-  "sourceAndroidVersionCode": 464,
-  "includedThroughCommit": "0402a1a03d0294db770830941a65fb01d9e22dea",
+  "sourceVersion": "1.1.340",
+  "sourceAndroidVersionCode": 465,
+  "includedThroughCommit": "e5bdb81c27d471c18b6c1b04aed4ffb4ca60073a",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.338",
-    "previousVersionCommit": "fbd98011530afc1f8311f545af9c4ee2bcf4bd66",
-    "previousIncludedThroughCommit": "e2c9f9ce73d21d5ef704610a251cf66b55821ffa",
+    "previousVersion": "1.1.339",
+    "previousVersionCommit": "8d5c5806defd30a0ed7333e47a2b8efbf1c92de9",
+    "previousIncludedThroughCommit": "0402a1a03d0294db770830941a65fb01d9e22dea",
     "verifiedLatestPushes": [
-      "e185b2ecbc87f6246636d22a2923ad73331b1c9f",
-      "b08d4b06d49a03001cb0d7d42e2c6d25cfd03076",
-      "0402a1a03d0294db770830941a65fb01d9e22dea"
+      "eb910006d59e8a69ee502d8552def74f28415310",
+      "e5bdb81c27d471c18b6c1b04aed4ffb4ca60073a"
     ],
-    "checkpointReason": "返回会话设置后沿用旧记录会误判是否达到压缩阈值。此次修复同时纳入越界记录日期显示和 Web 来源分页焦点，升补丁版本 1.1.339，Android versionCode 从 463 递增至 464。路由测试中，阈值为 750 时，返回后的预览由旧用量 800 的已达阈值改为新用量 500 的未达阈值。日期、分页、刷新改动分别通过相关 Jest 85/85、94/94、87/87 和全仓 TypeScript 检查。Chrome 离线组件验证了键盘翻页焦点及鼠标点击行为。完整应用导航、Android 真机和读屏体验还没验证。"
+    "checkpointReason": "上下文详情的键盘往返会丢失焦点。草稿预览中，发送时误触移除会重复读取文档，排队的旧点击还可能移除重新选中的同一文档。修复涉及草稿编辑的正确性，合并升补丁版本 1.1.340，Android versionCode 从 464 递增至 465。来源导航 5 套 Jest 96/96，草稿变更及相关路由 6 套 Jest 合计 229/229，全仓 TypeScript 和三语资源差异检查通过。Chrome 离线组件验证了进入详情、按 Esc 返回、发送锁和重新选择。拒绝移除后仍只读一次文档。完整应用、Android 真机和读屏体验还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
