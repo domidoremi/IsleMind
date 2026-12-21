@@ -513,6 +513,10 @@ async function readBoundedResponseText(response: Response, limitBytes: number, s
   }
 
   const decoder = new TextDecoder()
+  // A transport can ignore fetch cancellation while read() is pending.
+  const cancelRead = () => { void reader.cancel(signal.reason).catch(() => undefined) }
+  if (signal.aborted) cancelRead()
+  else signal.addEventListener('abort', cancelRead, { once: true })
   let content = ''
   let receivedBytes = 0
   try {
@@ -528,10 +532,8 @@ async function readBoundedResponseText(response: Response, limitBytes: number, s
       }
       content += decoder.decode(chunk.value, { stream: true })
     }
-  } catch (error) {
-    if (signal.aborted) void reader.cancel(signal.reason).catch(() => undefined)
-    throw error
   } finally {
+    signal.removeEventListener('abort', cancelRead)
     reader.releaseLock()
   }
 }

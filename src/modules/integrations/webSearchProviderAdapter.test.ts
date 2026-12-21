@@ -157,6 +157,54 @@ it('starts fallback on time and discards a late response when fetch ignores abor
   } finally { jest.useRealTimers() }
 })
 
+function stalledSearchStream() {
+  const started = Promise.withResolvers<void>()
+  const cancel = jest.fn(() => new Promise<void>(() => undefined))
+  const body = new ReadableStream<Uint8Array>({
+    pull() { started.resolve() },
+    cancel,
+  }, { highWaterMark: 0 })
+  const response = new Response()
+  Object.defineProperty(response, 'body', { value: body })
+  return { body, cancel, started: started.promise, response }
+}
+
+it('cancels and unlocks a stalled search stream on caller abort without trying fallback', async () => {
+  const controller = new AbortController()
+  const reason = new Error('search dismissed')
+  const stream = stalledSearchStream()
+  const fetch = jest.fn().mockResolvedValue(stream.response)
+  const search = adapter(fetch).search({ query: 'IsleMind release' }, { signal: controller.signal })
+  await stream.started
+  expect(stream.body.locked).toBe(true)
+  controller.abort(reason)
+  await expect(search).rejects.toBe(reason)
+  expect(stream.cancel).toHaveBeenCalledTimes(1)
+  expect(stream.cancel).toHaveBeenCalledWith(reason)
+  expect(stream.body.locked).toBe(false)
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('cancels and unlocks both stalled search streams at their respective deadlines', async () => {
+  jest.useFakeTimers()
+  try {
+    const primary = stalledSearchStream()
+    const fallback = stalledSearchStream()
+    const fetch = jest.fn().mockResolvedValueOnce(primary.response).mockResolvedValueOnce(fallback.response)
+    const search = adapter(fetch).search({ query: 'IsleMind release' }, { signal: signal() })
+    const check = expect(search).rejects.toMatchObject({ code: 'timed_out', stage: 'response', retryable: true })
+    await jest.runAllTimersAsync()
+    await check
+    expect(fetch).toHaveBeenCalledTimes(2)
+    for (const stream of [primary, fallback]) {
+      expect(stream.cancel).toHaveBeenCalledTimes(1)
+      expect(stream.body.locked).toBe(false)
+    }
+    expect(primary.cancel.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[1])
+    expect(jest.getTimerCount()).toBe(0)
+  } finally { jest.useRealTimers() }
+})
+
 it('stops waiting for a stalled response body on caller cancellation without trying fallback', async () => {
   const controller = new AbortController()
   const reason = new Error('search dismissed')
