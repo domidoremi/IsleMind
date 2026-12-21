@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.337.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.338.md)
 
 ### What’s new in the source
 
+- Request details reuse timelines and cancel queued usage lookups when you leave.
 - Opening context settings no longer loads the entire chat history.
-- Reopened chats can save context settings and link usage to replies again.
 
 ## Documentation
 

@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.337",
-  "sourceAndroidVersionCode": 462,
-  "includedThroughCommit": "f9a6c68adc32d518ee331941f420cbf48bb08b92",
+  "sourceVersion": "1.1.338",
+  "sourceAndroidVersionCode": 463,
+  "includedThroughCommit": "e2c9f9ce73d21d5ef704610a251cf66b55821ffa",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.336",
-    "previousVersionCommit": "0046b6eefeb12d00a61f69513390526729ba683a",
-    "previousIncludedThroughCommit": "a47cb1546b80acdfaf19db7b4e2a5b20e7afff5f",
+    "previousVersion": "1.1.337",
+    "previousVersionCommit": "38e3a9281f0bd4bb14ae79254f76ca2e1ce0d5c4",
+    "previousIncludedThroughCommit": "f9a6c68adc32d518ee331941f420cbf48bb08b92",
     "verifiedLatestPushes": [
-      "f9a6c68adc32d518ee331941f420cbf48bb08b92"
+      "83e74f73dc17fb932aee40eb8e972f5f622ac610",
+      "e2c9f9ce73d21d5ef704610a251cf66b55821ffa"
     ],
-    "checkpointReason": "已保存的长会话在打开上下文设置或预览压缩阈值时，过去会读取全部消息。现在只查询会话元数据，切换和卸载会取消排队的查询。保存仍会校验完整记录，未发送的草稿仍只在内存中更新。该改动减少了随消息数量增长的读取开销，按补丁版本升至 1.1.337，Android versionCode 从 461 递增至 462。7 套 Jest 回归 95/95、SQLite 会话测试 96/96、全仓 TypeScript 检查通过。Android 真机和浏览器实际交互及设备耗时还没验证。"
+    "checkpointReason": "请求详情关闭或切换后不再继续等待共享导入和写入，排队的用量查询可取消。多请求时间线只分组一次，重绘不重复扫描。两项优化都影响查看用量时的资源开销，合并升至补丁版本 1.1.338，Android versionCode 从 462 递增至 463。详情查询改动覆盖 6 套 Jest 150/150、备份专项 7/7 和 SQLite 用量 45/45；时间线改动后 5 套相关 Jest 147/147、全仓 TypeScript 检查通过。3 张卡片的样例中，首条记录读取次数由 4 次降至 1 次。Android 真机与浏览器实际交互、设备耗时还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
