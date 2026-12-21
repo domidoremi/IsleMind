@@ -2,6 +2,7 @@ import {
   BuiltInCapabilityPolicyError,
   type BuiltInRemoteWebCrawlPort,
 } from '@/modules/integrations'
+import { ProviderResponseLimitError, safeProviderResponseJson } from '@/modules/providers'
 
 const TAVILY_CRAWL_ENDPOINT = 'https://api.tavily.com/crawl'
 const TAVILY_EXTRACT_ENDPOINT = 'https://api.tavily.com/extract'
@@ -82,7 +83,18 @@ export function createTavilyRemoteWebCrawlPort(
           response.status === 408 || response.status === 429 || response.status >= 500,
         )
       }
-      const payload = await response.json() as { results?: unknown }
+      let payload: { results?: unknown }
+      try {
+        payload = await safeProviderResponseJson<{ results?: unknown }>(response, options.signal)
+      } catch (error) {
+        if (error instanceof ProviderResponseLimitError) {
+          throw new BuiltInCapabilityPolicyError(
+            'size_limit_exceeded',
+            'Tavily remote crawl returned an oversized JSON response.',
+          )
+        }
+        throw error
+      }
       throwIfAborted(options.signal)
       if (!Array.isArray(payload.results) || payload.results.length > input.maxPages) {
         throw new BuiltInCapabilityPolicyError('execution_failed', 'Tavily remote crawl returned an invalid page set.')

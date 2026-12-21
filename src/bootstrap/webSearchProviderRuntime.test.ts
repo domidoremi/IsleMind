@@ -52,7 +52,9 @@ it('reports disabled and missing configuration as non-retryable, not empty resul
 it('returns an empty tool result only for a successful search with no matches', async () => {
   // Node's Response.json parses in the host realm; the adapter deliberately
   // accepts plain objects from its own runtime, as browser/native fetch returns.
-  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), { json: async () => ({ results: [] }) }))
+  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), {
+    text: async () => JSON.stringify({ results: [] }),
+  }))
   await expect(builtInWebSearchPort.search({ query: 'test', limit: 5 }, { signal: new AbortController().signal, timeoutMs: 1000 })).resolves.toEqual([])
 })
 
@@ -70,7 +72,9 @@ it.each(['custom', 'google', 'bing'] as const)('captures the %s endpoint fields 
   } as Settings
   const read = provider === 'custom' ? mockStore.getCustomSearchApiKey : provider === 'google' ? mockStore.getGoogleSearchApiKey : mockStore.getBingSearchApiKey
   read.mockReturnValueOnce(credential)
-  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), { json: async () => ({ results: [], items: [], webPages: { value: [] } }) }))
+  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), {
+    text: async () => JSON.stringify({ results: [], items: [], webPages: { value: [] } }),
+  }))
   const pending = searchExternalWeb('reviewed')
   mockStore.settings.customSearchEndpoint = 'https://changed.example.com/?q={query}'
   mockStore.settings.googleSearchCx = 'changed-engine'
@@ -85,7 +89,9 @@ it.each(['custom', 'google', 'bing'] as const)('captures the %s endpoint fields 
 
 it('uses a detached explicit flat search configuration without reading live settings or credentials', async () => {
   const configuration = { provider: 'custom' as const, apiKey: 'synthetic-reviewed-key', endpoint: 'https://reviewed.example.com/?q={query}' }
-  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), { json: async () => ({ results: [] }) }))
+  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), {
+    text: async () => JSON.stringify({ results: [] }),
+  }))
   mockStore.settings.searchProvider = 'off'
   const pending = searchExternalWeb('reviewed', 3, { configuration })
   configuration.endpoint = 'https://changed.example.com/?q={query}'; configuration.apiKey = 'synthetic-changed-key'
@@ -95,7 +101,9 @@ it('uses a detached explicit flat search configuration without reading live sett
 })
 
 it('selects credentials from explicitly admitted settings rather than the live search provider', async () => {
-  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), { json: async () => ({ results: [] }) }))
+  globalThis.fetch = jest.fn(async () => Object.assign(new Response(), {
+    text: async () => JSON.stringify({ results: [] }),
+  }))
   const settings: Settings = { ...mockStore.settings, searchProvider: 'tavily' }
   const pending = searchExternalWeb('reviewed', 3, { settings })
   settings.searchProvider = 'off'

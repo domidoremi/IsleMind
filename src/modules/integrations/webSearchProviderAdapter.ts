@@ -9,6 +9,7 @@ import {
   publicDisplayUrl,
   truncatePublicText,
 } from './builtInCapabilityPolicy'
+import { ProviderResponseLimitError, safeProviderResponseJson } from '@/modules/providers'
 
 export const WEB_SEARCH_PROVIDER_IDS = [
   'off',
@@ -444,11 +445,18 @@ async function requestProviderResults(
 
     let payload: unknown
     try {
-      payload = await response.json()
+      payload = await safeProviderResponseJson<Record<string, unknown>>(response, attempt.signal)
     } catch (error) {
       throwIfAborted(attempt.signal)
       // Fetch may reject while reading the body, not only before headers arrive.
       // Only a JSON syntax failure proves the service returned malformed JSON.
+      if (error instanceof ProviderResponseLimitError) {
+        throw new WebSearchProviderAdapterError(
+          'malformed_response',
+          configuration.provider + ' web search returned an oversized JSON response.',
+          configuration.provider,
+        )
+      }
       if (!(error instanceof SyntaxError) && !(error && typeof error === 'object' && 'name' in error && error.name === 'SyntaxError')) throw error
       throw new WebSearchProviderAdapterError(
         'malformed_response',

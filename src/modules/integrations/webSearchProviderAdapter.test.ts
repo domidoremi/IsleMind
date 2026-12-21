@@ -1,4 +1,5 @@
 import { createWebSearchProviderAdapter, type WebSearchProviderConfiguration } from './webSearchProviderAdapter'
+import { MAX_PROVIDER_RESPONSE_CHARACTERS } from '@/modules/providers'
 
 const signal = () => new AbortController().signal
 const emptyRss = '<rss><channel><title>Search</title></channel></rss>'
@@ -10,7 +11,7 @@ function adapter(fetch: jest.Mock, provider: WebSearchProviderConfiguration = { 
 
 it('does not turn a service error in an HTTP 200 envelope into no results', async () => {
   const fetch = jest.fn().mockResolvedValue(Object.assign(new Response(), {
-    json: async () => ({ error: { message: 'private service diagnostics' } }),
+    text: async () => JSON.stringify({ error: { message: 'private service diagnostics' } }),
   }))
   await expect(adapter(fetch, { provider: 'custom', endpoint: 'https://search.example.com' })
     .search({ query: 'test' }, { signal: signal() }))
@@ -19,7 +20,7 @@ it('does not turn a service error in an HTTP 200 envelope into no results', asyn
 
 it('distinguishes a response-body network failure from invalid JSON', async () => {
   const fetch = jest.fn().mockResolvedValue(Object.assign(new Response(), {
-    json: async () => { throw Object.assign(new TypeError('terminated'), { cause: { code: 'ECONNRESET' } }) },
+    text: async () => { throw Object.assign(new TypeError('terminated'), { cause: { code: 'ECONNRESET' } }) },
   }))
   await expect(adapter(fetch, { provider: 'custom', endpoint: 'https://search.example.com' })
     .search({ query: 'test' }, { signal: signal() }))
@@ -31,6 +32,22 @@ it('classifies invalid JSON as malformed data, including fetch errors from anoth
   await expect(adapter(fetch, { provider: 'custom', endpoint: 'https://search.example.com' })
     .search({ query: 'test' }, { signal: signal() }))
     .rejects.toMatchObject({ code: 'malformed_response', retryable: false, stage: 'response' })
+})
+
+it('rejects an oversized JSON response before parsing and cancels its body', async () => {
+  const cancel = jest.fn(() => new Promise<void>(() => undefined))
+  const json = jest.fn(async () => ({ results: [{ title: 'unexpected' }] }))
+  const response = new Response(null, {
+    headers: { 'Content-Length': String(MAX_PROVIDER_RESPONSE_CHARACTERS * 4 + 1) },
+  })
+  Object.defineProperty(response, 'body', { value: { cancel } })
+  Object.defineProperty(response, 'json', { value: json })
+  const fetch = jest.fn().mockResolvedValue(response)
+  await expect(adapter(fetch, { provider: 'custom', endpoint: 'https://search.example.com' })
+    .search({ query: 'test' }, { signal: signal() }))
+    .rejects.toMatchObject({ code: 'malformed_response', retryable: false, stage: 'response' })
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(json).not.toHaveBeenCalled()
 })
 
 it.each([
@@ -246,7 +263,9 @@ it('rejects known browser-incompatible pages before any HTTP request', async () 
 })
 
 it('uses only the explicitly configured browser search service, without a proxy or UA override', async () => {
-  const fetch = jest.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Object.assign(new Response(), { json: async () => ({ results: [{ title: 'test', url: 'https://example.com/result' }] }) }))
+  const fetch = jest.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Object.assign(new Response(), {
+    text: async () => JSON.stringify({ results: [{ title: 'test', url: 'https://example.com/result' }] }),
+  }))
   const browser = createWebSearchProviderAdapter({ platform: 'web', fetch,
     resolveConfiguration: async () => ({ provider: 'custom', endpoint: 'https://search.example.com/?q={query}&count={limit}' }) })
   await expect(browser.search({ query: '中文 & test', limit: 2 }, { signal: signal() })).resolves.toMatchObject({ ok: true })
