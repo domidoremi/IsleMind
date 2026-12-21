@@ -1121,8 +1121,10 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
       await run(value, 'DELETE FROM rag_query_cache WHERE key = ?', [key], signal)
       return undefined
     }
-    if (parsedRow.output.expiresAt <= normalizeTimestamp(clock.now())) {
-      await run(value, 'DELETE FROM rag_query_cache WHERE key = ?', [key], signal)
+    const now = normalizeTimestamp(clock.now())
+    if (parsedRow.output.expiresAt <= now) {
+      // Another query may have refreshed this key since the read.
+      await run(value, 'DELETE FROM rag_query_cache WHERE key = ? AND expiresAt <= ?', [key, now], signal)
       return undefined
     }
     let hits: RevisionedHybridSearchHit[]
@@ -1154,12 +1156,13 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
   ): Promise<void> {
     if (!results.length) return
     const value = await database(signal)
-    const now = normalizeTimestamp(clock.now())
     await value.transaction(async (transaction) => {
       // A request can outlive invalidation caused by sources outside its hits.
       // Check the whole corpus as well as the source text in the write transaction.
       if (revision !== await readCacheRevision(transaction, signal)) return
       if ((await filterCurrentSources(transaction, results, signal)).length !== results.length) return
+      const now = normalizeTimestamp(clock.now())
+      await run(transaction, 'DELETE FROM rag_query_cache WHERE expiresAt <= ?', [now], signal)
       await run(
         transaction,
         `INSERT OR REPLACE INTO rag_query_cache

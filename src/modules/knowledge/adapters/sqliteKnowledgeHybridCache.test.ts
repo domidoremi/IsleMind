@@ -48,7 +48,8 @@ async function fixture(cacheTtlMs?: number) {
     }),
   }
   const storage: SqliteDatabaseProvider = { get: async () => database }
-  const clock = { now: () => 10_000 }
+  let now = 10_000
+  const clock = { now: () => now }
   const signal = new AbortController().signal
   let sequence = 0
   const repository = createSqliteKnowledgeRepository(storage, { clock, ids: { next: prefix => `${prefix}-${++sequence}` } })
@@ -110,6 +111,7 @@ async function fixture(cacheTtlMs?: number) {
   const input = { query: 'island memory', limit: 4, embeddingMode: 'local' as const, signal }
   return {
     index, otherIndex, repository, database, native, input, save,
+    advanceTime: (ms: number) => { now += ms },
     createIndex: (provider: SqliteDatabaseProvider = storage) => createSqliteKnowledgeHybridIndex<never>(provider, { repository, queryEmbedding, clock }),
     embeddingCalls: () => embeddingCalls,
     cacheCount: () => native.query('SELECT COUNT(*) AS count FROM rag_query_cache').get().count as number,
@@ -147,6 +149,45 @@ it.each(['miss', 'hit', 'disabled'] as const)(
     }
   },
 )
+
+it('evicts expired queries on a new cache write and reuses unexpired results', async () => {
+  const f = await fixture(100)
+  try {
+    const second = { ...f.input, query: 'island' }
+    const third = { ...f.input, query: 'memory' }
+    expect(await f.index.searchHybrid(f.input)).toHaveLength(1)
+    f.advanceTime(50)
+    const cached = await f.index.searchHybrid(second)
+    expect(cached).toHaveLength(1)
+    expect(f.cacheCount()).toBe(2)
+
+    f.advanceTime(50)
+    expect(await f.index.searchHybrid(third)).toHaveLength(1)
+    expect(await f.database.getAll('SELECT query FROM rag_query_cache ORDER BY createdAt')).toEqual([
+      { query: second.query }, { query: third.query },
+    ])
+    expect(await f.index.searchHybrid(second)).toEqual(cached)
+    expect(f.embeddingCalls()).toBe(3)
+  } finally { f.close() }
+})
+
+it('keeps a concurrent refresh when a reader of the expired entry fails to recompute', async () => {
+  const f = await fixture(100)
+  try {
+    const results = await f.index.searchHybrid(f.input)
+    f.advanceTime(100)
+    const failure = new Error('failed to refresh embedding')
+    f.afterCacheRead(async () => {
+      f.afterCacheRead()
+      await f.otherIndex.searchHybrid(f.input)
+      f.beforeEmbedding(async () => { throw failure })
+    })
+    await expect(f.index.searchHybrid(f.input)).rejects.toBe(failure)
+    f.beforeEmbedding()
+    expect(await f.otherIndex.searchHybrid(f.input)).toEqual(results)
+    expect(f.embeddingCalls()).toBe(3)
+  } finally { f.close() }
+})
 
 it('does not return a source deleted after its cache write commits', async () => {
   const f = await fixture()
