@@ -1,0 +1,25 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "composer-direct-file-recovery",
+  "createdAtMs": 1797834625347,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx",
+    "src/components/chat/FloatingComposer.tsx",
+    "src/components/chat/chatStreamingIntentActions.ts",
+    "src/components/chat/useChatWorkspaceDraftSession.ts",
+    "src/components/chat/useComposerDraftPersistence.ts"
+  ],
+  "texts": {
+    "en": "If a message with a temporary attachment fails to send, its text and files stay together, separate from your next draft. On the web, you also get a warning if refreshing could lose the attachment.",
+    "zh-CN": "发送临时附件失败时，原来的文字和附件会一起恢复，不会混入下一条草稿。网页版刷新前，如果附件可能丢失，会先提醒你。",
+    "ja": "一時添付ファイルの送信に失敗したときは、本文とファイルをまとめて復元し、次の下書きと分けておきます。Web 版では再読み込みで添付ファイルが失われるおそれがあるときに確認が表示されます。"
+  }
+}

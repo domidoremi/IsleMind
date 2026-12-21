@@ -47,6 +47,7 @@ function syncUnloadWarning() {
 function holdForCommit(conversationId: string) {
   const claim = { conversationId }
   awaitingCommit.add(claim)
+  syncUnloadWarning()
   return () => { if (awaitingCommit.delete(claim)) syncUnloadWarning() }
 }
 function notify() {
@@ -112,6 +113,7 @@ export function useChatWorkspaceDraftSession(conversationId: string) {
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
 
   const actions = useMemo(() => ({
+    holdFileSubmission: Platform.OS === 'web' ? () => holdForCommit(conversationId) : undefined,
     setIntentDraft(next: SetStateAction<IntentDraft | null>) {
       if (epoch !== epochFor(conversationId)) {
         if (next && typeof next !== 'function') next.settle(false)

@@ -54,7 +54,7 @@ type ScrollToLatestMessage = (
 ) => void
 
 export interface ChatStreamingSubmitActions {
-  submit: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult>
+  submit: (content: string, attachments: Attachment[], draftSubmissionId?: string, onCommitted?: () => void) => Promise<ComposerSendResult>
   submitWhileStreaming: ChatStreamingSubmitActions['submit']
   cancelStreamingIntent: () => boolean
   applyStreamingIntent: (intent: StreamingInputIntent) => boolean
@@ -242,13 +242,14 @@ export function useChatStreamingSubmitActions({
     scrollToLatestMessage(false, 0, { force: true, replacePending: true })
   }, [scrollToLatestMessage])
 
-  const submit = useCallback((content: string, attachments: Attachment[], draftSubmissionId?: string) => {
+  const submit = useCallback((content: string, attachments: Attachment[], draftSubmissionId?: string, onCommitted?: () => void) => {
     const latestConversation = getLatestConversation(conversation.id) ?? conversation
     return sendActiveChatMessage({
       attachments,
       content,
       conversation: latestConversation,
       draftSubmissionId,
+      onCommitted,
       onReplyStartFailure,
       requestedOutput,
       scrollToLatestMessage,

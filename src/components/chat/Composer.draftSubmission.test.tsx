@@ -1965,6 +1965,120 @@ it.each(['cancellation', 'dispatch failure'] as const)(
   },
 )
 
+it.each([
+  { os: 'web', outcome: 'failure', later: 'text', route: 'stay' },
+  { os: 'web', outcome: 'failure', later: 'photo', route: 'stay' },
+  { os: 'web', outcome: 'failure', later: 'text', route: 'leave' },
+  { os: 'web', outcome: 'failure', later: 'text', route: 'return' },
+  { os: 'web', outcome: 'failure', later: 'none', route: 'leave' },
+  { os: 'web', outcome: 'failure', later: 'cleared', route: 'leave' },
+  { os: 'web', outcome: 'reset', later: 'text', route: 'leave' },
+  { os: 'web', outcome: 'reset', later: 'text', route: 'return' },
+  { os: 'web', outcome: 'commit', later: 'text', route: 'stay' },
+  { os: 'web', outcome: 'commit', later: 'none', route: 'leave' },
+  { os: 'android', outcome: 'failure', later: 'text', route: 'stay' },
+  { os: 'android', outcome: 'failure', later: 'text', route: 'leave' },
+] as const)('isolates a direct photo on $os after $outcome (later draft: $later, $route)', async ({ os, outcome, later, route }) => {
+  jest.useFakeTimers()
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const browser = new EventTarget()
+  if (os === 'web') Object.defineProperty(globalThis, 'window', { configurable: true, value: browser })
+  const warns = () => !browser.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  const key = 'direct-photo'
+  const chat: Conversation = { id: key, title: 'Chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
+    temperature: 0.7, maxTokens: 128, messages: [], createdAt: 1, updatedAt: 1 }
+  const photo: Attachment = { id: 'direct-photo', type: 'image', uri: 'blob:temporary', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
+  const other = { ...photo, id: 'new-photo', name: 'Other.png', uri: 'blob:other' }
+  const caption = later === 'photo' ? '' : 'Read the sign'
+  const { restart, finishRead, storage } = delayDraftRead(key, caption, [])
+  const persistence = restart()
+  const pending = Promise.withResolvers<void>()
+  const sendMessage = jest.fn(async (input: ConversationMessageInput) => { input.onUserMessageCommitted?.(input.draftSubmissionId ?? 'fixture') })
+    .mockImplementationOnce(() => pending.promise)
+  const workspace = () => <QueueWorkspace chat={chat} streaming={false} sendMessage={sendMessage} />
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const home = view = await render(workspace())
+    await act(finishRead)
+    jest.mocked(pickImage).mockResolvedValueOnce(photo)
+    await fireEvent.press(home.getByRole('button', { name: 'chat.attachImage' }))
+    await fireEvent.press(home.getByRole('button', { name: 'chat.sendMessage' }))
+    const sent = sendMessage.mock.calls[0][0]
+    expect(sent).toMatchObject({ content: caption, attachments: [photo] })
+    expect(home.queryByText(photo.name)).toBeNull()
+    if (later === 'text' || later === 'cleared') {
+      await fireEvent.changeText(home.getByLabelText('chat.inputAccessibility'), 'Next question')
+      await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+      await expect(restart().load(key)).resolves.toMatchObject({ content: 'Next question' })
+      if (later === 'cleared') await fireEvent.changeText(home.getByLabelText('chat.inputAccessibility'), '')
+    } else if (later === 'photo') {
+      jest.mocked(pickImage).mockResolvedValueOnce(other)
+      await fireEvent.press(home.getByRole('button', { name: 'chat.attachImage' }))
+    }
+    const nextText = route === 'return' ? 'Edited after return' : later === 'text' ? 'Next question' : ''
+    if (route !== 'stay') {
+      await home.unmount()
+      view = undefined
+      if (route === 'return') {
+        view = await render(workspace())
+        expect(view.queryByText(photo.name)).toBeNull()
+        await fireEvent.changeText(view.getByLabelText('chat.inputAccessibility'), nextText)
+      }
+    }
+    expect(warns()).toBe(os === 'web')
+    if (outcome === 'reset') {
+      await act(async () => { await persistence.clear(); notifyConversationComposerDraftReset() })
+      expect(warns()).toBe(false)
+    }
+    if (outcome === 'commit') {
+      await act(() => sent.onUserMessageCommitted?.('different-id'))
+      expect(warns()).toBe(true)
+      await act(() => sent.onUserMessageCommitted?.(sent.draftSubmissionId ?? 'fixture'))
+      expect(warns()).toBe(false)
+    }
+    await act(async () => { pending.reject(new Error('Write or reply failed')); await pending.promise.catch(() => {}) })
+    if (!view) view = await render(workspace())
+    const screen = view
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const send = () => fireEvent.press(screen.getByRole('button', { name: 'chat.sendMessage' }))
+    const hasNext = (later === 'text' || later === 'photo') && outcome !== 'reset'
+    if (hasNext) {
+      expect(input()).toHaveProp('value', nextText)
+      if (later === 'photo') expect(screen.getByText(other.name)).toBeVisible()
+      expect(screen.queryByText(photo.name)).toBeNull()
+      expect(!!screen.queryByTestId('composer-waiting-draft')).toBe(outcome === 'failure')
+      await send()
+      expect(sendMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: nextText, attachments: later === 'photo' ? [other] : [] }))
+    }
+    if (outcome === 'failure') {
+      expect(input()).toHaveProp('value', caption)
+      expect(screen.getByText(photo.name)).toBeVisible()
+      expect(warns()).toBe(os === 'web')
+      await send()
+      expect(sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ content: caption, attachments: [photo] }))
+    }
+    expect(input()).toHaveProp('value', '')
+    expect(screen.queryByTestId('composer-waiting-draft')).toBeNull()
+    expect(screen.queryByText(photo.name)).toBeNull()
+    expect(sendMessage).toHaveBeenCalledTimes(1 + Number(hasNext) + Number(outcome === 'failure'))
+    expect(warns()).toBe(false)
+    expect(JSON.stringify(storage.write.mock.calls)).not.toContain(photo.base64)
+  } finally {
+    await act(async () => { pending.resolve(); await pending.promise.catch(() => {}); finishRead() })
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+    platform.restore()
+    if (os === 'web') {
+      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+    jest.useRealTimers()
+  }
+})
+
 it('keeps a document from another tab after a Web image-only send is rejected', async () => {
   jest.useFakeTimers()
   const platform = jest.replaceProperty(Platform, 'OS', 'web')

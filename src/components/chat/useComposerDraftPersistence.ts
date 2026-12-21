@@ -84,6 +84,7 @@ interface ComposerDraftPersistenceState {
   beginSubmission(content: string, attachments: Attachment[], retainInEditor?: boolean): {
     id: string
     saved: Promise<boolean>
+    hasLaterEdit(): boolean
     retire: (reason?: 'queued') => Promise<void>
     release: () => void
   } | undefined
@@ -468,7 +469,10 @@ export function useComposerDraftPersistence({
     if (retainInEditor) retainedSubmissionRef.current = { id: submissionId, epoch }
     restoredSubmissionRef.current = undefined
     clearPersistTimer()
-    const saved = persistSnapshot(key, nextContent, nextAttachments, { submissionId })
+    const saved = persistSnapshot(key, nextContent, nextAttachments, {
+      submissionId,
+      warnOnWebUnload: Platform.OS === 'web' && hasTemporaryDraftAttachments(nextAttachments),
+    })
     const retireSubmittedDraft = async (reason?: 'queued') => {
       if (activeKeyRef.current === key && ownerEpochRef.current === epoch && changeRevisionRef.current === revision) {
         // Disarm ordinary autosave before the optimistic blank editor leaves sending state.
@@ -488,9 +492,15 @@ export function useComposerDraftPersistence({
       }
       await retire(reason)
     }
-    return { id: submissionId, saved, retire: retireSubmittedDraft, release: () => {
-      if (retainedSubmissionRef.current?.id === submissionId) retainedSubmissionRef.current = undefined
-    } }
+    return {
+      id: submissionId,
+      saved,
+      hasLaterEdit: () => changeRevisionRef.current !== revision,
+      retire: retireSubmittedDraft,
+      release: () => {
+        if (retainedSubmissionRef.current?.id === submissionId) retainedSubmissionRef.current = undefined
+      },
+    }
   }, [clearPersistTimer, persistSnapshot])
 
   const markBackgroundFlush = useCallback(() => {

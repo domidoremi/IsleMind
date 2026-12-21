@@ -147,7 +147,7 @@ export function FloatingComposer({
   disabled: boolean
   onStop: () => void
   onReferenceSelected: (reference: CommandReference) => void
-  onSend: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult> | ComposerSendResult
+  onSend: (content: string, attachments: Attachment[], draftSubmissionId?: string, onCommitted?: () => void) => Promise<ComposerSendResult> | ComposerSendResult
   onSendWhileStreaming: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult> | ComposerSendResult
   onInteract?: () => void
   onInteractEnd?: () => void

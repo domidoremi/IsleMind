@@ -113,7 +113,7 @@ interface ComposerProps {
   onComposerPresentationChange?: (state: ComposerPresentationState) => void
   onDraftPresenceChange?: (presence: ComposerDraftPresence) => void
   onStop?: () => void
-  onSend: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult> | ComposerSendResult
+  onSend: (content: string, attachments: Attachment[], draftSubmissionId?: string, onCommitted?: () => void) => Promise<ComposerSendResult> | ComposerSendResult
   onSendWhileStreaming?: ComposerProps['onSend']
 }
 
@@ -221,7 +221,8 @@ export function Composer({
   const documentAdmission = sendingDraft ? currentDocumentAdmission() : null
   const [consumedDraftKey, setConsumedDraftKey] = useState<string | number | undefined>(undefined)
   const [appliedInitialDraftKey, setAppliedInitialDraftKey] = useState<string | number | undefined>(undefined)
-  const consumeWorkspaceDraft = useContext(ChatWorkspaceDraftContext)?.consumeQuickStartDraft
+  const workspace = useContext(ChatWorkspaceDraftContext)
+  const consumeWorkspaceDraft = workspace?.consumeQuickStartDraft
   const {
     ready: draftReady,
     documentSendPending,
@@ -684,12 +685,27 @@ export function Composer({
     setMissingDocument(undefined)
     const recovery = retainDraft ? null : editor.captureSendRecovery()
     const submission = beginDraftSubmission(text, files, retainDraft)
+    const fileWorkspace = !retainDraft && files.length > 0 && draftPersistenceKey !== '__setup__' ? workspace : null
+    const releaseFiles = fileWorkspace?.holdFileSubmission?.()
+    let committed = false
+    const confirmFiles = () => {
+      committed = true
+      void submission?.retire()
+      releaseFiles?.()
+    }
     const restoreUnsentDraft = () => {
+      if (committed) return false
       if (!recovery) {
         if (!isCurrentDraft()) return false
         // Retain the unchanged editor and save it again as an ordinary draft.
         markDraftChanged()
         return true
+      }
+      // Even a later edit that was cleared can replace the original draft after navigation.
+      if (fileWorkspace && submission?.hasLaterEdit()) {
+        editor.completeSuccessfulSend()
+        fileWorkspace.applyQuickStartDraft(text, files, true)
+        return isCurrentDraft()
       }
       if (!isCurrentDraft()) {
         // Discard the old recovery snapshot; the current owner already loads its own draft.
@@ -712,7 +728,9 @@ export function Composer({
     try {
       // Save the identity before its user message can commit in the other store.
       if (submission && (!await submission.saved || !isCurrentDraft())) throw new Error('composer_submission_not_saved')
-      const result = await sendMessage(text, files, submission?.id)
+      const result = releaseFiles && submission
+        ? await onSend(text, files, submission.id, confirmFiles)
+        : await sendMessage(text, files, submission?.id)
       if (result === false) {
         restoreUnsentDraft()
         return
@@ -735,7 +753,7 @@ export function Composer({
       if (nextAppliedInitialDraftKey !== appliedInitialDraftKey) {
         setAppliedInitialDraftKey(nextAppliedInitialDraftKey)
       }
-      void submission?.retire(retirement)
+      if (!committed) void submission?.retire(retirement)
     } catch (error) {
       if (restoreUnsentDraft()) showSendFailure(error, files)
     } finally {
@@ -746,6 +764,7 @@ export function Composer({
         setContent(current => pending.transcripts.reduce(appendComposerVoiceTranscript, current))
       }
       submission?.release()
+      releaseFiles?.()
       releaseDocumentSend?.()
       sendingRef.current = false
       setSendingDraft(false)
