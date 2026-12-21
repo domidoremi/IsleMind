@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "attachment-original-image-name",
+  "createdAtMs": 1797821469166,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/services/attachment.ts"
+  ],
+  "texts": {
+    "en": "If the photo picker omits the original file name, PNG, WebP and HEIC attachments now keep the correct extension when the original image is used.",
+    "zh-CN": "相册或相机没有提供文件名时，保留原图的 PNG、WebP 和 HEIC 附件会显示对应的扩展名，不再一律显示为 JPG。",
+    "ja": "写真やカメラの選択画面で元のファイル名が取得できない場合も、元の画像をそのまま添付するときは PNG、WebP、HEIC などの形式に合った拡張子が表示されます。"
+  }
+}

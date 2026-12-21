@@ -172,6 +172,30 @@ it.each([
   await expect(pick()).resolves.toMatchObject({ name: expectedName, mimeType: 'image/jpeg' })
 })
 
+it.each([
+  { pick: pickImage, mimeType: 'image/png', name: 'image.png', bytes: 'iVBORw0KGgo=', skip: true },
+  { pick: takePhoto, mimeType: 'image/webp', name: 'photo.webp', bytes: 'UklGRgQAAABXRUJQ', skip: false },
+  { pick: pickImage, mimeType: 'image/jpeg', name: 'image.jpg', bytes: jpegBase64, skip: true },
+  { pick: takePhoto, mimeType: 'image/unknown', name: 'photo', bytes: originalBase64, skip: true },
+])('names an unnamed $mimeType source $name when keeping its original bytes', async ({ pick, mimeType, name, bytes, skip }) => {
+  if (skip) originalSize = MiB / 2
+  else compressedSize = originalSize + 1
+  selectImage(null, mimeType)
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(bytes)
+  const attachment = await pick()
+  expect(attachment).toMatchObject({ name, uri: originalUri, mimeType, base64: bytes })
+  expect(manipulate).toHaveBeenCalledTimes(skip ? 0 : 1)
+})
+
+it('does not present the Android picker cache JPEG name as the original HEIC file name', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  originalSize = MiB / 2
+  const result = selectImage('export.jpeg', 'image/heic')
+  result.assets[0].uri = 'file:///cache/ImagePicker/export.jpeg'
+  await expect(pickImage()).resolves.toMatchObject({ name: 'image.heic', mimeType: 'image/heic', base64: originalBase64 })
+  expect(manipulate).not.toHaveBeenCalled()
+})
+
 it('retains an existing JPEG extension after transcoding', async () => {
   selectImage('photo.JPEG', 'image/jpeg')
   await expect(takePhoto()).resolves.toMatchObject({ name: 'photo.JPEG', mimeType: 'image/jpeg', base64: jpegBase64 })

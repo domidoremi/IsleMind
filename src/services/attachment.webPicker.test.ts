@@ -16,7 +16,7 @@ function makeInput() {
 describe.each([
   { source: 'gallery', pick: pickImage },
   { source: 'camera', pick: takePhoto },
-])('installed Web $source picker', ({ pick }) => {
+])('installed Web $source picker', ({ source, pick }) => {
   let inputs: ReturnType<typeof makeInput>[]
   let attached: Set<ReturnType<typeof makeInput>>
   let activeUrls: Set<string>
@@ -98,6 +98,13 @@ describe.each([
     expect(activeUrls.size).toBe(0)
     expect(revoke).toHaveBeenCalledTimes(2)
     expect(revoke).toHaveBeenLastCalledWith('blob:picker-2')
+  })
+
+  it('uses the format of an unnamed Web image instead of assuming JPEG', async () => {
+    const result = pick()
+    select(new File(['image'], '', { type: 'image/png' }))
+    await expect(result).resolves.toMatchObject({ name: source === 'gallery' ? 'image.png' : 'photo.png', mimeType: 'image/png', base64: 'aW1hZ2U=' })
+    expect(activeUrls.size).toBe(0)
   })
 
   it('hands a successful URL to the attachment service until its File read settles', async () => {

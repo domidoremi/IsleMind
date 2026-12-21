@@ -58,7 +58,7 @@ export async function pickImage(signal?: AbortSignal): Promise<Attachment | null
 
   if (result.canceled || !result.assets[0]) return null
 
-  return buildCompressedImageAttachment(result.assets[0], 'image.jpg', signal)
+  return buildCompressedImageAttachment(result.assets[0], 'image', signal)
 }
 
 export async function takePhoto(signal?: AbortSignal): Promise<Attachment | null> {
@@ -76,7 +76,7 @@ export async function takePhoto(signal?: AbortSignal): Promise<Attachment | null
 
   if (result.canceled || !result.assets[0]) return null
 
-  return buildCompressedImageAttachment(result.assets[0], 'photo.jpg', signal)
+  return buildCompressedImageAttachment(result.assets[0], 'photo', signal)
 }
 
 export async function pickDocument(signal?: AbortSignal): Promise<Attachment | null> {
@@ -143,6 +143,13 @@ async function cleanupImageAttachmentCopies(input: {
   await Promise.all(cleanup)
 }
 
+function defaultImageName(stem: string, mimeType: string): string {
+  const format = /^image\/(jpe?g|png|apng|webp|gif|bmp|heic|heif|avif|tiff|svg\+xml)(?:;|$)/i.exec(mimeType)?.[1].toLowerCase()
+  if (!format) return stem
+  const extension = format === 'jpeg' ? 'jpg' : format === 'svg+xml' ? 'svg' : format
+  return `${stem}.${extension}`
+}
+
 async function buildCompressedImageAttachment(
   asset: {
     uri: string
@@ -151,7 +158,7 @@ async function buildCompressedImageAttachment(
     fileSize?: number | null
     file?: File
   },
-  defaultName: string,
+  defaultStem: string,
   signal?: AbortSignal,
 ): Promise<Attachment> {
   // Web pickers expose a File; the native filesystem cannot read its blob URL.
@@ -167,7 +174,7 @@ async function buildCompressedImageAttachment(
         id: generateId(),
         type: 'image',
         uri: asset.uri,
-        name: asset.fileName || asset.file.name || defaultName,
+        name: asset.fileName || asset.file.name || defaultImageName(defaultStem, mimeType),
         mimeType,
         ...payload,
       }
@@ -188,7 +195,10 @@ async function buildCompressedImageAttachment(
     throwIfAborted(signal)
     const payload = await readNativeAttachmentFile(compressedUri, compressed.compressedSize, signal)
     throwIfAborted(signal)
-    const sourceName = asset.fileName || defaultName
+    const mimeType = compressed.mimeType ?? (asset.mimeType || 'image/jpeg')
+    // Without a display name Expo Android returns the cache file name, even for HEIC copied to .jpeg.
+    const cacheName = Platform.OS === 'android' && asset.fileName && asset.uri.endsWith('/ImagePicker/' + asset.fileName)
+    const sourceName = asset.fileName && !cacheName ? asset.fileName : defaultImageName(defaultStem, mimeType)
     const extensionStart = sourceName.lastIndexOf('.')
     const name = compressed.mimeType && !/\.jpe?g$/i.test(sourceName)
       ? `${extensionStart > 0 ? sourceName.slice(0, extensionStart) : sourceName}.jpg`
@@ -199,7 +209,7 @@ async function buildCompressedImageAttachment(
       type: 'image',
       uri: compressedUri,
       name,
-      mimeType: compressed.mimeType ?? (asset.mimeType || 'image/jpeg'),
+      mimeType,
       ...payload,
     }
   } finally {
