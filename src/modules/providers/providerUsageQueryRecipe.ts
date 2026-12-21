@@ -598,6 +598,14 @@ async function readBoundedUsageResponse(
   const decoder = new TextDecoder()
   let bytes = 0
   let text = ''
+  let cancelPromise: Promise<void> | undefined
+  const cancelReader = () => {
+    cancelPromise ??= reader.cancel()
+    return cancelPromise
+  }
+  const cancelOnAbort = () => { void cancelReader().catch(() => undefined) }
+  signal.addEventListener('abort', cancelOnAbort, { once: true })
+  if (signal.aborted) cancelOnAbort()
   try {
     while (true) {
       throwIfUsageQueryAborted(signal)
@@ -605,13 +613,14 @@ async function readBoundedUsageResponse(
       if (chunk.done) break
       bytes += chunk.value.byteLength
       if (bytes > maxBytes) {
-        await wait(reader.cancel())
+        await wait(cancelReader())
         throw recipeError('response_too_large', 'Provider usage response exceeds the byte limit')
       }
       text += decoder.decode(chunk.value, { stream: true })
     }
     return text + decoder.decode()
   } finally {
+    signal.removeEventListener('abort', cancelOnAbort)
     reader.releaseLock()
   }
 }

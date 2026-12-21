@@ -59,6 +59,7 @@ function pendingUsageResponse(status: number, mode: 'stream' | 'text') {
   let markStarted: () => void = () => undefined
   const started = new Promise<void>(resolve => { markStarted = resolve })
   let released = false
+  let cancelled = false
   const read = () => {
     markStarted()
     return new Promise<never>(() => undefined)
@@ -69,13 +70,13 @@ function pendingUsageResponse(status: number, mode: 'stream' | 'text') {
       body: {
         getReader: () => ({
           read,
-          cancel: async () => undefined,
+          cancel: async () => { cancelled = true },
           releaseLock() { released = true },
         }),
       },
     } : {}),
   } as unknown as Response
-  return { response, started, get released() { return released } }
+  return { response, started, get released() { return released }, get cancelled() { return cancelled } }
 }
 
 describe('provider usage query configuration', () => {
@@ -154,7 +155,10 @@ describe('provider usage query execution deadline', () => {
       expect(deadline.scheduledCount).toBe(1)
       deadline.expire()
       await rejected
-      if (mode === 'stream') expect(body.released).toBe(true)
+      if (mode === 'stream') {
+        expect(body.released).toBe(true)
+        expect(body.cancelled).toBe(true)
+      }
     } finally { deadline.unbind() }
   })
 
@@ -170,7 +174,10 @@ describe('provider usage query execution deadline', () => {
       await body.started
       caller.abort(reason)
       await rejected
-      if (mode === 'stream') expect(body.released).toBe(true)
+      if (mode === 'stream') {
+        expect(body.released).toBe(true)
+        expect(body.cancelled).toBe(true)
+      }
       expect(deadline.cancelled).toBe(true)
     } finally { deadline.unbind() }
   })
