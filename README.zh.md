@@ -47,12 +47,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.335.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.336.md)
 
 ### 当前源码更新亮点
 
+- 修复了重新打开会话后，可能无法保存上下文设置或关联回复用量的问题。
 - 文档合计超过 48,000 字符时，发送和预览都会提示超限。
-- 导入知识库时，换行格式不一致也能正确识别 Markdown 标题。
 
 ## 文档
 

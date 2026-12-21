@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.335",
-  "sourceAndroidVersionCode": 460,
-  "includedThroughCommit": "6bb163450dc367d39436cc2380ab690e65f7452b",
+  "sourceVersion": "1.1.336",
+  "sourceAndroidVersionCode": 461,
+  "includedThroughCommit": "a47cb1546b80acdfaf19db7b4e2a5b20e7afff5f",
   "lastUpdate": {
-    "date": "2026-12-20",
-    "previousVersion": "1.1.334",
-    "previousVersionCommit": "994680900ccc49e33d5bb5bdb603090cca11423b",
-    "previousIncludedThroughCommit": "4db4b19b4f7984ffe7e2190339cf42e68b5f23b1",
+    "date": "2026-12-21",
+    "previousVersion": "1.1.335",
+    "previousVersionCommit": "bf51e0887718dc9b9dd2f3bf82784ffbf1a9ac61",
+    "previousIncludedThroughCommit": "6bb163450dc367d39436cc2380ab690e65f7452b",
     "verifiedLatestPushes": [
-      "6bb163450dc367d39436cc2380ab690e65f7452b"
+      "18810fecf663e0790863664b476fad31230a255a",
+      "a47cb1546b80acdfaf19db7b4e2a5b20e7afff5f"
     ],
-    "checkpointReason": "多份文档合计超限时，发送和上下文预览此前提示读取失败，可能让用户反复重试。现在两处都明确提示 48,000 字符限制，保留草稿并跳过后续文档读取。调整影响聊天发送和预览的错误恢复，按补丁版本升至 1.1.335，Android versionCode 从 459 递增至 460。6 套 Jest 测试 237/237、SQLite 回归 148/148、三语提示插值和全仓 TypeScript 检查通过。Android 真机和浏览器实际交互还没验证。"
+    "checkpointReason": "修复会话从 SQLite 读回后，保存上下文设置、关联回复用量及恢复快照可能失败的问题。关闭容量面板或切换会话会取消排队的读取并清除旧草稿预览。涉及会话数据正确性和读取生命周期，按补丁版本升至 1.1.336，Android versionCode 从 460 递增至 461。5 套相关 Jest 回归 71/71、会话 SQLite 回归 102/102、上下文和用量存储专项 45/45、全仓 TypeScript 检查通过。跨运行环境数组问题在 Node SQLite 与 Jest 中复现，Android 真机和浏览器实际交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
