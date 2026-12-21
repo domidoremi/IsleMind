@@ -1,7 +1,8 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import i18next from 'i18next'
-import { useState } from 'react'
+import { useImperativeHandle, useState, type Ref } from 'react'
+import { Platform, type Text, type TextProps } from 'react-native'
 
 import { projectContextCapacity } from '@/modules/assistant-runtime'
 import { ASSISTANT_CONTEXT_PLAN_RECEIPT_SCHEMA } from '@/modules/assistant-runtime'
@@ -334,6 +335,60 @@ describe('ContextCapacitySheet', () => {
     await act(() => oldRead.resolve({ kind: 'ready', view: view() }))
     expect(screen.queryByTestId('chat-context-recorded-report')).toBeNull()
     expect(loadContextCapacity).toHaveBeenCalledTimes(2)
+  })
+
+  it('moves Web keyboard focus to the first new source or identity without moving it for pointer presses', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const body = {}
+    const ownerDocument = Object.assign(new EventTarget(), { body, activeElement: body })
+    const trigger = { ownerDocument }
+    const focused: string[] = []
+    const native = require('react-native') as typeof import('react-native')
+    const OriginalText = native.Text
+    function FocusText({ ref, ...props }: TextProps & { ref?: Ref<Text> }) {
+      useImperativeHandle(ref, () => ({
+        ownerDocument, isConnected: true, focus: () => focused.push(String(props.children)),
+      }) as unknown as Text)
+      return <OriginalText {...props} />
+    }
+    const host = jest.spyOn(native, 'Text', 'get').mockReturnValue(FocusText as unknown as typeof Text)
+    try {
+      const ids = (name: string, length: number) => Array.from({ length }, (_, index) => name + '-' + index)
+      const recorded = view({ sourceManifest: ids('source', 17).map((sourceId, index) => ({
+        fragmentId: sourceId + '-part', type: 'recent_messages', priority: 'high', sourceId,
+        decision: 'included', tokenCap: 100, estimatedTokens: 80, originalEstimatedTokens: 80,
+        ...(index === 0 ? { includedSourceIds: ids('kept', 17), excludedSourceIds: ids('skipped', 10) } : {}),
+      })) })
+      const screen = await render(<ContextCapacityContent state={{ kind: 'ready', view: { ...recorded, sourceMessageIds: ids('planned', 11) } }} />)
+      const open = () => fireEvent.press(screen.getByTestId('chat-context-capacity-segment-recent_messages'))
+      const keyup = { currentTarget: ownerDocument, target: trigger, type: 'keyup' }
+      const pressMore = (label: string, event: object) => fireEvent(screen.getByLabelText('chat.contextCapacity.' + label), 'press', event)
+      await open()
+      ownerDocument.activeElement = trigger
+      await pressMore('moreIdentities:9', keyup)
+      expect(screen.getByText('kept-8')).toHaveProp('tabIndex', -1)
+      expect(screen.queryByText('skipped-8')).toBeNull()
+      await pressMore('moreSources:9', { currentTarget: trigger, nativeEvent: { type: 'click', detail: 0 } })
+      await pressMore('moreSources:1', keyup)
+      await pressMore('moreIdentities:2', { currentTarget: trigger, nativeEvent: { type: 'click', detail: 1, pointerType: 'mouse' } })
+      expect(screen.getByText('skipped-8')).toBeTruthy()
+      expect(focused).toEqual(['kept-8', 'source-8', 'source-16'])
+      ownerDocument.activeElement = body
+      await pressMore('moreIdentities:1', keyup)
+      expect(screen.getByText('kept-16')).toBeTruthy()
+      expect(focused).toHaveLength(3)
+      ownerDocument.activeElement = trigger
+      await pressMore('moreIdentities:3', keyup)
+      expect(focused.at(-1)).toBe('planned-8')
+      await fireEvent.press(screen.getByLabelText('chat.contextCapacity.backToComposition'))
+      await open()
+      expect(screen.queryByText('source-8')).toBeNull()
+      expect(screen.queryByText('kept-8')).toBeNull()
+      await screen.unmount()
+    } finally {
+      host.mockRestore()
+      platform.restore()
+    }
   })
 
   it('paginates captured identities locally instead of truncating or fetching the omitted entries', async () => {

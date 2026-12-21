@@ -1,0 +1,20 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "context-source-page-focus",
+  "createdAtMs": 1797815236856,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/components/chat/ContextCapacitySources.tsx"
+  ],
+  "texts": {
+    "en": "On the web, using the keyboard to show more context sources or IDs now moves focus to the first new item, even on the last page.",
+    "zh-CN": "网页版用键盘展开更多上下文来源或标识时，焦点会移到新增的第一项。展开最后一页也不会丢失焦点。",
+    "ja": "Web 版でキーボードを使ってコンテキストの参照元や ID をさらに表示すると、最後のページでも先頭の追加項目にフォーカスが移ります。"
+  }
+}
