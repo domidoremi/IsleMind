@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.342",
-  "sourceAndroidVersionCode": 467,
-  "includedThroughCommit": "e5aaa04ccb493b640ad66891a58e4a20637174e1",
+  "sourceVersion": "1.1.343",
+  "sourceAndroidVersionCode": 468,
+  "includedThroughCommit": "8332d7f2290b22beff79adffa7bdd562902b9917",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.341",
-    "previousVersionCommit": "03d8fed00eadc922d496d1015ba82e483e920987",
-    "previousIncludedThroughCommit": "f79391fc6a5b4de9e4cf9ac0336c92ec174a3f1f",
+    "previousVersion": "1.1.342",
+    "previousVersionCommit": "a3c898ef13523ad0430c11e266e4cc5f48cf9e7a",
+    "previousIncludedThroughCommit": "e5aaa04ccb493b640ad66891a58e4a20637174e1",
     "verifiedLatestPushes": [
-      "76da71fd167ed541883708a6ea18d5b8860f6501",
-      "59534a53cf6f49f31bbde700e2f940ae88052d49",
-      "e5aaa04ccb493b640ad66891a58e4a20637174e1"
+      "30d9268c3088b6003d4c1075a8c68ee538e40ee3",
+      "61569446a39c45ec22fede640a1fde6e2b14c83f",
+      "8332d7f2290b22beff79adffa7bdd562902b9917"
     ],
-    "checkpointReason": "网页版从相册或相机选到视频会生成错误的图片附件，文件超限和图片类型错误会误报权限问题，保留原图时还可能给未命名的非 JPEG 图片标上 JPG 后缀。这些修复关系到附件内容和提示的准确性，合并升补丁版本 1.1.342，Android versionCode 从 466 递增至 467。附件与聊天回归 6 套 Jest 356/356，提示队列 2 套 21/21，命名修复后附件相关 4 套 110/110，全仓 TypeScript、产品兼容和三语资源差异检查通过。离线 Chrome 通过 Expo Web 选择器验证相册和拍照入口拒绝 WebM、重新选择未命名 PNG、临时地址释放。完整应用、实机相机及 Android、iOS 真机还没验证。"
+    "checkpointReason": "聊天时选到空文件、重新打开应用后编辑附件只剩文件名的旧消息，都可能导致发送内容缺少附件。两项修复合并升补丁版本 1.1.343，Android versionCode 从 467 递增至 468。空文件相关 Jest 6 套 407/407，历史附件相关 8 套 536/536，补充停止生成和读屏断言后复查输入与配置入口 3 套 186/186。全仓 TypeScript、三语资源差异、聊天和多模态能力、产品兼容检查通过。应用重启后的端到端流程、真机和实际读屏还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
