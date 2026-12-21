@@ -20,7 +20,7 @@ const mockSettings = { remoteCompactThreshold: 0.9, remoteCompactMode: 'local' }
 const mockSettingsState = { settings: mockSettings, providers: [] }
 let mockRepository: ReturnType<typeof createSqliteConversationRepository>
 const mockLoadCapacity = jest.fn<Promise<ContextCapacityLoadResult>, [string, AbortSignal?]>()
-const mockReadAttempt = jest.fn<Promise<UsageExecutionDetail | undefined>, [UsageDetailReference]>()
+const mockReadAttempt = jest.fn<Promise<UsageExecutionDetail | undefined>, [UsageDetailReference, AbortSignal?]>()
 const mockConfirmDiscard = jest.fn<Promise<boolean>, [unknown]>()
 let mockUsageTitle: View | undefined
 
@@ -37,7 +37,7 @@ jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
   }),
   listUsagePricingEntries: async () => [],
   loadUsageConversationTitles: async () => new Map(),
-  loadUsageExecutionDetail: (reference: UsageDetailReference) => mockReadAttempt(reference),
+  loadUsageExecutionDetail: (reference: UsageDetailReference, signal?: AbortSignal) => mockReadAttempt(reference, signal),
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: Object.assign(
   (select: (state: typeof mockSettingsState) => unknown) => select(mockSettingsState),
@@ -199,7 +199,7 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
     expect(mockReadAttempt).not.toHaveBeenCalled()
     await fireEvent.press(view.getByRole('button', { name: 'chat.contextCapacity.openReportedRequest' }))
     expect(await view.findByTestId(`usage-attempt-record-${reportedAttempt}`)).toBeVisible()
-    expect(mockReadAttempt.mock.calls).toEqual([[{ kind: 'attempt', id: reportedAttempt }]])
+    expect(mockReadAttempt.mock.calls).toEqual([[{ kind: 'attempt', id: reportedAttempt }, expect.objectContaining({ aborted: false })]])
     expect(view.queryByTestId('usage-attempt-record-attempt/part')).toBeNull()
     await fireEvent.press(view.getByTestId('usage-attempt-1'))
     expect(view.getByTestId('usage-detail-value-total')).toHaveTextContent('48')
@@ -344,7 +344,7 @@ it.each([
   const view = await routed
   if (kind) {
     expect(await view.findByTestId('usage-execution-detail')).toBeVisible()
-    expect(mockReadAttempt.mock.calls).toEqual([[{ kind, id }]])
+    expect(mockReadAttempt.mock.calls).toEqual([[{ kind, id }, expect.objectContaining({ aborted: false })]])
   } else {
     expect(await view.findByText('usage.detailUnavailable')).toBeVisible()
     expect(mockReadAttempt).not.toHaveBeenCalled()
@@ -378,7 +378,10 @@ it.each(['retry', 'another control', 'no event target'] as const)('recovers a fa
     const reference = { kind: 'attempt', id } as const
     await act(() => finishRead({ reference, requests: [], attempts: [], summary: summarizeUsageRecords([]), truncated: false }))
     expect(await view.findByTestId('usage-execution-detail')).toBeVisible()
-    expect(mockReadAttempt.mock.calls).toEqual([[reference], [reference]])
+    expect(mockReadAttempt.mock.calls).toEqual([
+      [reference, expect.objectContaining({ aborted: true })],
+      [reference, expect.objectContaining({ aborted: false })],
+    ])
     expect(ownerDocument.activeElement).toBe(focus === 'retry' ? title : otherControl)
   } finally {
     mockUsageTitle = undefined

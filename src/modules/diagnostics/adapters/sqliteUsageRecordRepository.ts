@@ -469,6 +469,20 @@ export function createSqliteUsageRecordRepository(
   const connectionIds = new WeakMap<SqliteExecutor, number>()
   let nextConnectionId = 0
 
+  async function readDetailRows(where: string, ids: readonly string[], signal?: AbortSignal) {
+    const db = await database(signal)
+    throwIfAborted(signal)
+    return db.getAll<UsageRecordRow>(
+      `${usageRecordSelect()} WHERE ${where} ORDER BY ${usageAttemptOrder('ASC')} LIMIT ?`,
+      [...ids, MAX_DETAIL_RECORDS + 1],
+      signal,
+    ).catch((error: unknown) => {
+      // SQLite uses a generic AbortError for a cancelled queued read.
+      throwIfAborted(signal)
+      throw error
+    })
+  }
+
   return {
     async append(record) {
       const normalized = parseUsageRecord(record)
@@ -527,15 +541,13 @@ export function createSqliteUsageRecordRepository(
       if (!row || !Number.isSafeInteger(row.data_version) || !Number.isSafeInteger(row.changes)) return undefined
       return `${id}:${row.data_version}:${row.changes}`
     },
-    async findExecution(reference: UsageDetailReference) {
+    async findExecution(reference: UsageDetailReference, signal) {
       const id = normalizeId(reference.id)
       const column = reference.kind === 'request' ? 'logicalRequestId' : reference.kind === 'response' ? 'responseExecutionId'
         : reference.kind === 'attempt' ? 'id' : undefined
       if (!column) throw new UsageRecordRepositoryDataError('Usage detail reference is invalid.')
-      const rows = await (await database()).getAll<UsageRecordRow>(
-        `${usageRecordSelect()} WHERE ${column} = ? ORDER BY ${usageAttemptOrder('ASC')} LIMIT ?`,
-        [id, MAX_DETAIL_RECORDS + 1],
-      )
+      const rows = await readDetailRows(`${column} = ?`, [id], signal)
+      throwIfAborted(signal)
       return {
         records: rows.slice(0, MAX_DETAIL_RECORDS).flatMap(row => {
           const record = parsePersistedUsageRecord(row)
@@ -545,18 +557,11 @@ export function createSqliteUsageRecordRepository(
       }
     },
     async findRunAttempts(runId, providerId, signal) {
-      const db = await database(signal)
-      throwIfAborted(signal)
-      const rows = await db.getAll<UsageRecordRow>(
-        `${usageRecordSelect()} WHERE providerId = ? AND json_extract(recordJson, '$.runId') = ?
-         ORDER BY ${usageAttemptOrder('ASC')} LIMIT ?`,
-        [normalizeId(providerId), normalizeId(runId), MAX_DETAIL_RECORDS + 1],
+      const rows = await readDetailRows(
+        "providerId = ? AND json_extract(recordJson, '$.runId') = ?",
+        [normalizeId(providerId), normalizeId(runId)],
         signal,
-      ).catch((error: unknown) => {
-        // SQLite uses a generic AbortError for a cancelled queued read.
-        throwIfAborted(signal)
-        throw error
-      })
+      )
       throwIfAborted(signal)
       const records = rows.slice(0, MAX_DETAIL_RECORDS).map(row => {
         const record = parsePersistedUsageRecord(row)

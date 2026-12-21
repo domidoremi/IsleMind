@@ -1,3 +1,4 @@
+import { throwIfAborted } from '@/core'
 import type {
   UsageGroupSummary,
   UsageDailyRollup,
@@ -103,8 +104,10 @@ export function createUsageStatisticsService(
       }
       return buildUsageStatisticsSnapshot(projection, records, page, complete)
     },
-    async detail(reference) {
-      const result = await repository.findExecution(reference)
+    async detail(reference, signal) {
+      throwIfAborted(signal)
+      const result = await repository.findExecution(reference, signal)
+      throwIfAborted(signal)
       if (!result.records.length) return undefined
       return {
         reference,

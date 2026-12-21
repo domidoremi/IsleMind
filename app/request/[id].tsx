@@ -7,9 +7,9 @@ import type { UsageStatisticsService } from '@/modules/diagnostics'
 const UsageExecutionDetailScreen = createLazyComponent(
   () => import('@/components/settings/UsageExecutionDetailScreen').then(module => ({ default: module.UsageExecutionDetailScreen })),
 )
-const loadDetail: UsageStatisticsService['detail'] = async reference => {
+const loadDetail: UsageStatisticsService['detail'] = async (reference, signal) => {
   const { loadUsageExecutionDetail } = await import('@/bootstrap/usageStatisticsRuntime')
-  return loadUsageExecutionDetail(reference)
+  return loadUsageExecutionDetail(reference, signal)
 }
 
 export default function RequestDetailRoute() {

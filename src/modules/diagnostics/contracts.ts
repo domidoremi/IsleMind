@@ -311,7 +311,7 @@ export interface UsageRecordRepository {
   listRollups(filter?: UsageRecordFilter): Promise<readonly UsageDailyRollup[]>
   /** An unchanged value guarantees attempts and rollups have not changed. Omit if unavailable. */
   readSnapshotRevision?(): Promise<string | undefined>
-  findExecution(reference: UsageDetailReference): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
+  findExecution(reference: UsageDetailReference, signal?: AbortSignal): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
   /** Bounded diagnostic records for one exact run and connection; never a latest-record guess. */
   findRunAttempts(runId: string, providerId: string, signal?: AbortSignal): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
   latestByProvider(providerIds: readonly string[]): Promise<readonly UsageRecord[]>
@@ -346,7 +346,7 @@ export interface UsagePortableSnapshotRepository {
 export interface UsageStatisticsService {
   record(record: UsageRecord, pricingPolicy?: { allowBuiltInPricing?: boolean }): Promise<boolean>
   snapshot(request?: UsageRecordPageRequest): Promise<UsageStatisticsSnapshot>
-  detail(reference: UsageDetailReference): Promise<UsageExecutionDetail | undefined>
+  detail(reference: UsageDetailReference, signal?: AbortSignal): Promise<UsageExecutionDetail | undefined>
   runAttempts(runId: string, providerId: string, signal?: AbortSignal): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
   recentProviders(providerIds: readonly string[]): Promise<readonly UsageRecord[]>
   listPricingEntries(): Promise<readonly UsagePricingEntry[]>

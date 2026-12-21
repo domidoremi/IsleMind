@@ -131,13 +131,29 @@ it('loads a response independently of list filters and pagination and preserves 
   const listAll = jest.fn()
   const service = createUsageStatisticsService({ findExecution, listAll } as unknown as UsageRecordRepository)
   const reference = { kind: 'response' as const, id: 'reply-a' }
-  const detail = await service.detail(reference)
-  expect(findExecution).toHaveBeenCalledWith(reference)
+  const signal = new AbortController().signal
+  const detail = await service.detail(reference, signal)
+  expect(findExecution).toHaveBeenCalledWith(reference, signal)
   expect(listAll).not.toHaveBeenCalled()
   expect(detail).toMatchObject({ truncated: true, summary: { logicalRequestCount: 2, requestCount: 2 } })
   expect(detail?.requests.map(row => row.reference.id).sort()).toEqual(['call-a', 'call-b'])
   findExecution.mockResolvedValueOnce({ records: [], truncated: false })
   await expect(service.detail({ kind: 'request', id: 'cleared' })).resolves.toBeUndefined()
+})
+
+it('skips cancelled detail reads and does not summarize a late result', async () => {
+  const controller = new AbortController()
+  const reason = new Error('Details closed')
+  const readRecords = jest.fn(() => [attempt('late')])
+  const findExecution = jest.fn().mockResolvedValue({ get records() { return readRecords() }, truncated: false })
+  const service = createUsageStatisticsService({ findExecution } as unknown as UsageRecordRepository)
+  const reference = { kind: 'request' as const, id: 'call-a' }
+  const pending = service.detail(reference, controller.signal)
+  controller.abort(reason)
+  await expect(pending).rejects.toBe(reason)
+  await expect(service.detail(reference, controller.signal)).rejects.toBe(reason)
+  expect(findExecution).toHaveBeenCalledTimes(1)
+  expect(readRecords).not.toHaveBeenCalled()
 })
 
 it('exports explicit execution and pricing sources, protects formula-like names and leaves missing measurements empty', async () => {

@@ -5,7 +5,7 @@ import { ScrollView } from '@/components/ui/AppScrollView'
 import { router, useFocusEffect, type Href } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { redactSensitiveText } from '@/core'
-import type { UsageDetailReference, UsageExecutionDetail } from '@/modules/diagnostics'
+import type { UsageDetailReference, UsageExecutionDetail, UsageStatisticsService } from '@/modules/diagnostics'
 import { Text } from '@/components/ui/AppText'
 import { PageFeedbackRegion } from '@/components/ui/PageFeedback'
 import { IsleButton, useIsleDialog } from '@/components/ui/isle'
@@ -21,12 +21,10 @@ import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useSettingsLifetime } from './SettingsEditBoundary'
 import { UsageExecutionRequestCard } from './UsageExecutionRequestCard'
 
-type DetailLoader = (reference: UsageDetailReference) => Promise<UsageExecutionDetail | undefined>
-
 export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   reference?: UsageDetailReference
   params: UsageRouteParams
-  loadDetail: DetailLoader
+  loadDetail: UsageStatisticsService['detail']
 }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
@@ -98,13 +96,14 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
     return () => subscription.remove()
   }, [back]))
   useEffect(() => {
-    let current = true
     if (!reference) { setState({ kind: 'missing' }); return }
+    const controller = new AbortController()
+    const { signal } = controller
     setState({ kind: 'loading' })
-    void loadDetail(reference).then(detail => {
-      if (current) setState(detail ? { kind: 'ready', detail } : { kind: 'missing' })
-    }, () => { if (current) setState({ kind: 'error' }) })
-    return () => { current = false }
+    void loadDetail(reference, signal).then(detail => {
+      if (!signal.aborted) setState(detail ? { kind: 'ready', detail } : { kind: 'missing' })
+    }, () => { if (!signal.aborted) setState({ kind: 'error' }) })
+    return () => controller.abort()
   }, [reference?.kind, reference?.id, reload, loadDetail])
   const title = t(reference?.kind === 'response' ? 'usage.responseDetail' : 'usage.requestDetail')
   const typography = colors.design!.semantic.typography

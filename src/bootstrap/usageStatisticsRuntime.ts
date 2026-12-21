@@ -192,9 +192,10 @@ export function loadUsageConversationTitles(conversationIds: readonly string[]):
   return conversationPersistence.loadConversationTitles(conversationIds)
 }
 
-export async function loadUsageExecutionDetail(reference: UsageDetailReference) {
-  await waitForUsageRecords()
-  return usageStatisticsService.detail(reference)
+export async function loadUsageExecutionDetail(reference: UsageDetailReference, signal?: AbortSignal) {
+  await waitForUsageRecords({ signal })
+  throwIfAborted(signal)
+  return usageStatisticsService.detail(reference, signal)
 }
 
 export async function loadAssistantRunUsageAttempts(runId: string, providerId: string, signal?: AbortSignal) {
@@ -219,8 +220,7 @@ export async function exportUsageStatistics(filter: UsageRecordFilter | undefine
 }
 
 export const loadUsagePortableSnapshotForExport: UsagePortableSnapshotRepository['load'] = async ({ signal } = {}) => {
-  throwIfAborted(signal)
-  await waitForUsageRead(waitForUsageRecords({ requireLegacyImport: true }), signal)
+  await waitForUsageRecords({ requireLegacyImport: true, signal })
   throwIfAborted(signal)
   return durableUsageSnapshots.load({ signal })
 }
@@ -260,11 +260,16 @@ export async function clearUsageStatistics(): Promise<void> {
   responseUsageReceipts.clear()
 }
 
-async function waitForUsageRecords({ requireLegacyImport = false } = {}): Promise<void> {
+async function waitForUsageRecords({ requireLegacyImport = false, signal }: {
+  requireLegacyImport?: boolean
+  signal?: AbortSignal
+} = {}): Promise<void> {
+  throwIfAborted(signal)
   const legacyImport = ensureLegacyUsageImported()
   // A selective backup may be the only copy of usage from legacy conversations.
-  await (requireLegacyImport ? legacyImport : legacyImport.catch(() => undefined))
-  await Promise.allSettled([...pendingUsageWrites])
+  await waitForUsageRead(requireLegacyImport ? legacyImport : legacyImport.catch(() => undefined), signal)
+  throwIfAborted(signal)
+  await waitForUsageRead(Promise.allSettled([...pendingUsageWrites]), signal)
 }
 
 function ensureLegacyUsageImported(): Promise<void> {

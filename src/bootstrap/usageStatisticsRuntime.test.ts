@@ -3,6 +3,7 @@ import type { Conversation, Message } from '@/types/chatContracts'
 let mockConversations: Conversation[] = []
 const mockImport = jest.fn(async () => undefined)
 const mockRecord = jest.fn(async () => true)
+const mockDetail = jest.fn(async () => undefined)
 const mockRunAttempts = jest.fn(async () => ({ records: [], truncated: false }))
 const mockSnapshot = jest.fn(async () => ({ records: { records: [] } }))
 const mockLoadConversations = jest.fn(async () => mockConversations)
@@ -10,7 +11,9 @@ const mockLoadConversationTitles = jest.fn(async (_ids: readonly string[]) => ne
 jest.mock('@/modules/diagnostics', () => ({ ...jest.requireActual('@/modules/diagnostics'),
   createSqliteUsageRecordRepository: () => ({ reconcileLegacyImport: async () => false, importOnce: mockImport }),
   createSqliteUsagePortableSnapshotRepository: () => ({}),
-  createUsageStatisticsService: () => ({ record: mockRecord, runAttempts: mockRunAttempts, snapshot: mockSnapshot, runRetention: async () => undefined }),
+  createUsageStatisticsService: () => ({
+    record: mockRecord, detail: mockDetail, runAttempts: mockRunAttempts, snapshot: mockSnapshot, runRetention: async () => undefined,
+  }),
 }))
 jest.mock('@/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => ({}) }))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
@@ -21,7 +24,7 @@ jest.mock('./responseUsageReceipts', () => ({ responseUsageReceipts: { record: j
 
 beforeEach(() => { jest.resetModules(); jest.clearAllMocks(); mockConversations = [] })
 
-it('stops a cancelled context lookup without interrupting the pending usage write', async () => {
+it.each(['context', 'detail'])('stops a cancelled %s lookup without interrupting the pending usage write', async kind => {
   const runtime = await import('./usageStatisticsRuntime')
   const held = Promise.withResolvers<boolean>()
   mockRecord.mockReturnValueOnce(held.promise)
@@ -29,9 +32,17 @@ it('stops a cancelled context lookup without interrupting the pending usage writ
     operationSource: 'chat', status: 'failed', startedAt: 10, completedAt: 30, attempt: 0, attemptReason: 'initial' })
   const controller = new AbortController()
   const reason = new Error('chat closed')
-  const read = runtime.loadAssistantRunUsageAttempts('r', 'p', controller.signal).catch(error => error)
-  controller.abort(reason)
+  const reference = { kind: 'attempt', id: 'one' } as const
+  const lookup = (signal: AbortSignal) => kind === 'context'
+    ? runtime.loadAssistantRunUsageAttempts('r', 'p', signal)
+    : runtime.loadUsageExecutionDetail(reference, signal)
+  const read = lookup(controller.signal).catch(error => error)
   try {
+    // Let the shared legacy import finish so only the admitted write is holding this read.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockRunAttempts).not.toHaveBeenCalled()
+    expect(mockDetail).not.toHaveBeenCalled()
+    controller.abort(reason)
     expect(await Promise.race([read, new Promise<void>(resolve => setImmediate(resolve))])).toBe(reason)
   } finally {
     held.resolve(true)
@@ -39,9 +50,46 @@ it('stops a cancelled context lookup without interrupting the pending usage writ
     await read
   }
   expect(mockRunAttempts).not.toHaveBeenCalled()
+  expect(mockDetail).not.toHaveBeenCalled()
   const { signal } = new AbortController()
-  await runtime.loadAssistantRunUsageAttempts('r', 'p', signal)
-  expect(mockRunAttempts).toHaveBeenCalledWith('r', 'p', signal)
+  await lookup(signal)
+  if (kind === 'context') expect(mockRunAttempts).toHaveBeenCalledWith('r', 'p', signal)
+  else expect(mockDetail).toHaveBeenCalledWith(reference, signal)
+})
+
+it('does not start legacy import when the detail page closed before its module loaded', async () => {
+  const runtime = await import('./usageStatisticsRuntime')
+  const reason = new Error('already closed')
+  const controller = new AbortController()
+  controller.abort(reason)
+  await expect(runtime.loadUsageExecutionDetail({ kind: 'attempt', id: 'a' }, controller.signal)).rejects.toBe(reason)
+  expect(mockLoadConversations).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
+  expect(mockDetail).not.toHaveBeenCalled()
+})
+
+it('releases a closed detail page without interrupting another reader of the same import', async () => {
+  const runtime = await import('./usageStatisticsRuntime')
+  const held = Promise.withResolvers<undefined>()
+  const started = Promise.withResolvers<void>()
+  mockImport.mockImplementationOnce(() => { started.resolve(); return held.promise })
+  const controller = new AbortController()
+  const reason = new Error('detail closed')
+  const active = new AbortController()
+  const next = { kind: 'response', id: 'next' } as const
+  const abandoned = runtime.loadUsageExecutionDetail({ kind: 'request', id: 'old' }, controller.signal).catch(error => error)
+  const keep = runtime.loadUsageExecutionDetail(next, active.signal)
+  try {
+    await started.promise
+    controller.abort(reason)
+    expect(await Promise.race([abandoned, new Promise<void>(resolve => setImmediate(resolve))])).toBe(reason)
+    expect(mockDetail).not.toHaveBeenCalled()
+  } finally {
+    held.resolve(undefined)
+    await Promise.all([abandoned, keep])
+  }
+  expect(mockImport).toHaveBeenCalledTimes(1)
+  expect(mockDetail.mock.calls).toEqual([[next, active.signal]])
 })
 
 it('looks up usage titles by exact IDs without running legacy accounting or loading messages', async () => {

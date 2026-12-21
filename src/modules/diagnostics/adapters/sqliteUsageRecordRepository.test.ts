@@ -604,10 +604,12 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
     } finally { fixture.close() }
   })
 
-  it.each(['before', 'during'] as const)('skips run reads cancelled %s database acquisition', async stage => {
+  it.each<['run' | 'detail', 'before' | 'during']>([
+    ['run', 'before'], ['run', 'during'], ['detail', 'before'], ['detail', 'during'],
+  ])('skips %s reads cancelled %s database acquisition', async (kind, stage) => {
     const fixture = createBunSqliteFixture()
     const controller = new AbortController()
-    const reason = new Error('Capacity panel closed')
+    const reason = new Error('Panel closed')
     try {
       fixture.database.exec = async () => { throw new Error('Unexpected database initialization') }
       const repository = createSqliteUsageRecordRepository({
@@ -618,32 +620,45 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
         },
       })
       if (stage === 'before') controller.abort(reason)
-      await expect(repository.findRunAttempts('run-a', 'provider-1', controller.signal)).rejects.toBe(reason)
+      const read = kind === 'run'
+        ? repository.findRunAttempts('run-a', 'provider-1', controller.signal)
+        : repository.findExecution({ kind: 'request', id: 'call-a' }, controller.signal)
+      await expect(read).rejects.toBe(reason)
     } finally { fixture.close() }
   })
 
-  it.each(['queued', 'dispatched'] as const)('preserves the cancellation reason for a %s run usage read', async stage => {
+  it.each<['run' | 'request' | 'response' | 'attempt', 'queued' | 'dispatched']>([
+    ['run', 'queued'], ['run', 'dispatched'], ['request', 'queued'], ['response', 'dispatched'], ['attempt', 'dispatched'],
+  ])('preserves the cancellation reason for %s usage reads (%s)', async (kind, stage) => {
     const fixture = createBunSqliteFixture()
     const controller = new AbortController()
-    const reason = new Error('Selected run changed')
+    const reason = new Error('Selection changed')
     try {
       const repository = createSqliteUsageRecordRepository(fixture.provider)
       const service = createUsageStatisticsService(repository)
       const record = callAttempt('run-attempt', { runId: 'run-a' })
       await repository.append(record)
-      await expect(service.runAttempts('run-a', record.providerId, controller.signal)).resolves.toEqual({ records: [record], truncated: false })
-      await fixture.database.run('UPDATE usage_records SET recordJson = ? WHERE id = ?', [
-        JSON.stringify({ runId: 'run-a', schema: 'invalid-fixture' }), record.id,
-      ])
+      const ids = { request: 'call-a', response: 'reply-a', attempt: record.id }
+      const load = () => kind === 'run'
+        ? service.runAttempts('run-a', record.providerId, controller.signal)
+        : service.detail({ kind, id: ids[kind] }, controller.signal)
+      if (kind === 'run') await expect(load()).resolves.toEqual({ records: [record], truncated: false })
+      else await expect(load()).resolves.toMatchObject({ attempts: [record], truncated: false })
       const read = fixture.database.getAll
+      let decoded = false
       fixture.database.getAll = async <Row extends object>(sql: string, values?: readonly SqliteValue[], signal?: AbortSignal) => {
         expect(signal).toBe(controller.signal)
         const rows = stage === 'dispatched' ? await read<Row>(sql, values) : []
+        if (stage === 'dispatched') {
+          expect(rows).toHaveLength(1)
+          Object.defineProperty(rows[0], 'recordJson', { get() { decoded = true; return '{}' } })
+        }
         controller.abort(reason)
         if (stage === 'queued') throw Object.assign(new Error('SQLite read was aborted.'), { name: 'AbortError' })
         return rows
       }
-      await expect(service.runAttempts('run-a', record.providerId, controller.signal)).rejects.toBe(reason)
+      await expect(load()).rejects.toBe(reason)
+      expect(decoded).toBe(false)
     } finally { fixture.close() }
   })
 
@@ -661,6 +676,7 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
         JSON.stringify({ runId: 'large-run', schema: 'invalid-fixture' }), 'run-attempt-0',
       ])
       await expect(repository.findRunAttempts('large-run', 'provider-1')).rejects.toThrow('cannot be decoded')
+      await expect(repository.findExecution({ kind: 'attempt', id: 'run-attempt-0' })).resolves.toEqual({ records: [], truncated: false })
     } finally { fixture.close() }
   })
 

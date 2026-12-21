@@ -1,0 +1,26 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "usage-detail-read-cancellation",
+  "createdAtMs": 1797813621245,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "improvements",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "app/request/[id].tsx",
+    "src/bootstrap/usageStatisticsRuntime.ts",
+    "src/components/settings/UsageExecutionDetailScreen.tsx",
+    "src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts",
+    "src/modules/diagnostics/application/usageStatistics.ts",
+    "src/modules/diagnostics/contracts.ts"
+  ],
+  "texts": {
+    "en": "Closing or switching request details cancels queued usage lookups. Usage records already being saved and other open views are unaffected.",
+    "zh-CN": "退出或切换请求详情时，会取消排队中的用量查询。正在保存的用量记录和其他页面的读取不受影响。",
+    "ja": "リクエストの詳細を閉じたり切り替えたりすると、待機中の使用量の読み込みを取り消します。保存中の使用量の記録や他の画面の読み込みには影響しません。"
+  }
+}

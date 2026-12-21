@@ -359,7 +359,7 @@ it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001])('shows usable request
     expect(disclosure.props.accessibilityState.expanded).toBe(true)
     expect(view.queryAllByText('Invalid Date')).toHaveLength(0)
     expect(loader).toHaveBeenCalledTimes(1)
-    expect(loader).toHaveBeenCalledWith({ kind: 'request', id: 'request' })
+    expect(loader).toHaveBeenCalledWith({ kind: 'request', id: 'request' }, expect.objectContaining({ aborted: false }))
     expect(JSON.stringify(value)).toBe(before)
     expect(mockPush).not.toHaveBeenCalled()
     expect(mockReplace).not.toHaveBeenCalled()
@@ -435,6 +435,27 @@ it('returns a usage detail link to the same exact all model, anchored window and
   expect(buildUsageRecordFilter(restored.filters, 2000)).toEqual({
     models: ['all'], providerIds: ['backup'], startAt: 1, endAt: 1500, includeEstimated: false,
   })
+})
+
+it('cancels superseded detail reads and ignores results arriving after a switch', async () => {
+  const first = detail()
+  const next = { kind: 'attempt', id: first.reference.id } as const
+  const stale = deferred<UsageExecutionDetail>()
+  const pending = deferred<UsageExecutionDetail>()
+  const loader = jest.fn<Promise<UsageExecutionDetail>, [UsageExecutionDetail['reference'], AbortSignal?]>()
+    .mockReturnValueOnce(stale.promise).mockReturnValueOnce(pending.promise)
+  const view = await render(<UsageExecutionDetailScreen reference={first.reference} params={{}} loadDetail={loader} />)
+  const signal = loader.mock.calls[0][1]
+  expect(signal?.aborted).toBe(false)
+  await view.rerender(<UsageExecutionDetailScreen reference={next} params={{}} loadDetail={loader} />)
+  expect(signal?.aborted).toBe(true)
+  expect(loader.mock.calls[1][1]?.aborted).toBe(false)
+  await act(() => stale.resolve(first))
+  expect(view.queryByTestId('usage-execution-detail')).toBeNull()
+  expect(view.getByText('common.loading')).toBeVisible()
+  await view.unmount()
+  expect(loader.mock.calls[1][1]?.aborted).toBe(true)
+  await act(() => pending.reject(new Error('Closed detail')))
 })
 
 it('keeps retry, missing records and truncated results explicit', async () => {
