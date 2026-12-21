@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.363",
-  "sourceAndroidVersionCode": 488,
-  "includedThroughCommit": "673a4bbe764c5f704d2927441ef4dee47381d300",
+  "sourceVersion": "1.1.364",
+  "sourceAndroidVersionCode": 489,
+  "includedThroughCommit": "39a2fd26f6dbcb6cb9ca74e5d730f90ba6e722a9",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.362",
-    "previousVersionCommit": "8eda1802afabbcf52ce5271c2115a1344503883c",
-    "previousIncludedThroughCommit": "c0fb0d81579cb5da02f60f82b08478bea246a0cf",
+    "previousVersion": "1.1.363",
+    "previousVersionCommit": "fd31ab5de3f8de413a7dd5232230a9bb2ee9069b",
+    "previousIncludedThroughCommit": "673a4bbe764c5f704d2927441ef4dee47381d300",
     "verifiedLatestPushes": [
-      "673a4bbe764c5f704d2927441ef4dee47381d300"
+      "39a2fd26f6dbcb6cb9ca74e5d730f90ba6e722a9"
     ],
-    "checkpointReason": "服务商用量查询的流读取因超时或调用方取消而中断时，现在也调用 reader.cancel()，并在释放锁前移除取消监听；超限触发的 reader 取消通过同一 Promise 去重。定向 Jest 测试 17/17 和 TypeScript 检查通过；真实网络服务还没验证。该修复补齐流读取的资源清理，按补丁策略将源码版本从 1.1.362 升至 1.1.363，Android versionCode 从 487 递增至 488。"
+    "checkpointReason": "GitHub 发布历史请求超时或被取消后，若 fetch 忽略 AbortSignal 并迟到返回响应，现会取消未读响应体；HTTP 错误和声明超限响应也会在读取前取消。更新交付 Jest 714/714、TypeScript 与 Release readiness compatibility 检查通过；真实网络和真机行为还没验证。该请求生命周期修复按补丁策略将源码从 1.1.363 升至 1.1.364，Android versionCode 从 488 递增至 489。"
   },
   "lastPublication": {
     "date": "2026-12-21",

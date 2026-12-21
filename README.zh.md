@@ -30,7 +30,7 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 数据与网络边界
 
-对话、设置、知识索引、个人上下文和服务商配置默认保存在本机。Android 通过 Expo SecureStore 保存服务商凭据；Web 通过 AsyncStorage 保存在浏览器本地存储中，存储适配层不额外加密。便携 JSON 导出不包含已保存的服务商 API Key。
+对话、设置、知识索引、个人上下文和服务商配置默认保存在你的设备上。Android 通过 Expo SecureStore 保存服务商凭据；Web 通过 AsyncStorage 保存在浏览器本地存储中，存储适配层不额外加密。便携 JSON 导出不包含已保存的服务商 API Key。
 
 以下操作会访问网络：
 
@@ -44,18 +44,13 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.363.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.364.md)
 
 ### 当前源码更新亮点
 
 - 用量查询取消或超时后，也会取消正在读取的响应流。
 - 提供商探测超时或取消后，迟到响应会被清理。
-- 即使传输层忽略取消信号，服务商请求也会按时超时并清理迟到响应。
-- 内容 URI 读取取消或失败时会释放未读取的响应体。
-- 超过内容长度上限的用量查询响应会在读取前取消。
-- 迟到、失败或超大的 models.dev 响应会清理未读取的响应体。
-- Tavily 抓取失败或取消后，会释放未读取的响应体。
-- MCP 清单刷新失败后，不会无限等待被取消的同伴请求。
+- 版本历史请求取消或超时后，迟到响应也会被清理。
 
 ## 文档
 

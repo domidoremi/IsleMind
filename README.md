@@ -30,7 +30,7 @@ Chats and settings stay on your device by default. When you use an online model,
 
 ## Data and network boundaries
 
-Conversations, settings, knowledge indexes, personal context, and provider configuration are stored locally by default. Android stores provider credentials through Expo SecureStore. The Web version uses AsyncStorage in browser local storage, with no additional encryption from the storage adapter. Portable JSON exports exclude stored provider API keys.
+Conversations, settings, knowledge indexes, personal context, and provider configuration stay on your device by default. Android stores provider credentials through Expo SecureStore. The Web version uses AsyncStorage in browser local storage, with no additional encryption from the storage adapter. Portable JSON exports exclude stored provider API keys.
 
 Network access is limited to:
 
@@ -44,18 +44,13 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.363.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.364.md)
 
 ### What’s new in the source
 
 - Timed-out or canceled usage queries also cancel their active response stream.
 - Late provider-probe responses are discarded after timeout or cancellation.
-- Provider requests time out even when a transport ignores cancellation; late responses are discarded.
-- Canceled or failed content-URI reads release unread response bodies.
-- Oversized provider-usage responses are canceled before the body is read.
-- Late, failed, and oversized models.dev responses release unread bodies.
-- Unread Tavily responses are released when a crawl fails or is canceled.
-- Failed MCP discovery no longer waits indefinitely for canceled sibling requests.
+- Late GitHub release-history responses are discarded after timeout or cancellation.
 
 ## Documentation
 
