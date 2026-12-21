@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.346.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.347.md)
 
 ### What’s new in the source
 
+- Failed text sends now stay separate from your next draft.,Source excerpts added after a successful send no longer include its temporary attachments.
 - If a send fails, the original files and caption stay together and out of your next message.
-- If refreshing the page could lose a queued attachment, the web app now warns you first.
 
 ## Documentation
 

@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.346",
-  "sourceAndroidVersionCode": 471,
-  "includedThroughCommit": "b1bc3f3849a2daf669cf071d9adf972cbea7f3b5",
+  "sourceVersion": "1.1.347",
+  "sourceAndroidVersionCode": 472,
+  "includedThroughCommit": "607755f4764a9501d388ce1f6d5ec29f29a27978",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.345",
-    "previousVersionCommit": "01b8e936609d2e8d1c5b5cf77ecfdab4a4c2bd74",
-    "previousIncludedThroughCommit": "212050b8729a1186756588a37e4ab39c7a02fbac",
+    "previousVersion": "1.1.346",
+    "previousVersionCommit": "ef5eccfe0571826980b78e9fac3eb110a1750b74",
+    "previousIncludedThroughCommit": "b1bc3f3849a2daf669cf071d9adf972cbea7f3b5",
     "verifiedLatestPushes": [
-      "b1bc3f3849a2daf669cf071d9adf972cbea7f3b5"
+      "5c2a8487ee52660c6e246fbe57c8538e148e45c6",
+      "607755f4764a9501d388ce1f6d5ec29f29a27978"
     ],
-    "checkpointReason": "普通发送时，未写入的临时附件可能混入下一条草稿，切换聊天还可能丢失原配文和附件。此次修复保护两条消息的内容，单独升补丁版本 1.1.346，Android versionCode 从 470 递增至 471。相关 Jest 11 套 484/484，全仓 TypeScript、聊天会话、聊天能力、产品体验和多模态兼容检查通过。离线 Chrome 使用真实 React 草稿与提交钩子、内存存储，验证 10 个刷新确认与解除场景。完整应用、真实存储后端和 Android 真机还没验证。"
+    "checkpointReason": "临时附件发送失败可能与新草稿混在一起，切换聊天还可能丢失。聊天未挂载时，消息获得 SQLite 回执后再追加来源摘录也可能把已发送图片附给摘录。两项独立修复覆盖直接提交恢复与事务锁内的回执判断，升补丁版本 1.1.347，Android versionCode 从 471 递增至 472。相关 Jest 8 套 524/524，SQLite 会话仓储 98/98，新设附件及摘录回执竞态测试 2/2；全仓 TypeScript、消息提交、会话、聊天能力、来源页及兼容检查通过。离线 Chrome 真实 React 钩子与内存存储验证 7 项刷新保护时机。完整应用、真机、用户真实存储后端还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

@@ -47,12 +47,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.346.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.347.md)
 
 ### 現在のソースの主な変更
 
+- 文章の送信に失敗しても元の文章は復元用に残り、次の下書きと混ざりません。,送信後に引用を追加しても、その一時添付ファイルは新しい下書きに入りません。
 - 送信に失敗した添付ファイルと本文は、次のメッセージと分けてまとめて復元されます。
-- Web 版で送信待ちの添付ファイルが失われるおそれがあるときは、再読み込みの前に確認が表示されます。
 
 ## ドキュメント
 
