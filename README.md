@@ -44,13 +44,13 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.353.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.354.md)
 
 ### What’s new in the source
 
-- MCP requests now report oversized responses without getting stuck.
 - Canceling an MCP tool call or a tool list refresh stops the wait without retrying the request.
 - Canceled or timed-out provider requests now stop stalled response reads.
+- Oversized provider JSON responses are rejected before parsing.
 
 ## Documentation
 
