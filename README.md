@@ -44,10 +44,11 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.362.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.363.md)
 
 ### What’s new in the source
 
+- Timed-out or canceled usage queries also cancel their active response stream.
 - Late provider-probe responses are discarded after timeout or cancellation.
 - Provider requests time out even when a transport ignores cancellation; late responses are discarded.
 - Canceled or failed content-URI reads release unread response bodies.

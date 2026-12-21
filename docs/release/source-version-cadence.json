@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.362",
-  "sourceAndroidVersionCode": 487,
-  "includedThroughCommit": "c0fb0d81579cb5da02f60f82b08478bea246a0cf",
+  "sourceVersion": "1.1.363",
+  "sourceAndroidVersionCode": 488,
+  "includedThroughCommit": "673a4bbe764c5f704d2927441ef4dee47381d300",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.361",
-    "previousVersionCommit": "a410c840d5762fb254e83bcc821e9a5c86ac1cb4",
-    "previousIncludedThroughCommit": "606e03a81f2fda1ac12d533b230f2ed3983e1da2",
+    "previousVersion": "1.1.362",
+    "previousVersionCommit": "8eda1802afabbcf52ce5271c2115a1344503883c",
+    "previousIncludedThroughCommit": "c0fb0d81579cb5da02f60f82b08478bea246a0cf",
     "verifiedLatestPushes": [
-      "c0fb0d81579cb5da02f60f82b08478bea246a0cf"
+      "673a4bbe764c5f704d2927441ef4dee47381d300"
     ],
-    "checkpointReason": "服务商探测请求在截止时间或调用方取消之后收到响应头时，会立即异步取消迟到响应的未读响应体，不再让它进入模型目录读取流程。提供商探测 Jest 测试 72/72 和 TypeScript 检查通过；真实服务端和 Android 真机还没验证。该修复改善探测超时后的资源清理，按补丁策略将源码版本从 1.1.361 升至 1.1.362，Android versionCode 从 486 递增至 487。"
+    "checkpointReason": "服务商用量查询的流读取因超时或调用方取消而中断时，现在也调用 reader.cancel()，并在释放锁前移除取消监听；超限触发的 reader 取消通过同一 Promise 去重。定向 Jest 测试 17/17 和 TypeScript 检查通过；真实网络服务还没验证。该修复补齐流读取的资源清理，按补丁策略将源码版本从 1.1.362 升至 1.1.363，Android versionCode 从 487 递增至 488。"
   },
   "lastPublication": {
     "date": "2026-12-21",
