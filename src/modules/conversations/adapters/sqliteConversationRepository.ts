@@ -492,7 +492,7 @@ export function createSqliteConversationRepository(
     },
     async loadAll() {
       const value = await database()
-      const states = await value.getAll<ConversationStateRow>(
+      const states = await value.getAll<ConversationPageRow>(
         `SELECT state.conversationId, state.stateJson, state.messageCount, record.updatedAt
          FROM conversation_record_state AS state
          JOIN conversation_records AS record ON record.id = state.conversationId
@@ -501,18 +501,7 @@ export function createSqliteConversationRepository(
       const messageRows = await value.getAll<ConversationMessageRow>(
         'SELECT conversationId, id, ordinal, messageJson FROM conversation_message_records ORDER BY conversationId, ordinal',
       )
-      const messagesByConversationId = groupMessageRows(messageRows)
-      return states.flatMap((state) => {
-        try {
-          const normalized = composeNormalizedConversation(
-            state,
-            messagesByConversationId.get(state.conversationId) ?? [],
-          )
-          return normalized ? [normalized] : []
-        } catch {
-          return []
-        }
-      })
+      return decodeConversationBrowsePage(states, messageRows)
     },
     async loadPage(input = {}) {
       throwIfConversationReadAborted(input.signal)
@@ -691,7 +680,8 @@ async function readReplacementSnapshot(transaction: SqliteExecutor): Promise<rea
     throw new ConversationRepositoryDataError()
   }
   const messagesByConversationId = groupMessageRows(messageRows)
-  return states.map((state) => {
+  // Build snapshots in this JS realm even when the native driver owns the row array.
+  return Array.from(states, (state) => {
     const normalized = composeNormalizedConversation(
       state,
       messagesByConversationId.get(state.conversationId) ?? [],
@@ -1427,7 +1417,7 @@ function composeNormalizedConversation(
   rows: readonly ConversationMessageRow[],
 ): Conversation | undefined {
   const base = parseConversationBase(state, rows.length)
-  return base && composeConversation(base, rows.map((row, index) => decodeConversationMessage(state.conversationId, row, index)))
+  return base && composeConversation(base, Array.from(rows, (row, index) => decodeConversationMessage(state.conversationId, row, index)))
 }
 
 function parseConversationBase(state: ConversationStateRow, rowCount: number): Conversation | undefined {

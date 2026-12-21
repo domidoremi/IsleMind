@@ -14,13 +14,8 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-it.each([true, false])('skips a queued history search continuation only when cancelled (cancel: %s)', async cancelled => {
-  const native = new DatabaseSync(':memory:')
-  const databaseName = 'conversation-queue-fixture.db'
-  const release = deferred<void>()
-  const continuationQueued = deferred<string>()
+function mockSqlite(native: DatabaseSync, afterTransaction?: () => void) {
   const getAllAsync = jest.fn(async (sql: string, ...values: SQLInputValue[]) => native.prepare(sql).all(...values))
-  let pauseAfterTransaction = false
   jest.mocked(openDatabaseAsync).mockResolvedValueOnce({
     async execAsync(sql: string) { native.exec(sql) },
     async runAsync(sql: string, ...values: SQLInputValue[]) { return native.prepare(sql).run(...values) },
@@ -30,12 +25,52 @@ it.each([true, false])('skips a queued history search continuation only when can
       native.exec('BEGIN')
       try { await work(); native.exec('COMMIT') }
       catch (error) { native.exec('ROLLBACK'); throw error }
-      if (pauseAfterTransaction) {
-        pauseAfterTransaction = false
-        void scheduleSqliteDatabaseOperation(databaseName, () => release.promise)
-      }
+      afterTransaction?.()
     },
   } as never)
+  return getAllAsync
+}
+
+it.each(['record', 'all', 'replacement'])('can save a snapshot read from native SQLite (%s)', async kind => {
+  const native = new DatabaseSync(':memory:')
+  mockSqlite(native)
+  const repository = createSqliteConversationRepository(createExpoSqliteDatabaseProvider({ databaseName: 'round-trip-' + kind }))
+  const record: Conversation = {
+    id: 'chat', title: 'Before', providerId: 'fixture', model: 'model', systemPrompt: '',
+    temperature: 0, maxTokens: 10, createdAt: 1, updatedAt: 1,
+    messages: [{ id: 'reply', role: 'assistant', status: 'done', timestamp: 1, content: 'Saved reply' }],
+  }
+  try {
+    await repository.save(record)
+    if (kind === 'record') {
+      const saved = await repository.loadRecord(record.id)
+      if (!saved) throw new Error('Missing fixture conversation')
+      await repository.save({ ...saved, title: 'After' })
+    } else if (kind === 'all') {
+      const saved = await repository.loadAll()
+      saved[0].title = 'After'
+      await repository.replaceAll(saved)
+    } else {
+      const baseline = await repository.loadReplacementSnapshot()
+      const target = [{ ...record, title: 'After' }]
+      expect(await repository.compareAndReplaceSnapshot(target, [baseline], async () => {})).toBe(true)
+    }
+    expect(await repository.loadRecord(record.id)).toEqual({ ...record, title: 'After' })
+  } finally { native.close() }
+})
+
+it.each([true, false])('skips a queued history search continuation only when cancelled (cancel: %s)', async cancelled => {
+  const native = new DatabaseSync(':memory:')
+  const databaseName = 'conversation-queue-fixture.db'
+  const release = deferred<void>()
+  const continuationQueued = deferred<string>()
+  let pauseAfterTransaction = false
+  const getAllAsync = mockSqlite(native, () => {
+    if (pauseAfterTransaction) {
+      pauseAfterTransaction = false
+      void scheduleSqliteDatabaseOperation(databaseName, () => release.promise)
+    }
+  })
 
   const record: Conversation = {
     id: 'queue-fixture', title: 'Queue fixture', providerId: 'fixture', model: 'Fixture model',

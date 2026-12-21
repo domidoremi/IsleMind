@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "conversation-sqlite-readback",
+  "createdAtMs": 1797811967076,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/conversations/adapters/sqliteConversationRepository.ts"
+  ],
+  "texts": {
+    "en": "Fixed a problem that could prevent saving context settings or linking usage to a reply after reopening a conversation. The same problem could also interrupt restores.",
+    "zh-CN": "修复了重新打开会话后可能无法保存上下文设置或关联回复用量的问题。该问题也可能导致会话恢复失败。",
+    "ja": "会話を開き直すと、コンテキスト設定を保存できなかったり、返信に使用量が紐付かなかったりする問題を修正しました。会話の復元時に起こる同じ問題も修正しました。"
+  }
+}
