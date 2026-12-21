@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.352",
-  "sourceAndroidVersionCode": 477,
-  "includedThroughCommit": "4c950d8abc7eaee3caa5157e86ac396b9b5b4f99",
+  "sourceVersion": "1.1.353",
+  "sourceAndroidVersionCode": 478,
+  "includedThroughCommit": "a5e04a659721e6d0a4ec6e808a3580e3a8dc5a74",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.351",
-    "previousVersionCommit": "50e9d1870d1e89a4cd80bb3f7ec8a4047a129fa0",
-    "previousIncludedThroughCommit": "88aa2812d1cfd9c19aee03d63b9186b90992262f",
+    "previousVersion": "1.1.352",
+    "previousVersionCommit": "08328e8eb2584b862b8f7e38d4f213f5883b8e91",
+    "previousIncludedThroughCommit": "4c950d8abc7eaee3caa5157e86ac396b9b5b4f99",
     "verifiedLatestPushes": [
-      "4c950d8abc7eaee3caa5157e86ac396b9b5b4f99"
+      "a5e04a659721e6d0a4ec6e808a3580e3a8dc5a74"
     ],
-    "checkpointReason": "MCP 工具调用和清单查询在收到响应头之前取消时，原来仍可能等待服务器回复。现在会及时结束本地等待，不自动重试；清理期间连接失效时不再上报旧清单错误。按请求取消与目录一致性修复升级至源码版本 1.1.352，Android versionCode 从 476 递增至 477。MCP 相关 Jest 20/20、传输测试和全仓 TypeScript 检查通过。外部服务、完整应用和 Android 真机还没验证。"
+    "checkpointReason": "服务商响应读取现在接受操作信号。用户取消或操作超时时，会终止挂起的流式读取并释放读取锁；响应超限也不再等待底层取消完成。已覆盖向量、语音转写与合成、模型列表及非流式对话的流取消和清理；5 个 Jest 套件 103/103、Bun 架构合同检查、全仓 TypeScript 检查通过。Expo/Android 真机、完整应用和外部服务还没验证。该响应生命周期修复具有直接用户价值，按补丁策略升级源码版本 1.1.353，Android versionCode 从 477 递增至 478。"
   },
   "lastPublication": {
     "date": "2026-12-20",
