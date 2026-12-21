@@ -26,6 +26,7 @@ export interface PendingStreamingMessage {
   attachments: Attachment[]
   requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
   releaseDraft?: (committed?: boolean) => void
+  holdForCommit?: () => () => void
 }
 
 export interface IntentDraft {
@@ -181,6 +182,7 @@ export function usePendingStreamingMessageDispatch({
     const epoch = resetEpoch
     const restoreRevision = getConversationStoreRestoreRevision()
     dispatchedMessages.add(queued)
+    const releaseClaim = queued.holdForCommit?.()
     setPendingStreamingMessage(null)
     const isCurrent = () => epoch === resetEpoch && queued.isCurrent?.() !== false
     const isVisible = () => foreground.current.active && foreground.current.conversationId === queued.conversationId
@@ -205,11 +207,11 @@ export function usePendingStreamingMessageDispatch({
       attachments: queued.attachments,
       draftSubmissionId: queued.draftSubmissionId,
       fromQueue: true,
-      onCommitted: queued.releaseDraft && (() => queued.releaseDraft?.(true)),
+      onCommitted: queued.releaseDraft ? () => queued.releaseDraft?.(true) : releaseClaim,
       onReplyStartFailure: id => { if (isCurrent() && isVisible()) onReplyStartFailure?.(id) },
       requestedOutput: queued.requestedOutput,
       sendMessage,
-    }).then(result => { if (result === false) return restore() }, restore)
+    }).then(result => { if (result === false) return restore() }, restore).finally(releaseClaim)
   }, [active, conversation, isStreaming, onApplyStarter, onReplyStartFailure, onSendFailure, pendingStreamingMessage, sendMessage, setPendingStreamingMessage])
 }
 

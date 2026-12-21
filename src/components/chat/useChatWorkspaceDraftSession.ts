@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo, useSyncExternalStore, type SetStateAction } from 'react'
+import { createContext, useCallback, useMemo, useSyncExternalStore, type SetStateAction } from 'react'
 import { Platform } from 'react-native'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { subscribeConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
@@ -27,7 +27,32 @@ const listeners = new Set<() => void>()
 const retired = new Map<string, number>()
 let sequence = 0
 let resetEpoch = 0
-function notify() { for (const listener of listeners) listener() }
+// The queue outlives any single route. A file-only turn has no durable copy
+// while it is being written, even after it leaves the visible queue.
+const awaitingCommit = new Set<{ conversationId: string }>()
+let warningWindow: Window | undefined
+function preventUnload(event: BeforeUnloadEvent) {
+  event.preventDefault()
+  event.returnValue = ''
+}
+function syncUnloadWarning() {
+  if (!sessions.size && !awaitingCommit.size) {
+    warningWindow?.removeEventListener('beforeunload', preventUnload)
+    warningWindow = undefined
+  } else if (!warningWindow && Platform.OS === 'web' && typeof window !== 'undefined') {
+    warningWindow = window
+    warningWindow.addEventListener('beforeunload', preventUnload)
+  }
+}
+function holdForCommit(conversationId: string) {
+  const claim = { conversationId }
+  awaitingCommit.add(claim)
+  return () => { if (awaitingCommit.delete(claim)) syncUnloadWarning() }
+}
+function notify() {
+  syncUnloadWarning()
+  for (const listener of listeners) listener()
+}
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } }
 function read(key: string) { return sessions.get(key) ?? empty }
 function epochFor(key: string) {
@@ -37,6 +62,7 @@ function epochFor(key: string) {
 export function discardChatWorkspaceDraftSession(conversationId: string) {
   const { intentDraft, pendingStreamingMessage } = read(conversationId)
   sessions.delete(conversationId)
+  for (const claim of awaitingCommit) if (claim.conversationId === conversationId) awaitingCommit.delete(claim)
   retired.set(conversationId, (retired.get(conversationId) ?? 0) + 1)
   intentDraft?.settle(false)
   pendingStreamingMessage?.releaseDraft?.()
@@ -55,6 +81,7 @@ subscribeConversationComposerDraftReset(() => {
   resetEpoch += 1
   for (const session of sessions.values()) session.intentDraft?.settle(false)
   sessions.clear()
+  awaitingCommit.clear()
   retired.clear()
   notify()
 })
@@ -84,16 +111,6 @@ export function useChatWorkspaceDraftSession(conversationId: string) {
   useAppUpdateBlocker(hasUnsentSession, 'streaming-input-draft')
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
 
-  useEffect(() => {
-    if (Platform.OS !== 'web') return
-    const prevent = (event: BeforeUnloadEvent) => {
-      if (!sessions.size) return
-      event.preventDefault(); event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', prevent)
-    return () => window.removeEventListener('beforeunload', prevent)
-  }, [])
-
   const actions = useMemo(() => ({
     setIntentDraft(next: SetStateAction<IntentDraft | null>) {
       if (epoch !== epochFor(conversationId)) {
@@ -114,7 +131,10 @@ export function useChatWorkspaceDraftSession(conversationId: string) {
       if (value && (value.conversationId !== conversationId || current.pendingStreamingMessage)) {
         throw new Error('streaming_draft_already_pending')
       }
-      write(conversationId, { ...current, pendingStreamingMessage: value && { ...value, isCurrent: () => epoch === epochFor(conversationId) } })
+      write(conversationId, { ...current, pendingStreamingMessage: value && {
+        ...value, isCurrent: () => epoch === epochFor(conversationId),
+        holdForCommit: Platform.OS === 'web' && !value.releaseDraft ? () => holdForCommit(conversationId) : undefined,
+      } })
     },
     applyQuickStartDraft(content: string, attachments: Attachment[] = [], restoreIfEmpty = false) {
       if (epoch !== epochFor(conversationId) || (!content.trim() && !attachments.length)) return

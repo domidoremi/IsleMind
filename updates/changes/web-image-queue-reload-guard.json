@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "web-image-queue-reload-guard",
+  "createdAtMs": 1797830986961,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/components/chat/chatStreamingIntentActions.ts",
+    "src/components/chat/useChatWorkspaceDraftSession.ts"
+  ],
+  "texts": {
+    "en": "For an image queued without text, the web app now warns before you refresh while switching chats or waiting for the message to be saved.",
+    "zh-CN": "网页版只排队发送图片时，切换聊天或等待消息保存期间刷新页面，也会收到提醒。",
+    "ja": "Web 版で画像だけを送信待ちにした場合、チャットの切り替え中やメッセージの保存中に再読み込みすると確認が表示されます。"
+  }
+}
