@@ -22,14 +22,11 @@ Chats and settings stay on your device by default. When you use an online model,
 
 ## Capabilities at a glance
 
-- **Model provider management** – API keys, base URLs, protocols, and capability switches; discovery, bulk import, availability checks, usage queries, and runtime diagnostics.
-- **Protocol compatibility** – OpenAI, Anthropic, Gemini, xAI, DeepSeek, Qwen, GLM, and OpenAI/Anthropic-compatible relays.
-- **Conversation workbench** – Multi-session chat, streaming replies, reasoning state, source citations, attachments, drafts, message actions, and generation lifecycle.
-- **Knowledge and context** – Import documents, manage personal memory and conversation context, run retrieval-augmented generation with local embedding models.
-- **Agents and tasks** – Step state, cancel/resume, tool authorization, execution evidence; structured artifacts include quality gates, copyable handoffs, and continuation prompts.
-- **Tools and integrations** – MCP, Skills, built-in workspace tools, web retrieval, speech, and Android device capabilities. Tools follow their configuration and authorization rules.
-- **Themes and languages** – Choose a light, dark, or system theme and adjust the accent color. The app is available in English, Simplified Chinese, and Japanese.
-- **Android experience** – Safe-area and keyboard handling, background notifications, in-app update checks, runtime diagnostics, and recovery entry points.
+- **Chat and files** – Keep separate conversations, attach documents, save drafts, and pick up where you left off.
+- **Find useful information** – Search imported documents and personal notes, and view the sources behind answers.
+- **Choose your AI** – Connect an AI service, pick a model, and check whether it is available.
+- **Get help with tasks** – Use web search, speech, and device tools. Sensitive actions ask for your approval.
+- **Make it yours** – Choose a light, dark, or system theme and use English, Simplified Chinese, or Japanese.
 
 ## Data and network boundaries
 
