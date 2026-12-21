@@ -509,6 +509,7 @@ export interface AssistantRunPersistence extends AssistantRunRepository, RunJour
    */
   getLatestContextReceipt(
     conversationId: string,
+    signal?: AbortSignal,
   ): Promise<AssistantConversationContextReceipt | undefined>
   clear(): Promise<void>
   appendAndSave(

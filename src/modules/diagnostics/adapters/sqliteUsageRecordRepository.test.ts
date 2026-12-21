@@ -604,6 +604,49 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
     } finally { fixture.close() }
   })
 
+  it.each(['before', 'during'] as const)('skips run reads cancelled %s database acquisition', async stage => {
+    const fixture = createBunSqliteFixture()
+    const controller = new AbortController()
+    const reason = new Error('Capacity panel closed')
+    try {
+      fixture.database.exec = async () => { throw new Error('Unexpected database initialization') }
+      const repository = createSqliteUsageRecordRepository({
+        async get() {
+          if (stage === 'before') throw new Error('Unexpected database open')
+          controller.abort(reason)
+          return fixture.database
+        },
+      })
+      if (stage === 'before') controller.abort(reason)
+      await expect(repository.findRunAttempts('run-a', 'provider-1', controller.signal)).rejects.toBe(reason)
+    } finally { fixture.close() }
+  })
+
+  it.each(['queued', 'dispatched'] as const)('preserves the cancellation reason for a %s run usage read', async stage => {
+    const fixture = createBunSqliteFixture()
+    const controller = new AbortController()
+    const reason = new Error('Selected run changed')
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const service = createUsageStatisticsService(repository)
+      const record = callAttempt('run-attempt', { runId: 'run-a' })
+      await repository.append(record)
+      await expect(service.runAttempts('run-a', record.providerId, controller.signal)).resolves.toEqual({ records: [record], truncated: false })
+      await fixture.database.run('UPDATE usage_records SET recordJson = ? WHERE id = ?', [
+        JSON.stringify({ runId: 'run-a', schema: 'invalid-fixture' }), record.id,
+      ])
+      const read = fixture.database.getAll
+      fixture.database.getAll = async <Row extends object>(sql: string, values?: readonly SqliteValue[], signal?: AbortSignal) => {
+        expect(signal).toBe(controller.signal)
+        const rows = stage === 'dispatched' ? await read<Row>(sql, values) : []
+        controller.abort(reason)
+        if (stage === 'queued') throw Object.assign(new Error('SQLite read was aborted.'), { name: 'AbortError' })
+        return rows
+      }
+      await expect(service.runAttempts('run-a', record.providerId, controller.signal)).rejects.toBe(reason)
+    } finally { fixture.close() }
+  })
+
   it('reports incomplete run ledgers and rejects an undecodable matching attempt', async () => {
     const fixture = createBunSqliteFixture()
     try {

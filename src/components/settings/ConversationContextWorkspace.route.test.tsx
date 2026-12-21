@@ -19,7 +19,7 @@ import UsageRoute from '../../../app/settings/usage'
 const mockSettings = { remoteCompactThreshold: 0.9, remoteCompactMode: 'local' }
 const mockSettingsState = { settings: mockSettings, providers: [] }
 let mockRepository: ReturnType<typeof createSqliteConversationRepository>
-const mockLoadCapacity = jest.fn<Promise<ContextCapacityLoadResult>, [string]>()
+const mockLoadCapacity = jest.fn<Promise<ContextCapacityLoadResult>, [string, AbortSignal?]>()
 const mockReadAttempt = jest.fn<Promise<UsageExecutionDetail | undefined>, [UsageDetailReference]>()
 const mockConfirmDiscard = jest.fn<Promise<boolean>, [unknown]>()
 let mockUsageTitle: View | undefined
@@ -27,7 +27,7 @@ let mockUsageTitle: View | undefined
 jest.mock('@/bootstrap/conversationPersistence', () => ({ get conversationPersistence() { return mockRepository } }))
 jest.mock('@/bootstrap/applicationDataRecords', () => ({ writeApplicationDataRecord: jest.fn(async () => undefined) }))
 jest.mock('@/bootstrap/portableImportRecovery', () => ({}))
-jest.mock('@/bootstrap/contextCapacityRuntime', () => ({ loadContextCapacity: (id: string) => mockLoadCapacity(id) }))
+jest.mock('@/bootstrap/contextCapacityRuntime', () => ({ loadContextCapacity: (id: string, signal?: AbortSignal) => mockLoadCapacity(id, signal) }))
 jest.mock('@/bootstrap/contextCapacityDraftRuntime', () => ({}))
 jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
   loadUsageStatistics: async () => ({
@@ -176,7 +176,7 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
 
     await fireEvent.press(await view.findByRole('button', { name: 'usage.contextSettings' }))
     expect(await view.findByText(target.title)).toBeVisible()
-    expect(mockLoadCapacity).toHaveBeenCalledWith(target.id)
+    expect(mockLoadCapacity).toHaveBeenCalledWith(target.id, expect.objectContaining({ aborted: false }))
     expect(view.getByTestId('context-effective-policy')).toHaveTextContent('usage.contextEffectivePolicy: 55%')
     expect(view.getByTestId('context-threshold-input')).toHaveProp('value', '55')
     await fireEvent.press(view.getByRole('button', { name: 'usage.contextPreview' }))
@@ -268,7 +268,9 @@ it('keeps conversation policy editable while the optional receipt is waiting or 
     expect(view.getByText('usage.contextPreviewUnmeasured')).toBeVisible()
     expect(await mockRepository.loadRecord(target.id)).toEqual(before)
 
+    const first = mockLoadCapacity.mock.calls.at(-1)?.[1]
     await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+    expect(first?.aborted).toBe(true)
     expect(view.getByText('chat.contextCapacity.loading')).toBeVisible()
     expect(view.getByTestId('context-threshold-input')).toHaveProp('value', '80')
     expect(view.queryByRole('button', { name: 'common.retry' })).toBeNull()

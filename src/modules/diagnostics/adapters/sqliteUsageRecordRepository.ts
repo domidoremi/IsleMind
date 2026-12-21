@@ -5,7 +5,7 @@ import {
   type SqliteValue,
 } from '@/platform/storage'
 import * as v from 'valibot'
-import { isUsageExecutionReference, USAGE_EXECUTION_SCHEMA, USAGE_LINK_ID_MAX_LENGTH } from '@/core'
+import { isUsageExecutionReference, throwIfAborted, USAGE_EXECUTION_SCHEMA, USAGE_LINK_ID_MAX_LENGTH } from '@/core'
 import {
   LEGACY_CONVERSATION_USAGE_IMPORT,
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA,
@@ -263,8 +263,10 @@ async function reconcileUsageImport(transaction: SqliteExecutor, markerId: strin
 function createUsageDatabase(databaseProvider: SqliteDatabaseProvider) {
   let initialized: Promise<void> | undefined
 
-  return async function database() {
+  return async function database(signal?: AbortSignal) {
+    throwIfAborted(signal)
     const value = await databaseProvider.get()
+    throwIfAborted(signal)
     initialized ??= applySqliteMigrations(value, [
       {
         scope: MIGRATION_SCOPE,
@@ -542,12 +544,20 @@ export function createSqliteUsageRecordRepository(
         truncated: rows.length > MAX_DETAIL_RECORDS,
       }
     },
-    async findRunAttempts(runId, providerId) {
-      const rows = await (await database()).getAll<UsageRecordRow>(
+    async findRunAttempts(runId, providerId, signal) {
+      const db = await database(signal)
+      throwIfAborted(signal)
+      const rows = await db.getAll<UsageRecordRow>(
         `${usageRecordSelect()} WHERE providerId = ? AND json_extract(recordJson, '$.runId') = ?
          ORDER BY ${usageAttemptOrder('ASC')} LIMIT ?`,
         [normalizeId(providerId), normalizeId(runId), MAX_DETAIL_RECORDS + 1],
-      )
+        signal,
+      ).catch((error: unknown) => {
+        // SQLite uses a generic AbortError for a cancelled queued read.
+        throwIfAborted(signal)
+        throw error
+      })
+      throwIfAborted(signal)
       const records = rows.slice(0, MAX_DETAIL_RECORDS).map(row => {
         const record = parsePersistedUsageRecord(row)
         if (!record) throw new UsageRecordRepositoryDataError('Usage run attempt cannot be decoded.')

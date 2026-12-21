@@ -1,6 +1,7 @@
 import {
   freezeChatRequest,
   isChatRequest,
+  throwIfAborted,
   type AssistantRunId,
 } from '@/core'
 import type {
@@ -106,7 +107,8 @@ export function createInMemoryRunStore(): InMemoryRunStore {
       return snapshot ? cloneRequestSnapshot(snapshot) : undefined
     },
 
-    async getLatestContextReceipt(conversationId) {
+    async getLatestContextReceipt(conversationId, signal) {
+      throwIfAborted(signal)
       if (!conversationId.trim()) return undefined
       let latest: { runId: AssistantRunId; capturedAt: number; receipt: unknown } | undefined
       for (const snapshot of requestSnapshots.values()) {

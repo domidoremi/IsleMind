@@ -197,9 +197,11 @@ export async function loadUsageExecutionDetail(reference: UsageDetailReference) 
   return usageStatisticsService.detail(reference)
 }
 
-export async function loadAssistantRunUsageAttempts(runId: string, providerId: string) {
-  await Promise.allSettled([...pendingUsageWrites])
-  return usageStatisticsService.runAttempts(runId, providerId)
+export async function loadAssistantRunUsageAttempts(runId: string, providerId: string, signal?: AbortSignal) {
+  throwIfAborted(signal)
+  await waitForUsageRead(Promise.allSettled([...pendingUsageWrites]), signal)
+  throwIfAborted(signal)
+  return usageStatisticsService.runAttempts(runId, providerId, signal)
 }
 
 export async function loadRecentProviderUsage(providerIds: readonly string[]): Promise<readonly UsageRecord[]> {
@@ -218,21 +220,24 @@ export async function exportUsageStatistics(filter: UsageRecordFilter | undefine
 
 export const loadUsagePortableSnapshotForExport: UsagePortableSnapshotRepository['load'] = async ({ signal } = {}) => {
   throwIfAborted(signal)
-  const ready = waitForUsageRecords({ requireLegacyImport: true })
-  if (signal) {
-    let abort!: () => void
-    const cancelled = new Promise<never>((_, reject) => {
-      abort = () => {
-        try { throwIfAborted(signal) } catch (error) { reject(error) }
-      }
-      signal.addEventListener('abort', abort, { once: true })
-      abort()
-    })
-    try { await Promise.race([ready, cancelled]) }
-    finally { signal.removeEventListener('abort', abort) }
-  } else await ready
+  await waitForUsageRead(waitForUsageRecords({ requireLegacyImport: true }), signal)
   throwIfAborted(signal)
   return durableUsageSnapshots.load({ signal })
+}
+
+/** Abandon the read, not the writes or legacy import it depends on. */
+async function waitForUsageRead(ready: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  if (!signal) { await ready; return }
+  let abort: (() => void) | undefined
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => {
+      try { throwIfAborted(signal) } catch (error) { reject(error) }
+    }
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+  })
+  try { await Promise.race([ready, cancelled]) }
+  finally { if (abort) signal.removeEventListener('abort', abort) }
 }
 
 export function listUsagePricingEntries() {

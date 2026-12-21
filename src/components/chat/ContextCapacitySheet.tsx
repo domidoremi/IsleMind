@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
 
-import { loadContextCapacity, type ContextCapacityLoadResult, type ContextReportedInput } from '@/bootstrap/contextCapacityRuntime'
+import type { ContextCapacityLoadResult, ContextReportedInput } from '@/bootstrap/contextCapacityRuntime'
 import { previewDraftContextCapacity, readDraftContextTextAttachments, type DraftContextCapacityResult } from '@/bootstrap/contextCapacityDraftRuntime'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
@@ -23,6 +23,7 @@ import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import { usageRouteIdentity } from '@/presentation/features/settings/usageNavigation'
 import { CONVERSATION_TEXT_ATTACHMENT_LIMIT, ConversationTextAttachmentLimitError } from '@/modules/conversations'
 import { ContextCapacitySources } from './ContextCapacitySources'
+import { useRecordedContextCapacity } from './useRecordedContextCapacity'
 import { ToolDeclarationReport } from './ToolDeclarationReport'
 import { useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
 import type {
@@ -47,86 +48,73 @@ const DANGER_RATIO = 0.9
 
 type SheetState = { kind: 'loading' | 'draft-documents-failed' | 'draft-documents-too-large' } | ContextCapacityLoadResult | Exclude<DraftContextCapacityResult, { kind: 'ready' }>
 
-export function ContextCapacitySheet({
-  visible,
-  conversationId,
-  onClose,
-}: {
-  visible: boolean
+interface OpenCapacitySheetProps {
   conversationId: string
   onClose: () => void
-}) {
+}
+
+export function ContextCapacitySheet({ visible, ...props }: OpenCapacitySheetProps & { visible: boolean }) {
+  return visible ? <OpenCapacitySheet key={props.conversationId} {...props} /> : null
+}
+
+function OpenCapacitySheet({ conversationId, onClose }: OpenCapacitySheetProps) {
   const { colors, canonicalThemeId } = useAppTheme()
   const { t } = useTranslation()
   const motion = useMotionPreference(true)
   const overlayMotion = resolveThemeMotion({ themeId: canonicalThemeId, role: 'overlay', intensity: motion, readable: true })
   const insets = useSafeAreaInsets()
   const { width, height } = useWindowDimensions()
-  const [loaded, setLoaded] = useState<{ conversationId: string; state: SheetState }>()
-  const [refresh, setRefresh] = useState(0)
+  const [recorded, refreshRecorded] = useRecordedContextCapacity(conversationId)
   const [mode, setMode] = useState<'recorded' | 'draft'>('recorded')
   const [selectedType, setSelectedType] = useState<string>()
-  const [draftSnapshot, setDraftSnapshot] = useState<{ conversationId: string; draft: ChatContextDraft | undefined; capturedAt: number }>()
+  const [draftSnapshot, setDraftSnapshot] = useState<{ draft: ChatContextDraft | undefined; capturedAt: number }>()
   const [draftRequest, setDraftRequest] = useState(0)
-  const [draftRead, setDraftRead] = useState<{ conversationId: string; status: 'loading' | 'ready' | 'failed' | 'too-large'; source: ChatContextDraft | undefined }>()
+  const [draftRead, setDraftRead] = useState<{ status: 'loading' | 'ready' | 'failed' | 'too-large'; source: ChatContextDraft | undefined }>()
   const readDraft = useReadChatContextDraft()
   const conversation = useChatStore(state => state.conversations.find(item => item.id === conversationId))
   const providers = useSettingsStore(state => state.providers)
   const settings = useSettingsStore(state => state.settings)
   const draftPreview = useMemo(() => {
-    if (!visible || mode !== 'draft' || !conversation || draftSnapshot?.conversationId !== conversationId) return undefined
+    if (mode !== 'draft' || !conversation || !draftSnapshot) return undefined
     return previewDraftContextCapacity({
       conversation, provider: providers.find(provider => provider.id === conversation.providerId),
       settings, draft: draftSnapshot.draft, capturedAt: draftSnapshot.capturedAt,
     })
-  }, [visible, mode, conversationId, conversation, providers, settings, draftSnapshot])
+  }, [mode, conversation, providers, settings, draftSnapshot])
   const state: SheetState = mode === 'draft'
-    ? draftRead?.conversationId !== conversationId || draftRead.status === 'loading' ? { kind: 'loading' }
+    ? !draftRead || draftRead.status === 'loading' ? { kind: 'loading' }
       : draftRead.status === 'too-large' ? { kind: 'draft-documents-too-large' }
       : draftRead.status === 'failed' ? { kind: 'draft-documents-failed' } : draftPreview ?? { kind: 'draft-unavailable' }
-    : loaded?.conversationId === conversationId ? loaded.state : { kind: 'loading' }
+    : recorded
 
   useEffect(() => {
-    if (!visible) return undefined
-    let cancelled = false
-    setLoaded({ conversationId, state: { kind: 'loading' } })
-    void loadContextCapacity(conversationId).then((result) => {
-      if (!cancelled) setLoaded({ conversationId, state: result })
-    }, () => {
-      if (!cancelled) setLoaded({ conversationId, state: { kind: 'unreadable' } })
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [conversationId, visible, refresh])
-
-  useEffect(() => {
-    setMode('recorded')
-    setSelectedType(undefined)
-    setDraftSnapshot(undefined)
-  }, [conversationId, visible])
-
-  useEffect(() => {
-    if (!visible || mode !== 'draft') return
+    if (mode !== 'draft') return
     const controller = new AbortController()
     const source = readDraft?.()
-    setDraftRead({ conversationId, status: 'loading', source })
+    setDraftRead({ status: 'loading', source })
     setDraftSnapshot(undefined)
     void readDraftContextTextAttachments(source?.ready ? source.textAttachments ?? [] : [], { signal: controller.signal }).then(textAttachments => {
       if (controller.signal.aborted) return
-      setDraftSnapshot({ conversationId, draft: source ? { ...source, textAttachments } : undefined, capturedAt: Date.now() })
-      setDraftRead({ conversationId, status: 'ready', source })
+      setDraftSnapshot({ draft: source ? { ...source, textAttachments } : undefined, capturedAt: Date.now() })
+      setDraftRead({ status: 'ready', source })
     }).catch(error => {
       if (controller.signal.aborted) return
       const status = error instanceof ConversationTextAttachmentLimitError ? 'too-large' : 'failed'
-      setDraftRead({ conversationId, status, source })
+      setDraftRead({ status, source })
     })
     return () => controller.abort()
-  }, [conversationId, visible, mode, draftRequest, readDraft])
+  }, [mode, draftRequest, readDraft])
 
   function closeCurrentView() {
     if (selectedType) setSelectedType(undefined)
     else onClose()
+  }
+
+  function showRecorded() {
+    setMode('recorded')
+    setSelectedType(undefined)
+    setDraftRead(undefined)
+    setDraftSnapshot(undefined)
   }
 
   function showDraft() {
@@ -135,11 +123,9 @@ export function ContextCapacitySheet({
     setMode('draft')
   }
 
-  if (!visible) return null
-
   const sheetMaterial = colors.material.sheet
   const borderWidth = colors.ui.monet ? 1 : StyleSheet.hairlineWidth
-  const draftSource = mode === 'draft' && draftRead?.conversationId === conversationId ? draftRead.source : undefined
+  const draftSource = mode === 'draft' ? draftRead?.source : undefined
   const draftDocuments = (draftSource?.textAttachments ?? []).map(attachment => {
     const detail = draftPreview?.kind === 'ready' ? draftPreview.textDocuments.find(item => item.attachmentId === attachment.id) : undefined
     return { attachment, detail, title: detail?.title ?? attachment.name,
@@ -149,7 +135,7 @@ export function ContextCapacitySheet({
   return (
     <Modal
       transparent
-      visible={visible}
+      visible
       animationType="none"
       statusBarTranslucent
       navigationBarTranslucent
@@ -204,7 +190,7 @@ export function ContextCapacitySheet({
               accessibilityLabel={t(value === 'draft' ? 'chat.contextCapacity.draftPreview' : 'chat.contextCapacity.lastRequest')}
               accessibilityState={{ selected: mode === value }}
               {...(Platform.OS === 'web' ? { 'aria-pressed': mode === value } : {})}
-              onPress={() => { if (value === 'draft') showDraft(); else { setMode('recorded'); setSelectedType(undefined) } }}
+              onPress={value === 'draft' ? showDraft : showRecorded}
               style={[styles.tab, { borderBottomColor: mode === value ? colors.ui.icon.accentForeground : 'transparent' }]}>
               <Text style={{ color: mode === value ? colors.text : colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
                 {t(value === 'draft' ? 'chat.contextCapacity.draftPreview' : 'chat.contextCapacity.lastRequest')}
@@ -251,7 +237,7 @@ export function ContextCapacitySheet({
             <ContextCapacityContent state={state} preview={mode === 'draft'} selectedType={selectedType} onSelectSource={setSelectedType}
               conversationId={conversationId} beforeOpeningRequest={onClose} />
             {mode === 'recorded' && state.kind !== 'loading' ? <IslePressable accessibilityRole="button"
-              accessibilityLabel={t('chat.contextCapacity.refreshRecorded')} onPress={() => { setSelectedType(undefined); setRefresh(value => value + 1) }}
+              accessibilityLabel={t('chat.contextCapacity.refreshRecorded')} onPress={() => { setSelectedType(undefined); refreshRecorded() }}
               style={styles.action}>
               <Text style={{ color: colors.ui.icon.accentForeground, fontSize: 13 }}>{t('chat.contextCapacity.refreshRecorded')}</Text>
             </IslePressable> : null}

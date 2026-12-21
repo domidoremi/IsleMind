@@ -17,6 +17,7 @@ import { createAssistantConversationWorkspaceWritebackRecoveryRuntime } from '..
 import type { AssistantConversationWorkspaceWritebackOutcomeProjection } from '../application/assistantConversationFinalizationRuntime'
 import type { AssistantConversationWorkspaceWritebackHandoff } from '../workspaceWritebackContracts'
 import { isModelOperationConfirmationExpired, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantModelOperationSession, type AssistantModelOperationTurnOutcome, type AssistantRun, type AssistantRunGovernance, type PendingModelOperation } from '../contracts'
+import { createInMemoryRunStore } from '../testing/inMemoryRunStore'
 import { createSqliteAssistantRunPersistence } from './sqliteAssistantRunStore'
 import { createSqliteRunBudgetStore } from './sqliteRunBudgetStore'
 import { RunBudgetAdmissionError, runBudgetTotals } from '../application/runBudget'
@@ -215,6 +216,39 @@ describe('Harness lifecycle (real SQLite)', () => {
       })
       expect(fx.native.query("SELECT version FROM platform_schema_migrations WHERE scope = 'assistant-runtime' ORDER BY version DESC LIMIT 1").get())
         .toEqual({ version: 15 })
+    } finally { fx.native.close() }
+  })
+
+  it('rejects an already cancelled receipt read before opening the run store', async () => {
+    const sqlite = createSqliteAssistantRunPersistence({ get() { throw new Error('Unexpected database open') } })
+    const controller = new AbortController()
+    const reason = new Error('Conversation closed')
+    controller.abort(reason)
+    for (const store of [sqlite, createInMemoryRunStore()]) {
+      await expect(store.getLatestContextReceipt('conversation', controller.signal)).rejects.toBe(reason)
+    }
+  })
+
+  it.each(['queued', 'dispatched'] as const)('keeps the cancellation reason for a %s context receipt read', async stage => {
+    const fx = fixture()
+    const controller = new AbortController()
+    const reason = new Error('Conversation changed')
+    try {
+      const runId = asAssistantRunId('receipt-read')
+      const contextReceipt = buildAssistantContextPlanReceipt({ providerId: request.providerId, model: request.model })
+      expect((await fx.runtime(finalGateway()).execute({ runId, request, context, contextReceipt })).ok).toBe(true)
+      await expect(fx.persistence.getLatestContextReceipt('absent', controller.signal)).resolves.toBeUndefined()
+      fx.native.query('UPDATE assistant_run_request_snapshots SET contextReceiptJson = ? WHERE runId = ?').run('{', runId)
+      const db = await fx.provider.get()
+      const read = db.getFirst
+      db.getFirst = async <Row extends object>(sql: string, values?: readonly SqliteValue[], signal?: AbortSignal) => {
+        expect(signal).toBe(controller.signal)
+        const row = stage === 'dispatched' ? await read<Row>(sql, values) : null
+        controller.abort(reason)
+        if (stage === 'queued') throw Object.assign(new Error('SQLite read was aborted.'), { name: 'AbortError' })
+        return row
+      }
+      await expect(fx.persistence.getLatestContextReceipt('conversation', controller.signal)).rejects.toBe(reason)
     } finally { fx.native.close() }
   })
 

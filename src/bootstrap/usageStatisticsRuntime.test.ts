@@ -3,13 +3,14 @@ import type { Conversation, Message } from '@/types/chatContracts'
 let mockConversations: Conversation[] = []
 const mockImport = jest.fn(async () => undefined)
 const mockRecord = jest.fn(async () => true)
+const mockRunAttempts = jest.fn(async () => ({ records: [], truncated: false }))
 const mockSnapshot = jest.fn(async () => ({ records: { records: [] } }))
 const mockLoadConversations = jest.fn(async () => mockConversations)
 const mockLoadConversationTitles = jest.fn(async (_ids: readonly string[]) => new Map([['older', 'Older chat']]))
 jest.mock('@/modules/diagnostics', () => ({ ...jest.requireActual('@/modules/diagnostics'),
   createSqliteUsageRecordRepository: () => ({ reconcileLegacyImport: async () => false, importOnce: mockImport }),
   createSqliteUsagePortableSnapshotRepository: () => ({}),
-  createUsageStatisticsService: () => ({ record: mockRecord, snapshot: mockSnapshot, runRetention: async () => undefined }),
+  createUsageStatisticsService: () => ({ record: mockRecord, runAttempts: mockRunAttempts, snapshot: mockSnapshot, runRetention: async () => undefined }),
 }))
 jest.mock('@/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => ({}) }))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
@@ -19,6 +20,29 @@ jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistenc
 jest.mock('./responseUsageReceipts', () => ({ responseUsageReceipts: { record: jest.fn() } }))
 
 beforeEach(() => { jest.resetModules(); jest.clearAllMocks(); mockConversations = [] })
+
+it('stops a cancelled context lookup without interrupting the pending usage write', async () => {
+  const runtime = await import('./usageStatisticsRuntime')
+  const held = Promise.withResolvers<boolean>()
+  mockRecord.mockReturnValueOnce(held.promise)
+  const writing = runtime.recordProviderUsageAttempt({ provider: { id: 'p', name: 'P', type: 'openai' }, upstreamModel: 'model',
+    operationSource: 'chat', status: 'failed', startedAt: 10, completedAt: 30, attempt: 0, attemptReason: 'initial' })
+  const controller = new AbortController()
+  const reason = new Error('chat closed')
+  const read = runtime.loadAssistantRunUsageAttempts('r', 'p', controller.signal).catch(error => error)
+  controller.abort(reason)
+  try {
+    expect(await Promise.race([read, new Promise<void>(resolve => setImmediate(resolve))])).toBe(reason)
+  } finally {
+    held.resolve(true)
+    await writing
+    await read
+  }
+  expect(mockRunAttempts).not.toHaveBeenCalled()
+  const { signal } = new AbortController()
+  await runtime.loadAssistantRunUsageAttempts('r', 'p', signal)
+  expect(mockRunAttempts).toHaveBeenCalledWith('r', 'p', signal)
+})
 
 it('looks up usage titles by exact IDs without running legacy accounting or loading messages', async () => {
   const runtime = await import('./usageStatisticsRuntime')

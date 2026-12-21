@@ -3,6 +3,7 @@ import {
   projectContextCapacity,
   type ContextCapacityView,
 } from '@/modules/assistant-runtime'
+import { throwIfAborted } from '@/core'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import { loadAssistantRunUsageAttempts } from './usageStatisticsRuntime'
 
@@ -29,14 +30,18 @@ export interface ContextReportedInput {
  */
 export async function loadContextCapacity(
   conversationId: string,
+  signal?: AbortSignal,
 ): Promise<ContextCapacityLoadResult> {
+  throwIfAborted(signal)
   if (!conversationId.trim()) return { kind: 'empty' }
   let captured
   try {
-    captured = await runPersistence.getLatestContextReceipt(conversationId)
+    captured = await runPersistence.getLatestContextReceipt(conversationId, signal)
   } catch {
+    throwIfAborted(signal)
     return { kind: 'unreadable' }
   }
+  throwIfAborted(signal)
   if (!captured) return { kind: 'empty' }
   const view = projectContextCapacity({
     runId: captured.runId,
@@ -47,7 +52,8 @@ export async function loadContextCapacity(
   // unknown; never substitute another conversation, continuation, or estimate.
   let reportedInput: ContextReportedInput | undefined
   try {
-    const { records, truncated } = await loadAssistantRunUsageAttempts(view.runId, view.providerId)
+    const { records, truncated } = await loadAssistantRunUsageAttempts(view.runId, view.providerId, signal)
+    throwIfAborted(signal)
     // Find the unique initial Chat attempt before checking its outcome. A
     // successful repair or a repeated initial attempt after resume cannot
     // supply the first request snapshot's reported input.
@@ -63,6 +69,7 @@ export async function loadContextCapacity(
       attemptId: first.id, tokens: inputTokens, recordedAt: first.completedAt,
     }
   } catch {
+    throwIfAborted(signal)
     // Optional diagnostic usage cannot hide the durable context plan.
   }
   return {

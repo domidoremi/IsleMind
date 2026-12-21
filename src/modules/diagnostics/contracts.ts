@@ -313,7 +313,7 @@ export interface UsageRecordRepository {
   readSnapshotRevision?(): Promise<string | undefined>
   findExecution(reference: UsageDetailReference): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
   /** Bounded diagnostic records for one exact run and connection; never a latest-record guess. */
-  findRunAttempts(runId: string, providerId: string): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
+  findRunAttempts(runId: string, providerId: string, signal?: AbortSignal): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
   latestByProvider(providerIds: readonly string[]): Promise<readonly UsageRecord[]>
   latestByRequest(logicalRequestIds: readonly string[]): Promise<readonly UsageRecord[]>
   listPricingEntries(): Promise<readonly UsagePricingEntry[]>
@@ -347,7 +347,7 @@ export interface UsageStatisticsService {
   record(record: UsageRecord, pricingPolicy?: { allowBuiltInPricing?: boolean }): Promise<boolean>
   snapshot(request?: UsageRecordPageRequest): Promise<UsageStatisticsSnapshot>
   detail(reference: UsageDetailReference): Promise<UsageExecutionDetail | undefined>
-  runAttempts(runId: string, providerId: string): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
+  runAttempts(runId: string, providerId: string, signal?: AbortSignal): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
   recentProviders(providerIds: readonly string[]): Promise<readonly UsageRecord[]>
   listPricingEntries(): Promise<readonly UsagePricingEntry[]>
   savePricingEntry(entry: UsagePricingEntry, expectedRevision?: string): Promise<void>

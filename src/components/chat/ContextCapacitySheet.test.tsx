@@ -175,7 +175,7 @@ describe('ContextCapacitySheet', () => {
     expect(screen.getByTestId('chat-context-capacity-segment-recent_messages')).toBeTruthy()
     expect(screen.getByTestId('chat-context-capacity-segment-tool_outputs')).toBeTruthy()
     expect(screen.getByText('chat.contextCapacity.noticeUnmeasured')).toBeTruthy()
-    expect(loadContextCapacity).toHaveBeenCalledWith('conversation-1')
+    expect(loadContextCapacity).toHaveBeenCalledWith('conversation-1', expect.objectContaining({ aborted: false }))
   })
 
   it.each([
@@ -298,12 +298,27 @@ describe('ContextCapacitySheet', () => {
       .mockResolvedValueOnce({ kind: 'ready', view: { ...view(), runId: 'new-run' } })
     const screen = await render(<ContextCapacitySheet visible conversationId="old" onClose={jest.fn()} />)
     await screen.rerender(<ContextCapacitySheet visible conversationId="new" onClose={jest.fn()} />)
+    expect(loadContextCapacity.mock.calls[0][1]).toMatchObject({ aborted: true })
     await waitFor(() => screen.getByText('chat.contextCapacity.unreadableTitle'))
     await act(() => finishFirst({ kind: 'ready', view: view() }))
     expect(screen.queryByTestId('chat-context-recorded-report')).toBeNull()
     await fireEvent.press(screen.getByLabelText('chat.contextCapacity.refreshRecorded'))
     await waitFor(() => screen.getByTestId('chat-context-recorded-report'))
     expect(loadContextCapacity.mock.calls.map(([id]: [string]) => id)).toEqual(['old', 'new', 'new'])
+  })
+
+  it('cancels a hidden report and only shows the result from the next opening', async () => {
+    const oldRead = Promise.withResolvers<{ kind: 'ready'; view: ReturnType<typeof view> }>()
+    loadContextCapacity.mockReturnValueOnce(oldRead.promise).mockResolvedValueOnce({ kind: 'empty' })
+    const sheet = (visible: boolean) => <ContextCapacitySheet visible={visible} conversationId="same" onClose={jest.fn()} />
+    const screen = await render(sheet(true))
+    await screen.rerender(sheet(false))
+    expect(loadContextCapacity.mock.calls[0][1]).toMatchObject({ aborted: true })
+    await screen.rerender(sheet(true))
+    await screen.findByText('chat.contextCapacity.emptyTitle')
+    await act(() => oldRead.resolve({ kind: 'ready', view: view() }))
+    expect(screen.queryByTestId('chat-context-recorded-report')).toBeNull()
+    expect(loadContextCapacity).toHaveBeenCalledTimes(2)
   })
 
   it('paginates captured identities locally instead of truncating or fetching the omitted entries', async () => {
@@ -488,6 +503,25 @@ describe('explicit saved-document context review', () => {
     expect(screen.getByRole('button', { name: 'Remove attachment Committed title' })).toBeTruthy()
     expect(screen.getByText(i18n.t('chat.contextCapacity.draftIdentity', { model: 'small', count: 18 }))).toBeTruthy()
     expect(mockGetDocument.mock.calls.map(([id]) => id)).toEqual(['doc', 'other-doc', 'doc'])
+  })
+
+  it('drops the previous draft and cancels its documents when switching conversations', async () => {
+    const pending = Promise.withResolvers<typeof saved>()
+    mockGetDocument.mockReturnValueOnce(pending.promise)
+    const sheet = (id: string) => <ChatContextDraftProvider scopeKey={id}>
+      <Harness conversationId={id} initialAttachments={[{ ...selected, savedDocumentId: id }]} />
+    </ChatContextDraftProvider>
+    const screen = await render(sheet('review-chat'))
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await waitFor(() => expect(mockGetDocument).toHaveBeenCalledTimes(1))
+    const signal = mockGetDocument.mock.calls[0][1].signal
+    await screen.rerender(sheet('next'))
+    await screen.findByTestId('chat-context-recorded-report')
+    expect(signal.aborted).toBe(true)
+    await act(() => pending.resolve({ ...saved, id: 'review-chat' }))
+    expect(screen.queryByTestId('chat-context-draft-documents')).toBeNull()
+    expect(screen.queryByText('Committed title')).toBeNull()
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
   })
 
   it('cancels a pending read when returning to the recorded request and ignores its late document', async () => {

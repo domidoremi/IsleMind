@@ -33,12 +33,35 @@ beforeEach(() => {
 })
 
 it('keeps provider-reported input separate from the local plan estimate', async () => {
-  const result = await loadContextCapacity('chat')
+  const { signal } = new AbortController()
+  const result = await loadContextCapacity('chat', signal)
+  expect(mockReadReceipt).toHaveBeenCalledWith('chat', signal)
   expect(result.kind).toBe('ready')
   if (result.kind !== 'ready') throw new Error('Expected a plan')
   expect(result.view.usedTokens).toBe(300)
   expect(result.reportedInput).toEqual({ attemptId: 'attempt', tokens: 321, recordedAt: 200 })
-  expect(mockReadUsage).toHaveBeenCalledWith('run', 'connection')
+  expect(mockReadUsage).toHaveBeenCalledWith('run', 'connection', signal)
+})
+
+it('does not read usage for an abandoned receipt even if storage ignores abort', async () => {
+  const controller = new AbortController()
+  const reason = new Error('closed')
+  const loading = loadContextCapacity('chat', controller.signal)
+  controller.abort(reason)
+  await expect(loading).rejects.toBe(reason)
+  expect(mockReadUsage).not.toHaveBeenCalled()
+  await expect(loadContextCapacity('chat', controller.signal)).rejects.toBe(reason)
+  expect(mockReadReceipt).toHaveBeenCalledTimes(1)
+})
+
+it('preserves cancellation instead of treating it as unavailable optional usage', async () => {
+  const controller = new AbortController()
+  const reason = new Error('switched conversation')
+  mockReadUsage.mockImplementationOnce(async () => {
+    controller.abort(reason)
+    throw new Error('usage interrupted')
+  })
+  await expect(loadContextCapacity('chat', controller.signal)).rejects.toBe(reason)
 })
 
 it.each([

@@ -10,9 +10,10 @@ import {
 } from '@/modules/conversations'
 import { previewContextCompactionThreshold } from '@/modules/assistant-runtime'
 import { resolveProviderRemoteCompactThreshold } from '@/modules/providers'
-import { loadContextCapacity, type ContextCapacityLoadResult } from '@/bootstrap/contextCapacityRuntime'
+import { loadContextCapacity } from '@/bootstrap/contextCapacityRuntime'
 import { loadConversationContextTarget, saveConversationContextPolicy } from '@/bootstrap/conversationContextPolicyRuntime'
 import { ContextCapacityContent } from '@/components/chat/ContextCapacitySheet'
+import { useRecordedContextCapacity } from '@/components/chat/useRecordedContextCapacity'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -52,9 +53,8 @@ export function ConversationContextWorkspace({
   const [loadedConversation, setLoadedConversation] = useState<Conversation>()
   const conversation = liveConversation ?? loadedConversation
   const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
-  const [capacity, setCapacity] = useState<ContextCapacityLoadResult | { kind: 'loading' }>({ kind: 'loading' })
   const [refresh, setRefresh] = useState(0)
-  const [refreshCapacity, setRefreshCapacity] = useState(0)
+  const [capacity, refreshCapacity] = useRecordedContextCapacity(conversationId, loadCapacity, refresh)
   const [editor, setEditor] = useState<EditorState>({ draft: { inherit: true, text: '' } })
   const latestEditor = useRef(editor)
   const { draft, base } = editor
@@ -133,15 +133,6 @@ export function ConversationContextWorkspace({
     return () => { active = false }
   }, [conversationId, loadTarget, refresh])
 
-  useEffect(() => {
-    let active = true
-    setCapacity({ kind: 'loading' })
-    void loadCapacity(conversationId).then(receipt => {
-      if (active) setCapacity(receipt)
-    }, () => { if (active) setCapacity({ kind: 'unreadable' }) })
-    return () => { active = false }
-  }, [conversationId, loadCapacity, refresh, refreshCapacity])
-
   function previewDraft() {
     if (!isCurrentSession() || saveLock.current?.session === renderedSession) return
     const current = latestEditor.current
@@ -204,7 +195,7 @@ export function ConversationContextWorkspace({
       <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.contextScopeHint')}</Text>
       <ContextCapacityContent state={capacity} conversationId={conversationId} />
       {capacity.kind === 'unreadable' ? <View style={styles.actions}>
-        <IsleButton label={t('common.retry')} onPress={() => setRefreshCapacity(value => value + 1)} />
+        <IsleButton label={t('common.retry')} onPress={refreshCapacity} />
       </View> : null}
       {capacity.kind === 'ready' ? <Text style={[typography.body, { color: colors.textSecondary }]}>
         {t('usage.contextRecordedAt', { time: new Date(capacity.view.capturedAt).toLocaleString(i18n.language) })}

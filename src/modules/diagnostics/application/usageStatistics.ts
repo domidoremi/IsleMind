@@ -114,7 +114,7 @@ export function createUsageStatisticsService(
         truncated: result.truncated,
       }
     },
-    runAttempts: (runId, providerId) => repository.findRunAttempts(runId, providerId),
+    runAttempts: (runId, providerId, signal) => repository.findRunAttempts(runId, providerId, signal),
     recentProviders: ids => repository.latestByProvider(ids),
     async listPricingEntries() {
       return [...builtInPricing, ...await repository.listPricingEntries()]

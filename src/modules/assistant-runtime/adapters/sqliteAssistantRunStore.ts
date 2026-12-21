@@ -3,6 +3,7 @@ import {
   asContextSnapshotId,
   freezeChatRequest,
   isChatRequest,
+  throwIfAborted,
   sanitizeTraceDisplayText,
   type ChatRequest,
   type JsonRecord,
@@ -623,9 +624,12 @@ export function createSqliteAssistantRunPersistence(
       return row ? parseRequestSnapshotRow(row) : undefined
     },
 
-    async getLatestContextReceipt(conversationId) {
+    async getLatestContextReceipt(conversationId, signal) {
+      throwIfAborted(signal)
       if (!isNonEmptyString(conversationId)) return undefined
-      const row = await (await database()).getFirst<AssistantConversationContextReceiptRow>(
+      const db = await database()
+      throwIfAborted(signal)
+      const row = await db.getFirst<AssistantConversationContextReceiptRow>(
         `SELECT snapshot.runId, snapshot.capturedAt, snapshot.contextReceiptJson
          FROM assistant_run_request_snapshots AS snapshot
          INNER JOIN assistant_runs AS run ON run.id = snapshot.runId
@@ -633,7 +637,13 @@ export function createSqliteAssistantRunPersistence(
          ORDER BY snapshot.capturedAt DESC, snapshot.runId DESC
          LIMIT 1`,
         [conversationId],
-      )
+        signal,
+      ).catch((error: unknown) => {
+        // SQLite reports a generic AbortError when it skips a cancelled queued read.
+        throwIfAborted(signal)
+        throw error
+      })
+      throwIfAborted(signal)
       if (!row) return undefined
       if (!isNonEmptyString(row.runId) || !isNonNegativeInteger(row.capturedAt)) {
         throw new AssistantRunPersistenceDataError('An assistant context plan receipt is invalid.')

@@ -1,0 +1,31 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "context-capacity-read-cancellation",
+  "createdAtMs": 1797811967085,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/contextCapacityRuntime.ts",
+    "src/bootstrap/usageStatisticsRuntime.ts",
+    "src/components/chat/ContextCapacitySheet.tsx",
+    "src/components/chat/useRecordedContextCapacity.ts",
+    "src/components/settings/ConversationContextWorkspace.tsx",
+    "src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts",
+    "src/modules/assistant-runtime/contracts.ts",
+    "src/modules/assistant-runtime/testing/inMemoryRunStore.ts",
+    "src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts",
+    "src/modules/diagnostics/application/usageStatistics.ts",
+    "src/modules/diagnostics/contracts.ts"
+  ],
+  "texts": {
+    "en": "Closing the context panel or switching conversations now cancels queued reads for the previous conversation and clears its draft preview.",
+    "zh-CN": "关闭上下文面板或切换会话时，会取消旧会话排队中的历史记录和用量查询，并清除草稿预览。",
+    "ja": "コンテキストパネルを閉じるか会話を切り替えると、前の会話の履歴と使用量の読み込み待ちを取り消し、下書きのプレビューを消去します。"
+  }
+}
