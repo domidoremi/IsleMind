@@ -257,7 +257,13 @@ export function useComposerDraftPersistence({
     const { submissionId, preserveStoredDocuments } = draftOptions
     const expectedBase = guardedBaseRef.current
     const durableBase = durableBaseRef.current
-    const committedBase = Platform.OS === 'android' && !expectedBase ? durableBase : undefined
+    // A file-only submission has no durable payload. Compare against the last
+    // committed edit even if the user cancels and removes the file before autosave.
+    const webClearBase = Platform.OS === 'web' && !expectedBase && submittedRevisionRef.current !== undefined
+      && !nextContent.trim() && nextAttachments.every(isTemporaryDraftAttachment) ? durableBase : undefined
+    const mayHaveStoredDraft = !!durableBase?.base || !!pendingWriteRef.current
+    const trackCommit = Platform.OS === 'android' || (Platform.OS === 'web' && submissionId === undefined)
+    const committedBase = trackCommit && !expectedBase ? durableBase : undefined
     const pending = { content: nextContent, attachments: [...nextAttachments], ...draftOptions, writeId: Symbol(),
       base: expectedBase ?? durableBase?.base, requireMatchingBase: expectedBase !== undefined }
     retainConversationDraftRecovery(key, pending)
@@ -272,17 +278,22 @@ export function useComposerDraftPersistence({
     const isCurrentWrite = () => pendingWriteRef.current === write && ownerEpochRef.current === write.epoch
       && activeKeyRef.current === key && changeRevisionRef.current === write.revision
     const documents = preserveStoredDocuments ? undefined : draftDocumentSelections(nextAttachments)
+    const clearDocumentSelections = attachmentsEditedRef.current || lastPersistedDocumentsRef.current !== '[]'
     let retryBase: ConversationComposerDraftWriteGuard | undefined
     let clearWebSaveIssue = false
     try {
       const save = async (base = expectedBase) => {
-        // A text-only save must merge under the storage lock, even when clearing the text.
-        if (base || committedBase || documents === undefined || nextContent.trim() || documents.length) {
+        if (webClearBase) {
+          // Never tag a document merged from another tab with this file's submission ID.
+          if (mayHaveStoredDraft) await saveConversationComposerDraft(key, nextContent,
+            clearDocumentSelections ? [] : undefined, undefined, base ?? webClearBase)
+        } else if (base || committedBase || documents === undefined || nextContent.trim() || documents.length) {
           await saveConversationComposerDraft(key, nextContent, documents, submissionId, base, committedBase)
-        }
-        else if (submissionId === undefined) await removeConversationComposerDraft(key)
+        } else if (submissionId === undefined) await removeConversationComposerDraft(key)
       }
       await save().catch((error) => {
+        // A different draft is not ours to clear, and need not block sending a temporary file.
+        if (webClearBase && error instanceof ConversationComposerDraftConflictError) return
         if (error instanceof ConversationComposerDraftConflictError || getConversationComposerDraftResetStatus().pending) throw error
         const stillEditing = write.retry && isCurrentWrite() && persistTimerRef.current === null && canPersistEditor()
         const detached = write.detached && readConversationDraftRecovery(key)?.writeId === write.id
@@ -297,7 +308,7 @@ export function useComposerDraftPersistence({
       })
       if (ownerEpochRef.current === write.epoch && activeKeyRef.current === key) {
         if (retryBase ?? expectedBase) durableBaseRef.current = retryBase ?? expectedBase
-        else if (!committedBase) {
+        else if (!committedBase && !webClearBase) {
           const selections = documents ?? durableBaseRef.current?.base?.documents
           durableBaseRef.current = new ConversationComposerDraftWriteGuard(nextContent.trim() || selections?.length
             ? { content: nextContent, documents: selections, submissionId } : null)

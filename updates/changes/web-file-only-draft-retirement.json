@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "web-file-only-draft-retirement",
+  "createdAtMs": 1797828292952,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx",
+    "src/components/chat/useComposerDraftPersistence.ts"
+  ],
+  "texts": {
+    "en": "On the web, clearing the text and sending just a file no longer brings back the old text when you reopen the chat. Cancelling or failing to send keeps newer saved drafts intact.",
+    "zh-CN": "网页版清空文字后只发送附件，回到聊天时不会再出现旧文字。取消或发送失败时，也会保留后来保存的草稿。",
+    "ja": "Web 版で本文を消して添付ファイルだけを送った後、チャットを開き直しても古い本文が復元されなくなりました。送信を取り消した場合や送信に失敗した場合も、新しく保存された下書きは残ります。"
+  }
+}

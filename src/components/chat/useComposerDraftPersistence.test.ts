@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { AppState, Platform, type AppStateStatus } from 'react-native'
 
 import type { ConversationComposerDraftPersistence, ConversationStorePersistencePort } from '@/modules/conversations'
-import { CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH, createConversationComposerDraftPersistence } from '@/modules/conversations'
+import { CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH, ConversationComposerDraftWriteGuard, createConversationComposerDraftPersistence } from '@/modules/conversations'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import {
   bindConversationComposerDraftPersistence,
@@ -824,7 +824,8 @@ describe('useComposerDraftPersistence', () => {
       await act(async () => screen.result.current.setDraft('Question'))
       await act(async () => screen.result.current.setAttachments([{ id: 'photo', type: 'image', uri: 'blob:temporary', base64: 'payload', name: 'Photo', mimeType: 'image/png', size: 10 }], true))
       await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
-      expect(save).toHaveBeenLastCalledWith('temporary-files', 'Question')
+      expect(save).toHaveBeenLastCalledWith('temporary-files', 'Question', undefined, undefined,
+        undefined, undefined, undefined, expect.any(ConversationComposerDraftWriteGuard))
       expect(unload()).toBe(true)
       await act(async () => screen.result.current.setAttachments([{ id: 'saved', savedDocumentId: 'doc', type: 'text', uri: '', name: 'Saved', mimeType: 'text/plain', size: 0 }]))
       await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
@@ -1171,7 +1172,8 @@ describe('useComposerDraftPersistence', () => {
       expect(unload()).toBe(true)
       await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
       expect(unload()).toBe(false)
-      expect(save).toHaveBeenLastCalledWith('initial-race', '', undefined, [{ id: 'initial', documentId: 'second', name: 'Same title' }])
+      expect(save).toHaveBeenLastCalledWith('initial-race', '', undefined, [{ id: 'initial', documentId: 'second', name: 'Same title' }],
+        undefined, undefined, undefined, expect.any(ConversationComposerDraftWriteGuard))
     } finally {
       pending.resolve()
       await screen.unmount()
@@ -1261,8 +1263,8 @@ describe('useComposerDraftPersistence', () => {
       expect(unload()).toBe(true)
       if (operation !== 'flush') await act(async () => screen.result.current.setSending(false))
       await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
-      if (operation === 'flush') expect(save).toHaveBeenLastCalledWith('interleaved-draft', 'New text entered while saving')
-      else expect(save).toHaveBeenLastCalledWith('interleaved-draft', 'New text entered while saving', undefined, [])
+      expect(save).toHaveBeenLastCalledWith('interleaved-draft', 'New text entered while saving', undefined, operation === 'flush' ? undefined : [],
+        undefined, undefined, undefined, expect.any(ConversationComposerDraftWriteGuard))
       expect(unload()).toBe(false)
     } finally {
       pending.resolve(); await running
@@ -1650,6 +1652,93 @@ describe('useComposerDraftPersistence', () => {
     }
 
     const photo: Attachment = { id: 'photo', type: 'image', uri: 'blob:temporary', base64: 'payload', name: 'Photo', mimeType: 'image/png', size: 10 }
+
+    it.each(['saving locally', 'changed in another tab', 'cleared in another tab'] as const)(
+      'clears only discarded local text when submitting just an image with the previous draft %s', async situation => {
+        const key = 'web-submit-image-only'
+        const finish = deferred<void>()
+        const write = jest.fn(async () => {})
+        const open = bindSharedDraftStorage(write)
+        const other = open()
+        await other.save(key, 'First draft')
+        const screen = await renderHook(() => useHarness(key))
+        try {
+          expect(screen.result.current.content).toBe('First draft')
+          if (situation === 'saving locally') {
+            write.mockImplementationOnce(() => finish.promise)
+            await act(async () => screen.result.current.setDraft('Newer text from this editor'))
+            await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+            expect(write).toHaveBeenCalledTimes(2)
+          } else if (situation === 'changed in another tab') {
+            await other.save(key, 'Another tab', undefined, [{ id: 'file', documentId: 'report', name: 'Report' }])
+          } else await other.remove(key)
+          await act(async () => {
+            screen.result.current.setDraft('')
+            screen.result.current.setAttachments([photo], true)
+          })
+          await act(async () => {
+            const submission = screen.result.current.draft.beginSubmission('', [photo])
+            if (!submission) throw new Error('Expected a submission for the image')
+            finish.resolve()
+            await expect(submission.saved).resolves.toBe(true)
+            await submission.retire()
+          })
+          if (situation === 'changed in another tab') {
+            await expect(open().load(key)).resolves.toMatchObject({ content: 'Another tab', documents: [{ documentId: 'report' }] })
+          } else await expect(open().load(key)).resolves.toBeNull()
+        } finally {
+          finish.resolve()
+          await screen.unmount()
+        }
+      },
+    )
+
+    it.each(['before submitting', 'before cancelling', 'during a text-only save', 'before removing the photo'] as const)(
+      'keeps a document added in another tab %s when an image-only submission is cancelled', async timing => {
+        const open = bindSharedDraftStorage()
+        const key = 'cancel-queued-image'
+        const doc = { id: 'other', documentId: 'other-doc', name: 'Notes' }
+        const other = open()
+        const replace = () => other.save(key, 'Another tab', undefined, [doc])
+        await other.save(key, 'Previous draft')
+        const screen = await renderHook(() => useHarness(key))
+        try {
+          if (timing === 'before submitting' || timing === 'during a text-only save') await replace()
+          if (timing === 'during a text-only save') {
+            await act(async () => screen.result.current.setDraft('Local edit'))
+            await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+            await expect(open().load(key)).resolves.toMatchObject({ content: 'Local edit', documents: [doc] })
+          }
+          await act(async () => {
+            screen.result.current.setDraft('')
+            screen.result.current.setAttachments([photo], true)
+          })
+          await act(async () => screen.result.current.setSending(true))
+          await act(async () => {
+            const submission = screen.result.current.draft.beginSubmission('', [photo], true)
+            if (!submission) throw new Error('Expected an image submission')
+            await expect(submission.saved).resolves.toBe(true)
+            if (timing === 'before cancelling') await replace()
+            // The streaming intent sheet returns false. Composer retains the editor and marks it changed.
+            screen.result.current.draft.markChanged()
+            submission.release()
+            screen.result.current.setSending(false)
+          })
+          expect(screen.result.current.attachments).toEqual([photo])
+          if (timing === 'before removing the photo') {
+            await replace()
+            await act(async () => screen.result.current.setAttachments([], true))
+            expect(screen.result.current.attachments).toEqual([])
+          }
+          await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+          const stored = await open().load(key)
+          expect(stored).toMatchObject({ content: timing === 'during a text-only save' ? '' : 'Another tab', documents: [doc] })
+          expect(stored?.submissionId).toBeUndefined()
+        } finally {
+          await screen.unmount()
+        }
+      },
+    )
 
     it.each([false, true])('flushes on tab hide without a duplicate write (save already started: %s)', async alreadySaving => {
       const appState = jest.mocked(AppState.addEventListener)

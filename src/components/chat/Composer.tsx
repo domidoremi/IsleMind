@@ -698,7 +698,7 @@ export function Composer({
       }
       const restoredText = restoreRejectedComposerText(editor.currentText(), text)
       editor.restoreRejectedSend(recovery, restoredText)
-      if (files.length) markDraftAttachmentsChanged()
+      if (files.length) markDraftAttachmentsChanged(files.every(isTemporaryDraftAttachment))
       setAttachments(current => restoreRejectedComposerAttachments(current, files))
       return true
     }

@@ -1872,6 +1872,129 @@ it.each(['cancel', 'queue', 'return queued draft', 'queue save failure', 'cold r
   }
 })
 
+function QueueWorkspace({ chat, streaming, sendMessage, onSendFailure }: {
+  chat: Conversation
+  streaming: boolean
+  sendMessage: (input: ConversationMessageInput) => Promise<void>
+  onSendFailure?: (saved: boolean) => void
+}) {
+  const session = useChatWorkspaceDraftSession(chat.id)
+  usePendingStreamingMessageDispatch({ ...session, active: true, conversation: chat, isStreaming: streaming,
+    onApplyStarter: session.applyQuickStartDraft, onSendFailure, sendMessage })
+  const actions = useChatStreamingSubmitActions({ ...session, conversation: chat, requestedOutput: 'auto', sendMessage,
+    getLatestConversation: () => chat, scrollToLatestMessage: () => {}, stopStreaming: () => {} })
+  return <ChatWorkspaceDraftContext.Provider value={session}>
+    <Composer key={chat.id} draftPersistenceKey={chat.id} streaming={streaming} onSend={actions.submit}
+      onSendWhileStreaming={actions.submitWhileStreaming} utilitiesOpen
+      initialDraft={session.quickStartDraft?.content} initialAttachments={session.quickStartDraft?.attachments}
+      initialDraftKey={session.quickStartDraft?.key} restoreInitialDraftIfEmpty={session.quickStartDraft?.restoreIfEmpty}
+      viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+    {session.intentDraft ? <StreamingIntentSheet draft={session.intentDraft} insets={{ top: 0, bottom: 0, left: 0, right: 0 }}
+      keyboardLift={0} onCancel={actions.cancelStreamingIntent} onChoose={actions.applyStreamingIntent} /> : null}
+  </ChatWorkspaceDraftContext.Provider>
+}
+
+it('keeps a document from another tab after a Web image-only send is rejected', async () => {
+  jest.useFakeTimers()
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const key = 'web-rejected-photo'
+  const { storage, finishRead } = delayDraftRead(key, 'Previous text', [])
+  const open = () => createConversationComposerDraftPersistence({ now: () => 100,
+    storage: { ...storage, runExclusive: async <T,>(work: () => Promise<T>) => work() } })
+  const persistence = open()
+  const doc = { id: 'other', documentId: 'other-doc', name: 'Notes' }
+  const image: Attachment = { id: 'photo', type: 'image', uri: 'blob:temporary', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
+  const onSend = jest.fn(() => false as const)
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} utilitiesOpen onSend={onSend}
+      viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(finishRead)
+    const input = screen.getByLabelText('chat.inputAccessibility')
+    await open().save(key, 'Another tab', undefined, [doc])
+    await fireEvent.changeText(input, 'Local edit')
+    await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+    await expect(open().load(key)).resolves.toMatchObject({ content: 'Local edit', documents: [doc] })
+    expect(screen.queryByText(doc.name)).toBeNull()
+    jest.mocked(pickImage).mockResolvedValueOnce(image)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.attachImage' }))
+    await fireEvent.changeText(input, '')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.sendMessage' }))
+    expect(onSend).toHaveBeenCalledWith('', [image], expect.any(String))
+    expect(screen.getByText(image.name)).toBeVisible()
+    await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+    await expect(open().load(key)).resolves.toMatchObject({ content: '', documents: [doc] })
+  } finally {
+    await act(finishRead)
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+    platform.restore()
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+    jest.useRealTimers()
+  }
+})
+
+it.each([
+  { os: 'android', caption: '' }, { os: 'android', caption: 'Read the sign' },
+  { os: 'web', caption: '' }, { os: 'web', caption: 'Read the sign' },
+] as const)('sends a queued image once in the original chat after remount on $os (caption: "$caption")', async ({ os, caption }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (os === 'web') Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const key = 'queued-image'
+  const chat: Conversation = { id: key, title: 'Chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
+    temperature: 0.7, maxTokens: 128, messages: [], createdAt: 1, updatedAt: 1 }
+  const image: Attachment = { id: 'photo', type: 'image', uri: 'blob:temporary', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
+  const { restart, finishRead, storage } = delayDraftRead(key, 'Discard this old text', [])
+  const persistence = restart()
+  const sendMessage = jest.fn(async (input: ConversationMessageInput) => { input.onUserMessageCommitted?.(input.draftSubmissionId ?? 'fixture-message') })
+  const workspace = (conversation: Conversation, streaming: boolean) => <QueueWorkspace chat={conversation} streaming={streaming} sendMessage={sendMessage} />
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const home = view = await render(workspace(chat, true))
+    await act(finishRead)
+    const input = home.getByLabelText('chat.inputAccessibility')
+    expect(input).toHaveProp('value', 'Discard this old text')
+    jest.mocked(pickImage).mockResolvedValueOnce(image)
+    await fireEvent.press(home.getByRole('button', { name: 'chat.attachImage' }))
+    await fireEvent.changeText(input, caption)
+    await fireEvent.press(home.getByRole('button', { name: 'chat.sendMessage' }))
+    await fireEvent.press(home.getByRole('button', { name: 'chat.intentQueue' }))
+    expect(home.queryByText(image.name)).toBeNull()
+    await home.rerender(workspace({ ...chat, id: 'other' }, false))
+    expect(home.queryByText(image.name)).toBeNull()
+    expect(sendMessage).not.toHaveBeenCalled()
+    await home.unmount()
+    view = undefined
+
+    const detail = view = await render(workspace(chat, false))
+    await detail.rerender(workspace(chat, false))
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversation: chat, content: caption, attachments: [image] }))
+    expect(detail.queryByText(image.name)).toBeNull()
+    expect(detail.getByLabelText('chat.inputAccessibility')).toHaveProp('value', '')
+    expect(JSON.stringify(storage.write.mock.calls)).not.toContain(image.base64)
+    await expect(restart().load(key)).resolves.toBeNull()
+    await expect(restart().loadDeferred?.(key)).resolves.toBeNull()
+  } finally {
+    await act(finishRead)
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+    platform.restore()
+    if (os === 'web') {
+      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+  }
+})
+
 it.each([
   { os: 'android', reopening: 'route remount' },
   { os: 'android', reopening: 'cold reopen' },
@@ -1898,20 +2021,7 @@ it.each([
   if (dispatched) sendMessage.mockRejectedValueOnce(new Error('Could not read the queued document'))
   const onSendFailure = jest.fn()
   function Workspace({ streaming }: { streaming: boolean }) {
-    const session = useChatWorkspaceDraftSession(key)
-    usePendingStreamingMessageDispatch({ ...session, active: true, conversation: chat, isStreaming: streaming,
-      onApplyStarter: session.applyQuickStartDraft, onSendFailure, sendMessage })
-    const actions = useChatStreamingSubmitActions({ ...session, conversation: chat, requestedOutput: 'auto', sendMessage,
-      getLatestConversation: () => chat, scrollToLatestMessage: () => {}, stopStreaming: () => {} })
-    return <ChatWorkspaceDraftContext.Provider value={session}>
-      <Composer draftPersistenceKey={key} streaming={streaming} onSend={actions.submit}
-        onSendWhileStreaming={actions.submitWhileStreaming} utilitiesOpen
-        initialDraft={session.quickStartDraft?.content} initialAttachments={session.quickStartDraft?.attachments}
-        initialDraftKey={session.quickStartDraft?.key} restoreInitialDraftIfEmpty={session.quickStartDraft?.restoreIfEmpty}
-        viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
-      {session.intentDraft ? <StreamingIntentSheet draft={session.intentDraft} insets={{ top: 0, bottom: 0, left: 0, right: 0 }}
-        keyboardLift={0} onCancel={actions.cancelStreamingIntent} onChoose={actions.applyStreamingIntent} /> : null}
-    </ChatWorkspaceDraftContext.Provider>
+    return <QueueWorkspace chat={chat} streaming={streaming} sendMessage={sendMessage} onSendFailure={onSendFailure} />
   }
   bindConversationComposerDraftPersistence(persistence)
   let view: Awaited<ReturnType<typeof render>> | undefined
