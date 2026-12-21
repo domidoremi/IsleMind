@@ -47,12 +47,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.340.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.341.md)
 
 ### 現在のソースの主な変更
 
+- 添付ファイルのあるメッセージを編集しても、前の下書きでの選択や削除操作が新しい下書きに影響しなくなりました。
 - 下書きプレビューで送信中の文書を保護し、以前のクリックで選び直した文書が外れないようにしました。
-- 会話設定に戻ると、最新の記録で圧縮しきい値のプレビューを更新します。
 
 ## ドキュメント
 

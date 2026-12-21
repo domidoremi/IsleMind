@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.340",
-  "sourceAndroidVersionCode": 465,
-  "includedThroughCommit": "e5bdb81c27d471c18b6c1b04aed4ffb4ca60073a",
+  "sourceVersion": "1.1.341",
+  "sourceAndroidVersionCode": 466,
+  "includedThroughCommit": "f79391fc6a5b4de9e4cf9ac0336c92ec174a3f1f",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.339",
-    "previousVersionCommit": "8d5c5806defd30a0ed7333e47a2b8efbf1c92de9",
-    "previousIncludedThroughCommit": "0402a1a03d0294db770830941a65fb01d9e22dea",
+    "previousVersion": "1.1.340",
+    "previousVersionCommit": "ea8d7b90702ac75b5cf71ce6f7c6bcb7e762faf1",
+    "previousIncludedThroughCommit": "e5bdb81c27d471c18b6c1b04aed4ffb4ca60073a",
     "verifiedLatestPushes": [
-      "eb910006d59e8a69ee502d8552def74f28415310",
-      "e5bdb81c27d471c18b6c1b04aed4ffb4ca60073a"
+      "2978b37f3e6ece79de6bc6183256e12010093bab",
+      "2e4425e240156f10301254bef0ff72f1b0e119c9",
+      "f79391fc6a5b4de9e4cf9ac0336c92ec174a3f1f"
     ],
-    "checkpointReason": "上下文详情的键盘往返会丢失焦点。草稿预览中，发送时误触移除会重复读取文档，排队的旧点击还可能移除重新选中的同一文档。修复涉及草稿编辑的正确性，合并升补丁版本 1.1.340，Android versionCode 从 464 递增至 465。来源导航 5 套 Jest 96/96，草稿变更及相关路由 6 套 Jest 合计 229/229，全仓 TypeScript 和三语资源差异检查通过。Chrome 离线组件验证了进入详情、按 Esc 返回、发送锁和重新选择。拒绝移除后仍只读一次文档。完整应用、Android 真机和读屏体验还没验证。"
+    "checkpointReason": "编辑带附件的消息时，旧文件和文档可能混入新草稿并被保存，排队的移除操作也可能误删同 ID 的新附件。两项修复关系到草稿内容的正确性，合并升补丁版本 1.1.341，Android versionCode 从 465 递增至 466。附件交接、文档、来源与持久化等 11 套 Jest 502/502，搜索草稿等 31 项定向回归、全仓 TypeScript 和产品兼容检查通过。纯文本编辑继续保留原附件。完整应用、浏览器系统文件选择框、Android 真机和读屏体验还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
