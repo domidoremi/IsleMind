@@ -57,13 +57,17 @@ it('does not read a body from a response received after cancellation', async () 
   let finishFetch!: (response: Response) => void
   jest.spyOn(globalThis, 'fetch').mockImplementationOnce(() => new Promise(resolve => { finishFetch = resolve }))
   const arrayBuffer = jest.fn(async () => new ArrayBuffer(0))
+  const cancel = jest.fn(() => Promise.resolve())
+  const response = Object.assign(new Response(), { arrayBuffer })
+  Object.defineProperty(response, 'body', { value: { cancel } })
   const pending = readContentUriUtf8(uri, controller.signal)
   const outcome = pending.then(value => value, error => error)
   controller.abort()
-  finishFetch(Object.assign(new Response(), { arrayBuffer }))
+  finishFetch(response)
 
   await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
   expect(arrayBuffer).not.toHaveBeenCalled()
+  expect(cancel).toHaveBeenCalledTimes(1)
 })
 
 it('awaits an admitted body read but does not decode its late bytes after cancellation', async () => {
@@ -89,8 +93,12 @@ it('awaits an admitted body read but does not decode its late bytes after cancel
 
 it('preserves the import read error for an unsuccessful response', async () => {
   const arrayBuffer = jest.fn(async () => new ArrayBuffer(0))
-  jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Object.assign(new Response(null, { status: 404 }), { arrayBuffer }))
+  const cancel = jest.fn(() => Promise.resolve())
+  const response = Object.assign(new Response(null, { status: 404 }), { arrayBuffer })
+  Object.defineProperty(response, 'body', { value: { cancel } })
+  jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response)
 
   await expect(readContentUriUtf8(uri)).rejects.toThrow('error.importReadFailed')
   expect(arrayBuffer).not.toHaveBeenCalled()
+  expect(cancel).toHaveBeenCalledTimes(1)
 })
