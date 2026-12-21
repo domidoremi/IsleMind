@@ -685,13 +685,13 @@ export function Composer({
     setMissingDocument(undefined)
     const recovery = retainDraft ? null : editor.captureSendRecovery()
     const submission = beginDraftSubmission(text, files, retainDraft)
-    const fileWorkspace = !retainDraft && files.length > 0 && draftPersistenceKey !== '__setup__' ? workspace : null
-    const releaseFiles = fileWorkspace?.holdFileSubmission?.()
+    const directWorkspace = !retainDraft && draftPersistenceKey !== '__setup__' ? workspace : null
+    const releaseSubmission = directWorkspace?.holdDirectSubmission?.()
     let committed = false
-    const confirmFiles = () => {
+    const confirmSubmission = () => {
       committed = true
       void submission?.retire()
-      releaseFiles?.()
+      releaseSubmission?.()
     }
     const restoreUnsentDraft = () => {
       if (committed) return false
@@ -702,9 +702,9 @@ export function Composer({
         return true
       }
       // Even a later edit that was cleared can replace the original draft after navigation.
-      if (fileWorkspace && submission?.hasLaterEdit()) {
+      if (directWorkspace && submission?.hasLaterEdit()) {
         editor.completeSuccessfulSend()
-        fileWorkspace.applyQuickStartDraft(text, files, true)
+        directWorkspace.applyQuickStartDraft(text, files, true)
         return isCurrentDraft()
       }
       if (!isCurrentDraft()) {
@@ -728,8 +728,8 @@ export function Composer({
     try {
       // Save the identity before its user message can commit in the other store.
       if (submission && (!await submission.saved || !isCurrentDraft())) throw new Error('composer_submission_not_saved')
-      const result = releaseFiles && submission
-        ? await onSend(text, files, submission.id, confirmFiles)
+      const result = releaseSubmission && submission
+        ? await onSend(text, files, submission.id, confirmSubmission)
         : await sendMessage(text, files, submission?.id)
       if (result === false) {
         restoreUnsentDraft()
@@ -764,7 +764,7 @@ export function Composer({
         setContent(current => pending.transcripts.reduce(appendComposerVoiceTranscript, current))
       }
       submission?.release()
-      releaseFiles?.()
+      releaseSubmission?.()
       releaseDocumentSend?.()
       sendingRef.current = false
       setSendingDraft(false)

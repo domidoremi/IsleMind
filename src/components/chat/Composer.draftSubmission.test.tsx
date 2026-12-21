@@ -1966,31 +1966,38 @@ it.each(['cancellation', 'dispatch failure'] as const)(
 )
 
 it.each([
-  { os: 'web', outcome: 'failure', later: 'text', route: 'stay' },
-  { os: 'web', outcome: 'failure', later: 'photo', route: 'stay' },
-  { os: 'web', outcome: 'failure', later: 'text', route: 'leave' },
-  { os: 'web', outcome: 'failure', later: 'text', route: 'return' },
-  { os: 'web', outcome: 'failure', later: 'none', route: 'leave' },
-  { os: 'web', outcome: 'failure', later: 'cleared', route: 'leave' },
-  { os: 'web', outcome: 'reset', later: 'text', route: 'leave' },
-  { os: 'web', outcome: 'reset', later: 'text', route: 'return' },
-  { os: 'web', outcome: 'commit', later: 'text', route: 'stay' },
-  { os: 'web', outcome: 'commit', later: 'none', route: 'leave' },
-  { os: 'android', outcome: 'failure', later: 'text', route: 'stay' },
-  { os: 'android', outcome: 'failure', later: 'text', route: 'leave' },
-] as const)('isolates a direct photo on $os after $outcome (later draft: $later, $route)', async ({ os, outcome, later, route }) => {
+  { kind: 'photo', os: 'web', outcome: 'failure', later: 'text', route: 'stay' },
+  { kind: 'photo', os: 'web', outcome: 'failure', later: 'photo', route: 'stay' },
+  { kind: 'photo', os: 'web', outcome: 'failure', later: 'text', route: 'leave' },
+  { kind: 'photo', os: 'web', outcome: 'failure', later: 'text', route: 'return' },
+  { kind: 'photo', os: 'web', outcome: 'failure', later: 'none', route: 'leave' },
+  { kind: 'photo', os: 'web', outcome: 'failure', later: 'cleared', route: 'leave' },
+  { kind: 'photo', os: 'web', outcome: 'reset', later: 'text', route: 'leave' },
+  { kind: 'photo', os: 'web', outcome: 'reset', later: 'text', route: 'return' },
+  { kind: 'photo', os: 'web', outcome: 'commit', later: 'text', route: 'stay' },
+  { kind: 'photo', os: 'web', outcome: 'commit', later: 'none', route: 'leave' },
+  { kind: 'photo', os: 'android', outcome: 'failure', later: 'text', route: 'stay' },
+  { kind: 'photo', os: 'android', outcome: 'failure', later: 'text', route: 'leave' },
+  { kind: 'text', os: 'web', outcome: 'failure', later: 'text', route: 'stay' },
+  { kind: 'text', os: 'web', outcome: 'failure', later: 'text', route: 'leave' },
+  { kind: 'text', os: 'web', outcome: 'failure', later: 'photo', route: 'stay' },
+  { kind: 'text', os: 'web', outcome: 'commit', later: 'text', route: 'leave' },
+  { kind: 'text', os: 'android', outcome: 'failure', later: 'text', route: 'return' },
+  { kind: 'text', os: 'android', outcome: 'failure', later: 'cleared', route: 'leave' },
+] as const)('isolates a direct $kind on $os after $outcome (later draft: $later, $route)', async ({ kind, os, outcome, later, route }) => {
   jest.useFakeTimers()
   const platform = jest.replaceProperty(Platform, 'OS', os)
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const browser = new EventTarget()
   if (os === 'web') Object.defineProperty(globalThis, 'window', { configurable: true, value: browser })
   const warns = () => !browser.dispatchEvent(new Event('beforeunload', { cancelable: true }))
-  const key = 'direct-photo'
+  const key = 'direct-submission'
   const chat: Conversation = { id: key, title: 'Chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
     temperature: 0.7, maxTokens: 128, messages: [], createdAt: 1, updatedAt: 1 }
   const photo: Attachment = { id: 'direct-photo', type: 'image', uri: 'blob:temporary', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
   const other = { ...photo, id: 'new-photo', name: 'Other.png', uri: 'blob:other' }
-  const caption = later === 'photo' ? '' : 'Read the sign'
+  const files = kind === 'photo' ? [photo] : []
+  const caption = kind === 'text' ? 'First question' : later === 'photo' ? '' : 'Read the sign'
   const { restart, finishRead, storage } = delayDraftRead(key, caption, [])
   const persistence = restart()
   const pending = Promise.withResolvers<void>()
@@ -2002,11 +2009,13 @@ it.each([
   try {
     const home = view = await render(workspace())
     await act(finishRead)
-    jest.mocked(pickImage).mockResolvedValueOnce(photo)
-    await fireEvent.press(home.getByRole('button', { name: 'chat.attachImage' }))
+    if (kind === 'photo') {
+      jest.mocked(pickImage).mockResolvedValueOnce(photo)
+      await fireEvent.press(home.getByRole('button', { name: 'chat.attachImage' }))
+    }
     await fireEvent.press(home.getByRole('button', { name: 'chat.sendMessage' }))
     const sent = sendMessage.mock.calls[0][0]
-    expect(sent).toMatchObject({ content: caption, attachments: [photo] })
+    expect(sent).toMatchObject({ content: caption, attachments: files })
     expect(home.queryByText(photo.name)).toBeNull()
     if (later === 'text' || later === 'cleared') {
       await fireEvent.changeText(home.getByLabelText('chat.inputAccessibility'), 'Next question')
@@ -2027,7 +2036,7 @@ it.each([
         await fireEvent.changeText(view.getByLabelText('chat.inputAccessibility'), nextText)
       }
     }
-    expect(warns()).toBe(os === 'web')
+    const protectedDuringSend = warns()
     if (outcome === 'reset') {
       await act(async () => { await persistence.clear(); notifyConversationComposerDraftReset() })
       expect(warns()).toBe(false)
@@ -2054,16 +2063,18 @@ it.each([
     }
     if (outcome === 'failure') {
       expect(input()).toHaveProp('value', caption)
-      expect(screen.getByText(photo.name)).toBeVisible()
-      expect(warns()).toBe(os === 'web')
+      if (kind === 'photo') expect(screen.getByText(photo.name)).toBeVisible()
+      else await expect(restart().load(key)).resolves.toMatchObject({ content: caption })
+      expect(warns()).toBe(os === 'web' && kind === 'photo')
       await send()
-      expect(sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ content: caption, attachments: [photo] }))
+      expect(sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ content: caption, attachments: files }))
     }
     expect(input()).toHaveProp('value', '')
     expect(screen.queryByTestId('composer-waiting-draft')).toBeNull()
     expect(screen.queryByText(photo.name)).toBeNull()
     expect(sendMessage).toHaveBeenCalledTimes(1 + Number(hasNext) + Number(outcome === 'failure'))
     expect(warns()).toBe(false)
+    expect(protectedDuringSend).toBe(os === 'web')
     expect(JSON.stringify(storage.write.mock.calls)).not.toContain(photo.base64)
   } finally {
     await act(async () => { pending.resolve(); await pending.promise.catch(() => {}); finishRead() })

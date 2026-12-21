@@ -27,8 +27,8 @@ const listeners = new Set<() => void>()
 const retired = new Map<string, number>()
 let sequence = 0
 let resetEpoch = 0
-// The queue outlives any single route. A file-only turn has no durable copy
-// while it is being written, even after it leaves the visible queue.
+// A local file or a message displaced by newer typing can outlive the route
+// without a durable copy until its user turn commits.
 const awaitingCommit = new Set<{ conversationId: string }>()
 let warningWindow: Window | undefined
 function preventUnload(event: BeforeUnloadEvent) {
@@ -113,7 +113,7 @@ export function useChatWorkspaceDraftSession(conversationId: string) {
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
 
   const actions = useMemo(() => ({
-    holdFileSubmission: Platform.OS === 'web' ? () => holdForCommit(conversationId) : undefined,
+    holdDirectSubmission: Platform.OS === 'web' ? () => holdForCommit(conversationId) : undefined,
     setIntentDraft(next: SetStateAction<IntentDraft | null>) {
       if (epoch !== epochFor(conversationId)) {
         if (next && typeof next !== 'function') next.settle(false)

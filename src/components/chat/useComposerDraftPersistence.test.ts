@@ -2146,6 +2146,33 @@ describe('useComposerDraftPersistence', () => {
       expect(unload()).toBe(false)
     })
 
+    it.each(['saved', 'failed'] as const)('protects detached text until its submission snapshot is safe: %s', async outcome => {
+      const key = 'web-detached-text-submission'
+      const finish = deferred<void>()
+      save.mockImplementationOnce(async () => {
+        await finish.promise
+        if (outcome === 'failed') throw new Error('Storage unavailable')
+      })
+      const screen = await renderHook(() => useHarness(key))
+      await act(async () => screen.result.current.setDraft('First question'))
+      let saved: Promise<boolean> | undefined
+      await act(async () => { saved = screen.result.current.draft.beginSubmission('First question', [])?.saved })
+      await screen.unmount()
+      const protectedDuringWrite = unload()
+      finish.resolve()
+      await expect(saved).resolves.toBe(outcome === 'saved')
+      expect(unload()).toBe(outcome === 'failed')
+      expect(protectedDuringWrite).toBe(true)
+      if (outcome === 'failed') {
+        const reopened = await renderHook(() => useHarness(key))
+        expect(reopened.result.current.content).toBe('First question')
+        await act(async () => reopened.result.current.setDraft('Edited question'))
+        await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+        expect(unload()).toBe(false)
+        await reopened.unmount()
+      }
+    })
+
     it('does not keep warning about a sent draft while its cleanup is pending', async () => {
       const key = 'web-sent-draft'
       const pending = deferred<void>()

@@ -471,7 +471,8 @@ export function useComposerDraftPersistence({
     clearPersistTimer()
     const saved = persistSnapshot(key, nextContent, nextAttachments, {
       submissionId,
-      warnOnWebUnload: Platform.OS === 'web' && hasTemporaryDraftAttachments(nextAttachments),
+      // The editor may unmount before the first write finishes. Settlement drops the warning for saved text.
+      warnOnWebUnload: Platform.OS === 'web',
     })
     const retireSubmittedDraft = async (reason?: 'queued') => {
       if (activeKeyRef.current === key && ownerEpochRef.current === epoch && changeRevisionRef.current === revision) {
