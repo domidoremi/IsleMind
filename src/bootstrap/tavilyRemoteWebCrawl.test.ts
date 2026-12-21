@@ -32,6 +32,19 @@ it('rejects an oversized JSON response before parsing and reports a size limit',
   expect(cancel).toHaveBeenCalledTimes(1)
 })
 
+it('cancels an unread failed response without waiting for cleanup', async () => {
+  const cancel = jest.fn(() => new Promise<void>(() => undefined))
+  const text = jest.fn()
+  const response = Object.assign(new Response(null, { status: 503 }), { text })
+  Object.defineProperty(response, 'body', { value: { cancel } })
+  const fetch = jest.fn().mockResolvedValue(response)
+
+  await expect(port(fetch).crawl(input, { signal: new AbortController().signal, timeoutMs: 1_000 }))
+    .rejects.toMatchObject({ name: 'BuiltInCapabilityPolicyError', code: 'execution_failed', retryable: true })
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(text).not.toHaveBeenCalled()
+})
+
 it('cancels and unlocks a stalled JSON response on caller abort', async () => {
   const controller = new AbortController()
   const started = Promise.withResolvers<void>()

@@ -75,6 +75,7 @@ export function createTavilyRemoteWebCrawlPort(
           signal: options.signal,
         },
       )
+      if (options.signal.aborted || !response.ok) cancelResponseBody(response)
       throwIfAborted(options.signal)
       if (!response.ok) {
         throw new BuiltInCapabilityPolicyError(
@@ -105,6 +106,12 @@ export function createTavilyRemoteWebCrawlPort(
       }
     },
   }
+}
+
+function cancelResponseBody(response: Response): void {
+  const body = response.body
+  if (!body) return
+  void body.cancel().catch(() => undefined)
 }
 
 async function defaultConfiguration(): Promise<{ enabled: boolean; apiKey: string | null }> {
