@@ -1437,6 +1437,7 @@
     "attachmentReadFailed": "Could not read this attachment. Try another file.",
     "attachmentPickerFailed": "Attachment failed",
     "attachmentPickerPending": "Selecting or reading an attachment…",
+    "attachmentEmpty": "This file is empty. Choose a file with content.",
     "attachmentImageRequired": "Choose an image file, such as a JPEG or PNG.",
     "attachmentPickerFailedMessage": "The picker could not open or read the selected item. Check permissions and try again.",
     "removeAttachment": "Remove attachment {{name}}",

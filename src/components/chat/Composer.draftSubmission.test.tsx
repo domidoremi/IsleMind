@@ -3245,6 +3245,33 @@ it('keeps a file added after reset without restoring the rejected draft', async 
 })
 
 it.each([
+  { entry: 'chat.attachFile', picker: pickDocument, type: 'text', name: 'Empty.txt', mimeType: 'text/plain', text: '' },
+  { entry: 'chat.attachImage', picker: pickImage, type: 'image', name: 'Empty.png', mimeType: 'image/png', text: 'Keep this question' },
+] as const)('does not offer to send an empty local attachment from $entry and accepts a retry', async ({ entry, picker, type, name, mimeType, text }) => {
+  const onSend = jest.fn()
+  const empty = { id: 'empty', uri: '', type, name, mimeType, size: 0, base64: '' }
+  const retry = { ...empty, id: 'retry', size: 1, base64: 'YQ==' }
+  jest.mocked(picker).mockResolvedValueOnce(empty)
+  const view = await render(<Composer initialDraft={text} onSend={onSend} utilitiesOpen viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  try {
+    const attach = () => fireEvent.press(view.getByRole('button', { name: entry }))
+    const before = mockToast.mock.calls.length
+    await attach()
+    expect(view.queryByText(name)).toBeNull()
+    expect(view.getByLabelText('chat.inputAccessibility')).toHaveProp('value', text)
+    expect(mockToast).toHaveBeenCalledTimes(before + 1)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'chat.attachmentEmpty' }))
+    if (!text) expect(view.queryByRole('button', { name: 'chat.sendMessage', disabled: false })).toBeNull()
+    jest.mocked(picker).mockResolvedValueOnce(retry)
+    await attach()
+    expect(view.getByText(name)).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'chat.sendMessage' }))
+    expect(onSend).toHaveBeenCalledWith(text, [retry])
+  } finally { await view.unmount() }
+})
+
+it.each([
   { entry: 'chat.attachFile', picker: pickDocument, error: 'error.fileTooLarge', message: 'chat.fileTooLarge20' },
   { entry: 'chat.attachImage', picker: pickImage, error: 'error.fileTooLarge', message: 'chat.fileTooLarge20' },
   { entry: 'chat.attachCamera', picker: takePhoto, error: 'Unsupported file type: expected an image.', message: 'chat.attachmentImageRequired' },

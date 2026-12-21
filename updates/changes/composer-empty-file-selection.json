@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "composer-empty-file-selection",
+  "createdAtMs": 1797822425974,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json"
+  ],
+  "texts": {
+    "en": "Chat now asks you to choose another file if you select an empty one. Your draft stays intact.",
+    "zh-CN": "聊天时选到空文件会提示重新选择，不再把它列为待发送附件。已写好的内容会保留。",
+    "ja": "チャットで空のファイルを選ぶと、添付せずに選び直すよう案内します。入力済みの内容は残ります。"
+  }
+}

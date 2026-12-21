@@ -595,6 +595,11 @@ export function Composer({
       const restoring = pendingDeferredRestore()
       if (restoring) await restoring
       if (attachment && isCurrent()) {
+        // Local pickers report bytes actually read. Saved document references use a separate path.
+        if (attachment.size === 0) {
+          dialog.toast({ title: t('chat.attachmentEmpty'), tone: 'warning', replaceKey: 'chat-attachment-picker-failed' })
+          return
+        }
         markDraftAttachmentsChanged(isTemporaryDraftAttachment(attachment))
         setAttachments((items) => [...items, attachment])
       }
