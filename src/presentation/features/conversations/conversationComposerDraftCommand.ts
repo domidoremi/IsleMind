@@ -78,12 +78,22 @@ export function retainConversationDraftRecovery(key: string, recovery: Conversat
   if (recovery.warnOnWebUnload || hadWarning) syncDetachedDraftUnloadWarning()
 }
 
+function canWarnOnWebUnload(): boolean {
+  return typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+}
+
+function hasUnsavedDetachedDraft(): boolean {
+  // A queued caption is durable, but its local files may wait behind another draft.
+  for (const scope of deferredDraftScopes.values()) if (scope.temporary.size) return true
+  for (const key of draftRecovery.keys()) if (readConversationDraftRecovery(key)?.warnOnWebUnload) return true
+  return false
+}
+
 function syncDetachedDraftUnloadWarning(): void {
-  const needsWarning = persistence !== undefined && [...draftRecovery.keys()].some(key => readConversationDraftRecovery(key)?.warnOnWebUnload)
-  if (!needsWarning) {
+  if (!persistence || !canWarnOnWebUnload() || !hasUnsavedDetachedDraft()) {
     stopDetachedDraftUnloadWarning?.()
     stopDetachedDraftUnloadWarning = undefined
-  } else if (!stopDetachedDraftUnloadWarning && typeof window !== 'undefined') {
+  } else if (!stopDetachedDraftUnloadWarning) {
     const target = window
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault()
@@ -198,12 +208,14 @@ export async function appendToConversationComposerDraft(rawKey: string, text: st
     while (resetBarrier) await resetBarrier
     if (owner !== persistence || epoch !== resetEpoch) throw new Error('draft_owner_changed')
     if (submittedRecovery && draftRecovery.get(key) === submittedRecovery) {
-      draftRecovery.set(key, { attachments: submittedRecovery.attachments })
+      const { attachments, warnOnWebUnload } = submittedRecovery
+      retainConversationDraftRecovery(key, { attachments,
+        ...(warnOnWebUnload && hasTemporaryDraftAttachments(attachments) ? { warnOnWebUnload } : {}) })
     }
   } finally {
     if (submittedRecovery && pending && --pending.count === 0) {
       pendingColdAppends.delete(submittedRecovery)
-      if (pending.retire && draftRecovery.get(key) === submittedRecovery) draftRecovery.delete(key)
+      if (pending.retire && draftRecovery.get(key) === submittedRecovery) removeConversationDraftRecovery(key)
     }
   }
 }
@@ -251,8 +263,8 @@ export function notifyConversationComposerDraftReset(): void {
   readEpoch += 1
   detachedDraftsForReset?.clear()
   draftRecovery.clear()
-  syncDetachedDraftUnloadWarning()
   deferredDraftScopes.clear()
+  syncDetachedDraftUnloadWarning()
   acceptedDraftsByOwner = new WeakMap()
   clearPendingDocumentSends()
   notifyListeners(resetListeners)
@@ -383,7 +395,7 @@ export function prepareConversationDraftRetirement(key: string, submissionId: st
     let adoptCleanup: Promise<void> | undefined
     if (reason === 'sent') {
       const deferred = deferredDraftScopes.get(key)
-      deferred?.temporary.delete(submissionId)
+      releaseDeferredFiles(deferred, submissionId)
       const deferredOperation = deferred?.operations.get(submissionId)
       if (deferredOperation) {
         deferredOperation.accepted = true
@@ -455,6 +467,10 @@ function deferredDraftScope(key: string): DeferredDraftScope {
   return scope
 }
 
+function releaseDeferredFiles(scope: DeferredDraftScope | undefined, submissionId: string): void {
+  if (scope?.temporary.delete(submissionId)) syncDetachedDraftUnloadWarning()
+}
+
 function isDeferredDraftCurrent(owner: ConversationComposerDraftPersistence, key: string, scope: DeferredDraftScope, epoch: number): boolean {
   return owner === persistence && epoch === resetEpoch && !scope.retirement && deferredDraftScopes.get(key) === scope
 }
@@ -466,7 +482,10 @@ function retireDeferredDrafts(key: string): void {
   if (scope.retirement) {
     scope.retirement.reopened = false
   } else {
-    scope.temporary.clear()
+    if (scope.temporary.size) {
+      scope.temporary.clear()
+      syncDetachedDraftUnloadWarning()
+    }
     const adoptions = new Set<string>()
     for (const { adoptionId } of scope.operations.values()) if (adoptionId) adoptions.add(adoptionId)
     if (scope.promoted) adoptions.add(scope.promoted)
@@ -528,7 +547,7 @@ async function parkConversationComposerDraft(
     scope.operations.delete(submissionId)
     if (!isDeferredDraftCurrent(owner, key, scope, epoch)) return
     if (committed) {
-      scope.temporary.delete(submissionId)
+      releaseDeferredFiles(scope, submissionId)
       // The SQLite receipt also suppresses a cold recovery if this cleanup fails.
       void owner.removeDeferred?.(key, submissionId).catch(() => undefined)
     }
@@ -541,7 +560,10 @@ async function parkConversationComposerDraft(
     if (operation.accepted || !isDeferredDraftCurrent(owner, key, scope, epoch)) return
     const current = isCurrent()
     if (!current && !held) return
-    if (temporary.length && !scope.temporary.has(submissionId)) scope.temporary.set(submissionId, temporary)
+    if (temporary.length && !scope.temporary.has(submissionId)) {
+      scope.temporary.set(submissionId, temporary)
+      syncDetachedDraftUnloadWarning()
+    }
     if (!current) { release(); return }
     saved = true
     if (!held) notifyListeners(deferredDraftListeners, key)
@@ -625,11 +647,13 @@ export async function promoteDeferredConversationComposerDraft(rawKey: string, s
       // longer publish that result after the portable restore barrier changes.
       scope.promoted = adoptionId
       const temporary = scope.temporary.get(submissionId) ?? []
-      scope.temporary.delete(submissionId)
       // The durable promotion can outlive its editor. Preserve only its local files;
       // the next editor reads the durable text and document selections normally.
       const existingRecovery = readConversationDraftRecovery(key)
-      if (temporary.length && !existingRecovery) retainConversationDraftRecovery(key, { attachments: temporary, submissionId: adoptionId })
+      if (temporary.length && !existingRecovery) retainConversationDraftRecovery(key, {
+        attachments: temporary, submissionId: adoptionId, ...(canWarnOnWebUnload() ? { warnOnWebUnload: true } : {}),
+      })
+      releaseDeferredFiles(scope, submissionId)
       notifyListeners(deferredDraftListeners, key)
       if (restoreRevision !== getConversationStoreRestoreRevision() || isConversationStoreRestoreBlocked()) return null
       return { record, attachments: [...restoreDraftDocumentSelections(record.documents), ...temporary] }

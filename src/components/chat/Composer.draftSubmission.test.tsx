@@ -1886,6 +1886,9 @@ function QueueWorkspace({ chat, streaming, sendMessage, onSendFailure }: {
   return <ChatWorkspaceDraftContext.Provider value={session}>
     <Composer key={chat.id} draftPersistenceKey={chat.id} streaming={streaming} onSend={actions.submit}
       onSendWhileStreaming={actions.submitWhileStreaming} utilitiesOpen
+      pendingNotice={session.pendingStreamingMessage ? 'Waiting to send' : undefined}
+      onClearPending={() => cancelPendingStreamingMessage({ pending: session.pendingStreamingMessage,
+        setPendingStreamingMessage: session.setPendingStreamingMessage, onApplyStarter: session.applyQuickStartDraft })}
       initialDraft={session.quickStartDraft?.content} initialAttachments={session.quickStartDraft?.attachments}
       initialDraftKey={session.quickStartDraft?.key} restoreInitialDraftIfEmpty={session.quickStartDraft?.restoreIfEmpty}
       viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
@@ -1893,6 +1896,74 @@ function QueueWorkspace({ chat, streaming, sendMessage, onSendFailure }: {
       keyboardLift={0} onCancel={actions.cancelStreamingIntent} onChoose={actions.applyStreamingIntent} /> : null}
   </ChatWorkspaceDraftContext.Provider>
 }
+
+it.each(['cancellation', 'dispatch failure'] as const)(
+  'warns before leaving while a queued photo waits behind a newer Web draft after %s', async outcome => {
+    jest.useFakeTimers()
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const browser = new EventTarget()
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: browser })
+    const warns = () => !browser.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    const key = 'web-waiting-photo'
+    const chat: Conversation = { id: key, title: 'Chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
+      temperature: 0.7, maxTokens: 128, messages: [], createdAt: 1, updatedAt: 1 }
+    const photo: Attachment = { id: 'photo', type: 'image', uri: 'blob:temporary', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
+    const { restart, finishRead, storage } = delayDraftRead(key, 'Read the sign', [])
+    const persistence = restart()
+    const sendMessage = jest.fn(async (input: ConversationMessageInput) => { input.onUserMessageCommitted?.(input.draftSubmissionId ?? 'fixture-message') })
+    if (outcome === 'dispatch failure') sendMessage.mockRejectedValueOnce(new Error('Offline'))
+    const onSendFailure = jest.fn()
+    const workspace = (streaming: boolean) => <QueueWorkspace chat={chat} streaming={streaming} sendMessage={sendMessage} onSendFailure={onSendFailure} />
+    bindConversationComposerDraftPersistence(persistence)
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      const home = view = await render(workspace(true))
+      await act(finishRead)
+      expect(warns()).toBe(false)
+      jest.mocked(pickImage).mockResolvedValueOnce(photo)
+      await fireEvent.press(home.getByRole('button', { name: 'chat.attachImage' }))
+      await fireEvent.press(home.getByRole('button', { name: 'chat.sendMessage' }))
+      await fireEvent.press(home.getByRole('button', { name: 'chat.intentQueue' }))
+      await fireEvent.changeText(home.getByLabelText('chat.inputAccessibility'), 'New draft')
+      await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+      await expect(restart().load(key)).resolves.toMatchObject({ content: 'New draft' })
+      expect(warns()).toBe(true)
+      if (outcome === 'cancellation') await fireEvent.press(home.getByRole('button', { name: 'chat.clearPending' }))
+      else await home.rerender(workspace(false))
+      const attempts = outcome === 'cancellation' ? 0 : 1
+      expect(onSendFailure).toHaveBeenCalledTimes(attempts)
+      expect(home.getByTestId('composer-waiting-draft')).toBeVisible()
+      expect(home.queryByText(photo.name)).toBeNull()
+      expect(warns()).toBe(true)
+      await home.unmount()
+      view = undefined
+      expect(warns()).toBe(true)
+
+      const reopened = view = await render(workspace(false))
+      expect(reopened.getByLabelText('chat.inputAccessibility')).toHaveProp('value', 'New draft')
+      await fireEvent.press(reopened.getByRole('button', { name: 'chat.sendMessage' }))
+      expect(sendMessage).toHaveBeenNthCalledWith(attempts + 1, expect.objectContaining({ content: 'New draft', attachments: [] }))
+      expect(reopened.getByLabelText('chat.inputAccessibility')).toHaveProp('value', 'Read the sign')
+      expect(reopened.getByText(photo.name)).toBeVisible()
+      expect(warns()).toBe(true)
+      await fireEvent.press(reopened.getByRole('button', { name: 'chat.sendMessage' }))
+      expect(sendMessage).toHaveBeenNthCalledWith(attempts + 2, expect.objectContaining({ content: 'Read the sign', attachments: [photo] }))
+      expect(sendMessage).toHaveBeenCalledTimes(attempts + 2)
+      expect(warns()).toBe(false)
+      expect(JSON.stringify(storage.write.mock.calls)).not.toContain(photo.base64)
+    } finally {
+      await act(finishRead)
+      await view?.unmount()
+      notifyConversationComposerDraftReset()
+      releaseConversationComposerDraftPersistence(persistence)
+      platform.restore()
+      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+      else Reflect.deleteProperty(globalThis, 'window')
+      jest.useRealTimers()
+    }
+  },
+)
 
 it('keeps a document from another tab after a Web image-only send is rejected', async () => {
   jest.useFakeTimers()

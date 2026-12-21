@@ -1,0 +1,20 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "web-deferred-attachment-leave-warning",
+  "createdAtMs": 1797830249547,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/presentation/features/conversations/conversationComposerDraftCommand.ts"
+  ],
+  "texts": {
+    "en": "If a queued message is cancelled or fails to send, the web app now asks before you refresh or close the tab while a temporary attachment is waiting to return to the chat.",
+    "zh-CN": "取消排队或发送失败后，如果临时附件还在等待恢复，网页版会在刷新或关闭标签页前提醒你。",
+    "ja": "送信待ちを取り消した場合や送信に失敗した場合、一時ファイルが入力欄に戻るのを待っている間も、Web 版でページを再読み込みしたりタブを閉じたりする前に確認が表示されます。"
+  }
+}

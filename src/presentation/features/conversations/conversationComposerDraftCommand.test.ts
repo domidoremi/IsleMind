@@ -2,10 +2,10 @@ import { createConversationComposerDraftPersistence, type ConversationComposerDr
   type ConversationStorePersistencePort } from '@/modules/conversations'
 import type { Conversation } from '@/types/chatContracts'
 import {
-  appendToConversationComposerDraft, bindConversationComposerDraftPersistence, deferConversationComposerDraft,
+  appendToConversationComposerDraft, bindConversationComposerDraftPersistence, deferConversationComposerDraft, holdQueuedConversationComposerDraft,
   loadConversationComposerDraft, loadDeferredConversationComposerDraft, notifyConversationComposerDraftReset,
   prepareConversationDraftRetirement, promoteDeferredConversationComposerDraft, readConversationDraftRecovery, registerConversationDraftAppender,
-  releaseConversationComposerDraftPersistence, resetConversationComposerDrafts, retainConversationDraftRecovery, saveConversationComposerDraft,
+  releaseConversationComposerDraftPersistence, removeConversationDraftRecovery, resetConversationComposerDrafts, retainConversationDraftRecovery, saveConversationComposerDraft,
   settleConversationDraftRecovery, subscribeDeferredConversationComposerDrafts,
 } from './conversationComposerDraftCommand'
 import { bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence,
@@ -195,6 +195,78 @@ describe('composer draft append ownership', () => {
 
   const document = { id: 'doc', savedDocumentId: 'doc', name: 'Notes', type: 'text' as const, uri: '', mimeType: 'text/plain', size: 0 }
   const photo = { id: 'photo', type: 'image' as const, uri: 'blob:temporary', name: 'Photo', size: 10, mimeType: 'image/png' }
+
+  describe('Web unload with deferred files', () => {
+    let browser: EventTarget
+    function warns() { return !browser.dispatchEvent(new Event('beforeunload', { cancelable: true })) }
+
+    beforeEach(() => {
+      const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      browser = new EventTarget()
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: browser })
+      releases.push(() => {
+        if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+        else Reflect.deleteProperty(globalThis, 'window')
+      })
+    })
+
+    it.each(['commit', 'acceptance', 'deletion', 'reset', 'unbind'] as const)(
+      'stops warning after %s retires the last temporary file', async action => {
+        await deferConversationComposerDraft('saved', 'doc-only', 'Durable', [document], () => true)
+        expect(warns()).toBe(false)
+        const release = await holdQueuedConversationComposerDraft('chat', 'queued', 'Queued', [photo], () => true)
+        if (!release) throw new Error('Queue was not saved')
+        await prepareConversationDraftRetirement('chat', 'queued')('queued')
+        expect(warns()).toBe(true)
+        if (action === 'commit') release(true)
+        else if (action === 'acceptance') await prepareConversationDraftRetirement('chat', 'queued')()
+        else if (action === 'reset') notifyConversationComposerDraftReset()
+        else if (action === 'unbind') releaseConversationComposerDraftPersistence(owner)
+        else {
+          const port = { deleteRecord: async () => {} } as unknown as ConversationStorePersistencePort
+          bindConversationStorePersistence(port)
+          releases.push(() => releaseConversationStorePersistence(port))
+          await deleteConversationRecord('chat')
+        }
+        expect(warns()).toBe(false)
+        release()
+        expect(warns()).toBe(false)
+      },
+    )
+
+    it.each(['succeeds', 'fails'] as const)('transfers the warning when a detached append %s during acceptance', async outcome => {
+      await deferConversationComposerDraft('chat', 'queued', 'Question', [photo], () => true)
+      await promoteDeferredConversationComposerDraft('chat', 'queued', 'adopted')
+      const writing = deferred<void>(), finish = deferred<void>()
+      write.mockImplementationOnce(async value => {
+        writing.resolve()
+        await finish.promise
+        if (outcome === 'fails') throw new Error('append failed')
+        stored = value
+      })
+      const append = appendToConversationComposerDraft('chat', '> Quote')
+      const result = outcome === 'fails' ? expect(append).rejects.toThrow('append failed') : expect(append).resolves.toBeUndefined()
+      await writing.promise
+      const retired = prepareConversationDraftRetirement('chat', 'adopted')()
+      finish.resolve()
+      await result
+      await retired
+      expect(warns()).toBe(outcome === 'succeeds')
+      removeConversationDraftRecovery('chat')
+      expect(warns()).toBe(false)
+    })
+
+    it('keeps the other chat protected through promotion without a mounted editor', async () => {
+      await deferConversationComposerDraft('chat', 'one', 'First', [photo], () => true)
+      await deferConversationComposerDraft('other', 'two', 'Second', [photo], () => true)
+      await prepareConversationDraftRetirement('chat', 'one')()
+      expect(warns()).toBe(true)
+      await expect(promoteDeferredConversationComposerDraft('other', 'two', 'adoption')).resolves.toMatchObject({ attachments: [photo] })
+      expect(warns()).toBe(true)
+      await prepareConversationDraftRetirement('other', 'adoption')()
+      expect(warns()).toBe(false)
+    })
+  })
 
   it('parks only durable references and returns only the exact key and submission’s temporary files after promotion', async () => {
     const listener = jest.fn()
