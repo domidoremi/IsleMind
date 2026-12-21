@@ -506,11 +506,18 @@ async function requestBoundedText(
           'Cache-Control': 'no-cache',
         },
         signal: controller.signal,
+      }).then(arrived => {
+        if (controller.signal.aborted) {
+          cancelUnreadResponseBody(arrived)
+          throw new Error('GitHub release channel request was cancelled.')
+        }
+        return arrived
       }),
       timeout,
       aborted,
     ])
     if (!response.ok) {
+      cancelUnreadResponseBody(response)
       const reason: GithubReleaseChannelFailureReason = response.status === 403 || response.status === 429
         ? 'rate_limited'
         : 'network'
@@ -519,6 +526,7 @@ async function requestBoundedText(
     }
     const declaredLength = Number.parseInt(response.headers?.get?.('content-length') ?? '', 10)
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      cancelUnreadResponseBody(response)
       throw invalidChannelPayload(`GitHub release channel response exceeds ${maxBytes} bytes.`)
     }
     const text = await Promise.race([response.text(), timeout, aborted])
@@ -537,6 +545,10 @@ async function requestBoundedText(
     options.signal?.removeEventListener('abort', abortFromParent)
     controller.abort()
   }
+}
+
+function cancelUnreadResponseBody(response: Response): void {
+  void response.body?.cancel().catch(() => undefined)
 }
 
 function readRetryAfterMs(headers: Headers, rateLimited: boolean): number | undefined {

@@ -264,14 +264,16 @@ it('recomputes the range after upgrading and deduplicates repeated tags', async 
 
 it.each([403, 429, 503])('degrades optional history on HTTP %s without inventing notes', async status => {
   const aborted = jest.fn()
+  const cancelBody = jest.fn(async () => undefined)
   const text = jest.fn(async () => '')
   const fetchImplementation = jest.fn(async (_url: string | URL | Request, options?: RequestInit) => {
     options?.signal?.addEventListener('abort', aborted, { once: true })
-    return { ...response('', status), text }
+    return { ...response('', status), body: { cancel: cancelBody }, text } as unknown as Response
   })
   expect(await fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation })).toEqual({
     entries: [], complete: false,
   })
+  expect(cancelBody).toHaveBeenCalledTimes(1)
   expect(text).not.toHaveBeenCalled()
   expect(aborted).toHaveBeenCalledTimes(1)
 })
@@ -345,15 +347,17 @@ it('does not parse or fetch metadata from a page exceeding the requested item bo
 
 it('rejects an oversized declared history response before reading its body', async () => {
   const aborted = jest.fn()
+  const cancelBody = jest.fn(async () => undefined)
   const text = jest.fn(async () => '[]')
   const fetchImplementation = jest.fn(async (_url: string | URL | Request, options?: RequestInit) => {
     options?.signal?.addEventListener('abort', aborted, { once: true })
     const headers = new Headers({ 'content-length': String(4 * 1024 * 1024 + 1) })
-    return { ...response([]), headers, text }
+    return { ...response([]), headers, body: { cancel: cancelBody }, text } as unknown as Response
   })
   expect(await fetchGithubReleaseNotesSnapshot('1.8.0', target, { fetchImplementation })).toEqual({
     entries: [], complete: false,
   })
+  expect(cancelBody).toHaveBeenCalledTimes(1)
   expect(text).not.toHaveBeenCalled()
   expect(aborted).toHaveBeenCalledTimes(1)
 })
@@ -425,6 +429,26 @@ it('settles cancellation even if a fetch implementation ignores AbortSignal', as
   controller.abort()
   expect(await pending).toEqual({ entries: [], complete: false })
   expect(fetchImplementation).toHaveBeenCalledTimes(1)
+})
+
+it.each(['timeout', 'cancellation'] as const)('cancels a response that arrives after request %s', async trigger => {
+  jest.useFakeTimers()
+  const controller = new AbortController()
+  let resolveResponse!: (value: Response) => void
+  const fetchImplementation = jest.fn(() => new Promise<Response>(resolve => { resolveResponse = resolve }))
+  const pending = fetchGithubReleaseNotesSnapshot('1.8.0', target, {
+    fetchImplementation, signal: trigger === 'cancellation' ? controller.signal : undefined, timeoutMs: 20,
+  })
+  if (trigger === 'timeout') await jest.advanceTimersByTimeAsync(20)
+  else controller.abort()
+  expect(await pending).toEqual({ entries: [], complete: false })
+
+  const cancelBody = jest.fn(async () => undefined)
+  const readBody = jest.fn(async () => '[]')
+  resolveResponse({ ...response([]), body: { cancel: cancelBody }, text: readBody } as unknown as Response)
+  await Promise.resolve()
+  expect(cancelBody).toHaveBeenCalledTimes(1)
+  expect(readBody).not.toHaveBeenCalled()
 })
 
 it('bounds a stalled response body, not only response headers', async () => {
