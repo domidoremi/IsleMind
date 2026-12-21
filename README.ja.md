@@ -44,10 +44,11 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.358.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.359.md)
 
 ### 現在のソースの主な変更
 
+- サイズ上限を超えた利用状況の応答は、本文を読む前にキャンセルします。
 - 遅延、失敗、またはサイズ超過の models.dev 応答では、未読の本文を解放します。
 - Tavily のクロールが失敗またはキャンセルされた場合、未読の応答本文を解放します。
 - MCP の一覧取得が失敗しても、キャンセルした並列リクエストを無期限に待ちません。
