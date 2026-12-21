@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.354",
-  "sourceAndroidVersionCode": 479,
-  "includedThroughCommit": "8b0dea2b4f18861a603bf2183c7570ff5c926a12",
+  "sourceVersion": "1.1.355",
+  "sourceAndroidVersionCode": 480,
+  "includedThroughCommit": "a3cf8cf6",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.353",
-    "previousVersionCommit": "bc8804899e3d2250ce4b34191bdf31b4a396947a",
-    "previousIncludedThroughCommit": "a5e04a659721e6d0a4ec6e808a3580e3a8dc5a74",
+    "previousVersion": "1.1.354",
+    "previousVersionCommit": "d56b9d4b8b66460f21014386ef4186ce06be7f35",
+    "previousIncludedThroughCommit": "8b0dea2b4f18861a603bf2183c7570ff5c926a12",
     "verifiedLatestPushes": [
-      "8b0dea2b4f18861a603bf2183c7570ff5c926a12"
+      "a3cf8cf6"
     ],
-    "checkpointReason": "模型目录检测、向量和语音转写的成功 JSON 读取此前未通过现有的 4 MiB 响应限制。现在统一使用有界流读取，超限响应在解析前拒绝；取消挂起的目录读取时也会释放读锁。保留底层 JSON 读取错误语义。5 个 Jest 套件 146/146、Bun 架构合同检查和全仓 TypeScript 检查通过。Expo/Android 真机、完整应用和外部服务还没验证。该响应边界修复具有直接用户价值，按补丁策略升级源码版本 1.1.354，Android versionCode 从 478 递增至 479。"
+    "checkpointReason": "内置联网搜索和 Tavily 抓取的成功 JSON 读取也统一使用 4 MiB 有界流；超限响应在解析前拒绝，取消或超时会释放挂起的响应读取。3 个 Jest 套件 39/39、Bun 架构合同检查和全仓 TypeScript 检查通过。Expo/Android 真机、完整应用和外部服务还没验证。该边界修复直接改善联网搜索可靠性，按补丁策略升级源码版本 1.1.355，Android versionCode 从 479 递增至 480。"
   },
   "lastPublication": {
     "date": "2026-12-20",

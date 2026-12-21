@@ -44,13 +44,13 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.354.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.355.md)
 
 ### 当前源码更新亮点
 
-- 取消 MCP 工具调用或列表刷新后，应用会停止等待，不会自动重发请求。
-- 取消或超时服务商请求时，会停止挂起的响应读取。
-- 过大的服务商 JSON 响应会在解析前拒绝。
+- 取消或超时请求后，会释放挂起的响应读取。
+- 服务商、联网搜索和远程抓取的超大 JSON 响应会在解析前拒绝。
+- 取消 MCP 请求不会重发，也不会中断其他调用。
 
 ## 文档
 
