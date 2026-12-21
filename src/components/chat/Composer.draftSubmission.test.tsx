@@ -25,6 +25,7 @@ import { isWebClipboardWritePending, writeClipboardText } from '@/platform/nativ
 import { restoreAccessibilityFocus } from '@/platform/native/restoreAccessibilityFocus'
 import { createAsyncStorageApplicationRecordStorage, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from '@/platform/storage'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
+import { resolveChatMultimodalPolicy } from '@/presentation/features/chat/chatMultimodalPolicy'
 import {
   appendToConversationComposerDraft,
   bindConversationComposerDraftPersistence,
@@ -2695,6 +2696,57 @@ it.each(['deleted', 'read failure', 'combined size'] as const)('recovers a resto
     if (persistence) releaseConversationComposerDraftPersistence(persistence)
     mockGetDocument.mockReset()
     close()
+  }
+})
+
+it.each(['over the length limit', 'using an unsupported file'] as const)('keeps Stop available while the next draft is %s', async reason => {
+  const overLimit = reason === 'over the length limit'
+  const files: Attachment[] = overLimit ? [] : [{ id: 'notes', type: 'pdf', name: 'Notes.pdf', uri: '', mimeType: 'application/pdf', size: 4, base64: 'JVBERg==' }]
+  const text = overLimit ? 'x'.repeat(CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH + 1) : 'Compare these'
+  const policy = resolveChatMultimodalPolicy({
+    provider: { id: 'fixture', type: 'openai', name: 'Fixture', apiKey: '', models: ['text-only'], enabled: true },
+    resolveProviderCapabilityManifest: () => ({ modalities: {
+      input: { text: true, image: false, file: false, audio: false, video: false }, output: { text: true, speech: false },
+    } }),
+  })
+  const onSend = jest.fn()
+  const onStop = jest.fn()
+  const onSendWhileStreaming = jest.fn(() => false as const)
+  const composer = (streaming: boolean, disabled = false) => <Composer streaming={streaming} disabled={disabled} onSend={onSend} onStop={onStop}
+    initialAttachments={files} multimodalPolicy={policy} onSendWhileStreaming={onSendWhileStreaming}
+    viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  const screen = await render(composer(true))
+  try {
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const button = () => screen.getByTestId('send-button')
+    await fireEvent.changeText(input(), text)
+    expect(button()).toHaveProp('accessibilityLabel', 'chat.stopGenerating')
+    expect(button()).toHaveProp('accessibilityHint', 'chat.stopGeneratingAccessibilityHint')
+    expect(button()).toBeEnabled()
+    await fireEvent.press(button())
+    expect(onStop).toHaveBeenCalledTimes(1)
+    expect(onSend).not.toHaveBeenCalled()
+    expect(onSendWhileStreaming).not.toHaveBeenCalled()
+
+    await screen.rerender(composer(false))
+    expect(input()).toHaveProp('value', text)
+    expect(button()).toBeDisabled()
+    expect(button()).toHaveProp('accessibilityHint', overLimit ? 'chat.composerDraftExceeded' : 'chat.multimodalUnavailableFile')
+    await screen.rerender(composer(true, true))
+    expect(button()).toBeDisabled()
+    expect(button()).toHaveProp('accessibilityLabel', 'chat.sendMessage')
+    expect(button()).toHaveProp('accessibilityHint', 'chat.sendMessageUnavailableAccessibilityHint')
+    await screen.rerender(composer(true))
+    if (overLimit) await fireEvent.changeText(input(), text.slice(0, -1))
+    else await fireEvent.press(screen.getByRole('button', { name: 'chat.removeAttachment' }))
+    expect(button()).toHaveProp('accessibilityLabel', 'chat.sendMessage')
+    expect(button()).toBeEnabled()
+    await fireEvent.press(button())
+    expect(onSendWhileStreaming).toHaveBeenCalledWith(overLimit ? text.slice(0, -1) : text, [])
+    expect(onStop).toHaveBeenCalledTimes(1)
+    expect(onSend).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
   }
 })
 

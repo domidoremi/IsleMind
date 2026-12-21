@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "composer-stop-with-blocked-draft",
+  "createdAtMs": 1797826135182,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx"
+  ],
+  "texts": {
+    "en": "You can still stop a reply if your next message is too long or contains an attachment the model does not support. Your draft stays intact.",
+    "zh-CN": "下一条消息太长，或附件不受当前模型支持时，也能停止正在生成的回复。草稿会保留。",
+    "ja": "次のメッセージが長すぎる場合や、モデルが添付ファイルに対応していない場合でも、下書きを残したまま返信の生成を停止できます。"
+  }
+}

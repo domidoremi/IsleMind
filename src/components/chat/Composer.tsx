@@ -344,10 +344,10 @@ export function Composer({
   const hasSendableDraft = !!content.trim() || attachments.length > 0
   const hasBlockedAttachment = !!blockedAttachmentPolicy
   const sendBusy = sending || documentSendPending
-  const sendAvailable = draftReady && !disabled && !sending && !hasBlockedAttachment && !hasUnavailableFiles
-  const canSend = sendAvailable && !documentSendPending && hasSendableDraft && !draftOverLimit
-  const hasRestoredSendableDraft = draftReady && hasSendableDraft && !hasUnavailableFiles
-  const showStopAction = streaming && !hasRestoredSendableDraft
+  const draftReadyToSubmit = draftReady && !hasBlockedAttachment && !hasUnavailableFiles
+  const hasRestoredSendableDraft = draftReadyToSubmit && hasSendableDraft && !draftOverLimit
+  const canSend = !disabled && !sendBusy && hasRestoredSendableDraft
+  const showStopAction = !disabled && !sendBusy && streaming && !hasRestoredSendableDraft
   const canPickSavedDocument = draftReady && !disabled && !sending
     && contextTextAttachments.length < CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT
   const draftResetHint = draftResetPending ? t('chat.draftResetting') : undefined
@@ -371,19 +371,6 @@ export function Composer({
   const draftAccessibilityValue = draftStatusVisible
     ? { text: draftWarningLabel ? `${draftStatusLabel}. ${draftWarningLabel}` : draftStatusLabel }
     : undefined
-  const sendButtonAccessibilityHint = showStopAction
-    ? t('chat.stopGeneratingAccessibilityHint')
-    : sendBusy
-      ? t('chat.sendingAccessibilityHint')
-      : disabled
-        ? t('chat.sendMessageUnavailableAccessibilityHint')
-        : draftRestoreHint ?? (hasUnavailableFiles
-          ? t('chat.composerReselectAttachments')
-          : !hasSendableDraft
-            ? t('chat.sendMessageEmptyAccessibilityHint')
-            : streaming
-              ? t('chat.keepTypingAccessibilityHint')
-              : t('chat.sendMessageAccessibilityHint'))
   const trigger = getActiveTrigger(content)
   const hasCommands = commands.length > 0
   const showInlineCommand = showCommandAction && hasCommands
@@ -570,6 +557,17 @@ export function Composer({
       : t('chat.multimodalUnavailableGeneric')
   }
 
+  function sendButtonAccessibilityHint(): string {
+    if (showStopAction) return t('chat.stopGeneratingAccessibilityHint')
+    if (sendBusy) return t('chat.sendingAccessibilityHint')
+    if (disabled) return t('chat.sendMessageUnavailableAccessibilityHint')
+    if (draftRestoreHint) return draftRestoreHint
+    if (hasUnavailableFiles) return t('chat.composerReselectAttachments')
+    if (draftWarningLabel) return draftWarningLabel
+    if (!hasSendableDraft) return t('chat.sendMessageEmptyAccessibilityHint')
+    return t(streaming ? 'chat.keepTypingAccessibilityHint' : 'chat.sendMessageAccessibilityHint')
+  }
+
   function multimodalAccessibilityHint(entry: ChatMultimodalEntry, fallbackKey: string): string {
     return isMultimodalEntryAvailable(entry) ? t(fallbackKey) : multimodalUnavailableMessage(entry)
   }
@@ -672,7 +670,7 @@ export function Composer({
   }
 
   async function submit() {
-    if (!sendAvailable || sendingRef.current || pendingDeferredRestore() || getConversationComposerDraftResetStatus().pending) return
+    if (!draftReadyToSubmit || disabled || sending || sendingRef.current || pendingDeferredRestore() || getConversationComposerDraftResetStatus().pending) return
     const isCurrentDraft = captureDraftOwner()
     if (!isCurrentDraft()) return
     // A native change event can reach the editor before React renders the new value.
@@ -1246,7 +1244,7 @@ export function Composer({
             onStop={onStop}
             colors={colors}
             accessibilityLabel={showStopAction ? t('chat.stopGenerating') : t('chat.sendMessage')}
-            accessibilityHint={sendButtonAccessibilityHint}
+            accessibilityHint={sendButtonAccessibilityHint()}
           />
         </View>
       </View>
