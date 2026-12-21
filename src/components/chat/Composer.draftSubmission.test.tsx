@@ -1222,7 +1222,7 @@ it.each(['attach', 'remove a pending attachment'] as const)('shows an Android sa
   }
 })
 
-it('does not attach a pending Android picker selection to the same conversation after its draft is cleared', async () => {
+it.each(['reset', 'attachment handoff'] as const)('discards a pending Android saved document selection on %s in the same conversation', async change => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android')
   const key = 'document-picker-owner-reset'
   const content = 'Draft before clearing data'
@@ -1240,10 +1240,13 @@ it('does not attach a pending Android picker selection to the same conversation 
   bindConversationComposerDraftPersistence(persistence)
   let view: Awaited<ReturnType<typeof render>> | undefined
   try {
-    const screen = view = await render(<SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+    const replacement: Attachment = { id: 'saved-document:other', savedDocumentId: 'other', type: 'text', name: 'Other note', uri: '', mimeType: 'text/plain', size: 0 }
+    const composer = (edited = false) => <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
       <Composer draftPersistenceKey={key} onSend={onSend} utilitiesOpen viewportHeight={800}
+        initialDraft={edited ? 'Edited question' : undefined} initialAttachments={edited ? [replacement] : undefined}
         horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
-    </SafeAreaInsetsContext.Provider>)
+    </SafeAreaInsetsContext.Provider>
+    const screen = view = await render(composer())
     await act(finishRead)
     expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', content)
     const openPicker = () => fireEvent.press(screen.getByRole('button', { name: 'chat.savedDocuments.title' }))
@@ -1259,12 +1262,16 @@ it('does not attach a pending Android picker selection to the same conversation 
     const signal = mockGetDocument.mock.calls[1]?.[1]?.signal
     expect(signal?.aborted).toBe(false)
 
+    const replaced = change === 'attachment handoff'
+    if (replaced) await screen.rerender(composer(true))
     await act(async () => {
-      await resetConversationComposerDrafts(() => persistence.clear())
+      if (!replaced) await resetConversationComposerDrafts(() => persistence.clear())
       releaseCheck()
       await readCheck
     })
-    expect(await restart().load(key)).toBeNull()
+    const documents = replaced ? [{ id: replacement.id, documentId: replacement.savedDocumentId, name: replacement.name }] : []
+    if (replaced) expect(await restart().load(key)).toMatchObject({ content: 'Edited question', documents })
+    else expect(await restart().load(key)).toBeNull()
     expect(screen.queryByTestId('saved-document-picker')).toBeNull()
     expect(signal?.aborted).toBe(true)
     expect(onSend).not.toHaveBeenCalled()
@@ -1272,8 +1279,8 @@ it('does not attach a pending Android picker selection to the same conversation 
     await openPicker()
     await previewNote()
     await attach()
-    expect(await restart().load(key)).toMatchObject({ content: '',
-      documents: [{ id: 'saved-document:note', documentId: 'note', name: document.title }] })
+    expect(await restart().load(key)).toMatchObject({ content: replaced ? 'Edited question' : '',
+      documents: [...documents, { id: 'saved-document:note', documentId: 'note', name: document.title }] })
   } finally {
     releaseCheck()
     await act(finishRead)
@@ -3302,7 +3309,43 @@ it.each(['selected', 'cancelled', 'failed'] as const)('opens only one attachment
   }
 })
 
-it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s and ignores its late result without affecting a new selection', async exit => {
+it.each(['file', 'error', 'text only'] as const)('handles late picker results during same-conversation draft handoff: %s', async outcome => {
+  const pending = Promise.withResolvers<Attachment | null>()
+  const startPick = jest.fn((_signal?: AbortSignal) => pending.promise)
+  jest.mocked(pickDocument).mockImplementationOnce(startPick)
+  const oldFile: Attachment = { id: 'old', type: 'text', name: 'Previous file.txt', uri: 'file:///old.txt', mimeType: 'text/plain', size: 4, base64: 'dGVzdA==' }
+  const newFile = { ...oldFile, id: 'replacement', name: 'Edited message.txt', uri: 'file:///replacement.txt' }
+  const composer = (text: string, files?: Attachment[]) => <Composer initialDraft={text} initialDraftKey={text} initialAttachments={files}
+    onSend={jest.fn()} utilitiesOpen viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  const screen = await render(composer('Original'))
+  const attachFile = () => screen.getByRole('button', { name: 'chat.attachFile' })
+  let pressing: ReturnType<typeof fireEvent.press> | undefined
+  try {
+    await act(async () => { pressing = fireEvent.press(attachFile()) })
+    const signal = startPick.mock.calls[0][0]
+    const toastCount = mockToast.mock.calls.length
+    const replace = outcome !== 'text only'
+    await screen.rerender(composer('Edited question', replace ? [newFile] : undefined))
+    if (replace) expect(attachFile()).not.toBeDisabled()
+    else expect(attachFile()).toBeDisabled()
+    await act(async () => {
+      if (outcome === 'error') pending.reject(new Error('Cannot read previous file'))
+      else pending.resolve(oldFile)
+      await pressing
+    })
+    expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', 'Edited question')
+    expect(screen.queryAllByText(oldFile.name)).toHaveLength(replace ? 0 : 1)
+    expect(screen.queryAllByText(newFile.name)).toHaveLength(replace ? 1 : 0)
+    expect(mockToast).toHaveBeenCalledTimes(toastCount)
+    expect(signal?.aborted).toBe(replace)
+    expect(attachFile()).not.toBeDisabled()
+  } finally {
+    await act(async () => { pending.resolve(null); await pressing })
+    await screen.unmount()
+  }
+})
+
+it.each(['reset', 'switch', 'unmount', 'attachment handoff'] as const)('cancels the file picker on %s and ignores its late result without affecting a new selection', async exit => {
   const key = `${exit}-during-picker`
   const { restart, finishRead } = delayDraftRead(key, 'Notes discarded by reset.', [])
   const persistence = restart()
@@ -3313,8 +3356,8 @@ it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s 
   let finishCurrentPick = () => {}
   let pressingCurrentPicker: ReturnType<typeof fireEvent.press> | undefined
   bindConversationComposerDraftPersistence(persistence)
-  const composer = (draftKey = key) => <Composer draftPersistenceKey={draftKey} onSend={jest.fn()}
-    utilitiesOpen viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  const composer = (draftKey = key, file?: Attachment) => <Composer draftPersistenceKey={draftKey} onSend={jest.fn()}
+    initialAttachments={file ? [file] : undefined} utilitiesOpen viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
 
   try {
     await finishRead()
@@ -3330,6 +3373,7 @@ it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s 
     expect(signal?.aborted).toBe(false)
     if (exit === 'reset') await act(async () => { notifyConversationComposerDraftReset(); await persistence.clear() })
     else if (exit === 'switch') await screen.rerender(composer('next-picker-owner'))
+    else if (exit === 'attachment handoff') await screen.rerender(composer(key, { ...selected, id: 'other', name: 'Replacement.txt' }))
     else { await screen.unmount(); view = undefined }
     expect(signal?.aborted).toBe(true)
 

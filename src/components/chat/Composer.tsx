@@ -203,6 +203,7 @@ export function Composer({
   const [sendingReplay, setSendingReplay] = useState(false)
   const sending = sendingDraft || sendingReplay
   const sendingRef = useRef(false)
+  const attachmentSelectionRef = useRef<{ controller: AbortController; signal: AbortSignal } | null>(null)
   const attachmentPickerOwnerRef = useRef<(() => boolean) | null>(null)
   const [ownsAttachmentPicker, setAttachmentPickerOwner] = useState<() => boolean>()
   const pickingAttachment = ownsAttachmentPicker?.() === true
@@ -478,7 +479,8 @@ export function Composer({
     setConsumedDraftKey(decision.draftKey)
     setContent(decision.content)
     if (decision.attachments.length > 0) {
-      // A draft handoff can reuse file IDs. Retire the previous buttons and their queued presses.
+      // A handoff can reuse file IDs. Retire outstanding selections and queued button presses together.
+      attachmentSelectionRef.current?.controller.abort()
       setAttachmentBatch(batch => batch + 1)
       markDraftAttachmentsChanged()
       setAttachments(decision.attachments)
@@ -563,15 +565,27 @@ export function Composer({
     return isMultimodalEntryAvailable(entry) ? t(fallbackKey) : multimodalUnavailableMessage(entry)
   }
 
+  function captureAttachmentSelection() {
+    // Share one signal until the draft owner or its attachment list is replaced.
+    if (!attachmentSelectionRef.current || attachmentSelectionRef.current.signal.aborted) {
+      const controller = new AbortController()
+      const signal = AbortSignal.any([captureDraftOwnerSignal(), controller.signal])
+      attachmentSelectionRef.current = { controller, signal }
+    }
+    const { signal } = attachmentSelectionRef.current
+    return { signal, isCurrent: () => !signal.aborted }
+  }
+
   async function addAttachment(entry: ChatMultimodalEntry, picker: (signal: AbortSignal) => Promise<Attachment | null>) {
     if (!isMultimodalEntryAvailable(entry) || attachmentPickerOwnerRef.current?.()) return
-    const isCurrent = captureDraftOwner()
+    const { signal, isCurrent } = captureAttachmentSelection()
+    if (!isCurrent()) return
     attachmentPickerOwnerRef.current = isCurrent
     setAttachmentPickerOwner(() => isCurrent)
     try {
       let attachment: Attachment | null
       try {
-        attachment = await picker(captureDraftOwnerSignal())
+        attachment = await picker(signal)
       } finally {
         if (attachmentPickerOwnerRef.current === isCurrent) {
           attachmentPickerOwnerRef.current = null
@@ -625,8 +639,8 @@ export function Composer({
     if (Platform.OS === 'android') cancelSavedDocumentsFocus()
     closeUtilities()
     Keyboard.dismiss()
-    const ownsDraft = captureDraftOwner()
-    setSavedDocumentPickerOwner(() => ownsDraft)
+    const { isCurrent } = captureAttachmentSelection()
+    setSavedDocumentPickerOwner(() => isCurrent)
   }
 
   function openCommandEntry() {
