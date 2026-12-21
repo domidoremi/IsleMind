@@ -14,12 +14,15 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
-import { redactedUsageExecutionSummary, usageCostSources, usageKnownCost } from '@/presentation/features/settings/usageExecutionPresentation'
+import { prepareUsageTimeline, redactedUsageExecutionSummary, usageCostSources, usageKnownCost } from '@/presentation/features/settings/usageExecutionPresentation'
 import type { UsageRouteParams } from '@/presentation/features/settings/usageNavigation'
 import { usageRouteIdentity, routeValue, parseUsageRoute, encodeUsageRouteSnapshot, usageRouteSnapshot, buildUsageRecordFilter } from '@/presentation/features/settings/usageNavigation'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useSettingsLifetime } from './SettingsEditBoundary'
 import { UsageExecutionRequestCard } from './UsageExecutionRequestCard'
+
+type DetailState = { kind: 'loading' | 'missing' | 'error' }
+  | { kind: 'ready'; detail: UsageExecutionDetail; timeline: ReturnType<typeof prepareUsageTimeline> }
 
 export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   reference?: UsageDetailReference
@@ -32,7 +35,7 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   const lifetime = useSettingsLifetime()
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const summaryCopyPending = Platform.OS === 'web' && clipboardWritePending
-  const [state, setState] = useState<{ kind: 'loading' | 'missing' | 'error' } | { kind: 'ready'; detail: UsageExecutionDetail }>({ kind: 'loading' })
+  const [state, setState] = useState<DetailState>({ kind: 'loading' })
   const [reload, setReload] = useState(0)
   const titleRef = useRef<View>(null)
   const returningTo = useRef<{ trigger?: HTMLElement } | undefined>(undefined)
@@ -101,7 +104,8 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
     const { signal } = controller
     setState({ kind: 'loading' })
     void loadDetail(reference, signal).then(detail => {
-      if (!signal.aborted) setState(detail ? { kind: 'ready', detail } : { kind: 'missing' })
+      if (signal.aborted) return
+      setState(detail ? { kind: 'ready', detail, timeline: prepareUsageTimeline(detail) } : { kind: 'missing' })
     }, () => { if (!signal.aborted) setState({ kind: 'error' }) })
     return () => controller.abort()
   }, [reference?.kind, reference?.id, reload, loadDetail])
@@ -126,8 +130,7 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
             requests: state.detail.summary.logicalRequestCount, attempts: state.detail.summary.requestCount, historical: state.detail.summary.legacyAttemptCount,
           })}</Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.reportedExecutionHint')}</Text>
-          {[...new Set(state.detail.attempts.map(record => record.execution?.routingPlan?.name).filter((name): name is string => !!name))]
-            .map(name => <Text key={name} style={[typography.body, { color: colors.text }]}>{t('routing.receipt', { name: redactSensitiveText(name) })}</Text>)}
+          {state.timeline.planNames.map(name => <Text key={name} style={[typography.body, { color: colors.text }]}>{t('routing.receipt', { name: redactSensitiveText(name) })}</Text>)}
           {state.detail.truncated ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.detailTruncated')}</Text> : null}
           <View style={styles.actions}>
             <IsleButton label={t('usage.copyRedactedSummary')} disabled={summaryCopyPending} busy={summaryCopyPending} onPress={() => {
@@ -139,9 +142,8 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
             }} />
           </View>
           </WorkspaceSurface>
-          {state.detail.requests.map(request => <UsageExecutionRequestCard key={`${request.reference.kind}:${request.reference.id}`} request={request} onNavigate={openDestination}
-            attempts={state.detail.attempts.filter(record => request.reference.kind === 'attempt' ? record.id === request.reference.id
-              : record.execution?.logicalRequestId === request.reference.id)} />)}
+          {state.timeline.cards.map(({ key, request, attempts }) => <UsageExecutionRequestCard key={key}
+            request={request} attempts={attempts} onNavigate={openDestination} />)}
         </View>}
     </ScrollView>
   </ThemeDetailFrame>

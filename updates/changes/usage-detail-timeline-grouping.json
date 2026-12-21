@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "usage-detail-timeline-grouping",
+  "createdAtMs": 1797814066255,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "improvements",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/settings/UsageExecutionDetailScreen.tsx",
+    "src/presentation/features/settings/usageExecutionPresentation.ts"
+  ],
+  "texts": {
+    "en": "For replies that span several requests, the detail page now groups attempts once and reuses the timelines when the screen redraws.",
+    "zh-CN": "一条回复涉及多个请求时，详情页只整理一次各请求的尝试记录。页面重绘时直接沿用原有时间线。",
+    "ja": "複数のリクエストにまたがる返信では、詳細画面で各リクエストの試行履歴を一度だけ整理し、再描画時には同じタイムラインを使います。"
+  }
+}

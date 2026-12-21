@@ -402,6 +402,39 @@ it('identifies each recorded group on the same connection without guessing from 
   expect(view.queryByText('Wrong connection group')).toBeNull()
 })
 
+it('groups interleaved attempts once per detail, keeping legacy IDs and retry order separate', async () => {
+  const { projectUsageRequests } = require('@/modules/diagnostics/application/usageRequests')
+  const { summarizeUsageRecords } = require('@/modules/diagnostics/application/usageSummary')
+  const routingPlan = { id: 'plan', name: 'Daily', primaryProviderId: 'original', primaryModel: 'selected' }
+  const execution = { schema: 'islemind.request-execution.v1' as const, logicalRequestId: 'shared',
+    responseExecutionId: 'answer', requestStartedAt: 50, routingPlan }
+  const first = attempt('start', { execution })
+  const attempts = [
+    first,
+    attempt('other', { execution: { ...execution, logicalRequestId: 'second' } }),
+    attempt('shared', { execution: undefined }),
+    attempt('retry', { execution, attemptReason: 'retry', attempt: 1, occurredAt: 210, completedAt: 250 }),
+  ]
+  const value: UsageExecutionDetail = { reference: { kind: 'response', id: 'answer' }, attempts,
+    requests: projectUsageRequests(attempts), summary: summarizeUsageRecords(attempts), truncated: false }
+  const readFirst = jest.fn(() => first)
+  Object.defineProperty(attempts, 0, { get: readFirst })
+  const loader = jest.fn(async () => value)
+  const tree = () => <UsageExecutionDetailScreen reference={value.reference} params={{}} loadDetail={loader} />
+  const screen = await render(tree())
+  const shared = within(await screen.findByTestId('usage-request-request-shared'))
+  expect(within(shared.getByTestId('usage-attempt-record-start')).getByTestId('usage-attempt-1')).toBeVisible()
+  expect(within(shared.getByTestId('usage-attempt-record-retry')).getByTestId('usage-attempt-2')).toBeVisible()
+  expect(shared.queryByTestId('usage-attempt-record-shared')).toBeNull()
+  expect(within(screen.getByTestId('usage-request-attempt-shared')).getByTestId('usage-attempt-record-shared')).toBeVisible()
+  expect(within(screen.getByTestId('usage-request-request-second')).getByTestId('usage-attempt-record-other')).toBeVisible()
+  expect(screen.getAllByText('routing.receipt')).toHaveLength(1)
+  expect(readFirst).toHaveBeenCalledTimes(1)
+  await screen.rerender(tree())
+  expect(loader).toHaveBeenCalledTimes(1)
+  expect(readFirst).toHaveBeenCalledTimes(1)
+})
+
 it('keeps every request attached to its own conversation and never guesses a missing message ID', async () => {
   const value = detail()
   value.requests = [...value.requests, { ...value.requests[0], reference: { kind: 'attempt', id: 'historical' }, conversationId: 'second', messageId: undefined }]

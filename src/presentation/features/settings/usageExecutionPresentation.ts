@@ -41,6 +41,26 @@ export function usagePresentationStatus(status: UsageRecord['status']): Redacted
     : status === 'cancelled' ? 'cancelled' : 'other'
 }
 
+/** Preserve ledger order and keep a historical attempt separate from a request with the same ID. */
+export function prepareUsageTimeline(detail: UsageExecutionDetail) {
+  const groups = new Map<string, UsageRecord[]>()
+  const plans = new Set<string>()
+  for (const record of detail.attempts) {
+    const { execution } = record
+    const key = execution ? `request:${execution.logicalRequestId}` : `attempt:${record.id}`
+    const group = groups.get(key)
+    if (group) group.push(record)
+    else groups.set(key, [record])
+    if (execution?.routingPlan?.name) plans.add(execution.routingPlan.name)
+  }
+  const cards = detail.requests.map(request => {
+    const { kind, id } = request.reference
+    const key = `${kind}:${id}`
+    return { key, request, attempts: groups.get(key) ?? [] }
+  })
+  return { cards, planNames: [...plans] }
+}
+
 export function mapUsageExecutionRequest(
   request: UsageRequestSummary,
   t: TFunction,
