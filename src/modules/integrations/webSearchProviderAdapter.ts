@@ -435,11 +435,8 @@ async function requestProviderResults(
         void response.body?.cancel().catch(() => undefined)
         throw malformedResponse(configuration.provider, 'response exceeded the bounded RSS size')
       }
-      const xml = await response.text()
+      const xml = await readBoundedResponseText(response, ISLEMIND_SEARCH_RESPONSE_TEXT_LIMIT, attempt.signal)
       throwIfAborted(attempt.signal)
-      if (xml.length > ISLEMIND_SEARCH_RESPONSE_TEXT_LIMIT) {
-        throw malformedResponse(configuration.provider, 'response exceeded the bounded RSS size')
-      }
       return isleMindEndpoint === ISLEMIND_SEARCH_FALLBACK_ENDPOINT
         ? parseIsleMindSearchHtml(xml)
         : parseIsleMindSearchRss(xml)
@@ -501,6 +498,41 @@ async function requestProviderResults(
   } finally {
     if (onAbort) attempt.signal.removeEventListener('abort', onAbort)
     attempt.dispose()
+  }
+}
+
+async function readBoundedResponseText(response: Response, limitBytes: number, signal: AbortSignal): Promise<string> {
+  const reader = response.body?.getReader()
+  if (!reader) {
+    const text = await response.text()
+    throwIfAborted(signal)
+    if (new TextEncoder().encode(text).byteLength > limitBytes) {
+      throw malformedResponse('islemind', 'response exceeded the bounded RSS size')
+    }
+    return text
+  }
+
+  const decoder = new TextDecoder()
+  let content = ''
+  let receivedBytes = 0
+  try {
+    for (;;) {
+      throwIfAborted(signal)
+      const chunk = await reader.read()
+      throwIfAborted(signal)
+      if (chunk.done) return content + decoder.decode()
+      receivedBytes += chunk.value.byteLength
+      if (receivedBytes > limitBytes) {
+        void reader.cancel().catch(() => undefined)
+        throw malformedResponse('islemind', 'response exceeded the bounded RSS size')
+      }
+      content += decoder.decode(chunk.value, { stream: true })
+    }
+  } catch (error) {
+    if (signal.aborted) void reader.cancel(signal.reason).catch(() => undefined)
+    throw error
+  } finally {
+    reader.releaseLock()
   }
 }
 

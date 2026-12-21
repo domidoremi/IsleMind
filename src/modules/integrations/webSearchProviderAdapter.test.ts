@@ -66,6 +66,25 @@ it.each([
   expect(primary.text).not.toHaveBeenCalled()
 })
 
+it('bounds streamed RSS before allocating the whole body and continues without awaiting cancellation', async () => {
+  const cancel = jest.fn(() => new Promise<void>(() => undefined))
+  const reader = {
+    read: jest.fn().mockResolvedValue({ done: false, value: new Uint8Array(512_001) }),
+    cancel,
+    releaseLock: jest.fn(),
+  }
+  const primary = Object.assign(new Response(''), { text: jest.fn() })
+  Object.defineProperty(primary, 'body', { value: { getReader: () => reader } })
+  const fetch = jest.fn().mockResolvedValueOnce(primary).mockResolvedValueOnce(new Response(resultHtml))
+
+  await expect(adapter(fetch).search({ query: 'IsleMind release' }, { signal: signal() })).resolves.toMatchObject({ ok: true })
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(reader.read).toHaveBeenCalledTimes(1)
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(reader.releaseLock).toHaveBeenCalledTimes(1)
+  expect(primary.text).not.toHaveBeenCalled()
+})
+
 it('distinguishes a valid empty response from malformed data', async () => {
   const fetch = jest.fn().mockResolvedValueOnce(new Response(emptyRss)).mockResolvedValueOnce(new Response('<html><body>No results.</body></html>'))
   await expect(adapter(fetch).search({ query: 'IsleMind release' }, { signal: signal() })).resolves.toMatchObject({ code: 'no_results' })
