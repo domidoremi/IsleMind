@@ -44,13 +44,13 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.357.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.358.md)
 
 ### What’s new in the source
 
+- Late, failed, and oversized models.dev responses release unread bodies.
 - Unread Tavily responses are released when a crawl fails or is canceled.
 - Failed MCP discovery no longer waits indefinitely for canceled sibling requests.
-- Oversized provider, search, and crawl responses are rejected before parsing.
 
 ## Documentation
 
