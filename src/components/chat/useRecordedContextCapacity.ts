@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { loadContextCapacity, type ContextCapacityLoadResult } from '@/bootstrap/contextCapacityRuntime'
 
-/** A report belongs to one conversation and one open view. */
-export function useRecordedContextCapacity(conversationId: string, load = loadContextCapacity, refresh = 0) {
+/** A hidden view passes no ID to cancel its read and discard the previous report. */
+export function useRecordedContextCapacity(conversationId: string | undefined, load = loadContextCapacity, refresh = 0) {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ conversationId: string; result: ContextCapacityLoadResult }>()
   useEffect(() => {
+    setLoaded(undefined)
+    if (conversationId === undefined) return
     const controller = new AbortController()
     const { signal } = controller
-    setLoaded(undefined)
     void load(conversationId, signal).then(result => {
       if (!signal.aborted) setLoaded({ conversationId, result })
     }, () => {
@@ -16,6 +17,6 @@ export function useRecordedContextCapacity(conversationId: string, load = loadCo
     })
     return () => controller.abort()
   }, [conversationId, load, refresh, attempt])
-  const capacity = loaded?.conversationId === conversationId ? loaded.result : { kind: 'loading' as const }
+  const capacity = loaded && loaded.conversationId === conversationId ? loaded.result : { kind: 'loading' as const }
   return [capacity, () => setAttempt(value => value + 1)] as const
 }

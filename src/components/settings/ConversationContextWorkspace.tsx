@@ -1,7 +1,7 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import { useEffect, useRef, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { router } from 'expo-router'
+import { router, useIsFocused } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import {
   CONVERSATION_CONTEXT_POLICY_BUSY, CONVERSATION_CONTEXT_POLICY_CONFLICT,
@@ -55,7 +55,8 @@ export function ConversationContextWorkspace({
   const conversation = liveConversation ?? (loadedConversation?.id === conversationId ? loadedConversation : undefined)
   const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
   const [refresh, setRefresh] = useState(0)
-  const [capacity, refreshCapacity] = useRecordedContextCapacity(conversationId, loadCapacity, refresh)
+  const focused = useIsFocused()
+  const [capacity, refreshCapacity] = useRecordedContextCapacity(focused ? conversationId : undefined, loadCapacity, refresh)
   const [editor, setEditor] = useState<EditorState>({ draft: { inherit: true, text: '' } })
   const latestEditor = useRef(editor)
   const { draft, base } = editor

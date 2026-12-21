@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "context-preview-refresh-on-return",
+  "createdAtMs": 1797815674228,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/useRecordedContextCapacity.ts",
+    "src/components/settings/ConversationContextWorkspace.tsx"
+  ],
+  "texts": {
+    "en": "When you return to conversation settings, the compression threshold preview now uses the latest recorded context instead of the previous request.",
+    "zh-CN": "返回会话设置时，压缩阈值预览会按最新的上下文记录重新计算，避免沿用上一次请求的用量。",
+    "ja": "会話設定に戻ると、圧縮しきい値のプレビューが前回のリクエストの使用量ではなく、最新のコンテキスト記録で再計算されます。"
+  }
+}

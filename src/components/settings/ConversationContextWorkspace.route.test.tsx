@@ -147,7 +147,7 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
   mockReadAttempt.mockImplementation(createUsageStatisticsService(usage).detail)
   mockRepository = createSqliteConversationRepository(storage.provider)
   bindConversationStorePersistence(conversationStorePersistence)
-  mockLoadCapacity.mockResolvedValue({ kind: 'ready', reportedInput: { attemptId: reportedAttempt, tokens: 40, recordedAt: capturedAt + 1 }, view: {
+  const firstReceipt = { kind: 'ready' as const, reportedInput: { attemptId: reportedAttempt, tokens: 40, recordedAt: capturedAt + 1 }, view: {
     schema: 'islemind.context-capacity-view.v1', status: 'measured', measurement: 'estimated',
     runId: 'fixture-run', capturedAt, providerId: 'fixture', model: 'fixture',
     contextWindowTokens: 2000, inputBudgetTokens: 1400, requestBudgetTokens: 1000, estimatedMessageTokens: 800,
@@ -155,7 +155,8 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
     tokensUntilCompaction: 100, activeContextTokens: 1200,
     compression: { triggered: false, strategy: 'none', savedTokens: 0, keptMessageCount: 1, sourceMessageCount: 1 },
     segments: [], notices: [], failureCodes: [],
-  } })
+  } } satisfies ContextCapacityLoadResult
+  mockLoadCapacity.mockResolvedValue(firstReceipt)
   let view: Awaited<ReturnType<typeof renderRouter>> | undefined
   try {
     await mockRepository.save(target)
@@ -235,9 +236,16 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
     await fireEvent.press(view.getByRole('button', { name: 'usage.openConversation' }))
     expect(await view.findByTestId('opened-context-conversation')).toHaveTextContent(target.title)
     await waitFor(() => expect(useChatStore.getState().currentId).toBe(target.id))
+    mockLoadCapacity.mockResolvedValue({ kind: 'ready', view: {
+      ...firstReceipt.view, runId: 'new-run', capturedAt: 1_700_000_000_000, estimatedMessageTokens: 500,
+    } })
     await fireEvent.press(view.getByRole('button', { name: 'common.back' }))
     expect(await view.findByTestId('context-threshold-input')).toHaveProp('value', '75')
     expect(view.queryByTestId('context-policy-preview')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'usage.contextPreview' }))
+    expect(view.getByText('usage.contextTriggerPreview: 750/500 usage.contextPointNotReached')).toBeVisible()
+    expect(view.queryByText('usage.contextRecordedAt: —')).toBeNull()
+    expect(view.queryByRole('button', { name: 'chat.contextCapacity.openReportedRequest' })).toBeNull()
     expect(view.queryByText('Conversation history')).toBeNull()
     expect(mockConfirmDiscard).toHaveBeenCalledTimes(2)
     expect(await mockRepository.loadRecord(target.id)).toEqual(saved)

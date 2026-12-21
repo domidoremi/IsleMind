@@ -15,7 +15,8 @@ const mockTranslate = (key: string) => key
 const mockSettingsState = { settings: { remoteCompactThreshold: 0.9, remoteCompactMode: 'local' } }
 const mockChatState = { conversations: [] as Conversation[] }
 const mockLoadTarget = jest.fn<Promise<Conversation | undefined>, [string, AbortSignal?]>()
-const mockLoadCapacity = jest.fn<Promise<ContextCapacityLoadResult>, [string]>()
+const mockLoadCapacity = jest.fn<Promise<ContextCapacityLoadResult>, [string, AbortSignal?]>()
+let mockFocused = true
 const mockSavePolicy = jest.fn<ReturnType<typeof saveConversationContextPolicy>, Parameters<typeof saveConversationContextPolicy>>()
 jest.mock('@/components/ui/isle', () => ({
   useIsleDialog: () => mockDialog,
@@ -32,6 +33,7 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require(
 jest.mock('expo-router', () => ({
   router: { push: (route: unknown) => mockNavigate(route) },
   useNavigation: () => mockNavigation,
+  useIsFocused: () => mockFocused,
   useRoute: () => ({ key: 'conversation-context-editor' }),
   useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
 }))
@@ -88,6 +90,7 @@ let originalWindow: PropertyDescriptor | undefined
 let originalPlatform: typeof Platform.OS
 beforeEach(() => {
   jest.clearAllMocks()
+  mockFocused = true
   mockConfirm.mockReset().mockResolvedValue(false)
   mockSavePolicy.mockReset()
   mockLoadCapacity.mockResolvedValue({ kind: 'empty' })
@@ -105,6 +108,28 @@ async function prepareApply() {
   expect(screen.getByTestId('context-policy-apply')).not.toBeDisabled()
   return screen
 }
+
+it('refreshes just the receipt on return and ignores an earlier pending read', async () => {
+  const pending = Promise.withResolvers<ContextCapacityLoadResult>()
+  mockLoadCapacity.mockReturnValueOnce(pending.promise)
+  const screen = await prepareApply()
+  const id = conversationFixture().id
+  const first = mockLoadCapacity.mock.calls[0][1]
+  expect(first?.aborted).toBe(false)
+  mockFocused = false
+  await screen.rerender(workspace(id))
+  expect(first?.aborted).toBe(true)
+  expect(mockLoadCapacity).toHaveBeenCalledTimes(1)
+  mockFocused = true
+  await screen.rerender(workspace(id))
+  expect(mockLoadCapacity).toHaveBeenCalledTimes(2)
+  expect(mockLoadCapacity).toHaveBeenLastCalledWith(id, expect.objectContaining({ aborted: false }))
+  await act(() => pending.resolve({ kind: 'unreadable' }))
+  expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull()
+  expect(mockLoadTarget).toHaveBeenCalledTimes(1)
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '75')
+  expect(screen.getByTestId('context-policy-apply')).not.toBeDisabled()
+})
 
 it('cancels pending settings reads on switch and unmount, ignoring a late result', async () => {
   const pending = Promise.withResolvers<Conversation>()
