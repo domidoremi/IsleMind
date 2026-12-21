@@ -12,6 +12,7 @@ import {
   createMcpHttpToolClient,
   createMcpToolRequestHeaders,
   type McpHttpClient,
+  type McpHttpRequestOptions,
   type McpNegotiatedProtocolVersion,
   validateMcpToolRequestHeaderSchema,
 } from './mcpHttpClient'
@@ -175,18 +176,18 @@ export function createMcpClientAdapter(): McpClientAdapter {
     client: McpHttpClient,
     method: string,
     params: Parameters<McpHttpClient['request']>[1],
-    signal?: AbortSignal,
+    options: McpHttpRequestOptions,
   ) => {
-    throwIfAborted(signal)
-    const response = await client.request(method, params, { signal })
-    throwIfAborted(signal)
+    throwIfAborted(options.signal)
+    const response = await client.request(method, params, options)
+    throwIfAborted(options.signal)
     return response
   }
 
   const list = async (
     client: McpHttpClient,
     method: 'tools/list' | 'resources/list' | 'prompts/list',
-    signal?: AbortSignal,
+    options: McpHttpRequestOptions,
   ): Promise<{ items: unknown[]; ttlMs?: number }> => {
     const items: unknown[] = []
     const cursors = new Set<string>()
@@ -194,7 +195,7 @@ export function createMcpClientAdapter(): McpClientAdapter {
     let ttlMs: number | undefined
     let characters = 0
     for (let page = 0; page < 16; page += 1) {
-      const response = await request(client, method, cursor === undefined ? {} : { cursor }, signal)
+      const response = await request(client, method, cursor === undefined ? {} : { cursor }, options)
       const value = response.result[method.split('/')[0]]
       if (!Array.isArray(value)) throw new Error(`MCP ${method} returned an invalid list.`)
       characters += JSON.stringify(value).length
@@ -225,25 +226,29 @@ export function createMcpClientAdapter(): McpClientAdapter {
   return {
     async discover(server, options = {}) {
       const operation = beginOperation(server, options.signal)
-      const { client, controller } = operation
-      const { signal } = controller
+      const { client, controller: { signal: ownerSignal } } = operation
       try {
+        // Drain siblings after a list failure, but let cancellation or invalidation
+        // release the owner even when the transport ignores abort.
+        const listFailure = new AbortController()
+        const signal = AbortSignal.any([ownerSignal, listFailure.signal])
+        const listOptions = { signal, ownerSignal }
         const negotiation = await ensureSession(server, client, signal)
         throwIfAborted(signal)
         const shouldList = (capability: 'tools' | 'resources' | 'prompts') => (
           negotiation.capabilities === undefined || capability in negotiation.capabilities
         )
         const pendingLists = [
-          shouldList('tools') ? list(client, 'tools/list', signal) : { items: [] },
-          shouldList('resources') ? list(client, 'resources/list', signal) : { items: [] },
-          shouldList('prompts') ? list(client, 'prompts/list', signal) : { items: [] },
+          shouldList('tools') ? list(client, 'tools/list', listOptions) : { items: [] },
+          shouldList('resources') ? list(client, 'resources/list', listOptions) : { items: [] },
+          shouldList('prompts') ? list(client, 'prompts/list', listOptions) : { items: [] },
         ]
         let lists: Awaited<ReturnType<typeof list>>[]
         try {
           lists = await Promise.all(pendingLists)
         } catch (error) {
           operation.discardDiscoveryFailure(error)
-          controller.abort(error)
+          listFailure.abort(error)
           await Promise.allSettled(pendingLists)
           throw error
         }
@@ -271,6 +276,7 @@ export function createMcpClientAdapter(): McpClientAdapter {
           prompts,
         }
       } catch (error) {
+        throwIfAborted(ownerSignal)
         operation.discardDiscoveryFailure(error)
         throw error
       } finally {

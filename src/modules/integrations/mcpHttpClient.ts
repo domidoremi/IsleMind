@@ -19,6 +19,8 @@ export type McpNegotiatedProtocolVersion = '2026-07-28' | '2025-03-26'
 
 export interface McpHttpRequestOptions {
   signal?: AbortSignal
+  /** For parallel discovery: the owner signal included in signal, without sibling failures. */
+  ownerSignal?: AbortSignal
   headers?: Readonly<Record<string, string>>
 }
 
@@ -258,12 +260,14 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
       const negotiatedSession = await ensureSession(input)
       throwIfAborted(input.signal)
       try {
-        const response = await post(method, params, {
+        // Keep observing a late response in post() so it can release the body.
+        const pending = post(method, params, {
           signal: input.signal,
           sessionId: negotiatedSession?.mode === 'legacy' ? negotiatedSession.id : undefined,
           protocol: server.transport === 'sse' ? 'sse' : negotiatedSession?.mode ?? 'latest',
           headers: input.headers,
         })
+        const response = await waitForMcpOperation(pending, input.ownerSignal ?? input.signal)
         throwIfAborted(input.signal)
         return response
       } catch (error) {

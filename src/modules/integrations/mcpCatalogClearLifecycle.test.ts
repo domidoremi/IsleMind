@@ -89,7 +89,10 @@ it('clears an active catalog discovery without reviving it or cancelling a repla
     const refreshed = await f.catalog.refreshManifest(registered)
     expect(refreshed).toMatchObject({ name: 'Replacement', status: 'connected' })
 
+    const nextTurn = new Promise<void>(resolve => setImmediate(resolve))
+    expect(await Promise.race([staleResult, nextTurn])).toMatchObject({ error: f.signal()?.reason })
     f.releaseFirstPage.resolve()
+    await new Promise<void>(resolve => setImmediate(resolve))
     expect((await staleResult).error).toMatchObject({ name: 'AbortError' })
     expect(f.calls.some(call => call.cursor === 'stale-page')).toBe(false)
     expect(f.saved()).toEqual([refreshed])
@@ -195,6 +198,31 @@ function failedDiscoveryFixture(holdErrorWrite = false) {
     dispose: () => { client.reconcile([]); fetch.mockRestore() },
   }
 }
+
+it('reports invalidation instead of a stale list failure while sibling requests are draining', async () => {
+  const draining = deferred<void>()
+  const held = deferred<Response>()
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const request = JSON.parse(String(init?.body))
+    if (request.method === 'tools/list') throw new Error('tools unavailable')
+    init?.signal?.addEventListener('abort', () => draining.resolve(), { once: true })
+    return held.promise
+  })
+  const client = createMcpClientAdapter()
+  const target = { ...server(), transport: 'sse' as const }
+  const outcome = client.discover(target).catch((error: unknown) => error)
+  try {
+    await draining.promise
+    client.invalidate(target)
+    const nextTurn = new Promise<void>(resolve => setImmediate(resolve))
+    expect(await Promise.race([outcome, nextTurn])).toMatchObject({ name: 'AbortError' })
+    expect(fetch).toHaveBeenCalledTimes(3)
+  } finally {
+    held.resolve(new Response())
+    await outcome
+    fetch.mockRestore()
+  }
+})
 
 it('records an ordinary discovery failure and renegotiates before the next catalog refresh', async () => {
   const f = failedDiscoveryFixture()

@@ -148,6 +148,35 @@ describe.each(['latest', 'legacy'] as const)('%s MCP negotiation ownership', mod
   })
 })
 
+it.each(['tools/list', 'tools/call'])('stops waiting for %s headers on abort and discards the late response', async method => {
+  const started = deferred<void>()
+  const pending = deferred<Response>()
+  const fetch = jest.fn(() => { started.resolve(); return pending.promise })
+  const client = createMcpHttpClient({
+    id: 'remote', url: 'https://example.invalid/mcp', transport: 'sse',
+  }, { fetch })
+  const controller = new AbortController()
+  const reason = new Error('cancel request')
+  const cancel = jest.fn().mockRejectedValue(new Error('already closed'))
+  const late = Object.assign(new Response(), { text: jest.fn() })
+  Object.defineProperty(late, 'body', { value: { cancel } })
+  const result = client.request(method, method === 'tools/call' ? { name: 'inspect', arguments: {} } : {}, {
+    signal: controller.signal,
+  }).catch((error: unknown) => error)
+  await started.promise
+  controller.abort(reason)
+  try {
+    const nextTurn = new Promise<void>(resolve => setImmediate(resolve))
+    expect(await Promise.race([result, nextTurn])).toBe(reason)
+  } finally {
+    pending.resolve(late)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(late.text).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
 it('stops a stalled MCP response read when the caller cancels without replaying the request', async () => {
   const started = deferred<void>()
   const body = deferred<string>()
