@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.349",
-  "sourceAndroidVersionCode": 474,
-  "includedThroughCommit": "4efb3f7abac807cd97192a597346c044e61e7a9c",
+  "sourceVersion": "1.1.350",
+  "sourceAndroidVersionCode": 475,
+  "includedThroughCommit": "b89d318ed9103e764702abb4c90c022a0d44a843",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.348",
-    "previousVersionCommit": "62e9e970348a908ddee942400cf677feb27b378f",
-    "previousIncludedThroughCommit": "50350b1439617ec7f691deeb7eab39eb9176cf24",
+    "previousVersion": "1.1.349",
+    "previousVersionCommit": "5dcc18dfac558609a82f3d08ad540164b892ce30",
+    "previousIncludedThroughCommit": "4efb3f7abac807cd97192a597346c044e61e7a9c",
     "verifiedLatestPushes": [
-      "4efb3f7abac807cd97192a597346c044e61e7a9c"
+      "b89d318ed9103e764702abb4c90c022a0d44a843"
     ],
-    "checkpointReason": "默认联网搜索响应如果过大，原先先完整读取正文再检查大小，可能造成不必要的内存占用。改为流式读取时限制响应大小，超限后及时切换备用服务。升级至源码版本 1.1.349，Android versionCode 从 473 递增至 474。联网搜索 Jest 18/18 和全仓 TypeScript 检查通过；完整应用和 Android 真机还没验证。"
+    "checkpointReason": "知识库长期不变时，不再查询的旧结果会一直留在缓存中。保存新结果时清理过期项，避免旧查询误删并发刷新后的结果。按存储和检索可靠性修复升级至源码版本 1.1.350，Android versionCode 从 474 递增至 475。SQLite 缓存集成测试 18/18、混合索引 Jest 16/16 和全仓 TypeScript 检查通过；完整应用和 Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

@@ -44,13 +44,13 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.349.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.350.md)
 
 ### 当前源码更新亮点
 
-- 发送失败的文字和临时附件会和原消息一起恢复，不会混入下一条草稿。
 - 离开聊天页面后，待发送消息仍会阻止自动更新，直到回执、恢复或清退完成。
 - 内置联网搜索遇到过大的结果时，会改用备用服务。
+- 知识库搜索会在保存新结果时清理过期缓存，保留刚刷新的结果。
 
 ## 文档
 
