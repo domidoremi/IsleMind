@@ -1,6 +1,8 @@
 import { createConversationComposerDraftPersistence, type ConversationComposerDraftPersistence,
   type ConversationStorePersistencePort } from '@/modules/conversations'
 import type { Conversation } from '@/types/chatContracts'
+import { Platform } from 'react-native'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import {
   appendToConversationComposerDraft, bindConversationComposerDraftPersistence, deferConversationComposerDraft, holdQueuedConversationComposerDraft,
   loadConversationComposerDraft, loadDeferredConversationComposerDraft, notifyConversationComposerDraftReset,
@@ -218,6 +220,7 @@ describe('composer draft append ownership', () => {
         if (!release) throw new Error('Queue was not saved')
         await prepareConversationDraftRetirement('chat', 'queued')('queued')
         expect(warns()).toBe(true)
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
         if (action === 'commit') release(true)
         else if (action === 'acceptance') await prepareConversationDraftRetirement('chat', 'queued')()
         else if (action === 'reset') notifyConversationComposerDraftReset()
@@ -229,10 +232,40 @@ describe('composer draft append ownership', () => {
           await deleteConversationRecord('chat')
         }
         expect(warns()).toBe(false)
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
         release()
         expect(warns()).toBe(false)
       },
     )
+
+    it('retains the APK update blocker after a failed Android image send until its receipt or cleanup', async () => {
+      const platform = jest.replaceProperty(Platform, 'OS', 'android')
+      try {
+        const release = await holdQueuedConversationComposerDraft('chat', 'android-queued-photo', 'caption', [photo], () => true)
+        if (!release) throw new Error('Android queue was not saved')
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+        release()
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+        await prepareConversationDraftRetirement('chat', 'android-queued-photo')('sent')
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      } finally {
+        notifyConversationComposerDraftReset()
+        platform.restore()
+      }
+    })
+
+    it('blocks Android updates for temporary files in detached direct-send recovery', () => {
+      const platform = jest.replaceProperty(Platform, 'OS', 'android')
+      try {
+        retainConversationDraftRecovery('chat', { attachments: [photo] })
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+        removeConversationDraftRecovery('chat')
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      } finally {
+        notifyConversationComposerDraftReset()
+        platform.restore()
+      }
+    })
 
     it.each(['accepted', 'unsent', 'unavailable'] as const)('checks a photo-only receipt before a detached append: %s', async outcome => {
       const submissionId = 'composer-attachment-only'

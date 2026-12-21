@@ -7,6 +7,7 @@ import type {
 } from '@/modules/conversations'
 import { ConversationComposerDraftConflictError, normalizeConversationComposerDraftKey } from '@/modules/conversations'
 import type { Attachment } from '@/types/chatContracts'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { draftDocumentSelections, hasTemporaryDraftAttachments, isTemporaryDraftAttachment, restoreDraftDocumentSelections } from './conversationDraftDocuments'
 import {
   getConversationStoreRestoreRevision, isConversationStorePersistenceBound, isConversationStoreRestoreBlocked,
@@ -50,6 +51,7 @@ export interface ConversationDraftRecovery {
 type DetachedDraft = ConversationDraftRecovery & { content: string; base: ConversationComposerDraftExpectedBase }
 const draftRecovery = new Map<string, ConversationDraftRecovery>()
 let stopDetachedDraftUnloadWarning: (() => void) | undefined
+let releaseTemporaryDraftUpdateBlocker: (() => void) | undefined
 let detachedDraftsForReset: Map<string, DetachedDraft> | undefined
 const pendingColdAppends = new WeakMap<ConversationDraftRecovery, { count: number; retire: boolean }>()
 const deferredDraftListeners = new Set<(key: string) => void>()
@@ -75,6 +77,7 @@ export function readConversationDraftRecovery(key: string): ConversationDraftRec
 export function retainConversationDraftRecovery(key: string, recovery: ConversationDraftRecovery): void {
   const hadWarning = draftRecovery.get(key)?.warnOnWebUnload
   draftRecovery.set(key, recovery)
+  syncTemporaryDraftUpdateBlocker()
   if (recovery.warnOnWebUnload || hadWarning) syncDetachedDraftUnloadWarning()
 }
 
@@ -87,6 +90,17 @@ function hasUnsavedDetachedDraft(): boolean {
   for (const scope of deferredDraftScopes.values()) if (scope.temporary.size) return true
   for (const key of draftRecovery.keys()) if (readConversationDraftRecovery(key)?.warnOnWebUnload) return true
   return false
+}
+
+function syncTemporaryDraftUpdateBlocker(): void {
+  const hasTemporaryDraft = [...deferredDraftScopes.values()].some(scope => scope.temporary.size > 0)
+    || [...draftRecovery.values()].some(recovery => hasTemporaryDraftAttachments(recovery.attachments))
+  if (hasTemporaryDraft) {
+    releaseTemporaryDraftUpdateBlocker ??= appUpdateActivity.acquireBlocker('temporary-chat-attachment-recovery')
+  } else {
+    releaseTemporaryDraftUpdateBlocker?.()
+    releaseTemporaryDraftUpdateBlocker = undefined
+  }
 }
 
 function syncDetachedDraftUnloadWarning(): void {
@@ -132,6 +146,7 @@ export function removeConversationDraftRecovery(key: string, expectedSubmissionI
     }
   }
   draftRecovery.delete(key)
+  syncTemporaryDraftUpdateBlocker()
   if (recovery?.warnOnWebUnload) syncDetachedDraftUnloadWarning()
 }
 
@@ -248,6 +263,7 @@ export function releaseConversationComposerDraftPersistence(
     syncDetachedDraftUnloadWarning()
     detachedDraftsForReset?.clear()
     deferredDraftScopes.clear()
+    syncTemporaryDraftUpdateBlocker()
     clearPendingDocumentSends()
   }
 }
@@ -265,6 +281,7 @@ export function notifyConversationComposerDraftReset(): void {
   detachedDraftsForReset?.clear()
   draftRecovery.clear()
   deferredDraftScopes.clear()
+  syncTemporaryDraftUpdateBlocker()
   syncDetachedDraftUnloadWarning()
   acceptedDraftsByOwner = new WeakMap()
   clearPendingDocumentSends()
@@ -469,7 +486,10 @@ function deferredDraftScope(key: string): DeferredDraftScope {
 }
 
 function releaseDeferredFiles(scope: DeferredDraftScope | undefined, submissionId: string): void {
-  if (scope?.temporary.delete(submissionId)) syncDetachedDraftUnloadWarning()
+  if (scope?.temporary.delete(submissionId)) {
+    syncTemporaryDraftUpdateBlocker()
+    syncDetachedDraftUnloadWarning()
+  }
 }
 
 function isDeferredDraftCurrent(owner: ConversationComposerDraftPersistence, key: string, scope: DeferredDraftScope, epoch: number): boolean {
@@ -485,6 +505,7 @@ function retireDeferredDrafts(key: string): void {
   } else {
     if (scope.temporary.size) {
       scope.temporary.clear()
+      syncTemporaryDraftUpdateBlocker()
       syncDetachedDraftUnloadWarning()
     }
     const adoptions = new Set<string>()
@@ -563,6 +584,7 @@ async function parkConversationComposerDraft(
     if (!current && !held) return
     if (temporary.length && !scope.temporary.has(submissionId)) {
       scope.temporary.set(submissionId, temporary)
+      syncTemporaryDraftUpdateBlocker()
       syncDetachedDraftUnloadWarning()
     }
     if (!current) { release(); return }
