@@ -1,7 +1,7 @@
 import { throwIfAborted } from '@/core/abortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { ProviderHttpError } from './providerOperationResult'
-import { safeProviderResponseText, withProviderOperationTimeout } from './providerTransportUtils'
+import { safeProviderResponseJson, safeProviderResponseText, withProviderOperationTimeout } from './providerTransportUtils'
 
 export interface ProviderEmbeddingResult {
   embedding: number[]
@@ -73,7 +73,7 @@ export function createProviderEmbeddingAdapter(
             throwIfAborted(signal)
             throw new ProviderHttpError(response.status, responseText)
           }
-          const json = await wait(response.json()) as { data?: Array<{ embedding?: unknown }> }
+          const json = await wait(safeProviderResponseJson<{ data?: Array<{ embedding?: unknown }> }>(response, signal))
           throwIfAborted(signal)
           const embedding = json.data?.[0]?.embedding
           if (!Array.isArray(embedding) || !embedding.length || embedding.length > 8192

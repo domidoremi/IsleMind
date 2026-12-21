@@ -32,17 +32,21 @@ it('stops protocol fallback when a pending interface probe is cancelled', async 
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
-it('does not accept catalog parsing completed after cancellation as a successful probe', async () => {
+it('cancels a locked catalog reader without accepting late parsing as success', async () => {
   const abort = new AbortController()
-  let parse!: (value: { data: unknown[] }) => void
-  const parsed = new Promise<{ data: unknown[] }>(resolve => { parse = resolve })
-  const fetcher = jest.fn(async () => ({ ok: true, status: 200, json: () => parsed }))
+  const reading = Promise.withResolvers<void>()
+  const cancel = jest.fn()
+  const body = new ReadableStream<Uint8Array>({ pull() { reading.resolve() }, cancel }, { highWaterMark: 0 })
+  const response = new Response(null, { status: 200 })
+  Object.defineProperty(response, 'body', { value: body })
+  const fetcher = jest.fn(async () => response)
   const probing = registry.probeProviderPreset(input, { fetch: fetcher as unknown as typeof fetch, signal: abort.signal })
   const outcome = probing.catch(error => error)
-  await Promise.resolve()
+  await reading.promise
   const reason = new Error('cancel response parsing')
   abort.abort(reason)
-  parse({ data: [] })
   expect(await outcome).toBe(reason)
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(body.locked).toBe(false)
   expect(fetcher).toHaveBeenCalledTimes(1)
 })

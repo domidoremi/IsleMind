@@ -3,6 +3,7 @@ import { AbortController as NativeAbortController, AbortSignal as NativeAbortSig
 import { installAbortSignalPatch } from 'expo/src/winter/AbortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { createProviderMediaAdapter, type ProviderMediaAdapterDependencies } from './providerMediaAdapter'
+import { MAX_PROVIDER_RESPONSE_CHARACTERS, ProviderResponseLimitError } from './providerTransportUtils'
 
 const provider: AIProvider = {
   id: 'media-fixture', type: 'openai-compatible', name: 'Media fixture',
@@ -52,7 +53,7 @@ afterEach(() => {
 
 it.each(['speech', 'transcription'] as const)('returns a valid %s result', async kind => {
   const request = jest.fn(async () => ({
-    ok: true, json: async () => ({ text: 'Synthetic transcript' }),
+    ok: true, text: async () => JSON.stringify({ text: 'Synthetic transcript' }),
     arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
   }) as Response)
   await expect(run(kind, request)).resolves.toBe(kind === 'speech' ? 'AQID' : 'Synthetic transcript')
@@ -70,6 +71,16 @@ describe.each(['modern', 'React Native'] as const)('%s media lifetime', runtime 
   })
 
   describe.each(['speech', 'transcription'] as const)('%s', kind => {
+    it('rejects an oversized successful transcription body before JSON parsing', async () => {
+      if (kind !== 'transcription') return
+      const cancel = jest.fn(async () => undefined)
+      const json = jest.fn(async () => ({ text: 'Synthetic transcript' }))
+      const response = { ok: true, json, text: jest.fn(), body: { cancel }, headers: { get: () => String(MAX_PROVIDER_RESPONSE_CHARACTERS * 4 + 1) } } as unknown as Response
+      await expect(run(kind, async () => response)).rejects.toBeInstanceOf(ProviderResponseLimitError)
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(json).not.toHaveBeenCalled()
+    })
+
     it.each([429, 503])('preserves an uncancelled HTTP %s error', async status => {
       await expect(run(kind, async () => ({
         ok: false, status, text: async () => 'Synthetic provider error',

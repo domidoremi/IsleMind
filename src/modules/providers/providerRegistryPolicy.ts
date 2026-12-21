@@ -1,4 +1,4 @@
-import { withProviderOperationTimeout } from './providerTransportUtils'
+import { safeProviderResponseJson, withProviderOperationTimeout } from './providerTransportUtils'
 import type { AIProvider, ProviderCapabilities, ProviderPresetId, ProviderType, ProviderWireProtocol } from '@/types/providerContracts'
 import { getProviderRequestHeaders } from './providerHeaders'
 import { normalizeModelDiscoveryProvider, resolveProviderModelDiscoveryEndpoint } from './providerModelDiscoveryAdapter'
@@ -145,10 +145,14 @@ async function probeModelsEndpoint(fetcher: typeof fetch, endpoint: string, head
       try {
         throwIfRegistryProbeAborted(requestSignal)
         if (!response.ok || response.redirected) return { ok: false, status: response.status }
-        const data: unknown = await wait(response.json())
+        const data: unknown = await wait(safeProviderResponseJson(response, requestSignal))
         throwIfRegistryProbeAborted(requestSignal)
         return { ok: isProbeModelCatalog(data, catalogField), status: response.status }
-      } finally { if (requestSignal.aborted || !response.ok) void response.body?.cancel().catch(() => undefined) }
+      } finally {
+        if ((requestSignal.aborted || !response.ok) && !response.bodyUsed && !response.body?.locked) {
+          void response.body?.cancel().catch(() => undefined)
+        }
+      }
     })
   } catch { throwIfRegistryProbeAborted(signal); return { ok: false } }
 }

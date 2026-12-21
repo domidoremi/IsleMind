@@ -98,9 +98,24 @@ export async function readProviderResponseTextWithAbort(read: () => Promise<stri
   }
 }
 
-export async function safeProviderResponseText(
+export async function safeProviderResponseJson<Value>(
   response: Pick<Response, 'text'> & Partial<Pick<Response, 'body' | 'headers'>>,
   signal?: AbortSignal,
+): Promise<Value> {
+  return JSON.parse(await readProviderResponseText(response, signal, true)) as Value
+}
+
+export function safeProviderResponseText(
+  response: Pick<Response, 'text'> & Partial<Pick<Response, 'body' | 'headers'>>,
+  signal?: AbortSignal,
+): Promise<string> {
+  return readProviderResponseText(response, signal, false)
+}
+
+async function readProviderResponseText(
+  response: Pick<Response, 'text'> & Partial<Pick<Response, 'body' | 'headers'>>,
+  signal: AbortSignal | undefined,
+  throwOnReadFailure: boolean,
 ): Promise<string> {
   if (signal) throwIfProviderRetryAborted(signal)
   const contentLength = Number(response.headers?.get('content-length'))
@@ -143,7 +158,7 @@ export async function safeProviderResponseText(
   } catch (error) {
     if (signal) throwIfProviderRetryAborted(signal)
     cancel()
-    if (error instanceof ProviderResponseLimitError) throw error
+    if (error instanceof ProviderResponseLimitError || throwOnReadFailure) throw error
     return ''
   } finally {
     if (reader) signal?.removeEventListener('abort', cancel)

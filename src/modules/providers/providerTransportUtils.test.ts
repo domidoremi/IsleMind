@@ -1,4 +1,4 @@
-import { MAX_PROVIDER_RESPONSE_CHARACTERS, safeProviderResponseText } from './providerTransportUtils'
+import { MAX_PROVIDER_RESPONSE_CHARACTERS, safeProviderResponseJson, safeProviderResponseText } from './providerTransportUtils'
 
 test('rejects a buffered huge JSON before parsing instead of treating it as empty content', async () => {
   await expect(safeProviderResponseText({ text: async () => 'x'.repeat(MAX_PROVIDER_RESPONSE_CHARACTERS + 1) })).rejects.toThrow('parsing limit')
@@ -45,6 +45,11 @@ test('cancelling a partially read stream rejects with the original reason instea
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(body.locked).toBe(false)
   } finally { cleanup.resolve() }
+})
+
+test('bounded JSON reads preserve transport failures instead of masking them as parse errors', async () => {
+  const failure = new Error('Synthetic response read failed')
+  await expect(safeProviderResponseJson({ text: async () => { throw failure } })).rejects.toBe(failure)
 })
 
 test('bounded streamed text releases its cursor on success and overflow', async () => {

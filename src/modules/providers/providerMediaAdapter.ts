@@ -1,7 +1,7 @@
 import { throwIfAborted } from '@/core/abortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { ProviderHttpError } from './providerOperationResult'
-import { safeProviderResponseText, withProviderOperationTimeout } from './providerTransportUtils'
+import { safeProviderResponseJson, safeProviderResponseText, withProviderOperationTimeout } from './providerTransportUtils'
 
 export interface ProviderAudioTranscriptionInput {
   provider: AIProvider
@@ -108,7 +108,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
           throwIfAborted(signal)
           throw new ProviderHttpError(response.status, responseText)
         }
-        const json = await wait(response.json()) as { text?: unknown }
+        const json = await wait(safeProviderResponseJson<{ text?: unknown }>(response, signal))
         throwIfAborted(signal)
         return typeof json.text === 'string' ? json.text : ''
       })

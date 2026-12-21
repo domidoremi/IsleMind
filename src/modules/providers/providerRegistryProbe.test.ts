@@ -8,7 +8,15 @@ const registry = createProviderRegistry({
 })
 const apiKey = 'synthetic-protocol-probe'
 const input = { baseUrl: 'https://relay.invalid/v1', apiKey }
-const response = (body: unknown, ok = true) => ({ ok, status: ok ? 200 : 404, json: async () => body }) as Response
+const response = (body: unknown, ok = true) => ({
+  ok, status: ok ? 200 : 404, text: async () => JSON.stringify(body),
+}) as Response
+function stalledResponse(reading: () => void, cancel: () => void): Response {
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({ pull() { reading() }, cancel }, { highWaterMark: 0 })
+  const result = new Response(null, { status: 200 })
+  Object.defineProperty(result, 'body', { value: body })
+  return result
+}
 const probe = (baseUrl: string, fetcher: jest.Mock, name?: string) => registry.probeProviderPreset({ baseUrl, apiKey, name }, { fetch: fetcher as typeof fetch })
 
 describe('host identity boundaries', () => {
@@ -120,33 +128,36 @@ it('keeps the NewAPI identity when its named compatible candidate succeeds', asy
   expect(await probe('https://relay.invalid', fetcher, 'NewAPI / OneAPI')).toMatchObject({ ok: true, presetId: 'newapi', endpoint: 'https://relay.invalid/v1/models' })
 })
 
-it('bounds body parsing even when a transport ignores its abort signal', async () => {
+it('cancels a stalled catalog reader when the deadline expires', async () => {
   jest.useFakeTimers()
   try {
-    const fetcher = jest.fn(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }))
+    const reading = jest.fn()
+    const cancel = jest.fn()
+    const response = stalledResponse(reading, cancel)
+    const fetcher = jest.fn(async () => response)
     const outcome = registry.probeProviderPreset(input, { fetch: fetcher as unknown as typeof fetch, timeoutMs: 25 })
-    let settled = false
-    void outcome.then(() => { settled = true })
-    await jest.advanceTimersByTimeAsync(200)
-    expect(settled).toBe(true)
-    expect(await outcome).toMatchObject({ ok: false })
+    await jest.advanceTimersByTimeAsync(24)
+    expect(reading).toHaveBeenCalled()
+    expect(response.body?.locked).toBe(true)
+    await jest.advanceTimersByTimeAsync(1)
+    await expect(outcome).resolves.toMatchObject({ ok: false })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(response.body?.locked).toBe(false)
     expect(jest.getTimerCount()).toBe(0)
   } finally { jest.useRealTimers() }
 })
 
-it('rejects cancellation promptly even when body parsing ignores the signal', async () => {
+it('rejects cancellation promptly and releases a locked catalog reader', async () => {
   const abort = new AbortController(), reason = new Error('cancel catalog read')
-  const fetcher = jest.fn(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }))
+  const reading = Promise.withResolvers<void>()
+  const cancel = jest.fn()
+  const response = stalledResponse(() => reading.resolve(), cancel)
+  const fetcher = jest.fn(async () => response)
   const outcome = registry.probeProviderPreset(input, { fetch: fetcher as unknown as typeof fetch, signal: abort.signal }).catch(error => error)
-  await Promise.resolve(); await Promise.resolve()
+  await reading.promise
   abort.abort(reason)
-  const result = await Promise.race([outcome, Promise.resolve('still waiting')])
-  // Give the cancellation boundary its promise jobs without relying on a long test timeout.
-  if (result === 'still waiting') {
-    let settled: unknown = 'still waiting'
-    void outcome.then(value => { settled = value })
-    for (let i = 0; i < 20; i++) await Promise.resolve()
-    expect(settled).toBe(reason)
-  } else expect(result).toBe(reason)
+  expect(await outcome).toBe(reason)
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(response.body?.locked).toBe(false)
   expect(fetcher).toHaveBeenCalledTimes(1)
 })

@@ -3,6 +3,7 @@ import { AbortController as NativeAbortController, AbortSignal as NativeAbortSig
 import { installAbortSignalPatch } from 'expo/src/winter/AbortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { createProviderEmbeddingAdapter, type ProviderEmbeddingAdapterDependencies } from './providerEmbeddingAdapter'
+import { MAX_PROVIDER_RESPONSE_CHARACTERS, ProviderResponseLimitError } from './providerTransportUtils'
 
 const provider: AIProvider = {
   id: 'embedding-fixture',
@@ -40,12 +41,22 @@ function adapterFor(request: ProviderEmbeddingAdapterDependencies['request']) {
 it('returns a valid provider embedding', async () => {
   const adapter = adapterFor(async () => ({
     ok: true,
-    json: async () => ({ data: [{ embedding: [0.1, 0.2] }] }),
+    text: async () => JSON.stringify({ data: [{ embedding: [0.1, 0.2] }] }),
   }) as Response)
 
   await expect(adapter.embed(provider, 'Synthetic text')).resolves.toEqual({
     embedding: [0.1, 0.2], source: 'provider', model: 'text-embedding-3-small',
   })
+})
+
+it('rejects an oversized successful embedding body before JSON parsing', async () => {
+  const cancel = jest.fn(async () => undefined)
+  const json = jest.fn(async () => ({ data: [{ embedding: [0.1] }] }))
+  const response = { ok: true, json, text: jest.fn(), body: { cancel }, headers: { get: () => String(MAX_PROVIDER_RESPONSE_CHARACTERS * 4 + 1) } } as unknown as Response
+  await expect(adapterFor(async () => response).embed(provider, 'Synthetic text'))
+    .rejects.toBeInstanceOf(ProviderResponseLimitError)
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(json).not.toHaveBeenCalled()
 })
 
 it.each([429, 503])('preserves an uncancelled HTTP %s response', async status => {
