@@ -18,6 +18,8 @@ import {
 } from './mcpHttpClient'
 import { createMcpToolAdapter } from './mcpToolAdapter'
 
+const MCP_DISCOVERY_FAILURE_CLEANUP_GRACE_MS = 250
+
 export type McpClientServer = Pick<
   McpCatalogServer,
   'id' | 'url' | 'transport' | 'status' | 'version'
@@ -228,8 +230,8 @@ export function createMcpClientAdapter(): McpClientAdapter {
       const operation = beginOperation(server, options.signal)
       const { client, controller: { signal: ownerSignal } } = operation
       try {
-        // Drain siblings after a list failure, but let cancellation or invalidation
-        // release the owner even when the transport ignores abort.
+        // Abort siblings on the first list failure and bound the time spent awaiting
+        // cleanup. The HTTP client still discards any response that arrives late.
         const listFailure = new AbortController()
         const signal = AbortSignal.any([ownerSignal, listFailure.signal])
         const listOptions = { signal, ownerSignal }
@@ -249,7 +251,7 @@ export function createMcpClientAdapter(): McpClientAdapter {
         } catch (error) {
           operation.discardDiscoveryFailure(error)
           listFailure.abort(error)
-          await Promise.allSettled(pendingLists)
+          await waitForMcpDiscoverySiblingCleanup(pendingLists, ownerSignal)
           throw error
         }
         const [tools, resources, prompts] = lists.map(result => result.items)
@@ -326,6 +328,26 @@ export function createMcpClientAdapter(): McpClientAdapter {
 
     invalidate,
     reconcile,
+  }
+}
+
+async function waitForMcpDiscoverySiblingCleanup(
+  pendingLists: readonly unknown[],
+  ownerSignal: AbortSignal,
+): Promise<void> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  let ownerAbort: (() => void) | undefined
+  const cleanupOrDeadline = new Promise<void>((resolve) => {
+    ownerAbort = () => resolve()
+    ownerSignal.addEventListener('abort', ownerAbort, { once: true })
+    timeout = setTimeout(resolve, MCP_DISCOVERY_FAILURE_CLEANUP_GRACE_MS)
+    if (ownerSignal.aborted) resolve()
+  })
+  try {
+    await Promise.race([Promise.allSettled(pendingLists), cleanupOrDeadline])
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout)
+    if (ownerAbort) ownerSignal.removeEventListener('abort', ownerAbort)
   }
 }
 

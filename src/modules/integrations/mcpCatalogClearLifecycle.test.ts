@@ -224,6 +224,68 @@ it('reports invalidation instead of a stale list failure while sibling requests 
   }
 })
 
+it('returns a failed discovery without waiting for sibling fetches that ignore abort', async () => {
+  const requests: string[] = []
+  const held: { resolve: (response: Response) => void; signal?: AbortSignal; cancel: jest.Mock; text: jest.Mock }[] = []
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const request = JSON.parse(String(init?.body))
+    requests.push(request.method)
+    const respond = (result: Record<string, unknown>) => ({
+      ok: true, status: 200, headers: { get: () => null },
+      text: async () => JSON.stringify({ jsonrpc: '2.0', id: request.id, result }),
+    }) as unknown as Response
+    if (request.method === 'server/discover') {
+      return respond({ supportedVersions: ['2026-07-28'], capabilities: { tools: {}, resources: {}, prompts: {} } })
+    }
+    if (request.method === 'tools/list') return respond({ tools: null })
+
+    const response = deferred<Response>()
+    const cancel = jest.fn().mockResolvedValue(undefined)
+    const text = jest.fn()
+    held.push({ resolve: response.resolve, signal: init?.signal ?? undefined, cancel, text })
+    return response.promise
+  })
+  const client = createMcpClientAdapter()
+  const target = { ...server(), transport: 'sse' as const }
+  const caller = new AbortController()
+  let discoveryError: unknown
+  let settled = false
+  const discovery = client.discover(target, { signal: caller.signal }).then(
+    () => { settled = true },
+    (error: unknown) => { discoveryError = error; settled = true },
+  )
+  try {
+    const settledBeforeDeadline = await Promise.race([
+      discovery.then(() => true),
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1000)),
+    ])
+    expect(settledBeforeDeadline).toBe(true)
+    expect(settled).toBe(true)
+    expect(discoveryError).toMatchObject({ message: 'MCP tools/list returned an invalid list.' })
+    expect([...requests].sort()).toEqual(['prompts/list', 'resources/list', 'tools/list'])
+    expect(held).toHaveLength(2)
+    for (const sibling of held) {
+      expect(sibling.signal?.aborted).toBe(true)
+      expect(sibling.signal?.reason).toBe(discoveryError)
+    }
+    expect(caller.signal.aborted).toBe(false)
+  } finally {
+    for (const sibling of held) {
+      const lateResponse = Object.assign(new Response(), { text: sibling.text })
+      Object.defineProperty(lateResponse, 'body', { value: { cancel: sibling.cancel } })
+      sibling.resolve(lateResponse)
+    }
+    await discovery
+    await new Promise<void>(resolve => setImmediate(resolve))
+    fetch.mockRestore()
+  }
+  for (const sibling of held) {
+    expect(sibling.cancel).toHaveBeenCalledTimes(1)
+    expect(sibling.text).not.toHaveBeenCalled()
+  }
+  expect(requests).toHaveLength(3)
+})
+
 it('records an ordinary discovery failure and renegotiates before the next catalog refresh', async () => {
   const f = failedDiscoveryFixture()
   try {
