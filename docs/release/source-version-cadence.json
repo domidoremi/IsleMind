@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.348",
-  "sourceAndroidVersionCode": 473,
-  "includedThroughCommit": "50350b1439617ec7f691deeb7eab39eb9176cf24",
+  "sourceVersion": "1.1.349",
+  "sourceAndroidVersionCode": 474,
+  "includedThroughCommit": "4efb3f7abac807cd97192a597346c044e61e7a9c",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.347",
-    "previousVersionCommit": "ba17cce2a25d0516445792621198c7e47ea65bcf",
-    "previousIncludedThroughCommit": "607755f4764a9501d388ce1f6d5ec29f29a27978",
+    "previousVersion": "1.1.348",
+    "previousVersionCommit": "62e9e970348a908ddee942400cf677feb27b378f",
+    "previousIncludedThroughCommit": "50350b1439617ec7f691deeb7eab39eb9176cf24",
     "verifiedLatestPushes": [
-      "50350b1439617ec7f691deeb7eab39eb9176cf24"
+      "4efb3f7abac807cd97192a597346c044e61e7a9c"
     ],
-    "checkpointReason": "聊天页面离开后，待发送消息和恢复中的临时附件也会阻止自动更新，直到收到发送回执、附件恢复或草稿清理。升级至源码版本 1.1.348，Android versionCode 从 472 递增至 473。聊天与更新相关 Jest 16 套 567/567；全仓 TypeScript、聊天会话、聊天能力、产品体验兼容和 Release 版本契约检查通过。Android 真机、完整应用和用户真实存储后端还没验证。"
+    "checkpointReason": "默认联网搜索响应如果过大，原先先完整读取正文再检查大小，可能造成不必要的内存占用。改为流式读取时限制响应大小，超限后及时切换备用服务。升级至源码版本 1.1.349，Android versionCode 从 473 递增至 474。联网搜索 Jest 18/18 和全仓 TypeScript 检查通过；完整应用和 Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

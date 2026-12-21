@@ -44,13 +44,13 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.348.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.349.md)
 
 ### What’s new in the source
 
 - Failed text and temporary attachments stay with the original message when recovery is needed.
 - Chat sends keep automatic updates paused until a receipt, recovery, or cleanup finishes, even after leaving the chat.
-- Adding a source excerpt after a sent message keeps temporary attachments out of the new draft.
+- Built-in web search switches to a backup service when a search response is too large.
 
 ## Documentation
 

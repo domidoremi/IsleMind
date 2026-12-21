@@ -44,13 +44,13 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.348.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.349.md)
 
 ### 現在のソースの主な変更
 
 - 送信に失敗した文章や一時添付ファイルは元のメッセージと一緒に復元され、次の下書きと混ざりません。
 - チャットを離れても、確認・復元・破棄が終わるまで自動更新を待機します。
-- 送信後に引用を追加しても、一時添付ファイルは新しい下書きに入りません。
+- 内蔵のウェブ検索は、応答が大きすぎると別の検索サービスに切り替わります。
 
 ## ドキュメント
 
