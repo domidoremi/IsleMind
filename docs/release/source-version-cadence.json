@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.359",
-  "sourceAndroidVersionCode": 484,
-  "includedThroughCommit": "e249f195ba2aab18580f731da99c390acda32042",
+  "sourceVersion": "1.1.360",
+  "sourceAndroidVersionCode": 485,
+  "includedThroughCommit": "97f01ad96460bf09e205fb4f344f92833f911d6d",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.358",
-    "previousVersionCommit": "c1cbba0b2a9f6e0e40a9dbfc3ff8023e770b5e20",
-    "previousIncludedThroughCommit": "b61c0de67b2df664105008c08f47199a54928f10",
+    "previousVersion": "1.1.359",
+    "previousVersionCommit": "33087e376dc7ef0b32f8a9b13496a06688ffb4ae",
+    "previousIncludedThroughCommit": "e249f195ba2aab18580f731da99c390acda32042",
     "verifiedLatestPushes": [
-      "e249f195ba2aab18580f731da99c390acda32042"
+      "97f01ad96460bf09e205fb4f344f92833f911d6d"
     ],
-    "checkpointReason": "服务商用量查询的响应 Content-Length 超过配置上限时，会在读取正文前立即异步取消响应体，不等待清理完成。定向 Jest 测试 17/17 和 TypeScript 检查通过；真实服务端的超限响应行为还没验证。该资源生命周期修复减少对过大应答快速拒绝后留下的网络资源，按补丁策略将源码版本从 1.1.358 升至 1.1.359，Android versionCode 从 483 递增至 484。"
+    "checkpointReason": "内容 URI 请求在取消后迟到返回或 HTTP 状态失败时，会立即异步取消未读响应体；清理不阻塞导入错误和取消。定向 Jest 测试 8/8 和 TypeScript 检查通过；Android 真机和系统 Content URI 提供者行为还没验证。该资源生命周期修复减少失败导入路径留下的响应资源，按补丁策略将源码版本从 1.1.359 升至 1.1.360，Android versionCode 从 484 递增至 485。"
   },
   "lastPublication": {
     "date": "2026-12-21",

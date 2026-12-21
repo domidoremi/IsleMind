@@ -44,10 +44,11 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.359.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.360.md)
 
 ### 当前源码更新亮点
 
+- 内容 URI 读取取消或失败时会释放未读取的响应体。
 - 超过内容长度上限的用量查询响应会在读取前取消。
 - 迟到、失败或超大的 models.dev 响应会清理未读取的响应体。
 - Tavily 抓取失败或取消后，会释放未读取的响应体。
