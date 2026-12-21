@@ -3087,6 +3087,25 @@ it.each(['staying in the editor', 'reopening the draft'] as const)(
   },
 )
 
+it('does not apply a queued removal to a new draft with the same attachment ID', async () => {
+  const file: Attachment = { id: 'saved-document:note', type: 'text', name: 'Note.txt', uri: '', mimeType: 'text/plain', size: 0, savedDocumentId: 'note' }
+  const replacement = { ...file, name: 'Updated note.txt' }
+  const onSend = jest.fn()
+  const composer = (key: string, item: Attachment) => <Composer initialDraft={key} initialDraftKey={key} initialAttachments={[item]}
+    onSend={onSend} viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  const screen = await render(composer('Original', file))
+  const remove = () => screen.getByRole('button', { name: 'chat.removeAttachment' })
+  const queuedClick = remove().props.onClick
+  await screen.rerender(composer('Edited message', replacement))
+  expect(screen.getByText(replacement.name)).toBeVisible()
+  await act(() => queuedClick({ nativeEvent: {} }))
+  expect(screen.queryByText(replacement.name)).not.toBeNull()
+  expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', 'Edited message')
+  await fireEvent.press(remove())
+  expect(screen.queryByText(replacement.name)).toBeNull()
+  expect(onSend).not.toHaveBeenCalled()
+})
+
 it.each(['before rejection', 'after rejection'] as const)('keeps both attachments when a local file is added %s', async order => {
   let rejectSend!: (error: Error) => void
   const sending = new Promise<void>((_resolve, reject) => { rejectSend = reject })

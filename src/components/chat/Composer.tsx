@@ -186,6 +186,7 @@ export function Composer({
   )
   const [content, setRenderedContent] = useState('')
   const [attachments, setRenderedAttachments] = useState<Attachment[]>([])
+  const [attachmentBatch, setAttachmentBatch] = useState(0)
   const [missingDocument, setMissingDocument] = useState<Attachment>()
   const [ownsSavedDocumentPicker, setSavedDocumentPickerOwner] = useState<() => boolean>()
   const savedDocumentChangeToPersist = useRef<{ attachment: Attachment; added: boolean } | undefined>(undefined)
@@ -477,6 +478,8 @@ export function Composer({
     setConsumedDraftKey(decision.draftKey)
     setContent(decision.content)
     if (decision.attachments.length > 0) {
+      // A draft handoff can reuse file IDs. Retire the previous buttons and their queued presses.
+      setAttachmentBatch(batch => batch + 1)
       markDraftAttachmentsChanged()
       setAttachments(decision.attachments)
     }
@@ -800,7 +803,7 @@ export function Composer({
     <ChatComposerThemeSurface themeId={canonicalThemeId} colors={colors} horizontalPadding={horizontalPadding} focused={focused}>
       <View style={{ width: '100%', position: 'relative', backgroundColor: 'transparent' }}>
       {attachments.length ? (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, paddingTop: 10 }}>
+        <View key={attachmentBatch} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, paddingTop: 10 }}>
           {attachments.map((item) => {
             const removeDisabled = draftResetPending || (!draftReady && !isTemporaryDraftAttachment(item)) || !!documentAdmission?.files.includes(item)
             const missing = item === missingDocument

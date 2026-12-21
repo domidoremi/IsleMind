@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "composer-draft-handoff-removal",
+  "createdAtMs": 1797817664628,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx"
+  ],
+  "texts": {
+    "en": "When another draft replaces the attachments in the message box, a delayed click on an old attachment can no longer remove the new one.",
+    "zh-CN": "输入框换成另一份草稿后，之前的移除操作不会再误删新草稿里的同一份附件。",
+    "ja": "入力欄が別の下書きに切り替わった後に、前の下書きでのクリックで新しい添付ファイルが外れる問題を修正しました。"
+  }
+}
