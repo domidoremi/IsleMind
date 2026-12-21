@@ -1430,6 +1430,7 @@
     "composerDraftStatus": "{{count}}/{{limit}} characters",
     "composerDraftStatusWithAttachments": "{{count}}/{{limit}} characters · {{attachments}} attachments",
     "composerDraftRemaining": "{{count}} left",
+    "composerReselectAttachments": "Remove unavailable attachments before sending. To include those files, select them again.",
     "composerTemporaryAttachments": "Images and temporary files stay in this session. Select them again after reopening the app.",
     "composerDraftExceeded": "{{count}} characters over the limit. Shorten the text to send or save. The full text is kept for this session; copy it before closing the app.",
     "attachmentUnavailable": "Attachment unavailable",

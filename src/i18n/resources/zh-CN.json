@@ -1440,6 +1440,7 @@
     "composerDraftStatus": "{{count}}/{{limit}} 字符",
     "composerDraftStatusWithAttachments": "{{count}}/{{limit}} 字符 · {{attachments}} 个附件",
     "composerDraftRemaining": "剩余 {{count}}",
+    "composerReselectAttachments": "请先移除标为不可用的附件。如需一起发送，请重新选择这些文件。",
     "composerTemporaryAttachments": "图片和临时文件仅在本次打开中保留，重新打开应用后需要重新选择。",
     "composerDraftExceeded": "超出上限 {{count}} 个字符。请缩短后发送或保存；完整文字暂存于本次打开中，关闭应用前请先复制。",
     "attachmentUnavailable": "附件不可用",

@@ -17,6 +17,7 @@ import {
   captureConversationTextAttachments,
   createConversationComposerDraftPersistence,
   createSqliteConversationRepository,
+  sanitizeAttachmentsForPersistence,
   type ConversationComposerDraftEnvelope,
 } from '@/modules/conversations'
 import { createSqliteDocumentRepository, readSavedDocumentAttachment, type DocumentRepository } from '@/modules/documents'
@@ -43,6 +44,7 @@ import type { Attachment, Conversation } from '@/types/chatContracts'
 import { Composer } from './Composer'
 import { StreamingIntentSheet } from './StreamingIntentSheet'
 import { ChatContextDraftProvider, useReadChatContextDraft } from './chatContextDraft'
+import { buildChatMessageEditPlan } from './chatMessageEditState'
 import { useChatMessageSelectionController } from './chatMessageSelectionState'
 import { cancelPendingStreamingMessage, sendActiveChatMessage, useChatStreamingSubmitActions, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
 import type { ComposerExternalSubmission } from './composerDraftState'
@@ -3096,6 +3098,63 @@ it.each(['staying in the editor', 'reopening the draft'] as const)(
     }
   },
 )
+
+it.each(['remove', 'reselect', 'still in memory'] as const)('handles the file in a reopened message edit: %s', async action => {
+  const file: Attachment = { id: 'file', type: 'pdf', name: 'Notes.pdf', uri: 'file:///notes.pdf', mimeType: 'application/pdf', size: 4, base64: 'JVBERg==' }
+  const snapshot: Attachment = { id: 'saved-document:note', type: 'text', name: 'Note', uri: '', mimeType: 'text/plain', size: 4,
+    textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'note', revision: 'v1', text: 'Body', title: 'Note', updatedAt: 1 } }
+  const live = [file, snapshot]
+  const message = { id: 'question', role: 'user' as const, content: 'Compare these', timestamp: 1, status: 'done' as const,
+    attachments: action === 'still in memory' ? live : sanitizeAttachmentsForPersistence(live) }
+  const conversation: Conversation = { id: 'edit-file', title: 'Chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
+    temperature: 0.7, maxTokens: 128, createdAt: 1, updatedAt: 2, messages: [message] }
+  const plan = buildChatMessageEditPlan(conversation, message)
+  if (!plan) throw new Error('Expected an editable user message')
+  const onSend = jest.fn()
+  mockTranslateAttachmentNames = true
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const onStop = jest.fn()
+    const composer = (streaming = false) => <Composer initialDraft={plan.draft.content} initialAttachments={plan.draft.attachments}
+      onSend={onSend} onStop={onStop} streaming={streaming} utilitiesOpen viewportHeight={800} horizontalPadding={12}
+      safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+    const screen = view = await render(composer())
+    const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    const replacement = { ...file, id: 'picked-again' }
+    if (action !== 'still in memory') {
+      expect(send()).toBeDisabled()
+      expect(send()).toHaveProp('accessibilityHint', 'chat.composerReselectAttachments')
+      expect(screen.getByText('chat.composerReselectAttachments')).toBeVisible()
+      expect(screen.getByText('chat.attachmentUnavailable')).toBeVisible()
+      await fireEvent.press(send())
+      expect(onSend).not.toHaveBeenCalled()
+      if (action === 'reselect') {
+        jest.mocked(pickDocument).mockResolvedValueOnce(replacement)
+        await fireEvent.press(screen.getByRole('button', { name: 'chat.attachFile' }))
+        expect(screen.getByRole('button', { name: 'Remove attachment Notes.pdf' })).toBeVisible()
+        expect(send()).toBeDisabled()
+      } else {
+        await screen.rerender(composer(true))
+        const stop = screen.getByRole('button', { name: 'chat.stopGenerating' })
+        expect(stop).toHaveProp('accessibilityHint', 'chat.stopGeneratingAccessibilityHint')
+        await fireEvent.press(stop)
+        expect(onStop).toHaveBeenCalledTimes(1)
+        expect(onSend).not.toHaveBeenCalled()
+        await screen.rerender(composer())
+        expect(send()).toBeDisabled()
+      }
+      await fireEvent.press(screen.getByRole('button', { name: 'Remove attachment Notes.pdf · chat.attachmentUnavailable' }))
+    }
+    expect(screen.queryByText('chat.composerReselectAttachments')).toBeNull()
+    expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', message.content)
+    expect(send()).toBeEnabled()
+    await fireEvent.press(send())
+    expect(onSend).toHaveBeenCalledWith(message.content, action === 'still in memory' ? live : action === 'reselect' ? [snapshot, replacement] : [snapshot])
+  } finally {
+    mockTranslateAttachmentNames = false
+    await view?.unmount()
+  }
+})
 
 it('does not apply a queued removal to a new draft with the same attachment ID', async () => {
   const file: Attachment = { id: 'saved-document:note', type: 'text', name: 'Note.txt', uri: '', mimeType: 'text/plain', size: 0, savedDocumentId: 'note' }

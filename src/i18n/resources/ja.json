@@ -1423,6 +1423,7 @@
     "composerDraftStatus": "{{count}}/{{limit}} 文字",
     "composerDraftStatusWithAttachments": "{{count}}/{{limit}} 文字 · 添付 {{attachments}} 件",
     "composerDraftRemaining": "残り {{count}}",
+    "composerReselectAttachments": "送信前に利用できない添付ファイルを外してください。添付する場合は、ファイルを選び直してください。",
     "composerTemporaryAttachments": "画像と一時ファイルは今回のセッション内のみ保持されます。アプリを開き直した後は再選択してください。",
     "composerDraftExceeded": "上限を {{count}} 文字超えています。送信・保存するには短くしてください。全文は今回の起動中のみ保持されるため、アプリを閉じる前にコピーしてください。",
     "attachmentUnavailable": "添付できません",

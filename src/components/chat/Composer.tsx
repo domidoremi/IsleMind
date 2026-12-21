@@ -46,6 +46,7 @@ import {
   CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT,
   CONVERSATION_TEXT_ATTACHMENT_LIMIT,
   ConversationTextAttachmentLimitError,
+  attachmentHasPayload,
   isConversationTextAttachment,
 } from '@/modules/conversations'
 import { DocumentAttachmentError } from '@/modules/documents'
@@ -123,6 +124,11 @@ const COMPOSER_DOCK_CONTROL_SIZE = ISLE_MIN_TOUCH_TARGET
 const COMPOSER_INPUT_WEB_SCROLLBAR_PROPS = Platform.OS === 'web'
   ? ({ className: 'composer-input-no-scrollbar' } as Record<string, unknown>)
   : undefined
+
+function isUnavailableFile(attachment: Attachment): boolean {
+  // Reopened messages keep file metadata; document snapshots and references have their own send path.
+  return !isConversationTextAttachment(attachment) && !attachmentHasPayload(attachment)
+}
 
 export function Composer({
   compactEditing = false,
@@ -327,7 +333,8 @@ export function Composer({
     voiceInput.state.phase === 'success' ||
     voiceHardUnavailable
   )
-  const blockedAttachmentEntry = attachments.find((attachment) => !isConversationTextAttachment(attachment) && !isMultimodalEntryAvailable(attachment.type === 'image' ? 'image' : 'file'))
+  const hasUnavailableFiles = attachments.some(isUnavailableFile)
+  const blockedAttachmentEntry = attachments.find((attachment) => attachmentHasPayload(attachment) && !isMultimodalEntryAvailable(attachment.type === 'image' ? 'image' : 'file'))
   const blockedAttachmentPolicy = blockedAttachmentEntry
     ? multimodalEntryPolicy(blockedAttachmentEntry.type === 'image' ? 'image' : 'file')
     : null
@@ -337,9 +344,9 @@ export function Composer({
   const hasSendableDraft = !!content.trim() || attachments.length > 0
   const hasBlockedAttachment = !!blockedAttachmentPolicy
   const sendBusy = sending || documentSendPending
-  const sendAvailable = draftReady && !disabled && !sending && !hasBlockedAttachment
+  const sendAvailable = draftReady && !disabled && !sending && !hasBlockedAttachment && !hasUnavailableFiles
   const canSend = sendAvailable && !documentSendPending && hasSendableDraft && !draftOverLimit
-  const hasRestoredSendableDraft = draftReady && hasSendableDraft
+  const hasRestoredSendableDraft = draftReady && hasSendableDraft && !hasUnavailableFiles
   const showStopAction = streaming && !hasRestoredSendableDraft
   const canPickSavedDocument = draftReady && !disabled && !sending
     && contextTextAttachments.length < CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT
@@ -367,14 +374,16 @@ export function Composer({
   const sendButtonAccessibilityHint = showStopAction
     ? t('chat.stopGeneratingAccessibilityHint')
     : sendBusy
-    ? t('chat.sendingAccessibilityHint')
-    : disabled
-      ? t('chat.sendMessageUnavailableAccessibilityHint')
-      : draftRestoreHint ?? (!hasSendableDraft
-        ? t('chat.sendMessageEmptyAccessibilityHint')
-        : streaming
-          ? t('chat.keepTypingAccessibilityHint')
-          : t('chat.sendMessageAccessibilityHint'))
+      ? t('chat.sendingAccessibilityHint')
+      : disabled
+        ? t('chat.sendMessageUnavailableAccessibilityHint')
+        : draftRestoreHint ?? (hasUnavailableFiles
+          ? t('chat.composerReselectAttachments')
+          : !hasSendableDraft
+            ? t('chat.sendMessageEmptyAccessibilityHint')
+            : streaming
+              ? t('chat.keepTypingAccessibilityHint')
+              : t('chat.sendMessageAccessibilityHint'))
   const trigger = getActiveTrigger(content)
   const hasCommands = commands.length > 0
   const showInlineCommand = showCommandAction && hasCommands
@@ -669,7 +678,7 @@ export function Composer({
     // A native change event can reach the editor before React renders the new value.
     const text = editor.currentText()
     const files = readCurrentAttachments()
-    if (text.length > COMPOSER_MAX_LENGTH || (!text.trim() && files.length === 0)) return
+    if (text.length > COMPOSER_MAX_LENGTH || (!text.trim() && files.length === 0) || files.some(isUnavailableFile)) return
     // A streaming choice must keep the input until the user decides what to do with it.
     const retainDraft = !!(streaming && onSendWhileStreaming) || files.some(item => item.savedDocumentId !== undefined)
     const releaseDocumentSend = retainDraft ? claimDocumentSend(text, files) : undefined
@@ -828,6 +837,7 @@ export function Composer({
           {attachments.map((item) => {
             const removeDisabled = draftResetPending || (!draftReady && !isTemporaryDraftAttachment(item)) || !!documentAdmission?.files.includes(item)
             const missing = item === missingDocument
+            const unavailable = isUnavailableFile(item)
             const identity = item.savedDocumentId && attachments.some(other => other.savedDocumentId
               && other.savedDocumentId !== item.savedDocumentId && other.name === item.name) ? item.savedDocumentId : undefined
             return <IslePressable
@@ -839,7 +849,7 @@ export function Composer({
               }}
               accessibilityRole="button"
               accessibilityLabel={t(missing ? 'chat.savedDocuments.removeMissingAttachment' : 'chat.removeAttachment', {
-                name: identity ? `${item.name} · ${identity}` : item.name,
+                name: unavailable ? `${item.name} · ${t('chat.attachmentUnavailable')}` : identity ? `${item.name} · ${identity}` : item.name,
               })}
               accessibilityHint={removeDisabled ? draftRestoreHint ?? t('chat.sendingAccessibilityHint') : t('chat.removeAttachmentAccessibilityHint', { name: item.name })}
               accessibilityState={{ disabled: removeDisabled }}
@@ -871,6 +881,9 @@ export function Composer({
                 <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 11, fontWeight: '700', maxWidth: attachmentLabelMaxWidth }}>
                   {missing ? t('chat.savedDocuments.missingAttachment', { name: item.name }) : item.name}
                 </Text>
+                {unavailable ? <Text style={{ color: colors.ui.tone.warning.foreground, fontSize: 11, maxWidth: attachmentLabelMaxWidth }}>
+                  {t('chat.attachmentUnavailable')}
+                </Text> : null}
                 {identity ? <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: colors.textSecondary, fontSize: 11, maxWidth: attachmentLabelMaxWidth }}>
                   {identity}
                 </Text> : null}
@@ -879,8 +892,10 @@ export function Composer({
           })}
         </View>
       ) : null}
-      {hasTemporaryDraftAttachments(attachments) ? <Text testID="composer-temporary-attachments" style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, paddingHorizontal: 12, paddingTop: 6 }}>
-        {t('chat.composerTemporaryAttachments')}
+      {hasTemporaryDraftAttachments(attachments) ? <Text testID="composer-temporary-attachments"
+        accessibilityLiveRegion={hasUnavailableFiles ? 'polite' : undefined}
+        style={{ color: hasUnavailableFiles ? colors.ui.tone.warning.foreground : colors.textSecondary, fontSize: 11, lineHeight: 16, paddingHorizontal: 12, paddingTop: 6 }}>
+        {t(hasUnavailableFiles ? 'chat.composerReselectAttachments' : 'chat.composerTemporaryAttachments')}
       </Text> : null}
       {pickingAttachment ? <View accessible accessibilityRole="progressbar" accessibilityLabel={t('chat.attachmentPickerPending')}
         accessibilityState={{ busy: true }} accessibilityLiveRegion="polite"

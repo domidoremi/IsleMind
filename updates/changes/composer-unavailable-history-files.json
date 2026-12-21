@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "composer-unavailable-history-files",
+  "createdAtMs": 1797823825652,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json"
+  ],
+  "texts": {
+    "en": "When you edit an old message, chat marks files it can no longer send. Remove them or select them again so they are not silently left out.",
+    "zh-CN": "编辑旧消息时，聊天框会标出无法发送的附件，提示你移除或重新选择，避免漏发。",
+    "ja": "過去のメッセージを編集すると、送信できなくなった添付ファイルに印が付きます。送信漏れを防ぐため、削除するか選び直すよう案内します。"
+  }
+}
