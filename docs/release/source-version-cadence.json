@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.341",
-  "sourceAndroidVersionCode": 466,
-  "includedThroughCommit": "f79391fc6a5b4de9e4cf9ac0336c92ec174a3f1f",
+  "sourceVersion": "1.1.342",
+  "sourceAndroidVersionCode": 467,
+  "includedThroughCommit": "e5aaa04ccb493b640ad66891a58e4a20637174e1",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.340",
-    "previousVersionCommit": "ea8d7b90702ac75b5cf71ce6f7c6bcb7e762faf1",
-    "previousIncludedThroughCommit": "e5bdb81c27d471c18b6c1b04aed4ffb4ca60073a",
+    "previousVersion": "1.1.341",
+    "previousVersionCommit": "03d8fed00eadc922d496d1015ba82e483e920987",
+    "previousIncludedThroughCommit": "f79391fc6a5b4de9e4cf9ac0336c92ec174a3f1f",
     "verifiedLatestPushes": [
-      "2978b37f3e6ece79de6bc6183256e12010093bab",
-      "2e4425e240156f10301254bef0ff72f1b0e119c9",
-      "f79391fc6a5b4de9e4cf9ac0336c92ec174a3f1f"
+      "76da71fd167ed541883708a6ea18d5b8860f6501",
+      "59534a53cf6f49f31bbde700e2f940ae88052d49",
+      "e5aaa04ccb493b640ad66891a58e4a20637174e1"
     ],
-    "checkpointReason": "编辑带附件的消息时，旧文件和文档可能混入新草稿并被保存，排队的移除操作也可能误删同 ID 的新附件。两项修复关系到草稿内容的正确性，合并升补丁版本 1.1.341，Android versionCode 从 465 递增至 466。附件交接、文档、来源与持久化等 11 套 Jest 502/502，搜索草稿等 31 项定向回归、全仓 TypeScript 和产品兼容检查通过。纯文本编辑继续保留原附件。完整应用、浏览器系统文件选择框、Android 真机和读屏体验还没验证。"
+    "checkpointReason": "网页版从相册或相机选到视频会生成错误的图片附件，文件超限和图片类型错误会误报权限问题，保留原图时还可能给未命名的非 JPEG 图片标上 JPG 后缀。这些修复关系到附件内容和提示的准确性，合并升补丁版本 1.1.342，Android versionCode 从 466 递增至 467。附件与聊天回归 6 套 Jest 356/356，提示队列 2 套 21/21，命名修复后附件相关 4 套 110/110，全仓 TypeScript、产品兼容和三语资源差异检查通过。离线 Chrome 通过 Expo Web 选择器验证相册和拍照入口拒绝 WebM、重新选择未命名 PNG、临时地址释放。完整应用、实机相机及 Android、iOS 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

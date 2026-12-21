@@ -47,12 +47,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.341.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.342.md)
 
 ### 当前源码更新亮点
 
+- 聊天附件超过 20 MB 时会显示大小限制。在相册里选错文件时，会提示重新选择图片。
 - 编辑带附件的消息时，之前的选择和移除操作不会再改动新草稿的附件。
-- 草稿预览在发送时会锁定文档。重新选择文档后，之前的点击不会误删它。
 
 ## 文档
 
