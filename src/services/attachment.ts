@@ -6,9 +6,16 @@ import { throwIfAborted } from '@/core/abortSignal'
 import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import type { Attachment, AttachmentType } from '@/types/chatContracts'
 import { smartCompressImage } from './imageCompression'
-import { assertImportFileSize, assertImportFileSizeByUri, deleteTemporaryImportCopy, MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
+import { assertImportFileSize, assertImportFileSizeByUri, deleteTemporaryImportCopy, isFileTooLargeError, MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
 
 const DOCUMENT_MIME_TYPES = ['image/*', 'application/pdf', 'text/*', 'application/json', 'application/javascript', 'application/xml', 'text/xml']
+
+export function classifyAttachmentPickerFailure(error: unknown): 'too-large' | 'unsupported-type' | 'unavailable' {
+  if (isFileTooLargeError(error)) return 'too-large'
+  // Expo Web rejects unsupported media with a message, without a separate error code.
+  if (error instanceof Error && error.message.startsWith('Unsupported file type:')) return 'unsupported-type'
+  return 'unavailable'
+}
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`

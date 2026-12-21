@@ -88,7 +88,10 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke
 jest.mock('@/components/ui/ProviderBrandIcon', () => ({ ProviderBrandIcon: () => null }))
 jest.mock('@/components/ui/HighFrameSpinner', () => ({ HighFrameSpinner: () => null }))
 jest.mock('./theme-surfaces/ChatThemeSurfaces', () => ({ ChatComposerThemeSurface: require('react-native').View }))
-jest.mock('@/services/attachment', () => ({ pickDocument: jest.fn(), pickImage: jest.fn(), takePhoto: jest.fn() }))
+jest.mock('@/services/attachment', () => ({
+  classifyAttachmentPickerFailure: jest.requireActual<typeof import('@/services/attachment')>('@/services/attachment').classifyAttachmentPickerFailure,
+  pickDocument: jest.fn(), pickImage: jest.fn(), takePhoto: jest.fn(),
+}))
 jest.mock('@/services/speech', () => ({
   useLocalAudioRecorder: () => ({ recorder: mockVoiceRecorder, durationMillis: 0 }),
   getAudioRecordingAvailability: () => 'available',
@@ -3239,6 +3242,27 @@ it('keeps a file added after reset without restoring the rejected draft', async 
     notifyConversationComposerDraftReset()
     releaseConversationComposerDraftPersistence(persistence)
   }
+})
+
+it.each([
+  { entry: 'chat.attachFile', picker: pickDocument, error: 'error.fileTooLarge', message: 'chat.fileTooLarge20' },
+  { entry: 'chat.attachImage', picker: pickImage, error: 'error.fileTooLarge', message: 'chat.fileTooLarge20' },
+  { entry: 'chat.attachCamera', picker: takePhoto, error: 'Unsupported file type: expected an image.', message: 'chat.attachmentImageRequired' },
+  { entry: 'chat.attachImage', picker: pickImage, error: 'Unsupported file type: text/plain. Only images and videos are supported.', message: 'chat.attachmentImageRequired' },
+  { entry: 'chat.attachCamera', picker: takePhoto, error: 'Camera permission is required to take a photo.', message: 'chat.attachmentPickerFailedMessage' },
+])('explains $entry failure with $message and keeps the draft editable', async ({ entry, picker, error, message }) => {
+  jest.mocked(picker).mockRejectedValueOnce(new Error(error))
+  const view = await render(<Composer initialDraft="Keep this" onSend={jest.fn()} utilitiesOpen viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  try {
+    const choose = () => view.getByRole('button', { name: entry })
+    const before = mockToast.mock.calls.length
+    await fireEvent.press(choose())
+    expect(mockToast).toHaveBeenCalledTimes(before + 1)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'chat.attachmentPickerFailed', message }))
+    expect(view.getByLabelText('chat.inputAccessibility')).toHaveProp('value', 'Keep this')
+    expect(choose()).not.toBeDisabled()
+  } finally { await view.unmount() }
 })
 
 it.each(['selected', 'cancelled', 'failed'] as const)('opens only one attachment picker at a time and allows another after it is %s', async outcome => {

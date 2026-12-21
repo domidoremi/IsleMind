@@ -7,7 +7,7 @@ import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboard
 import { useTranslation } from 'react-i18next'
 import { AppIcon, appIconStroke, type AppIconName } from '@/components/ui/AppIcon'
 import type { Attachment, CommandReference } from '@/types/chatContracts'
-import { pickDocument, pickImage, takePhoto } from '@/services/attachment'
+import { classifyAttachmentPickerFailure, pickDocument, pickImage, takePhoto } from '@/services/attachment'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { useAccessibilityFocus } from '@/hooks/useAccessibilityFocus'
@@ -598,14 +598,16 @@ export function Composer({
         markDraftAttachmentsChanged(isTemporaryDraftAttachment(attachment))
         setAttachments((items) => [...items, attachment])
       }
-    } catch {
+    } catch (error) {
       if (!isCurrent()) return
-      // Picker APIs resolve with null for an intentional cancellation; only rejected operations reach this feedback path.
+      const reason = classifyAttachmentPickerFailure(error)
       dialog.toast({
         title: t('chat.attachmentPickerFailed'),
-        message: t('chat.attachmentPickerFailedMessage'),
+        message: reason === 'too-large' ? t('chat.fileTooLarge20')
+          : reason === 'unsupported-type' && (entry === 'image' || entry === 'camera') ? t('chat.attachmentImageRequired')
+          : t('chat.attachmentPickerFailedMessage'),
         tone: 'danger',
-        dedupeKey: 'chat-attachment-picker-failed',
+        replaceKey: 'chat-attachment-picker-failed',
       })
     }
   }

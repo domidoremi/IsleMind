@@ -1,0 +1,25 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "attachment-picker-failure-feedback",
+  "createdAtMs": 1797820695149,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json",
+    "src/services/attachment.ts"
+  ],
+  "texts": {
+    "en": "Chat now shows the 20 MB limit for oversized files. If you select a non-image from the photo picker, it asks you to choose an image instead of checking permissions.",
+    "zh-CN": "添加的文件过大时，聊天框会提示 20 MB 上限。用相册或相机选到其他类型的文件时，会提醒你重新选择图片。",
+    "ja": "大きすぎるファイルを添付すると、チャットに上限の 20 MB が表示されます。写真やカメラの選択画面で画像以外を選ぶと、画像を選び直すよう案内します。"
+  }
+}
