@@ -74,10 +74,10 @@ const { loadContextCapacity } = jest.requireMock('@/bootstrap/contextCapacityRun
   loadContextCapacity: jest.Mock
 }
 
-function view(overrides: { modelContextWindow?: number; sourceManifest?: AssistantContextPlanReceiptSource[] } = {}) {
+function view(overrides: { capturedAt?: number; modelContextWindow?: number; sourceManifest?: AssistantContextPlanReceiptSource[] } = {}) {
   return projectContextCapacity({
     runId: 'run-1',
-    capturedAt: 1_700_000_000_000,
+    capturedAt: overrides.capturedAt ?? 1_700_000_000_000,
     receipt: {
       schema: ASSISTANT_CONTEXT_PLAN_RECEIPT_SCHEMA,
       providerId: 'fixture-provider',
@@ -164,6 +164,21 @@ describe('ContextCapacitySheet', () => {
     expect(screen.toJSON()).toBeNull()
     expect(loadContextCapacity).not.toHaveBeenCalled()
   })
+
+  it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER])(
+    'keeps the recorded run visible at timestamp %s even when its date cannot be displayed', async capturedAt => {
+      const i18n = i18next.createInstance()
+      await i18n.init({ lng: 'en', resources: { en: { translation: require('@/i18n/resources/en.json') } }, interpolation: { escapeValue: false } })
+      mockTranslation = i18n.t
+      const recorded = view({ capturedAt })
+      const screen = await render(<ContextCapacityContent state={{ kind: 'ready', view: recorded }} />)
+      const time = capturedAt > 8_640_000_000_000_000 ? '—' : new Date(capturedAt).toLocaleString('en')
+      expect(screen.getByTestId('chat-context-recorded-identity')).toHaveTextContent(
+        i18n.t('chat.contextCapacity.recordedIdentity', { time, id: 'run-1' }),
+      )
+      expect(recorded.capturedAt).toBe(capturedAt)
+    },
+  )
 
   it('renders one row per fragment type and marks counted sources as unmeasured', async () => {
     loadContextCapacity.mockResolvedValue({ kind: 'ready', view: view() })

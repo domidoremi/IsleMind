@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "context-recorded-date-range",
+  "createdAtMs": 1797814577630,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/ContextCapacitySheet.tsx",
+    "src/components/settings/ConversationContextWorkspace.tsx"
+  ],
+  "texts": {
+    "en": "Chat and settings now show “—” if the date of a recorded context plan is out of range. The original record stays intact.",
+    "zh-CN": "上下文记录的日期超出可显示范围时，聊天面板和设置页会显示“—”，原记录保持不变。",
+    "ja": "コンテキストの記録日時が表示可能な範囲を超える場合、チャットと設定画面に「—」を表示します。元の記録は変更されません。"
+  }
+}

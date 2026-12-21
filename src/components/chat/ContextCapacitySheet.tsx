@@ -21,6 +21,7 @@ import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import { usageRouteIdentity } from '@/presentation/features/settings/usageNavigation'
+import { usageDateTime } from '@/presentation/features/settings/usageExecutionPresentation'
 import { CONVERSATION_TEXT_ATTACHMENT_LIMIT, ConversationTextAttachmentLimitError } from '@/modules/conversations'
 import { ContextCapacitySources } from './ContextCapacitySources'
 import { useRecordedContextCapacity } from './useRecordedContextCapacity'
@@ -360,7 +361,7 @@ function CapacityReport({ view, preview, reportedInput, selectedType, openReport
         {`${view.providerId} · ${view.model} · ${t('chat.contextCapacity.estimatedOnly')}`}
       </Text>
       {!preview ? <Text testID="chat-context-recorded-identity" style={[styles.measurementHint, { color: colors.textTertiary }]}>
-        {t('chat.contextCapacity.recordedIdentity', { time: new Date(view.capturedAt).toLocaleString(i18n.language), id: view.runId })}
+        {t('chat.contextCapacity.recordedIdentity', { time: usageDateTime(view.capturedAt, i18n.language), id: view.runId })}
       </Text> : null}
       {!preview ? <View testID="chat-context-reported-input" style={styles.reported}>
         <Text style={[styles.previewHint, { color: colors.textSecondary }]}>{t('chat.contextCapacity.reportedInput', {

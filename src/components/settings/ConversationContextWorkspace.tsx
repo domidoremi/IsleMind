@@ -18,6 +18,7 @@ import { Text, TextInput } from '@/components/ui/AppText'
 import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
+import { usageDateTime } from '@/presentation/features/settings/usageExecutionPresentation'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useSettingsDraft, useSettingsLeave, useSettingsLifetime } from './SettingsEditBoundary'
@@ -199,7 +200,7 @@ export function ConversationContextWorkspace({
         <IsleButton label={t('common.retry')} onPress={refreshCapacity} />
       </View> : null}
       {capacity.kind === 'ready' ? <Text style={[typography.body, { color: colors.textSecondary }]}>
-        {t('usage.contextRecordedAt', { time: new Date(capacity.view.capturedAt).toLocaleString(i18n.language) })}
+        {t('usage.contextRecordedAt', { time: usageDateTime(capacity.view.capturedAt, i18n.language) })}
       </Text> : null}
       {capacity.kind === 'ready' && capacity.view.contextPolicy ? <Text testID="context-captured-policy" style={[typography.body, { color: colors.textSecondary }]}>
         {t('usage.contextCapturedPolicy', {

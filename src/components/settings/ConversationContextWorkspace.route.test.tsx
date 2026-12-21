@@ -45,7 +45,8 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: Object.assign(
 ) }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({
-  t: (key: string, values?: { ratio?: number; threshold?: string; used?: string; reached?: string }) => {
+  t: (key: string, values?: { ratio?: number; threshold?: string; used?: string; reached?: string; time?: string }) => {
+    if (key === 'usage.contextRecordedAt') return key + ': ' + values?.time
     if (key === 'usage.contextEffectivePolicy') return `${key}: ${values?.ratio}%`
     if (key === 'usage.contextTriggerPreview') return `${key}: ${values?.threshold}/${values?.used} ${values?.reached}`
     return key
@@ -134,20 +135,21 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
   const target = conversation('chat%2Fpart', 'Literal escape conversation', 0.55)
   const other = conversation('chat/part', 'Slash conversation', 0.85)
   const reportedAttempt = 'attempt%2Fpart'
+  const capturedAt = 8_640_000_000_000_001
   const usage = createSqliteUsageRecordRepository(storage.provider)
   const makeAttempt = (id: string, owner: string, upstreamModel: string, inputTokens: number): UsageRecord => ({
     schema: 'islemind.usage-record.v1', id, attemptIdentity: id, conversationId: owner, runId: 'fixture-run',
-    occurredAt: 10, completedAt: 11, providerId: 'fixture', providerName: 'Captured connection', requestedModel: 'fixture', upstreamModel,
+    occurredAt: capturedAt, completedAt: capturedAt + 1, providerId: 'fixture', providerName: 'Captured connection', requestedModel: 'fixture', upstreamModel,
     operationSource: 'chat', dataSource: 'live-provider', measurementSource: 'provider', status: 'success', durationMs: 1, attempt: 0,
     attemptReason: 'initial', tokens: { inputTokens, outputTokens: 8 }, costProvenance: 'unavailable',
-    execution: { schema: 'islemind.request-execution.v1', logicalRequestId: 'shared-request', requestStartedAt: 10 },
+    execution: { schema: 'islemind.request-execution.v1', logicalRequestId: 'shared-request', requestStartedAt: capturedAt },
   })
   mockReadAttempt.mockImplementation(createUsageStatisticsService(usage).detail)
   mockRepository = createSqliteConversationRepository(storage.provider)
   bindConversationStorePersistence(conversationStorePersistence)
-  mockLoadCapacity.mockResolvedValue({ kind: 'ready', reportedInput: { attemptId: reportedAttempt, tokens: 40, recordedAt: 11 }, view: {
+  mockLoadCapacity.mockResolvedValue({ kind: 'ready', reportedInput: { attemptId: reportedAttempt, tokens: 40, recordedAt: capturedAt + 1 }, view: {
     schema: 'islemind.context-capacity-view.v1', status: 'measured', measurement: 'estimated',
-    runId: 'fixture-run', capturedAt: 10, providerId: 'fixture', model: 'fixture',
+    runId: 'fixture-run', capturedAt, providerId: 'fixture', model: 'fixture',
     contextWindowTokens: 2000, inputBudgetTokens: 1400, requestBudgetTokens: 1000, estimatedMessageTokens: 800,
     reservedTokens: 600, usedTokens: 1200, remainingTokens: 200, usedRatio: 1200 / 1400,
     tokensUntilCompaction: 100, activeContextTokens: 1200,
@@ -179,6 +181,7 @@ it('reads, previews, saves, opens and returns from the exact imported conversati
     await fireEvent.press(await view.findByRole('button', { name: 'usage.contextSettings' }))
     expect(await view.findByText(target.title)).toBeVisible()
     expect(mockLoadCapacity).toHaveBeenCalledWith(target.id, expect.objectContaining({ aborted: false }))
+    expect(view.getByText('usage.contextRecordedAt: —')).toBeVisible()
     expect(view.getByTestId('context-effective-policy')).toHaveTextContent('usage.contextEffectivePolicy: 55%')
     expect(view.getByTestId('context-threshold-input')).toHaveProp('value', '55')
     await fireEvent.press(view.getByRole('button', { name: 'usage.contextPreview' }))
