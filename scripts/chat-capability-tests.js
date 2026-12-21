@@ -324,8 +324,11 @@ function assertChatPresentationCatalog() {
   assert.doesNotMatch(chatEmptyStateSource, /ProductInteractionMode|PRODUCT_MODE_SHOW_EMPTY_STATE_CONTENT|\bagent\b|\bcompanion\b/, 'the rendered empty state has no historical runtime-mode branch')
   assert.ok(chatEmptyStateSource.includes('accessibilityLabel={actionLabel}') && chatEmptyStateSource.includes('accessibilityHint={actionHint}') && chatEmptyStateSource.includes('onPress={navigation.trigger}'), 'provider recovery preserves its accessible command contract')
   assert.ok(animatedNavigationIconSource.includes("'provider-key': 'provider-key'"), 'navigation preserves the semantic provider-key glyph through AppIcon')
-  assert.match(chatEntryTasksSource, /!ready \? [\s\S]*<IsleButton testID="chat-entry-connection"[\s\S]*label=\{t\(hasProvider \? 'settings.syncModels' : 'chat.connectProvider'\)\}/, 'first-run setup gives an accessible connection or model recovery action only when needed')
-  assert.ok(chatSetupWorkspaceSource.includes('onModelPress={openAiConfiguration}') && chatSetupWorkspaceSource.includes('onOpenModelPicker={openAiConfiguration}'), 'the setup header and composer share the in-context AI configuration route')
+  assert.match(chatEntryTasksSource, /\{ready \? <View testID="chat-entry-task-choices"[\s\S]*?<\/View> : <IsleButton testID="chat-entry-connection"[\s\S]*?label=\{t\(hasProvider \? 'settings.providerManagement' : 'settingsUx.addConnection'\)\}/, 'first-run setup offers provider management or a new connection only when no model is ready')
+  assert.ok(chatSetupWorkspaceSource.includes('const setupNeedsConfiguration = !setupState.hasAvailableModel')
+    && chatSetupWorkspaceSource.includes('onModelPress={setupNeedsConfiguration && showSetupEmptyState ? undefined : openAiConfiguration}')
+    && chatSetupWorkspaceSource.includes('onModelSelectorPress={setupNeedsConfiguration ? openAiConfiguration : undefined}')
+    && chatSetupWorkspaceSource.includes('onOpenModelPicker={openAiConfiguration}'), 'the header and composer share the configuration route without duplicating the first-run header action')
   assert.ok(chatSetupWorkspaceSource.includes('<ChatEntryTasks') && chatSetupWorkspaceSource.includes('onConfigure={openAiConfiguration}') && chatEntryTasksSource.includes('onPress={onConfigure}'), 'the first-run CTA reuses the in-context AI configuration sheet without adding a new route')
   assert.equal(CHAT_EMPTY_STATE_MIN_TOUCH_TARGET, 44, 'empty-state provider, starter, and status actions share the accessible mobile touch target')
   assert.equal((appIconSource.match(/'provider-key': KeySquare,/g) ?? []).length, 1, 'the canonical AppIcon registry maps provider-key to the path-only KeySquare glyph')
@@ -364,8 +367,10 @@ function assertChatPresentationCatalog() {
   assert.equal(composerSource.includes('generationGateSummary'), false, 'Composer leaves future media generation gate names in the action-triggered boundary details')
   assert.equal(composerSource.includes('generationReadinessSummary'), false, 'Composer leaves future media generation readiness counts in the action-triggered boundary details')
   assert.equal(composerSource.includes('multimodalCapabilityNoticeWithGenerationGate'), false, 'Composer omits the removed image/video generation threshold copy')
-  assert.ok(composerSource.includes("disabled={!isMultimodalEntryAvailable('image')}"), 'Composer disables image affordances through Chat multimodal policy')
-  assert.ok(composerSource.includes("disabled={!isMultimodalEntryAvailable('file')}"), 'Composer disables file affordances through Chat multimodal policy')
+  for (const entry of ['image', 'camera', 'file']) {
+    assert.ok(composerSource.includes(`disabled={pickingAttachment || !isMultimodalEntryAvailable('${entry}')}`),
+      `Composer disables the ${entry} picker while busy or blocked by Chat multimodal policy`)
+  }
   assert.ok(composerSource.includes("!recording && !isMultimodalEntryAvailable('voice')"), 'Composer disables voice affordances through Chat multimodal policy')
   assert.ok(composerSource.includes('hasBlockedAttachment'), 'Composer blocks sending draft attachments that become unsupported after a mode/model change')
 
