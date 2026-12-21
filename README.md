@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.343.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.344.md)
 
 ### What’s new in the source
 
+- You can still stop a reply if your next message is too long. On the web, sending just a file no longer brings back cleared text.
 - Chat flags empty files and missing attachments in older messages before you send.
-- Chat shows the 20 MB file limit and asks you to choose an image if the photo picker returns another file type.
 
 ## Documentation
 

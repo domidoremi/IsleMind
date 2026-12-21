@@ -47,12 +47,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.343.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.344.md)
 
 ### 現在のソースの主な変更
 
+- 次のメッセージが長すぎても返信の生成を停止できます。Web 版で添付ファイルだけを送った後も、消した本文は復元されません。
 - 空のファイルを選ぶと、選び直すよう案内します。過去のメッセージを編集するときは、送信できない添付ファイルに印が付きます。
-- チャットの添付ファイルが 20 MB を超えると上限が表示され、写真の選択画面で画像以外を選ぶと選び直すよう案内されます。
 
 ## ドキュメント
 

@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.343",
-  "sourceAndroidVersionCode": 468,
-  "includedThroughCommit": "8332d7f2290b22beff79adffa7bdd562902b9917",
+  "sourceVersion": "1.1.344",
+  "sourceAndroidVersionCode": 469,
+  "includedThroughCommit": "7f7b04b4b39a23eb9553b9b9db6e1b9a7a0df80b",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.342",
-    "previousVersionCommit": "a3c898ef13523ad0430c11e266e4cc5f48cf9e7a",
-    "previousIncludedThroughCommit": "e5aaa04ccb493b640ad66891a58e4a20637174e1",
+    "previousVersion": "1.1.343",
+    "previousVersionCommit": "8ec03cbf7ae0a9a4287f9dac1c96343ed1951ceb",
+    "previousIncludedThroughCommit": "8332d7f2290b22beff79adffa7bdd562902b9917",
     "verifiedLatestPushes": [
-      "30d9268c3088b6003d4c1075a8c68ee538e40ee3",
-      "61569446a39c45ec22fede640a1fde6e2b14c83f",
-      "8332d7f2290b22beff79adffa7bdd562902b9917"
+      "c1f4fbd4101c46f3736ca6c604e3bcbcb7c7d88d",
+      "51301d5e5a6104c5cb27aefa24b7726dff7b838a",
+      "7f7b04b4b39a23eb9553b9b9db6e1b9a7a0df80b"
     ],
-    "checkpointReason": "聊天时选到空文件、重新打开应用后编辑附件只剩文件名的旧消息，都可能导致发送内容缺少附件。两项修复合并升补丁版本 1.1.343，Android versionCode 从 467 递增至 468。空文件相关 Jest 6 套 407/407，历史附件相关 8 套 536/536，补充停止生成和读屏断言后复查输入与配置入口 3 套 186/186。全仓 TypeScript、三语资源差异、聊天和多模态能力、产品兼容检查通过。应用重启后的端到端流程、真机和实际读屏还没验证。"
+    "checkpointReason": "修复输入下一条消息时无法停止回复，以及网页版只发附件后旧文字再次出现的问题。两项修复直接影响聊天和草稿保存，合并升补丁版本 1.1.344，Android versionCode 从 468 递增至 469。停止生成相关 Jest 7 套 364/364，附件与草稿相关 9 套 431/431，Web 存储适配和所有权 2 套 13/13。全仓 TypeScript、聊天会话、聊天能力、多模态和产品兼容检查通过。并发保存使用共享存储模拟，完整浏览器和真机流程还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
