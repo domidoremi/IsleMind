@@ -584,6 +584,7 @@ async function readBoundedUsageResponse(
 ): Promise<string> {
   const declaredLength = Number(response.headers.get('content-length'))
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    void response.body?.cancel().catch(() => undefined)
     throw recipeError('response_too_large', 'Provider usage response exceeds the byte limit')
   }
   const reader = response.body?.getReader?.()

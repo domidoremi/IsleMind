@@ -239,6 +239,22 @@ describe('provider usage query execution deadline', () => {
     })).rejects.toMatchObject({ code: 'response_too_large' })
   })
 
+  it('cancels a response that exceeds its declared byte limit before reading the body', async () => {
+    const cancel = jest.fn(() => new Promise<void>(() => undefined))
+    const text = jest.fn(async () => '12345')
+    const response = {
+      ...usageResponse(200, text, { 'content-length': '5' }),
+      body: { cancel },
+    } as unknown as Response
+    const executor = createProviderUsageQueryRecipeExecutor({ request: async () => response })
+
+    await expect(executor.query({
+      ...usageQueryInput, recipe: { ...usageQueryInput.recipe, maxResponseBytes: 4 },
+    })).rejects.toMatchObject({ code: 'response_too_large' })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(text).not.toHaveBeenCalled()
+  })
+
   it('bounds a pending stream cancellation after the response byte limit is exceeded', async () => {
     const deadline = captureUsageDeadline()
     let markCancelling: () => void = () => undefined
