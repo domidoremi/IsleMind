@@ -1,5 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy'
-import { readBlobImportBase64, readUtf8ImportFile } from './boundedImportFile'
+import { assertImportFileSizeByUri, readBlobImportBase64, readUtf8ImportFile } from './boundedImportFile'
 import { readContentUriUtf8 } from './contentUriReader'
 
 jest.mock('expo-file-system/legacy', () => ({
@@ -88,6 +88,26 @@ it('does not start a native read after cancellation during metadata resolution',
   expect(FileSystem.getInfoAsync).toHaveBeenCalledWith(uri)
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(readContentUriUtf8).not.toHaveBeenCalled()
+})
+
+it.each(['read', 'size check'] as const)('stops waiting for native metadata after %s cancellation', async operation => {
+  const controller = new AbortController()
+  let finishMetadata!: (info: Awaited<ReturnType<typeof FileSystem.getInfoAsync>>) => void
+  const metadata = new Promise<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>(resolve => {
+    finishMetadata = resolve
+  })
+  jest.mocked(FileSystem.getInfoAsync).mockReturnValueOnce(metadata)
+  const pending = operation === 'read'
+    ? readUtf8ImportFile(uri, { limitBytes: 8, signal: controller.signal })
+    : assertImportFileSizeByUri(uri, { limitBytes: 8, signal: controller.signal })
+
+  expect(FileSystem.getInfoAsync).toHaveBeenCalledWith(uri)
+  controller.abort()
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  finishMetadata({ exists: true, uri, size: 2, isDirectory: false, modificationTime: 0 })
+  await metadata
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
 it.each(['web', 'native', 'content fallback'] as const)('does not encode a late %s read after cancellation', async source => {

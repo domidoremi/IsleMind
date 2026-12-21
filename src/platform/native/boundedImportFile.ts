@@ -17,9 +17,11 @@ export async function assertImportFileSizeByUri(
   options: {
     size?: number
     limitBytes: number
+    signal?: AbortSignal
   },
 ): Promise<number | undefined> {
-  const size = await resolveImportFileSize(uri, options.size)
+  const size = await resolveImportFileSize(uri, options.size, options.signal)
+  throwIfAborted(options.signal)
   assertImportFileSize(size, options.limitBytes)
   return size
 }
@@ -48,7 +50,11 @@ export async function readUtf8ImportFile(
     assertUtf8TextSize(text, options.limitBytes)
     return text
   }
-  const size = await assertImportFileSizeByUri(uri, options)
+  const size = await assertImportFileSizeByUri(uri, {
+    size: options.size,
+    limitBytes: options.limitBytes,
+    signal: options.signal,
+  })
   throwIfAborted(options.signal)
   let text: string
   try {
@@ -114,19 +120,41 @@ export function formatImportSizeLimit(limitBytes: number): string {
 async function resolveImportFileSize(
   uri: string,
   declaredSize: number | undefined,
+  signal?: AbortSignal,
 ): Promise<number | undefined> {
   if (typeof declaredSize === 'number' && Number.isFinite(declaredSize) && declaredSize >= 0) {
     return declaredSize
   }
   try {
-    const info = await FileSystem.getInfoAsync(uri)
+    const info = await awaitWithAbort(FileSystem.getInfoAsync(uri), signal)
     if (!info.exists) return undefined
     return typeof info.size === 'number' && Number.isFinite(info.size) && info.size >= 0
       ? info.size
       : undefined
   } catch {
+    throwIfAborted(signal)
     return undefined
   }
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  // The legacy Expo metadata API cannot be cancelled, so stop waiting when the caller aborts.
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      try {
+        throwIfAborted(signal)
+      } catch (error) {
+        reject(error)
+      }
+    }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  })
 }
 
 function isTemporaryImportCopyUri(uri: string | undefined | null): uri is string {

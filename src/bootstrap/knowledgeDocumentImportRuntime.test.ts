@@ -116,6 +116,34 @@ it('imports a browser Markdown file with an empty MIME type through the gesture-
   }
 })
 
+it('ends a native knowledge-file import when metadata lookup is cancelled', async () => {
+  let finishMetadata!: (info: Awaited<ReturnType<typeof FileSystem.getInfoAsync>>) => void
+  let enterMetadata!: () => void
+  const metadataStarted = new Promise<void>(resolve => { enterMetadata = resolve })
+  const metadata = new Promise<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>(resolve => {
+    finishMetadata = resolve
+  })
+  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: 'notes.txt', uri: 'file:///documents/notes.txt', mimeType: 'text/plain', lastModified: 0,
+  }] })
+  jest.mocked(FileSystem.getInfoAsync).mockImplementationOnce(() => {
+    enterMetadata()
+    return metadata
+  })
+  const controller = new AbortController()
+  const pending = importKnowledgeFile(undefined, undefined, { signal: controller.signal })
+
+  await metadataStarted
+  controller.abort()
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  finishMetadata({ exists: true, uri: 'file:///documents/notes.txt', size: 2, isDirectory: false, modificationTime: 0 })
+  await metadata
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(mockInitialize).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
+})
+
 it('does not load credentials or read a browser file over the limit', async () => {
   const file = new BrowserFile(['small test payload'], 'oversized.txt', { type: 'text/plain' })
   Object.defineProperty(file, 'size', { value: MAX_IMPORT_TEXT_FILE_BYTES + 1 })

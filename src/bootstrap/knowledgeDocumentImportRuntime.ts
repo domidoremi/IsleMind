@@ -86,6 +86,7 @@ export async function importKnowledgeFile(
     const resolvedSize = (await assertImportFileSizeByUri(asset.uri, {
       size: asset.file?.size ?? asset.size,
       limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
+      signal,
     })) ?? asset.size ?? 0
     throwIfAborted(signal)
     if (resolveProvider) {
