@@ -17,9 +17,13 @@ export function createModelsDevCatalogAdapter(fetcher: typeof fetch = fetch) {
             const response = await fetcher(MODELS_DEV_API_URL, {
               method: 'GET', credentials: 'omit', headers: { Accept: 'application/json' }, signal: controller.signal,
             })
+            const contentLength = Number(response.headers.get('content-length'))
+            if (controller.signal.aborted || !response.ok || contentLength > MODELS_DEV_MAX_RESPONSE_CHARS) {
+              cancelUnreadResponseBody(response)
+            }
             throwIfAborted(controller.signal)
             if (!response.ok) throw new Error('models.dev catalog request failed.')
-            if (Number(response.headers.get('content-length')) > MODELS_DEV_MAX_RESPONSE_CHARS) throw new Error('models.dev catalog is too large.')
+            if (contentLength > MODELS_DEV_MAX_RESPONSE_CHARS) throw new Error('models.dev catalog is too large.')
             const text = await response.text()
             throwIfAborted(controller.signal)
             if (text.length > MODELS_DEV_MAX_RESPONSE_CHARS) throw new Error('models.dev catalog is too large.')
@@ -35,4 +39,8 @@ export function createModelsDevCatalogAdapter(fetcher: typeof fetch = fetch) {
       } finally { if (timer !== undefined) clearTimeout(timer) }
     },
   })
+}
+
+function cancelUnreadResponseBody(response: Response): void {
+  void response.body?.cancel().catch(() => undefined)
 }

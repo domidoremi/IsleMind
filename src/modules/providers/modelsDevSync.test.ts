@@ -107,10 +107,12 @@ it('bounds requests including uncooperative transports and ignores late results'
   expect(await pending).toBe('failed')
   expect(f.fetcher.mock.calls[0][1].signal.aborted).toBe(true)
   const text = jest.fn().mockResolvedValue(JSON.stringify(raw))
-  resolve({ ok: true, headers: { get: () => null }, text })
+  const cancel = jest.fn(() => Promise.resolve())
+  resolve({ ok: true, headers: { get: () => null }, text, body: { cancel } })
   await Promise.resolve()
   await Promise.resolve()
   expect(text).not.toHaveBeenCalled()
+  expect(cancel).toHaveBeenCalledTimes(1)
   expect(f.publish).not.toHaveBeenCalled()
   expect(f.writeCache).not.toHaveBeenCalled()
 })
@@ -144,19 +146,25 @@ it.each(['http', 'size', 'body-size', 'body', 'json'])('releases invalid %s resp
   jest.useFakeTimers()
   const f = fixture()
   const abort = jest.fn()
+  const cancel = jest.fn(() => Promise.resolve())
   const text = jest.fn().mockResolvedValue(problem === 'json' ? 'not-json'
     : problem === 'body-size' ? ' '.repeat(MODELS_DEV_MAX_RESPONSE_CHARS + 1) : JSON.stringify(raw))
   if (problem === 'body') text.mockRejectedValueOnce(new Error('body read failed'))
   f.fetcher.mockImplementationOnce(async (_url, { signal }) => {
     signal.addEventListener('abort', abort)
     return { ok: problem !== 'http', status: 503,
-      headers: { get: () => problem === 'size' ? String(MODELS_DEV_MAX_RESPONSE_CHARS + 1) : null }, text }
+      headers: { get: () => problem === 'size' ? String(MODELS_DEV_MAX_RESPONSE_CHARS + 1) : null }, text, body: { cancel } }
   })
   expect(await f.sync.refresh()).toBe('failed')
   expect(f.publish).not.toHaveBeenCalled()
   expect(f.writeCache).not.toHaveBeenCalled()
-  if (problem === 'http' || problem === 'size') expect(text).not.toHaveBeenCalled()
-  else expect(text).toHaveBeenCalledTimes(1)
+  if (problem === 'http' || problem === 'size') {
+    expect(text).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledTimes(1)
+  } else {
+    expect(text).toHaveBeenCalledTimes(1)
+    expect(cancel).not.toHaveBeenCalled()
+  }
   expect(f.fetcher.mock.calls[0][1].signal.aborted).toBe(true)
   expect(abort).toHaveBeenCalledTimes(1)
   expect(jest.getTimerCount()).toBe(0)
