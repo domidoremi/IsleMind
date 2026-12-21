@@ -1637,6 +1637,7 @@
       "draftDocumentsHint": "知識検索とは別に、現在保存されている本文を使います。本文の推定値は下のメッセージ合計に含まれています。送信時に保存済みの内容を再度読み取ります。",
       "draftDocumentEstimate": "{{count}} 文字 · 本文は約 {{tokens}} トークン",
       "removeDraftDocument": "今回の添付から外す",
+      "draftRemovalUnavailable": "今は文書を外せません。しばらくしてからもう一度お試しください。",
       "draftDocumentsFailed": "選択した文書を読み取れないため、容量の推定を表示していません。利用できない文書を外すか、更新して再試行してください。下書きは変わりません。",
       "historyDocuments": "履歴には文書のスナップショットが {{count}} 件あります。保存された本文をメッセージと共に推定し、元の文書は読み直しません。",
       "draftIdentity": "{{model}} · 下書き {{count}} 文字",

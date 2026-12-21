@@ -377,6 +377,7 @@ it.each(['attachment chip', 'context review'] as const)('preserves the draft aft
     expect(input()).toHaveProp('editable', false)
     expect(input()).toHaveProp('accessibilityHint', 'chat.draftResetting')
     expect(rendered.getByRole('button', { name: 'chat.removeAttachment' })).toBeDisabled()
+    expect(readDraft?.()?.removeTextAttachment).toBeUndefined()
     expect(send()).toBeDisabled()
     await fireEvent.press(send())
     expect(onSend).not.toHaveBeenCalled()
@@ -2103,6 +2104,7 @@ it.each(['composer', 'context review'] as const)('keeps the rejected draft and d
     expect(readDocument).toHaveBeenCalledWith(document.documentId, expect.anything())
     expect(input()).toHaveProp('value', text)
     expect(input()).toHaveProp('editable', false)
+    expect(readDraft?.()?.removeTextAttachment).toBeUndefined()
     if (surface === 'composer') {
       const removeDocument = screen.getByRole('button', { name: 'chat.removeAttachment' })
       expect(removeDocument).toBeDisabled()

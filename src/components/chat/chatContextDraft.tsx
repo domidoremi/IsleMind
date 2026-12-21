@@ -12,37 +12,52 @@ export interface ChatContextDraft {
   readonly removeTextAttachment?: (attachment: Attachment) => boolean
 }
 
+type DocumentState = { readonly revision: number; readonly canRemove: boolean }
+const noDocuments: DocumentState = { revision: 0, canRemove: false }
+const emptySelection: readonly Attachment[] = []
+
 /** Private to one mounted Chat workspace; draft text never enters a global store. */
 const ChatContextDraftContext = createContext<{
   register: (read: () => ChatContextDraft) => () => void
   read: () => ChatContextDraft | undefined
-  subscribePresence: (listener: () => void) => () => void
+  subscribeState: (listener: () => void) => () => void
   getPresence: () => ComposerDraftPresence
-  publishPresence: () => void
+  getDocumentState: () => DocumentState
+  publishState: () => void
 } | undefined>(undefined)
 
 export function ChatContextDraftProvider({ children, scopeKey }: { children: ReactNode; scopeKey?: string }) {
   const access = useMemo(() => {
     let reader: (() => ChatContextDraft) | undefined
     let presence: ComposerDraftPresence = 'loading'
+    let documents = noDocuments
+    let selection = emptySelection
     const listeners = new Set<() => void>()
-    const publishPresence = () => {
+    const publishState = () => {
       const draft = reader?.()
       const next = !draft?.ready ? 'loading' : draft.text.trim() || draft.attachmentCount > 0 ? 'draft' : 'empty'
-      if (next === presence) return
+      const attachments = draft?.ready && draft.textAttachments ? draft.textAttachments : emptySelection
+      const changed = selection !== attachments && (selection.length !== attachments.length
+        || selection.some((item, index) => item !== attachments[index]))
+      const canRemove = attachments.length > 0 && !!draft?.removeTextAttachment
+      if (changed || canRemove !== documents.canRemove) {
+        selection = attachments
+        documents = { revision: documents.revision + (changed ? 1 : 0), canRemove }
+      } else if (next === presence) return
       presence = next
       for (const listener of listeners) listener()
     }
     return {
       register(read: () => ChatContextDraft) {
         reader = read
-        publishPresence()
-        return () => { if (reader === read) { reader = undefined; publishPresence() } }
+        publishState()
+        return () => { if (reader === read) { reader = undefined; publishState() } }
       },
       read: () => reader?.(),
-      subscribePresence(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
+      subscribeState(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
       getPresence: () => presence,
-      publishPresence,
+      getDocumentState: () => documents,
+      publishState,
     }
   }, [scopeKey])
   return <ChatContextDraftContext.Provider value={access}>{children}</ChatContextDraftContext.Provider>
@@ -52,7 +67,7 @@ export function usePublishChatContextDraft(draft: ChatContextDraft) {
   const access = useContext(ChatContextDraftContext)
   const latest = useRef(draft)
   // Only committed input is observable. Updating text does not rerender Chat.
-  useLayoutEffect(() => { latest.current = draft; access?.publishPresence() }, [access, draft.ready, draft.text, draft.attachmentCount,
+  useLayoutEffect(() => { latest.current = draft; access?.publishState() }, [access, draft.ready, draft.text, draft.attachmentCount,
     draft.captureUnchangedDraft, draft.textAttachments, draft.removeTextAttachment])
   useLayoutEffect(() => access?.register(() => latest.current), [access])
 }
@@ -64,9 +79,18 @@ export function useReadChatContextDraft() {
 const subscribeMissingDraft = () => () => undefined
 const missingDraftPresence = (): ComposerDraftPresence => 'loading'
 
-/** Presence alone is reactive; private text remains an on-demand read. */
+const missingDocumentState = () => noDocuments
+
+/** Only selection changes invalidate the preview. Lock changes do not require another document read. */
+export function useChatContextDraftDocumentState() {
+  const access = useContext(ChatContextDraftContext)
+  return useSyncExternalStore(access?.subscribeState ?? subscribeMissingDraft,
+    access?.getDocumentState ?? missingDocumentState, access?.getDocumentState ?? missingDocumentState)
+}
+
+/** Private text remains an on-demand read. */
 export function useChatContextDraftPresence() {
   const access = useContext(ChatContextDraftContext)
-  return useSyncExternalStore(access?.subscribePresence ?? subscribeMissingDraft,
+  return useSyncExternalStore(access?.subscribeState ?? subscribeMissingDraft,
     access?.getPresence ?? missingDraftPresence, access?.getPresence ?? missingDraftPresence)
 }

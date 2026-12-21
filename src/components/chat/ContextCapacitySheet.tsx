@@ -27,7 +27,7 @@ import { CONVERSATION_TEXT_ATTACHMENT_LIMIT, ConversationTextAttachmentLimitErro
 import { ContextCapacitySources } from './ContextCapacitySources'
 import { useRecordedContextCapacity } from './useRecordedContextCapacity'
 import { ToolDeclarationReport } from './ToolDeclarationReport'
-import { useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
+import { useChatContextDraftDocumentState, useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
 import type {
   ContextCapacityNotice,
   ContextCapacitySegment,
@@ -73,6 +73,8 @@ function OpenCapacitySheet({ conversationId, onClose }: OpenCapacitySheetProps) 
   const [draftRequest, setDraftRequest] = useState(0)
   const [draftRead, setDraftRead] = useState<{ status: 'loading' | 'ready' | 'failed' | 'too-large'; source: ChatContextDraft | undefined }>()
   const readDraft = useReadChatContextDraft()
+  const documentState = useChatContextDraftDocumentState()
+  const [refusedState, setRefusedState] = useState<typeof documentState>()
   const conversation = useChatStore(state => state.conversations.find(item => item.id === conversationId))
   const providers = useSettingsStore(state => state.providers)
   const settings = useSettingsStore(state => state.settings)
@@ -93,6 +95,8 @@ function OpenCapacitySheet({ conversationId, onClose }: OpenCapacitySheetProps) 
     if (mode !== 'draft') return
     const controller = new AbortController()
     const source = readDraft?.()
+    setSelectedType(undefined)
+    setRefusedState(undefined)
     setDraftRead({ status: 'loading', source })
     setDraftSnapshot(undefined)
     void readDraftContextTextAttachments(source?.ready ? source.textAttachments ?? [] : [], { signal: controller.signal }).then(textAttachments => {
@@ -105,7 +109,7 @@ function OpenCapacitySheet({ conversationId, onClose }: OpenCapacitySheetProps) 
       setDraftRead({ status, source })
     })
     return () => controller.abort()
-  }, [mode, draftRequest, readDraft])
+  }, [mode, draftRequest, readDraft, documentState.revision])
 
   function closeCurrentView() {
     if (selectedType) setSelectedType(undefined)
@@ -213,6 +217,9 @@ function OpenCapacitySheet({ conversationId, onClose }: OpenCapacitySheetProps) 
             {draftDocuments.length ? <View testID="chat-context-draft-documents" style={{ gap: 8 }}>
               <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>{t('chat.contextCapacity.draftDocuments')}</Text>
               <Text style={[styles.previewHint, { color: colors.textSecondary }]}>{t('chat.contextCapacity.draftDocumentsHint')}</Text>
+              {!documentState.canRemove || refusedState === documentState ? <Text accessibilityLiveRegion="polite" style={[styles.previewHint, { color: colors.textSecondary }]}>
+                {t('chat.contextCapacity.draftRemovalUnavailable')}
+              </Text> : null}
               {draftDocuments.map(document => {
                 const { attachment, detail, title, documentId } = document
                 const name = draftDocuments.some(other => other !== document && other.title === title)
@@ -223,10 +230,12 @@ function OpenCapacitySheet({ conversationId, onClose }: OpenCapacitySheetProps) 
                   {detail ? <Text testID={`chat-context-draft-document-cost-${attachment.id}`} style={[styles.previewHint, { color: colors.textSecondary }]}>
                     {t('chat.contextCapacity.draftDocumentEstimate', { count: detail.characters, tokens: detail.estimatedTokens })}
                   </Text> : null}
-                  <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.removeAttachment', { name })}
-                    disabled={!draftSource?.removeTextAttachment} onPress={() => {
-                      readDraft?.()?.removeTextAttachment?.(attachment)
-                      showDraft()
+                  {/* A queued accessibility click must not follow a reused attachment ID. */}
+                  <IslePressable key={documentState.revision} accessibilityRole="button" accessibilityLabel={t('chat.removeAttachment', { name })}
+                    disabled={!documentState.canRemove} onPress={() => {
+                      const current = readDraft?.()
+                      if (!current?.textAttachments?.includes(attachment)) return
+                      if (!current.removeTextAttachment?.(attachment)) setRefusedState(documentState)
                     }} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' }}>
                     <Text style={[styles.previewHint, { color: colors.ui.icon.accentForeground }]}>{t('chat.contextCapacity.removeDraftDocument')}</Text>
                   </IslePressable>

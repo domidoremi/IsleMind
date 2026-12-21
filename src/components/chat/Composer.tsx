@@ -270,12 +270,14 @@ export function Composer({
     return true
   }, [markDraftAttachmentsChanged, persistSavedDocumentEditsImmediately, readCurrentAttachments, setAttachments])
   const removeContextTextAttachment = useCallback((attachment: Attachment) => {
-    if (!draftReady || disabled || sending || sendingRef.current || getConversationComposerDraftResetStatus().pending) return false
+    // A press can arrive before the send or reset lock renders.
+    if (sendingRef.current || getConversationComposerDraftResetStatus().pending) return false
     // A stale review must not remove a newly selected attachment with the same ID.
     return isConversationTextAttachment(attachment) && removeDraftAttachment(attachment)
-  }, [disabled, draftReady, removeDraftAttachment, sending])
+  }, [removeDraftAttachment])
   usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length, captureUnchangedDraft,
-    textAttachments: contextTextAttachments, removeTextAttachment: removeContextTextAttachment })
+    textAttachments: contextTextAttachments,
+    removeTextAttachment: draftReady && !disabled && !sending && !draftResetPending ? removeContextTextAttachment : undefined })
   const editor = useComposerLongDraftEditor({
     value: content,
     onValueChange: setContent,

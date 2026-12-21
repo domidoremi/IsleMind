@@ -1654,6 +1654,7 @@
       "draftDocumentsHint": "使用当前已保存正文，与知识检索分开。正文估算已包含在下方消息总量中；发送时会重新读取保存版本。",
       "draftDocumentEstimate": "{{count}} 字符 · 正文约 {{tokens}} tokens",
       "removeDraftDocument": "从本轮移除",
+      "draftRemovalUnavailable": "暂时无法移除文档，请稍后重试。",
       "draftDocumentsFailed": "无法读取所选文档，暂不显示容量估算。请移除失效文档或刷新重试；草稿保持不变。",
       "historyDocuments": "历史中有 {{count}} 份文档快照，其正文随历史消息估算；不会重新读取原文档。",
       "draftIdentity": "{{model}} · 草稿 {{count}} 字符",

@@ -526,10 +526,16 @@ describe('explicit saved-document context review', () => {
     body: 'Private committed body'.repeat(80), createdAt: 1, updatedAt: 2 }
   const originalChat = useChatStore.getState()
   const originalSettings = useSettingsStore.getState()
-  function Harness({ conversationId = 'review-chat', initialAttachments = [selected] }: { conversationId?: string; initialAttachments?: Attachment[] }) {
+  function Harness({ conversationId = 'review-chat', initialAttachments = [selected], locked, allowRemove }: {
+    conversationId?: string; initialAttachments?: Attachment[]; locked?: boolean; allowRemove?: () => boolean
+  }) {
     const [attachments, setAttachments] = useState(initialAttachments)
     usePublishChatContextDraft({ ready: true, text: 'Keep this question', attachmentCount: attachments.length, textAttachments: attachments,
-      removeTextAttachment: target => { setAttachments(items => items.filter(item => item !== target)); return true } })
+      removeTextAttachment: locked ? undefined : target => {
+        if (allowRemove && !allowRemove()) return false
+        setAttachments(items => items.filter(item => item !== target))
+        return true
+      } })
     return <ContextCapacitySheet visible conversationId={conversationId} onClose={jest.fn()} />
   }
   beforeEach(() => {
@@ -564,6 +570,82 @@ describe('explicit saved-document context review', () => {
     await fireEvent.press(screen.getByTestId('chat-context-tab-recorded'))
     expect(screen.getByTestId('chat-context-recorded-report')).toBeTruthy()
     expect(loadContextCapacity).toHaveBeenCalledTimes(1)
+  })
+
+  it('disables removal while the composer is locked and retries a refused edit without rereading the document', async () => {
+    const remove = jest.fn(() => false)
+    const sheet = (locked: boolean) => <ChatContextDraftProvider><Harness locked={locked} allowRemove={remove} /></ChatContextDraftProvider>
+    const screen = await render(sheet(true))
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await screen.findByTestId('chat-context-draft-report')
+    const cost = screen.getByRole('progressbar').props.accessibilityValue.now
+    const action = () => screen.getByLabelText('chat.removeAttachment')
+    const hint = 'chat.contextCapacity.draftRemovalUnavailable'
+    expect(action()).toBeDisabled()
+    expect(screen.getByText(hint)).toBeTruthy()
+    await screen.rerender(sheet(false))
+    expect(action()).toBeEnabled()
+    expect(screen.queryByText(hint)).toBeNull()
+    await fireEvent.press(action())
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(hint)).toBeTruthy()
+    expect(screen.getByRole('progressbar').props.accessibilityValue.now).toBe(cost)
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
+    remove.mockReturnValue(true)
+    await fireEvent.press(action())
+    expect(screen.queryByTestId('chat-context-draft-documents')).toBeNull()
+    expect(screen.queryByText(hint)).toBeNull()
+    expect(screen.getByRole('progressbar').props.accessibilityValue.now).toBeLessThan(cost)
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes a reselected document with the same ID without rereading on typing or removing its replacement', async () => {
+    const replacement = { ...selected }
+    const remove = jest.fn((_item: Attachment) => true)
+    mockGetDocument.mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, revision: 'r2', title: 'Replacement' })
+    function Selection({ item, text }: { item: Attachment; text: string }) {
+      usePublishChatContextDraft({ ready: true, text, attachmentCount: 1, textAttachments: [item], removeTextAttachment: remove })
+      return null
+    }
+    const sheet = (item: Attachment, text: string) => <ChatContextDraftProvider>
+      <Selection item={item} text={text} /><ContextCapacitySheet visible conversationId="review-chat" onClose={jest.fn()} />
+    </ChatContextDraftProvider>
+    const screen = await render(sheet(selected, 'Question'))
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await screen.findByText(saved.title)
+    const stalePress = screen.getByLabelText('chat.removeAttachment').props.onClick
+    await screen.rerender(sheet(selected, 'Edited question'))
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
+    await screen.rerender(sheet(replacement, 'Edited question'))
+    await screen.findByText('Replacement')
+    await act(() => stalePress({ nativeEvent: {} }))
+    expect(remove).not.toHaveBeenCalled()
+    expect(mockGetDocument.mock.calls.map(([id]) => id)).toEqual(['doc', 'doc'])
+    await fireEvent.press(screen.getByLabelText('chat.removeAttachment'))
+    expect(remove.mock.calls[0][0]).toBe(replacement)
+  })
+
+  it('retires a pending preview if the composer finishes sending its selected document', async () => {
+    const pending = Promise.withResolvers<typeof saved>()
+    mockGetDocument.mockReturnValueOnce(pending.promise)
+    function Selection({ sent }: { sent: boolean }) {
+      usePublishChatContextDraft({ ready: true, text: sent ? '' : 'Question', attachmentCount: sent ? 0 : 1,
+        textAttachments: sent ? [] : [selected] })
+      return null
+    }
+    const sheet = (sent: boolean) => <ChatContextDraftProvider>
+      <Selection sent={sent} /><ContextCapacitySheet visible conversationId="review-chat" onClose={jest.fn()} />
+    </ChatContextDraftProvider>
+    const screen = await render(sheet(false))
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
+    const signal = mockGetDocument.mock.calls[0][1].signal
+    await screen.rerender(sheet(true))
+    expect(signal.aborted).toBe(true)
+    await act(() => pending.resolve(saved))
+    expect(screen.queryByText(saved.title)).toBeNull()
+    expect(screen.queryByTestId('chat-context-draft-documents')).toBeNull()
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
   })
 
   it('explains the combined character limit and refreshes the estimate after removing one document', async () => {

@@ -1647,6 +1647,7 @@
       "draftDocumentsHint": "Uses the currently saved text, separately from knowledge retrieval. The text estimate is already included in the message total below. Send reads the saved version again.",
       "draftDocumentEstimate": "{{count}} characters · about {{tokens}} text tokens",
       "removeDraftDocument": "Remove from this turn",
+      "draftRemovalUnavailable": "You cannot remove documents right now. Try again in a moment.",
       "draftDocumentsFailed": "Could not read the selected documents. The capacity estimate is withheld. Remove unavailable documents or refresh to retry. Your draft is unchanged.",
       "historyDocuments": "History contains {{count}} document snapshots. Their saved text is estimated with the messages; original documents are not read again.",
       "draftIdentity": "{{model}} · {{count}} draft characters",

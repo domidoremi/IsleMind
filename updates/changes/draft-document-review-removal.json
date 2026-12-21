@@ -1,0 +1,26 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "draft-document-review-removal",
+  "createdAtMs": 1797817127137,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/Composer.tsx",
+    "src/components/chat/ContextCapacitySheet.tsx",
+    "src/components/chat/chatContextDraft.tsx",
+    "src/i18n/resources/en.json",
+    "src/i18n/resources/ja.json",
+    "src/i18n/resources/zh-CN.json"
+  ],
+  "texts": {
+    "en": "Draft preview now disables document removal while sending. If removal is refused, the estimate stays visible. A delayed click can no longer remove a document you selected again.",
+    "zh-CN": "发送时，草稿预览会禁用文档移除按钮。暂时无法移除时会提示并保留估算。重新选择文档后，之前的点击不会误删它。",
+    "ja": "送信中は下書きプレビューの文書を外すボタンを無効にします。外せない場合も推定値は残ります。文書を選び直す前のクリックで新しい選択が取り消される問題を修正しました。"
+  }
+}
