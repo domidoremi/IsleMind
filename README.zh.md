@@ -47,12 +47,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.344.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.345.md)
 
 ### 当前源码更新亮点
 
+- 网页版刷新页面前，如果排队的附件可能丢失，会先提醒你。
 - 下一条消息太长时，仍能停止当前回复。网页版只发附件后，已清空的文字不会再出现。
-- 聊天时会提示你重选空文件。编辑旧消息时，无法发送的附件会标出来。
 
 ## 文档
 

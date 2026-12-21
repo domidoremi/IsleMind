@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.344",
-  "sourceAndroidVersionCode": 469,
-  "includedThroughCommit": "7f7b04b4b39a23eb9553b9b9db6e1b9a7a0df80b",
+  "sourceVersion": "1.1.345",
+  "sourceAndroidVersionCode": 470,
+  "includedThroughCommit": "212050b8729a1186756588a37e4ab39c7a02fbac",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.343",
-    "previousVersionCommit": "8ec03cbf7ae0a9a4287f9dac1c96343ed1951ceb",
-    "previousIncludedThroughCommit": "8332d7f2290b22beff79adffa7bdd562902b9917",
+    "previousVersion": "1.1.344",
+    "previousVersionCommit": "1ab52e809701648b8aeff2dfc04c4daaea504eb3",
+    "previousIncludedThroughCommit": "7f7b04b4b39a23eb9553b9b9db6e1b9a7a0df80b",
     "verifiedLatestPushes": [
-      "c1f4fbd4101c46f3736ca6c604e3bcbcb7c7d88d",
-      "51301d5e5a6104c5cb27aefa24b7726dff7b838a",
-      "7f7b04b4b39a23eb9553b9b9db6e1b9a7a0df80b"
+      "7a25a670e9e35ff956c1f733a0b435ac74532b3a",
+      "212050b8729a1186756588a37e4ab39c7a02fbac"
     ],
-    "checkpointReason": "修复输入下一条消息时无法停止回复，以及网页版只发附件后旧文字再次出现的问题。两项修复直接影响聊天和草稿保存，合并升补丁版本 1.1.344，Android versionCode 从 468 递增至 469。停止生成相关 Jest 7 套 364/364，附件与草稿相关 9 套 431/431，Web 存储适配和所有权 2 套 13/13。全仓 TypeScript、聊天会话、聊天能力、多模态和产品兼容检查通过。并发保存使用共享存储模拟，完整浏览器和真机流程还没验证。"
+    "checkpointReason": "网页版排队的临时附件在切换聊天、等待写入或等待恢复时可能因刷新而丢失。两项修复补齐这些阶段的离开提醒，合并升补丁版本 1.1.345，Android versionCode 按约定从 469 递增至 470。待恢复附件相关 Jest 8 套 411/411，纯图片排队相关 8 套 386/386；全仓 TypeScript、聊天会话、多模态和产品兼容检查通过。离线 Chrome 使用内存存储和真实草稿模块、React 队列钩子验证刷新确认及解除时机。完整应用、真实持久化后端、移动端和关闭标签页还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

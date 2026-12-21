@@ -47,12 +47,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.344.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.345.md)
 
 ### What’s new in the source
 
+- If refreshing the page could lose a queued attachment, the web app now warns you first.
 - You can still stop a reply if your next message is too long. On the web, sending just a file no longer brings back cleared text.
-- Chat flags empty files and missing attachments in older messages before you send.
 
 ## Documentation
 
