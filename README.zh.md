@@ -44,10 +44,11 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.361.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.362.md)
 
 ### 当前源码更新亮点
 
+- 提供商探测超时或取消后，迟到响应会被清理。
 - 即使传输层忽略取消信号，服务商请求也会按时超时并清理迟到响应。
 - 内容 URI 读取取消或失败时会释放未读取的响应体。
 - 超过内容长度上限的用量查询响应会在读取前取消。

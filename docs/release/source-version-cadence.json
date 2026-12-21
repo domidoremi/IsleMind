@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.361",
-  "sourceAndroidVersionCode": 486,
-  "includedThroughCommit": "606e03a81f2fda1ac12d533b230f2ed3983e1da2",
+  "sourceVersion": "1.1.362",
+  "sourceAndroidVersionCode": 487,
+  "includedThroughCommit": "c0fb0d81579cb5da02f60f82b08478bea246a0cf",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.360",
-    "previousVersionCommit": "ed982426201a1e15eda03ff90eb9c0b38ac31e4d",
-    "previousIncludedThroughCommit": "97f01ad96460bf09e205fb4f344f92833f911d6d",
+    "previousVersion": "1.1.361",
+    "previousVersionCommit": "a410c840d5762fb254e83bcc821e9a5c86ac1cb4",
+    "previousIncludedThroughCommit": "606e03a81f2fda1ac12d533b230f2ed3983e1da2",
     "verifiedLatestPushes": [
-      "606e03a81f2fda1ac12d533b230f2ed3983e1da2"
+      "c0fb0d81579cb5da02f60f82b08478bea246a0cf"
     ],
-    "checkpointReason": "共享服务商请求适配器现在对响应头等待实施硬截止时间；忽略取消的传输即使迟到返回，也会异步取消未读响应体。共享工具测试 7/7、模型发现 12/12、嵌入 24/24、媒体适配器 42/42 和 TypeScript 检查通过；真实服务及 Android 真机还没验证。该修复改善服务商请求超时与响应资源释放，按补丁策略将源码版本从 1.1.360 升至 1.1.361，Android versionCode 从 485 递增至 486。"
+    "checkpointReason": "服务商探测请求在截止时间或调用方取消之后收到响应头时，会立即异步取消迟到响应的未读响应体，不再让它进入模型目录读取流程。提供商探测 Jest 测试 72/72 和 TypeScript 检查通过；真实服务端和 Android 真机还没验证。该修复改善探测超时后的资源清理，按补丁策略将源码版本从 1.1.361 升至 1.1.362，Android versionCode 从 486 递增至 487。"
   },
   "lastPublication": {
     "date": "2026-12-21",
