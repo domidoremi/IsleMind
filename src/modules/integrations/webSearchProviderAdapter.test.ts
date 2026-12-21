@@ -85,6 +85,27 @@ it('bounds streamed RSS before allocating the whole body and continues without a
   expect(primary.text).not.toHaveBeenCalled()
 })
 
+it('preserves UTF-8 characters split across bounded RSS chunks', async () => {
+  const rss = '<rss><channel><item><title>東京の検索結果</title><link>https://example.com/result</link></item></channel></rss>'
+  const bytes = new TextEncoder().encode(rss)
+  const firstMultibyteSequence = bytes.findIndex(byte => byte >= 0xe0 && byte <= 0xef)
+  const splitAt = firstMultibyteSequence + 1
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, splitAt))
+      controller.enqueue(bytes.slice(splitAt))
+      controller.close()
+    },
+  })
+  const fetch = jest.fn().mockResolvedValue(new Response(body))
+
+  await expect(adapter(fetch).search({ query: '検索結果' }, { signal: signal() })).resolves.toMatchObject({
+    ok: true,
+    results: [{ title: '東京の検索結果', url: 'https://example.com/result' }],
+  })
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
 it('distinguishes a valid empty response from malformed data', async () => {
   const fetch = jest.fn().mockResolvedValueOnce(new Response(emptyRss)).mockResolvedValueOnce(new Response('<html><body>No results.</body></html>'))
   await expect(adapter(fetch).search({ query: 'IsleMind release' }, { signal: signal() })).resolves.toMatchObject({ code: 'no_results' })
