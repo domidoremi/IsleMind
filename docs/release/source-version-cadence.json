@@ -31,19 +31,19 @@
     "checkpointReason": "内置联网搜索和 Tavily 抓取的成功 JSON 读取也统一使用 4 MiB 有界流；超限响应在解析前拒绝，取消或超时会释放挂起的响应读取。3 个 Jest 套件 39/39、Bun 架构合同检查和全仓 TypeScript 检查通过。Expo/Android 真机、完整应用和外部服务还没验证。该边界修复直接改善联网搜索可靠性，按补丁策略升级源码版本 1.1.355，Android versionCode 从 479 递增至 480。"
   },
   "lastPublication": {
-    "date": "2026-12-20",
-    "tag": "v1.1.330",
-    "sourceCommit": "6ffa98da94673c16ab9cd9a40ecb00659093821c",
-    "publishedAt": "2026-12-20T21:31:54Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.330"
+    "date": "2026-12-21",
+    "tag": "v1.1.355",
+    "sourceCommit": "4b40fc82c2b09c0fb8d1a55361fc6964d508d5a6",
+    "publishedAt": "2026-12-21T14:22:39Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.355"
   },
   "lastHistoricalPublication": {
-    "date": "2026-12-20",
-    "firstTag": "v1.1.326",
-    "lastTag": "v1.1.328",
-    "releaseCount": 3,
-    "firstSourceCommit": "324e7dab65cc8361b7b21071f0ddd432d0de3ecc",
-    "lastSourceCommit": "d85d104081102124c0239ceaef78d04478dd7581",
-    "latestTag": "v1.1.329"
+    "date": "2026-12-21",
+    "firstTag": "v1.1.331",
+    "lastTag": "v1.1.354",
+    "releaseCount": 24,
+    "firstSourceCommit": "0eb1503fa38660b4ea2a234fd19e576df2835ebe",
+    "lastSourceCommit": "d56b9d4b8b66460f21014386ef4186ce06be7f35",
+    "latestTag": "v1.1.354"
   }
 }
