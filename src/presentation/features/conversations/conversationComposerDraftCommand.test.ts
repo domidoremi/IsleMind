@@ -234,6 +234,32 @@ describe('composer draft append ownership', () => {
       },
     )
 
+    it.each(['accepted', 'unsent', 'unavailable'] as const)('checks a photo-only receipt before a detached append: %s', async outcome => {
+      const submissionId = 'composer-attachment-only'
+      const lookup = jest.fn(async () => {
+        if (outcome === 'unavailable') throw new Error('receipt unavailable')
+        return outcome === 'accepted'
+      })
+      releaseConversationComposerDraftPersistence(owner)
+      owner = createConversationComposerDraftPersistence({ storage: { read: async () => stored, write, remove }, hasAcceptedSubmission: lookup })
+      bindConversationComposerDraftPersistence(owner)
+      const recovery = { attachments: [photo], submissionId, warnOnWebUnload: true }
+      retainConversationDraftRecovery('chat', recovery)
+      expect(warns()).toBe(true)
+      const adding = appendToConversationComposerDraft('chat', '> Quote')
+      if (outcome === 'unavailable') {
+        await expect(adding).rejects.toThrow('receipt unavailable')
+        expect(write).not.toHaveBeenCalled()
+        expect(readConversationDraftRecovery('chat')).toBe(recovery)
+      } else {
+        await adding
+        await expect(owner.load('chat')).resolves.toMatchObject({ content: '> Quote' })
+        expect(readConversationDraftRecovery('chat')).toEqual(outcome === 'accepted' ? undefined : { attachments: [photo], warnOnWebUnload: true })
+      }
+      expect(lookup).toHaveBeenCalledWith('chat', submissionId)
+      expect(warns()).toBe(outcome !== 'accepted')
+    })
+
     it.each(['succeeds', 'fails'] as const)('transfers the warning when a detached append %s during acceptance', async outcome => {
       await deferConversationComposerDraft('chat', 'queued', 'Question', [photo], () => true)
       await promoteDeferredConversationComposerDraft('chat', 'queued', 'adopted')

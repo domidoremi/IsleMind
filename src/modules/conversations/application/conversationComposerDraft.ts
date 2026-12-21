@@ -66,9 +66,12 @@ export interface ConversationComposerDraftStoragePort {
   runExclusive?<Result>(work: () => Promise<Result>): Promise<Result>
 }
 
+/** The append reports whether the same locked merge excluded the local files. */
+type DraftAppendFiles = { readonly submissionId: string; excluded: boolean }
+
 export interface ConversationComposerDraftPersistence {
   readonly tracksRecoveryGeneration?: boolean
-  append?(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>): Promise<void>
+  append?(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>, files?: DraftAppendFiles): Promise<void>
   load(key: string): Promise<ConversationComposerDraftRecord | null>
   save(
     key: string,
@@ -189,7 +192,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
 
   return Object.freeze({
     ...(readRecoveryGeneration ? { tracksRecoveryGeneration: true } : {}),
-    append(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>): Promise<void> {
+    append(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>, files?: DraftAppendFiles): Promise<void> {
       const normalizedKey = normalizeConversationComposerDraftKey(key)
       if (!normalizedKey) return Promise.reject(new TypeError('invalid_draft_key'))
       const admission = captureDraftOwner(normalizedKey)
@@ -198,11 +201,17 @@ export function createConversationComposerDraftPersistence(dependencies: {
         if (owner === null) throw new Error('draft_owner_changed')
         const current = await currentRecords()
         const drafts = new Map(current.drafts)
-        const previous = await mergeBase(drafts.get(normalizedKey), ignoredSubmissionIds, owner)
+        const stored = drafts.get(normalizedKey)
+        const previous = await mergeBase(stored, ignoredSubmissionIds, owner)
+        // A photo-only message has no stored text to check. Query its receipt under the same lock.
+        const excludeFiles = files && (files.submissionId === stored?.submissionId
+          ? !previous
+          : ignoredSubmissionIds?.has(files.submissionId) || await dependencies.hasAcceptedSubmission?.(normalizedKey, files.submissionId))
         drafts.set(normalizedKey, { key: normalizedKey, content: appendConversationDraftText(previous?.content ?? '', addition), updatedAt: now(),
           ...(previous?.documents ? { documents: previous.documents } : {}), ...(owner ? { recoveryGeneration: owner.generation } : {}) })
         await confirmDraftOwner(normalizedKey, owner)
         await persist({ ...current, drafts }, normalizedKey)
+        if (files) files.excluded = !!excludeFiles
       })
     },
     async load(key: string): Promise<ConversationComposerDraftRecord | null> {

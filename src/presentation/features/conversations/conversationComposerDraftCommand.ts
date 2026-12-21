@@ -197,17 +197,18 @@ export async function appendToConversationComposerDraft(rawKey: string, text: st
   }
   try {
     const excluded = snapshotDraftMergeExclusions(owner, key)
-    if (excluded) {
-      await owner.append(key, text, excluded)
-      forgetAcceptedIds(owner, key, excluded)
-    } else {
-      await owner.append(key, text)
-    }
+    const files = submittedRecovery?.submissionId === undefined ? undefined : { submissionId: submittedRecovery.submissionId, excluded: false }
+    await owner.append(key, text, excluded, files)
+    if (excluded) forgetAcceptedIds(owner, key, excluded)
     // An earlier append can commit while the reset is waiting on storage.
     // Its result is invalidated only if the reset actually deletes the draft.
     while (resetBarrier) await resetBarrier
     if (owner !== persistence || epoch !== resetEpoch) throw new Error('draft_owner_changed')
     if (submittedRecovery && draftRecovery.get(key) === submittedRecovery) {
+      if (files?.excluded) {
+        removeConversationDraftRecovery(key, files.submissionId)
+        return
+      }
       const { attachments, warnOnWebUnload } = submittedRecovery
       retainConversationDraftRecovery(key, { attachments,
         ...(warnOnWebUnload && hasTemporaryDraftAttachments(attachments) ? { warnOnWebUnload } : {}) })

@@ -9,7 +9,8 @@ import {
   appendToConversationComposerDraft, bindConversationComposerDraftPersistence, deferConversationComposerDraft,
   holdQueuedConversationComposerDraft, loadConversationComposerDraft,
   loadDeferredConversationComposerDraft, promoteDeferredConversationComposerDraft, releaseConversationComposerDraftPersistence,
-  resetConversationComposerDrafts, saveConversationComposerDraft,
+  prepareConversationDraftRetirement, readConversationDraftRecovery, removeConversationDraftRecovery,
+  resetConversationComposerDrafts, retainConversationDraftRecovery, saveConversationComposerDraft,
 } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import { draftDocumentSelections, restoreDraftDocumentSelections } from '@/presentation/features/conversations/conversationDraftDocuments'
 import {
@@ -146,6 +147,54 @@ it('reconciles a restored document draft only against its exact committed user m
     expect(dispatches).toBe(1)
   } finally { native.close() }
 })
+
+it.each(['with caption', 'photo only'] as const)(
+  'excludes a sent photo from an excerpt when SQLite commits before the draft lock opens: %s', async kind => {
+    const { native, repository } = referenceDatabase()
+    const chat = referenceRecord('excerpt-receipt')
+    const id = 'composer-photo'
+    const content = kind === 'with caption' ? 'First question' : ''
+    const photo = { id: 'image', type: 'image' as const, uri: 'blob:photo', name: 'Note.png', size: 4, mimeType: 'image/png' }
+    let stored: unknown = null
+    let beforeLock: (() => Promise<void>) | undefined
+    let retiring: Promise<void> | undefined
+    const drafts = createConversationComposerDraftPersistence({
+      hasAcceptedSubmission: (key, submission) => repository.hasAcceptedComposerSubmission(submission, key),
+      storage: {
+        read: async () => stored,
+        write: async value => { stored = value },
+        remove: async () => { stored = null },
+        async runExclusive(work) {
+          const enter = beforeLock
+          beforeLock = undefined
+          await enter?.()
+          return work()
+        },
+      },
+    })
+    bindConversationComposerDraftPersistence(drafts)
+    try {
+      await drafts.save(chat.id, content, undefined, [], id)
+      retainConversationDraftRecovery(chat.id, { attachments: [photo], submissionId: id })
+      const retire = prepareConversationDraftRetirement(chat.id, id)
+      beforeLock = async () => {
+        await repository.save({ ...chat, messages: [...chat.messages,
+          { id, role: 'user', content, attachments: [photo], timestamp: 2, status: 'done' }] })
+        retiring = retire()
+      }
+      await appendToConversationComposerDraft(chat.id, '> New excerpt')
+      await retiring
+      await expect(repository.hasAcceptedComposerSubmission(id, chat.id)).resolves.toBe(true)
+      await expect(drafts.load(chat.id)).resolves.toEqual({ key: chat.id, content: '> New excerpt', updatedAt: expect.any(Number) })
+      expect(readConversationDraftRecovery(chat.id)).toBeUndefined()
+    } finally {
+      await retiring
+      removeConversationDraftRecovery(chat.id)
+      releaseConversationComposerDraftPersistence(drafts)
+      native.close()
+    }
+  },
+)
 
 it('does not recover a held queue after SQLite commits its message even if reply start and cleanup fail', async () => {
   const { native, repository, provider } = referenceDatabase()

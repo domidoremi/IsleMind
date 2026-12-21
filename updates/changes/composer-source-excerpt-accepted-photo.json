@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "composer-source-excerpt-accepted-photo",
+  "createdAtMs": 1797837947170,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/conversations/application/conversationComposerDraft.ts",
+    "src/presentation/features/conversations/conversationComposerDraftCommand.ts"
+  ],
+  "texts": {
+    "en": "Adding a source excerpt after a message is sent no longer puts its temporary attachments in the new draft.",
+    "zh-CN": "发送成功后再添加来源摘录，已发送消息的临时附件不会混进新草稿。",
+    "ja": "メッセージ送信後に引用を追加しても、送信済みメッセージの一時添付ファイルが新しい下書きに混ざりません。"
+  }
+}
