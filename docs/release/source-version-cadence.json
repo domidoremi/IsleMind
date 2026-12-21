@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.360",
-  "sourceAndroidVersionCode": 485,
-  "includedThroughCommit": "97f01ad96460bf09e205fb4f344f92833f911d6d",
+  "sourceVersion": "1.1.361",
+  "sourceAndroidVersionCode": 486,
+  "includedThroughCommit": "606e03a81f2fda1ac12d533b230f2ed3983e1da2",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.359",
-    "previousVersionCommit": "33087e376dc7ef0b32f8a9b13496a06688ffb4ae",
-    "previousIncludedThroughCommit": "e249f195ba2aab18580f731da99c390acda32042",
+    "previousVersion": "1.1.360",
+    "previousVersionCommit": "ed982426201a1e15eda03ff90eb9c0b38ac31e4d",
+    "previousIncludedThroughCommit": "97f01ad96460bf09e205fb4f344f92833f911d6d",
     "verifiedLatestPushes": [
-      "97f01ad96460bf09e205fb4f344f92833f911d6d"
+      "606e03a81f2fda1ac12d533b230f2ed3983e1da2"
     ],
-    "checkpointReason": "内容 URI 请求在取消后迟到返回或 HTTP 状态失败时，会立即异步取消未读响应体；清理不阻塞导入错误和取消。定向 Jest 测试 8/8 和 TypeScript 检查通过；Android 真机和系统 Content URI 提供者行为还没验证。该资源生命周期修复减少失败导入路径留下的响应资源，按补丁策略将源码版本从 1.1.359 升至 1.1.360，Android versionCode 从 484 递增至 485。"
+    "checkpointReason": "共享服务商请求适配器现在对响应头等待实施硬截止时间；忽略取消的传输即使迟到返回，也会异步取消未读响应体。共享工具测试 7/7、模型发现 12/12、嵌入 24/24、媒体适配器 42/42 和 TypeScript 检查通过；真实服务及 Android 真机还没验证。该修复改善服务商请求超时与响应资源释放，按补丁策略将源码版本从 1.1.360 升至 1.1.361，Android versionCode 从 485 递增至 486。"
   },
   "lastPublication": {
     "date": "2026-12-21",

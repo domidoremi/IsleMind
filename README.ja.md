@@ -44,10 +44,11 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.360.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.361.md)
 
 ### 現在のソースの主な変更
 
+- 通信処理がキャンセルを無視しても、サービスプロバイダーへのリクエストはタイムアウトし、遅れて届いた応答を破棄します。
 - Content URI の読み取りがキャンセルまたは失敗した場合、未読の応答本文を解放します。
 - サイズ上限を超えた利用状況の応答は、本文を読む前にキャンセルします。
 - 遅延、失敗、またはサイズ超過の models.dev 応答では、未読の本文を解放します。
