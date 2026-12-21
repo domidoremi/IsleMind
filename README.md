@@ -44,13 +44,13 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.351.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.352.md)
 
 ### What’s new in the source
 
-- Knowledge base searches clear expired entries when saving new results and keep recently refreshed results.
 - Built-in web search stops reading a stalled response when you cancel or the search times out.
 - MCP requests now report oversized responses without getting stuck.
+- Canceling an MCP tool call or a tool list refresh stops the wait without retrying the request.
 
 ## Documentation
 

@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.351",
-  "sourceAndroidVersionCode": 476,
-  "includedThroughCommit": "88aa2812d1cfd9c19aee03d63b9186b90992262f",
+  "sourceVersion": "1.1.352",
+  "sourceAndroidVersionCode": 477,
+  "includedThroughCommit": "4c950d8abc7eaee3caa5157e86ac396b9b5b4f99",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.350",
-    "previousVersionCommit": "aafd614ae103daec4f50847d4a0af1bf259b5641",
-    "previousIncludedThroughCommit": "b89d318ed9103e764702abb4c90c022a0d44a843",
+    "previousVersion": "1.1.351",
+    "previousVersionCommit": "50e9d1870d1e89a4cd80bb3f7ec8a4047a129fa0",
+    "previousIncludedThroughCommit": "88aa2812d1cfd9c19aee03d63b9186b90992262f",
     "verifiedLatestPushes": [
-      "88aa2812d1cfd9c19aee03d63b9186b90992262f",
-      "d20b289ca818d83271df9448c2e41b8c7fe86050"
+      "4c950d8abc7eaee3caa5157e86ac396b9b5b4f99"
     ],
-    "checkpointReason": "修复两处响应流清理问题：内置联网搜索取消或超时后仍占用读取锁，MCP 响应超限后可能一直等待取消完成。按请求可靠性修复升级至源码版本 1.1.351，Android versionCode 从 475 递增至 476。联网搜索 Jest 21/21、MCP 生命周期 Jest 13/13、MCP 传输测试、全仓 TypeScript 检查通过。Bun 原生流离线验证了取消和主备连续超时。外部服务、完整应用和 Android 真机还没验证。"
+    "checkpointReason": "MCP 工具调用和清单查询在收到响应头之前取消时，原来仍可能等待服务器回复。现在会及时结束本地等待，不自动重试；清理期间连接失效时不再上报旧清单错误。按请求取消与目录一致性修复升级至源码版本 1.1.352，Android versionCode 从 476 递增至 477。MCP 相关 Jest 20/20、传输测试和全仓 TypeScript 检查通过。外部服务、完整应用和 Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

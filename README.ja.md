@@ -44,13 +44,13 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.351.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.352.md)
 
 ### 現在のソースの主な変更
 
-- ナレッジベースの検索結果を保存するときに、期限切れのキャッシュを削除し、更新したばかりの結果は残します。
 - 内蔵のウェブ検索をキャンセルしたときやタイムアウトしたときに、止まっていた応答の読み取りを終了します。
 - MCP サービスの応答が大きすぎる場合は、待ち続けずにすぐにエラーを返します。
+- MCP ツールの呼び出しやツール一覧の更新をキャンセルすると、応答を待たずに終了します。リクエストは再送しません。
 
 ## ドキュメント
 
