@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.336",
-  "sourceAndroidVersionCode": 461,
-  "includedThroughCommit": "a47cb1546b80acdfaf19db7b4e2a5b20e7afff5f",
+  "sourceVersion": "1.1.337",
+  "sourceAndroidVersionCode": 462,
+  "includedThroughCommit": "f9a6c68adc32d518ee331941f420cbf48bb08b92",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.335",
-    "previousVersionCommit": "bf51e0887718dc9b9dd2f3bf82784ffbf1a9ac61",
-    "previousIncludedThroughCommit": "6bb163450dc367d39436cc2380ab690e65f7452b",
+    "previousVersion": "1.1.336",
+    "previousVersionCommit": "0046b6eefeb12d00a61f69513390526729ba683a",
+    "previousIncludedThroughCommit": "a47cb1546b80acdfaf19db7b4e2a5b20e7afff5f",
     "verifiedLatestPushes": [
-      "18810fecf663e0790863664b476fad31230a255a",
-      "a47cb1546b80acdfaf19db7b4e2a5b20e7afff5f"
+      "f9a6c68adc32d518ee331941f420cbf48bb08b92"
     ],
-    "checkpointReason": "修复会话从 SQLite 读回后，保存上下文设置、关联回复用量及恢复快照可能失败的问题。关闭容量面板或切换会话会取消排队的读取并清除旧草稿预览。涉及会话数据正确性和读取生命周期，按补丁版本升至 1.1.336，Android versionCode 从 460 递增至 461。5 套相关 Jest 回归 71/71、会话 SQLite 回归 102/102、上下文和用量存储专项 45/45、全仓 TypeScript 检查通过。跨运行环境数组问题在 Node SQLite 与 Jest 中复现，Android 真机和浏览器实际交互还没验证。"
+    "checkpointReason": "已保存的长会话在打开上下文设置或预览压缩阈值时，过去会读取全部消息。现在只查询会话元数据，切换和卸载会取消排队的查询。保存仍会校验完整记录，未发送的草稿仍只在内存中更新。该改动减少了随消息数量增长的读取开销，按补丁版本升至 1.1.337，Android versionCode 从 461 递增至 462。7 套 Jest 回归 95/95、SQLite 会话测试 96/96、全仓 TypeScript 检查通过。Android 真机和浏览器实际交互及设备耗时还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",

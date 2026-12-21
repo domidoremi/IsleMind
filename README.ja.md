@@ -47,12 +47,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.336.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.337.md)
 
 ### 現在のソースの主な変更
 
+- コンテキスト設定を開く際に、チャット履歴全体を読み込まなくなりました。
 - 会話を開き直した後に、コンテキスト設定の保存や返信への使用量の紐付けに失敗する問題を修正しました。
-- 文書の合計が 48,000 文字を超えると、送信時とプレビューでお知らせします。
 
 ## ドキュメント
 
