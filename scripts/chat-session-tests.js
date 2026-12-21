@@ -423,7 +423,8 @@ async function run() {
 
   const workspaceSetupSource = read('src/components/chat/chatSetupWorkspaceState.ts')
   assert.ok(chatWorkspaceSource.includes('const createConversation = useChatStore((state) => state.createDraft)'), 'workspace setup creates only in-memory Chat drafts')
-  assert.match(workspaceSetupSource, /const providerId = groupPlan \? groupPreferenceId : readyProvider\?\.id[\s\S]*?const id = createConversation\(providerId, model\)/, 'workspace setup creates a draft with the selected group or provider and model')
+  assert.match(workspaceSetupSource, /const planProviderId = setupRoutingPlan \? setupSelectedProviderId : null\s*const planModel = setupRoutingPlan \? setupSelectedModel : null/, 'workspace setup retains the selected provider and model for every routing plan')
+  assert.match(workspaceSetupSource, /const providerId = planProviderId \?\? readyProvider\?\.id\s*const model = planModel \?\? \(homeProvider \? setupModel\s*: readyProvider && getPolicyPreferredProviderModel\(readyProvider, currentAccessSettings\)\)[\s\S]*?const id = createConversation\(providerId, model\)/, 'workspace setup creates a draft with the selected routing target or the regular provider and model')
   assert.match(workspaceSetupSource, /const restoreBlockedDraft = \(\) => \{[^}]*?if \(draftSubmissionId\) return\s*const blockedDraft = resolveBlockedComposerDraftRecovery\(content, attachments\)\s*if \(!blockedDraft\) return\s*applyQuickStartDraft\(blockedDraft\.content, blockedDraft\.attachments, blockedDraft\.restoreIfEmpty\)/, 'setup recovery leaves Composer-owned drafts intact and restores text and attachments together')
   assert.match(workspaceSetupSource, /if \(!groupPlan && !readyProvider\) \{\s*restoreBlockedDraft\(\)/, 'provider setup failure restores the complete blocked draft')
   assert.match(workspaceSetupSource, /if \(!providerId \|\| !model\) \{\s*restoreBlockedDraft\(\)/, 'model setup failure restores the complete blocked draft')
