@@ -172,6 +172,32 @@ it('stops a stalled MCP response read when the caller cancels without replaying 
   }
 })
 
+it.each(['declared', 'streamed'] as const)('reports a %s MCP size violation without waiting for cancellation', async mode => {
+  const cleanup = deferred<void>()
+  const cancel = jest.fn(() => cleanup.promise)
+  const size = 4 * 1024 * 1024 + 1
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { if (mode === 'streamed') controller.enqueue(new Uint8Array(size)) },
+    cancel,
+  })
+  const response = new Response(null, mode === 'declared' ? { headers: { 'Content-Length': String(size) } } : {})
+  Object.defineProperty(response, 'body', { value: stream })
+  const fetch = jest.fn(async () => response)
+  const client = createMcpHttpClient({
+    id: 'remote', url: 'https://example.invalid/mcp', transport: 'sse',
+  }, { fetch })
+  const result = client.request('tools/list', {})
+  try {
+    const nextTurn = new Promise<void>(resolve => setImmediate(resolve))
+    await expect(Promise.race([result, nextTurn])).rejects.toThrow('MCP response exceeds the byte limit.')
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(stream.locked).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally {
+    cleanup.resolve()
+  }
+})
+
 it('cancels a pending stream read and releases its lock without waiting for the underlying source', async () => {
   const started = deferred<void>()
   const cleanup = deferred<void>()

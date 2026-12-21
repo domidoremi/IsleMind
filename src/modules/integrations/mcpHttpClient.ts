@@ -362,7 +362,7 @@ async function readBoundedMcpResponse(response: Response, signal?: AbortSignal):
   const tooLarge = () => new Error('MCP response exceeds the byte limit.')
   const declaredLength = Number(response.headers.get('content-length'))
   if (Number.isFinite(declaredLength) && declaredLength > MCP_RESPONSE_BYTE_LIMIT) {
-    await response.body?.cancel().catch(() => undefined)
+    void response.body?.cancel().catch(() => undefined)
     throw tooLarge()
   }
   const reader = response.body?.getReader?.()
@@ -389,7 +389,7 @@ async function readBoundedMcpResponse(response: Response, signal?: AbortSignal):
     }
     return text + decoder.decode()
   } catch (error) {
-    if (!signal?.aborted) await reader.cancel().catch(() => undefined)
+    if (!signal?.aborted) cancelRead()
     throw error
   } finally {
     signal?.removeEventListener('abort', cancelRead)
