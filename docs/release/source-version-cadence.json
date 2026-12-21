@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.356",
-  "sourceAndroidVersionCode": 481,
-  "includedThroughCommit": "1b191750f965642e19306b6e591e394d2faa68fe",
+  "sourceVersion": "1.1.357",
+  "sourceAndroidVersionCode": 482,
+  "includedThroughCommit": "92b486c4b3566e567c83ab63624cf2283f4224b7",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.355",
-    "previousVersionCommit": "4b40fc82c2b09c0fb8d1a55361fc6964d508d5a6",
-    "previousIncludedThroughCommit": "a3cf8cf675b77098be15bc7c6944f2e437b5e520",
+    "previousVersion": "1.1.356",
+    "previousVersionCommit": "967a48dd1efdd25fd54403cb6208dcb6fe0cd2e4",
+    "previousIncludedThroughCommit": "1b191750f965642e19306b6e591e394d2faa68fe",
     "verifiedLatestPushes": [
-      "1b191750f965642e19306b6e591e394d2faa68fe"
+      "92b486c4b3566e567c83ab63624cf2283f4224b7"
     ],
-    "checkpointReason": "失败的并行 MCP 清单查询会取消兄弟请求，并最多等待 250 毫秒供其完成清理；忽略取消信号的传输不再让刷新无限期挂起，迟到响应仍会被丢弃。3 个 Jest 套件 27/27、MCP 兼容性与传输合同脚本、TypeScript 和架构合同检查通过。真实 MCP 服务、完整应用和 Android 真机还没验证。该并发边界修复改善 MCP 刷新可靠性，按补丁策略升级源码版本 1.1.356，Android versionCode 从 480 递增至 481。"
+    "checkpointReason": "Tavily 抓取收到非成功响应或取消后的迟到响应时，会立即异步取消未读取的响应体，不等待清理完成，减少错误请求留下的响应资源。定向 Jest 测试 3/3 和 TypeScript 检查通过；真实 Tavily 服务及 Android 真机还没验证。该资源生命周期错误修复改善远程抓取的连续失败可靠性，按补丁策略将源码版本从 1.1.356 升至 1.1.357，Android versionCode 从 481 递增至 482。"
   },
   "lastPublication": {
     "date": "2026-12-21",

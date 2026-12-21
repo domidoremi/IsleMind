@@ -44,13 +44,13 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.356.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.357.md)
 
 ### 現在のソースの主な変更
 
+- Tavily のクロールが失敗またはキャンセルされた場合、未読の応答本文を解放します。
 - MCP の一覧取得が失敗しても、キャンセルした並列リクエストを無期限に待ちません。
 - プロバイダー、ウェブ検索、クロールの大きすぎる応答は解析前に拒否します。
-- キャンセルまたはタイムアウトしたリクエストの停止中の応答読み込みを解放します。
 
 ## ドキュメント
 
