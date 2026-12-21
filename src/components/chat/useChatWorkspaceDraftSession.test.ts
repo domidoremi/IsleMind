@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native'
 import { Platform } from 'react-native'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { notifyConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import { createConversationMessageController, type ConversationMessageInput } from '@/presentation/features/conversations/conversationMessageController'
 import {
@@ -18,6 +19,7 @@ const attachment: Attachment = { id: 'original-document', savedDocumentId: 'doc-
 const payload = () => ({ conversationId: conversation.id, content: '中文 😀 {{NAME_ab12cd34}}',
   attachments: [attachment], requestedOutput: 'reply' as const })
 const draft = () => ({ ...payload(), settle: jest.fn() })
+const photo: Attachment = { id: 'photo', type: 'image', uri: 'blob:local', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
 const queued = () => ({ ...payload(), intent: 'queue' as const })
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -51,11 +53,41 @@ it('hands one unsent queue from Home to detail without leaking it into another c
   expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversation, content: draft().content, attachments: [attachment] }))
 })
 
+it('keeps an Android queue protected through dispatch and a late receipt from a different chat', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const send = deferred<void>()
+  const sendMessage = jest.fn((_input: ConversationMessageInput) => send.promise)
+  try {
+    const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+    await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), content: '', attachments: [photo] }))
+    await owner.unmount()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    const dispatch = await renderHook(() => {
+      const session = useChatWorkspaceDraftSession(conversation.id)
+      usePendingStreamingMessageDispatch({ ...session, active: true, conversation, isStreaming: false,
+        onApplyStarter: session.applyQuickStartDraft, sendMessage })
+    })
+    await dispatch.unmount()
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    const other = await renderHook(useChatWorkspaceDraftSession, { initialProps: 'other' })
+    const release = other.result.current.holdDirectSubmission()
+    await other.unmount()
+    discardChatWorkspaceDraftSession('other')
+    release()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    sendMessage.mock.calls[0][0].onUserMessageCommitted?.('photo')
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  } finally {
+    await act(async () => { send.resolve(); await send.promise })
+    platform.restore()
+  }
+})
+
 describe('Web image-only queue protection', () => {
   let browser: EventTarget
   let originalWindow: PropertyDescriptor | undefined
   let platform: jest.ReplaceProperty<typeof Platform.OS>
-  const photo: Attachment = { id: 'photo', type: 'image', uri: 'blob:local', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
   const message = () => ({ ...queued(), content: '', attachments: [photo], draftSubmissionId: 'composer-photo' })
   const warns = () => !browser.dispatchEvent(new Event('beforeunload', { cancelable: true }))
 
@@ -72,6 +104,28 @@ describe('Web image-only queue protection', () => {
     platform.restore()
   })
 
+  it.each(['receipt', 'chat deletion', 'draft reset'] as const)(
+    'keeps automatic updates blocked after the chat unmounts until %s', async outcome => {
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+      let release = () => {}
+      try {
+        await act(() => { release = owner.result.current.holdDirectSubmission() })
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+        await owner.unmount()
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+        await act(() => {
+          if (outcome === 'receipt') release()
+          else if (outcome === 'chat deletion') discardChatWorkspaceDraftSession(conversation.id)
+          else notifyConversationComposerDraftReset()
+        })
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      } finally {
+        release()
+      }
+    },
+  )
+
   it('protects a queued file between routes and releases the listener after the last draft is consumed', async () => {
     const home = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
     expect(warns()).toBe(false)
@@ -79,6 +133,7 @@ describe('Web image-only queue protection', () => {
     expect(warns()).toBe(true)
     await home.unmount()
     expect(warns()).toBe(true)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
     const next = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
     const session = next.result.current
     await act(() => cancelPendingStreamingMessage({ pending: session.pendingStreamingMessage,
@@ -89,6 +144,7 @@ describe('Web image-only queue protection', () => {
     expect(warns()).toBe(true)
     await act(() => session.consumeQuickStartDraft(draft.key))
     expect(warns()).toBe(false)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
   })
 
   it.each(['commit', 'failure', 'delete', 'reset'] as const)(
@@ -114,6 +170,7 @@ describe('Web image-only queue protection', () => {
         if (outcome === 'failure') {
           await act(async () => { send.reject(new Error('Storage unavailable')); await send.promise.catch(() => {}) })
           expect(warns()).toBe(true)
+          expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
           const reopened = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
           const restored = reopened.result.current.quickStartDraft
           if (!restored) throw new Error('Expected the unsent photo')
@@ -125,6 +182,7 @@ describe('Web image-only queue protection', () => {
         expect(warns()).toBe(false)
         receipt('composer-photo')
         expect(warns()).toBe(false)
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
       } finally {
         await act(async () => { send.resolve(); await send.promise.catch(() => {}) })
       }

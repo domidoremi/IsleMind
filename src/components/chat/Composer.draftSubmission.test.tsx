@@ -1978,6 +1978,7 @@ it.each([
   { kind: 'photo', os: 'web', outcome: 'commit', later: 'none', route: 'leave' },
   { kind: 'photo', os: 'android', outcome: 'failure', later: 'text', route: 'stay' },
   { kind: 'photo', os: 'android', outcome: 'failure', later: 'text', route: 'leave' },
+  { kind: 'photo', os: 'android', outcome: 'commit', later: 'none', route: 'leave' },
   { kind: 'text', os: 'web', outcome: 'failure', later: 'text', route: 'stay' },
   { kind: 'text', os: 'web', outcome: 'failure', later: 'text', route: 'leave' },
   { kind: 'text', os: 'web', outcome: 'failure', later: 'photo', route: 'stay' },
@@ -2030,6 +2031,7 @@ it.each([
     if (route !== 'stay') {
       await home.unmount()
       view = undefined
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
       if (route === 'return') {
         view = await render(workspace())
         expect(view.queryByText(photo.name)).toBeNull()
@@ -2043,9 +2045,11 @@ it.each([
     }
     if (outcome === 'commit') {
       await act(() => sent.onUserMessageCommitted?.('different-id'))
-      expect(warns()).toBe(true)
+      expect(warns()).toBe(os === 'web')
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
       await act(() => sent.onUserMessageCommitted?.(sent.draftSubmissionId ?? 'fixture'))
       expect(warns()).toBe(false)
+      if (!view) expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
     }
     await act(async () => { pending.reject(new Error('Write or reply failed')); await pending.promise.catch(() => {}) })
     if (!view) view = await render(workspace())

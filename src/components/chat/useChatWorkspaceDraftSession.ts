@@ -1,6 +1,6 @@
 import { createContext, useCallback, useMemo, useSyncExternalStore, type SetStateAction } from 'react'
 import { Platform } from 'react-native'
-import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { subscribeConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import { subscribeConversationEditorInvalidation, subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Attachment } from '@/types/chatContracts'
@@ -30,16 +30,23 @@ let resetEpoch = 0
 // A local file or a message displaced by newer typing can outlive the route
 // without a durable copy until its user turn commits.
 const awaitingCommit = new Set<{ conversationId: string }>()
+let releaseUpdateBlocker: (() => void) | undefined
 let warningWindow: Window | undefined
 function preventUnload(event: BeforeUnloadEvent) {
   event.preventDefault()
   event.returnValue = ''
 }
-function syncUnloadWarning() {
+function syncDraftProtection() {
   if (!sessions.size && !awaitingCommit.size) {
     warningWindow?.removeEventListener('beforeunload', preventUnload)
     warningWindow = undefined
-  } else if (!warningWindow && Platform.OS === 'web' && typeof window !== 'undefined') {
+    releaseUpdateBlocker?.()
+    releaseUpdateBlocker = undefined
+    return
+  }
+  // The last chat screen may unmount before a queue is consumed or a receipt arrives.
+  releaseUpdateBlocker ??= appUpdateActivity.acquireBlocker('streaming-input-draft')
+  if (!warningWindow && Platform.OS === 'web' && typeof window !== 'undefined') {
     warningWindow = window
     warningWindow.addEventListener('beforeunload', preventUnload)
   }
@@ -47,11 +54,11 @@ function syncUnloadWarning() {
 function holdForCommit(conversationId: string) {
   const claim = { conversationId }
   awaitingCommit.add(claim)
-  syncUnloadWarning()
-  return () => { if (awaitingCommit.delete(claim)) syncUnloadWarning() }
+  syncDraftProtection()
+  return () => { if (awaitingCommit.delete(claim)) syncDraftProtection() }
 }
 function notify() {
-  syncUnloadWarning()
+  syncDraftProtection()
   for (const listener of listeners) listener()
 }
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } }
@@ -108,12 +115,10 @@ export const ChatWorkspaceDraftContext = createContext<ReturnType<typeof useChat
 
 export function useChatWorkspaceDraftSession(conversationId: string) {
   const snapshot = useSyncExternalStore(subscribe, useCallback(() => read(conversationId), [conversationId]))
-  const hasUnsentSession = useSyncExternalStore(subscribe, () => sessions.size > 0)
-  useAppUpdateBlocker(hasUnsentSession, 'streaming-input-draft')
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
 
   const actions = useMemo(() => ({
-    holdDirectSubmission: Platform.OS === 'web' ? () => holdForCommit(conversationId) : undefined,
+    holdDirectSubmission: () => holdForCommit(conversationId),
     setIntentDraft(next: SetStateAction<IntentDraft | null>) {
       if (epoch !== epochFor(conversationId)) {
         if (next && typeof next !== 'function') next.settle(false)
@@ -135,7 +140,7 @@ export function useChatWorkspaceDraftSession(conversationId: string) {
       }
       write(conversationId, { ...current, pendingStreamingMessage: value && {
         ...value, isCurrent: () => epoch === epochFor(conversationId),
-        holdForCommit: Platform.OS === 'web' && !value.releaseDraft ? () => holdForCommit(conversationId) : undefined,
+        holdForCommit: !value.releaseDraft ? () => holdForCommit(conversationId) : undefined,
       } })
     },
     applyQuickStartDraft(content: string, attachments: Attachment[] = [], restoreIfEmpty = false) {
