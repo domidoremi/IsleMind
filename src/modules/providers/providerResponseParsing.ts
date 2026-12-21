@@ -75,7 +75,7 @@ export interface ProviderParsedStreamChunk {
 }
 
 export interface ProviderResponseParsingPolicyDependencies {
-  readResponseText(response: Response): Promise<string>
+  readResponseText(response: Response, signal?: AbortSignal): Promise<string>
   resolveStreamProtocol?(request: ProviderResponseParsingRequest): ProviderStreamProtocol
   parseStreamChunk(
     chunk: string,
@@ -130,7 +130,7 @@ export function createProviderResponseParsingPolicy(
   dependencies: ProviderResponseParsingPolicyDependencies,
 ): ProviderResponseParsingPolicy {
   async function readProviderResponseBody(response: Response, signal?: AbortSignal): Promise<ProviderResponseBody> {
-    const text = signal ? await readProviderResponseTextWithAbort(() => dependencies.readResponseText(response), signal)
+    const text = signal ? await readProviderResponseTextWithAbort(() => dependencies.readResponseText(response, signal), signal)
       : await dependencies.readResponseText(response)
     if (text.length > MAX_PROVIDER_RESPONSE_CHARACTERS) throw new ProviderResponseLimitError()
     const trimmed = text.trim()

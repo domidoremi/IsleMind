@@ -69,7 +69,7 @@ export function createProviderEmbeddingAdapter(
           ))
           throwIfAborted(signal)
           if (!response.ok) {
-            const responseText = await wait(safeProviderResponseText(response))
+            const responseText = await wait(safeProviderResponseText(response, signal))
             throwIfAborted(signal)
             throw new ProviderHttpError(response.status, responseText)
           }

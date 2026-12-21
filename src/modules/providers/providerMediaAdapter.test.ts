@@ -96,6 +96,22 @@ describe.each(['modern', 'React Native'] as const)('%s media lifetime', runtime 
       await outcome
     })
 
+    it('releases the error reader on cancellation even if the transport ignores abort', async () => {
+      const caller = new AbortController()
+      const reading = Promise.withResolvers<void>()
+      const cancel = jest.fn()
+      const body = new ReadableStream<Uint8Array>({ pull() { reading.resolve() }, cancel }, { highWaterMark: 0 })
+      const response = new Response(null, { status: 429 })
+      Object.defineProperty(response, 'body', { value: body })
+      const pending = run(kind, async () => response, caller.signal)
+      const outcome = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      await reading.promise
+      caller.abort()
+      await outcome
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(body.locked).toBe(false)
+    })
+
     it('shares one deadline between headers and body without cancelling its caller', async () => {
       const caller = new AbortController()
       const startRead = jest.fn()

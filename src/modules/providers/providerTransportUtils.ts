@@ -98,21 +98,29 @@ export async function readProviderResponseTextWithAbort(read: () => Promise<stri
   }
 }
 
-export async function safeProviderResponseText(response: Pick<Response, 'text'> & Partial<Pick<Response, 'body' | 'headers'>>): Promise<string> {
+export async function safeProviderResponseText(
+  response: Pick<Response, 'text'> & Partial<Pick<Response, 'body' | 'headers'>>,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal) throwIfProviderRetryAborted(signal)
   const contentLength = Number(response.headers?.get('content-length'))
   if (contentLength > MAX_PROVIDER_RESPONSE_CHARACTERS * 4) {
     void response.body?.cancel().catch(() => undefined)
     throw new ProviderResponseLimitError()
   }
   const reader = response.body?.getReader?.()
+  // A transport may ignore fetch cancellation or keep its cleanup promise pending.
+  const cancel = () => { void reader?.cancel().catch(() => undefined) }
   try {
     if (!reader) {
       // Older RN transports buffer natively. Reject before JSON parsing even
       // when their native allocation cannot be interrupted from JavaScript.
       const text = await response.text()
+      if (signal) throwIfProviderRetryAborted(signal)
       if (text.length > MAX_PROVIDER_RESPONSE_CHARACTERS) throw new ProviderResponseLimitError()
       return text
     }
+    signal?.addEventListener('abort', cancel, { once: true })
     const decoder = new TextDecoder()
     const chunks: string[] = []
     let characters = 0
@@ -120,6 +128,7 @@ export async function safeProviderResponseText(response: Pick<Response, 'text'> 
     let reads = 0
     while (true) {
       const { done, value } = await reader.read()
+      if (signal) throwIfProviderRetryAborted(signal)
       if (value && value.byteLength > MAX_PROVIDER_RESPONSE_CHARACTERS * 4) throw new ProviderResponseLimitError()
       const chunk = done ? decoder.decode() : decoder.decode(value, { stream: true })
       characters += chunk.length
@@ -132,10 +141,12 @@ export async function safeProviderResponseText(response: Pick<Response, 'text'> 
       if (++reads % 16 === 0) await new Promise<void>((resolve) => setExecutionTimeout(resolve, 0))
     }
   } catch (error) {
-    if (reader) await reader.cancel().catch(() => undefined)
+    if (signal) throwIfProviderRetryAborted(signal)
+    cancel()
     if (error instanceof ProviderResponseLimitError) throw error
     return ''
   } finally {
+    if (reader) signal?.removeEventListener('abort', cancel)
     reader?.releaseLock()
   }
 }

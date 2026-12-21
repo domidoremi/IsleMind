@@ -11,7 +11,7 @@ import { recordProviderRuntimeFailure } from './providerRuntimeHealth'
 import { deferred } from './testing/providerAdmissionStoreFixture'
 import { recordProviderUsageAttempt } from './usageStatisticsRuntime'
 import { getModelConfig } from '@/types/modelCatalog'
-import type { ProviderExecutionTarget, ProviderRuntimeChatRequest } from '@/modules/providers'
+import { safeProviderResponseText, type ProviderExecutionTarget, type ProviderRuntimeChatRequest } from '@/modules/providers'
 
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { settle: jest.fn(async () => undefined) } }))
 jest.mock('./usageStatisticsRuntime', () => ({ recordProviderUsageAttempt: jest.fn(async () => undefined) }))
@@ -220,6 +220,27 @@ test.each([
   expect(recordProviderUsageAttempt).toHaveBeenCalledWith(expect.objectContaining({
     attemptIdentity: targets[0].attemptId, attemptReason: 'initial', status: 'failed', statusCode: status,
   }))
+})
+
+test('stopping a non-streaming reply releases its stalled reader without replay', async () => {
+  const { input, wire, fallbackWire, onError, onDone } = fixture()
+  const reading = deferred<void>()
+  const cancel = jest.fn()
+  const body = new ReadableStream<Uint8Array>({ pull() { reading.resolve() }, cancel }, { highWaterMark: 0 })
+  const response = new Response(null, { status: 200 })
+  Object.defineProperty(response, 'body', { value: body })
+  wire.mockResolvedValueOnce(response)
+  input.transport.readResponseText = safeProviderResponseText
+  const outcome = executeHttpSseChat(input).then(() => undefined, (error: unknown) => error)
+  await Promise.race([reading.promise, outcome.then(() => { throw new Error('Reply was not read') })])
+  input.controller.abort()
+  expect(await outcome).toMatchObject({ name: 'AbortError' })
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(body.locked).toBe(false)
+  expect(wire).toHaveBeenCalledTimes(1)
+  expect(fallbackWire).not.toHaveBeenCalled()
+  expect(onDone).not.toHaveBeenCalled()
+  expect(onError).not.toHaveBeenCalled()
 })
 
 test('stopping during a 429 retry delay prevents replay and retains the recorded attempt', async () => {

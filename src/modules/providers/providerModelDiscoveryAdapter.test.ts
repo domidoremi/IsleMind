@@ -4,7 +4,7 @@ import type { AIModel, AIProvider } from '@/types/providerContracts'
 import type { ProviderModelAvailabilityRepository, ProviderModelScopeIdentity } from './providerModelAvailabilityContracts'
 import { createProviderModelAvailabilityRuntime } from './providerModelAvailabilityRuntime'
 import { createProviderModelDiscoveryAdapter } from './providerModelDiscoveryAdapter'
-import { fetchProviderWithTimeout } from './providerTransportUtils'
+import { fetchProviderWithTimeout, safeProviderResponseText } from './providerTransportUtils'
 
 function provider(overrides: Partial<AIProvider> = {}): AIProvider {
   return {
@@ -81,7 +81,7 @@ describe('model discovery cancellation on React Native', () => {
     const cancelBody = jest.fn(async () => undefined)
     const response = { body: { cancel: cancelBody } } as unknown as Response
     const request = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit | undefined, number]>().mockResolvedValue(response)
-    const readResponseText = jest.fn(() => new Promise<string>(() => {}))
+    const readResponseText = jest.fn<Promise<string>, [Response, AbortSignal?]>(() => new Promise<string>(() => {}))
     const parseResponseJson = jest.fn((text: string): unknown => JSON.parse(text))
     const mapAnthropic = jest.fn<AIModel[], [unknown]>(() => [])
     const adapter = createProviderModelDiscoveryAdapter({
@@ -110,6 +110,24 @@ describe('model discovery cancellation on React Native', () => {
     expect(caller.signal.aborted).toBe(false)
     expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
     expect(cancelBody).toHaveBeenCalledTimes(1)
+    expect(parseResponseJson).not.toHaveBeenCalled()
+  })
+
+  it('cancels a locked model list reader when the transport ignores the deadline', async () => {
+    const { adapter, request, readResponseText, parseResponseJson } = setup()
+    const cancel = jest.fn()
+    const body = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })
+    const response = new Response(null, { status: 200 })
+    Object.defineProperty(response, 'body', { value: body })
+    request.mockResolvedValueOnce(response)
+    readResponseText.mockImplementationOnce(safeProviderResponseText)
+    const pending = adapter.discoverDetailed(provider(), { timeoutMs })
+    await jest.advanceTimersByTimeAsync(timeoutMs - 1)
+    expect(body.locked).toBe(true)
+    await jest.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toMatchObject({ status: 'failure', failureReason: 'timeout', models: [] })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(body.locked).toBe(false)
     expect(parseResponseJson).not.toHaveBeenCalled()
   })
 

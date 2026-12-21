@@ -24,7 +24,7 @@ export interface ProviderModelDiscoveryAdapterDependencies {
   resolveBaseUrl(provider: AIProvider): string
   resolveHeaders(provider: AIProvider): Record<string, string>
   request(input: RequestInfo | URL, init: RequestInit | undefined, timeoutMs: number): Promise<Response>
-  readResponseText(response: Response): Promise<string>
+  readResponseText(response: Response, signal?: AbortSignal): Promise<string>
   parseResponseJson(responseText: string, response: Response, provider: AIProvider): unknown
   mapOpenAICompatible(value: unknown, provider: AIProvider): AIModel[]
   mapAnthropic(value: unknown): AIModel[]
@@ -109,8 +109,11 @@ export function createProviderModelDiscoveryAdapter(
           let responseText: string
           try {
             throwIfProviderModelDiscoveryAborted(signal)
-            responseText = await wait(dependencies.readResponseText(response))
-          } finally { if (signal.aborted) cancelDiscoveryBody(response) }
+            responseText = await wait(dependencies.readResponseText(response, signal))
+          } finally {
+            // The active reader owns its lock. Only discard an unclaimed body here.
+            if (signal.aborted && !response.bodyUsed && !response.body?.locked) cancelDiscoveryBody(response)
+          }
           throwIfProviderModelDiscoveryAborted(signal)
           if (!response.ok) throw new ProviderHttpError(response.status, responseText, parseProviderRetryAfterMs(response.headers.get('retry-after')))
           let value: unknown

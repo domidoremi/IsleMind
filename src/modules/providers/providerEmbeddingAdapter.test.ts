@@ -122,6 +122,21 @@ describe.each(['modern', 'React Native'] as const)(
       await outcome
     })
 
+    it('releases the error reader on timeout even if the transport ignores abort', async () => {
+      const cancel = jest.fn()
+      const body = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })
+      const response = new Response(null, { status: 503 })
+      Object.defineProperty(response, 'body', { value: body })
+      const pending = adapterFor(async () => response).embed(provider, 'Synthetic text')
+      const outcome = expect(pending).rejects.toMatchObject({ name: 'TimeoutError' })
+      await jest.advanceTimersByTimeAsync(999)
+      expect(body.locked).toBe(true)
+      await jest.advanceTimersByTimeAsync(1)
+      await outcome
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(body.locked).toBe(false)
+    })
+
     it('uses one deadline for headers and body without cancelling its caller', async () => {
       const controller = new AbortController()
       const startRead = jest.fn()

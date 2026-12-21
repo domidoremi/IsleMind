@@ -104,7 +104,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
         }, dependencies.timeoutMs))
         throwIfAborted(signal)
         if (!response.ok) {
-          const responseText = await wait(safeProviderResponseText(response))
+          const responseText = await wait(safeProviderResponseText(response, signal))
           throwIfAborted(signal)
           throw new ProviderHttpError(response.status, responseText)
         }
@@ -134,7 +134,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
         }, dependencies.timeoutMs))
         throwIfAborted(signal)
         if (!response.ok) {
-          const responseText = await wait(safeProviderResponseText(response))
+          const responseText = await wait(safeProviderResponseText(response, signal))
           throwIfAborted(signal)
           throw new ProviderHttpError(response.status, responseText)
         }

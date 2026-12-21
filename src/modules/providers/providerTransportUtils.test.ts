@@ -8,6 +8,45 @@ test('refuses an oversized declared body without reading it', async () => {
   await expect(safeProviderResponseText({ text, headers: { get: () => String(MAX_PROVIDER_RESPONSE_CHARACTERS * 4 + 1) } as unknown as Headers })).rejects.toThrow('parsing limit')
   expect(text).not.toHaveBeenCalled()
 })
+test('reports oversized text and releases the reader without waiting for transport cleanup', async () => {
+  const cleanup = Promise.withResolvers<void>()
+  const cancel = jest.fn(() => cleanup.promise)
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) { controller.enqueue(new Uint8Array(MAX_PROVIDER_RESPONSE_CHARACTERS + 1)) },
+    cancel,
+  })
+  const text = jest.fn()
+  const result = safeProviderResponseText({ body, text })
+  try {
+    const nextTurn = new Promise<void>(resolve => setImmediate(resolve))
+    await expect(Promise.race([result, nextTurn])).rejects.toMatchObject({ name: 'ProviderResponseLimitError' })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(body.locked).toBe(false)
+    expect(text).not.toHaveBeenCalled()
+  } finally { cleanup.resolve() }
+})
+
+test('cancelling a partially read stream rejects with the original reason instead of returning partial text', async () => {
+  const controller = new AbortController()
+  const reason = new Error('Read stopped')
+  const reading = Promise.withResolvers<void>()
+  const cleanup = Promise.withResolvers<void>()
+  const cancel = jest.fn(() => cleanup.promise)
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(stream) { stream.enqueue(new TextEncoder().encode('partial')) },
+    pull() { reading.resolve() },
+    cancel,
+  }, { highWaterMark: 0 })
+  const result = safeProviderResponseText({ body, text: jest.fn() }, controller.signal)
+  try {
+    await reading.promise
+    controller.abort(reason)
+    await expect(Promise.race([result, new Promise<void>(resolve => setImmediate(resolve))])).rejects.toBe(reason)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(body.locked).toBe(false)
+  } finally { cleanup.resolve() }
+})
+
 test('bounded streamed text releases its cursor on success and overflow', async () => {
   for (const overflow of [false, true]) {
     const reader = { read: jest.fn().mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(overflow ? 'x'.repeat(MAX_PROVIDER_RESPONSE_CHARACTERS + 1) : 'hello') }).mockResolvedValue({ done: true }),
