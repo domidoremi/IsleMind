@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.355",
-  "sourceAndroidVersionCode": 480,
-  "includedThroughCommit": "a3cf8cf6",
+  "sourceVersion": "1.1.356",
+  "sourceAndroidVersionCode": 481,
+  "includedThroughCommit": "1b191750f965642e19306b6e591e394d2faa68fe",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.354",
-    "previousVersionCommit": "d56b9d4b8b66460f21014386ef4186ce06be7f35",
-    "previousIncludedThroughCommit": "8b0dea2b4f18861a603bf2183c7570ff5c926a12",
+    "previousVersion": "1.1.355",
+    "previousVersionCommit": "4b40fc82c2b09c0fb8d1a55361fc6964d508d5a6",
+    "previousIncludedThroughCommit": "a3cf8cf675b77098be15bc7c6944f2e437b5e520",
     "verifiedLatestPushes": [
-      "a3cf8cf6"
+      "1b191750f965642e19306b6e591e394d2faa68fe"
     ],
-    "checkpointReason": "内置联网搜索和 Tavily 抓取的成功 JSON 读取也统一使用 4 MiB 有界流；超限响应在解析前拒绝，取消或超时会释放挂起的响应读取。3 个 Jest 套件 39/39、Bun 架构合同检查和全仓 TypeScript 检查通过。Expo/Android 真机、完整应用和外部服务还没验证。该边界修复直接改善联网搜索可靠性，按补丁策略升级源码版本 1.1.355，Android versionCode 从 479 递增至 480。"
+    "checkpointReason": "失败的并行 MCP 清单查询会取消兄弟请求，并最多等待 250 毫秒供其完成清理；忽略取消信号的传输不再让刷新无限期挂起，迟到响应仍会被丢弃。3 个 Jest 套件 27/27、MCP 兼容性与传输合同脚本、TypeScript 和架构合同检查通过。真实 MCP 服务、完整应用和 Android 真机还没验证。该并发边界修复改善 MCP 刷新可靠性，按补丁策略升级源码版本 1.1.356，Android versionCode 从 480 递增至 481。"
   },
   "lastPublication": {
     "date": "2026-12-21",

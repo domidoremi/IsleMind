@@ -44,13 +44,13 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.355.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.356.md)
 
 ### What’s new in the source
 
+- Failed MCP discovery no longer waits indefinitely for canceled sibling requests.
+- Oversized provider, search, and crawl responses are rejected before parsing.
 - Canceled or timed-out requests release stalled response reads.
-- Oversized provider, web-search, and crawl JSON responses are rejected before parsing.
-- MCP cancellation does not retry the request or interrupt other calls.
 
 ## Documentation
 

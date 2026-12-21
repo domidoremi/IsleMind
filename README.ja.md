@@ -44,13 +44,13 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.355.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.356.md)
 
 ### 現在のソースの主な変更
 
-- リクエストをキャンセルまたはタイムアウトすると、停止したレスポンスの読み込みを解放します。
-- プロバイダー、ウェブ検索、クロールの大きすぎる JSON は解析前に拒否します。
-- MCP のキャンセル後にリクエストを再送せず、ほかの呼び出しも中断しません。
+- MCP の一覧取得が失敗しても、キャンセルした並列リクエストを無期限に待ちません。
+- プロバイダー、ウェブ検索、クロールの大きすぎる応答は解析前に拒否します。
+- キャンセルまたはタイムアウトしたリクエストの停止中の応答読み込みを解放します。
 
 ## ドキュメント
 
