@@ -1,6 +1,6 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { useEffect, useMemo, useState } from 'react'
-import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { useEffect, useMemo, useState, type KeyboardEvent, type Ref } from 'react'
+import { Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Modal } from '@/components/ui/AppModal'
 import { Text } from '@/components/ui/AppText'
@@ -16,6 +16,7 @@ import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { resolveThemeMotion } from '@/theme/themeMotion'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -342,10 +343,20 @@ function CapacityReport({ view, preview, reportedInput, selectedType, openReport
   const { colors } = useAppTheme()
   const { t, i18n } = useTranslation()
   const measured = view.status === 'measured'
+  const reveal = useWebRevealFocus()
   if (selectedType && view.segments.some(segment => segment.type === selectedType)) {
-    return <View style={styles.report}>
-      <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.contextCapacity.backToComposition')}
-        onPress={() => onSelectSource(undefined)} style={styles.tab}>
+    const back = (event: GestureResponderEvent | KeyboardEvent<HTMLElement>) => {
+      reveal.focusAfterKeyboardReveal(event, selectedType)
+      onSelectSource(undefined)
+    }
+    return <View style={styles.report} {...(Platform.OS === 'web' ? { onKeyUp: (event: KeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      // Handle the detail first, before the modal's document-level Escape listener.
+      event.stopPropagation()
+      back(event)
+    } } : {})}>
+      <IslePressable ref={reveal.targetRef} accessibilityRole="button" accessibilityLabel={t('chat.contextCapacity.backToComposition')}
+        onPress={back} style={styles.tab}>
         <Text style={{ color: colors.ui.icon.accentForeground, fontSize: 13 }}>{t('chat.contextCapacity.backToComposition')}</Text>
       </IslePressable>
       <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>
@@ -399,7 +410,12 @@ function CapacityReport({ view, preview, reportedInput, selectedType, openReport
         {t('chat.contextCapacity.composition')}
       </Text>
       {view.segments.map((segment) => (
-        <SegmentRow key={segment.type} segment={segment} measured={measured} onPress={() => onSelectSource(segment.type)} />
+        <SegmentRow key={segment.type} segment={segment} measured={measured}
+          ref={reveal.targetId === segment.type ? reveal.targetRef : undefined}
+          onPress={event => {
+            reveal.focusAfterKeyboardReveal(event, segment.type)
+            onSelectSource(segment.type)
+          }} />
       ))}
 
       {view.notices
@@ -461,7 +477,12 @@ function CapacityGauge({ view }: { view: ContextCapacityView }) {
   )
 }
 
-function SegmentRow({ segment, measured, onPress }: { segment: ContextCapacitySegment; measured: boolean; onPress: () => void }) {
+function SegmentRow({ segment, measured, onPress, ref }: {
+  segment: ContextCapacitySegment
+  measured: boolean
+  onPress: (event: GestureResponderEvent) => void
+  ref?: Ref<View>
+}) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const label = KNOWN_SEGMENT_TYPES.has(segment.type)
@@ -477,7 +498,7 @@ function SegmentRow({ segment, measured, onPress }: { segment: ContextCapacitySe
   ].filter(Boolean)
 
   return (
-    <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.contextCapacity.openSources', { source: label })}
+    <IslePressable ref={ref} accessibilityRole="button" accessibilityLabel={t('chat.contextCapacity.openSources', { source: label })}
       accessibilityHint={t('chat.contextCapacity.sourceMetadataHint')} onPress={onPress}
       style={styles.segment} testID={`chat-context-capacity-segment-${segment.type}`}>
       <View style={styles.segmentHeader}>

@@ -2,7 +2,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import i18next from 'i18next'
 import { useImperativeHandle, useState, type Ref } from 'react'
-import { Platform, type Text, type TextProps } from 'react-native'
+import { Platform, type PressableProps, type Text, type TextProps, type View } from 'react-native'
 
 import { projectContextCapacity } from '@/modules/assistant-runtime'
 import { ASSISTANT_CONTEXT_PLAN_RECEIPT_SCHEMA } from '@/modules/assistant-runtime'
@@ -335,6 +335,49 @@ describe('ContextCapacitySheet', () => {
     await act(() => oldRead.resolve({ kind: 'ready', view: view() }))
     expect(screen.queryByTestId('chat-context-recorded-report')).toBeNull()
     expect(loadContextCapacity).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps Web keyboard focus on the detail back button and the exact source row on return', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const body = {}
+    const ownerDocument = Object.assign(new EventTarget(), { body, activeElement: body })
+    const trigger = { ownerDocument }
+    const focused: (string | undefined)[] = []
+    const isle = require('@/components/ui/isle') as typeof import('@/components/ui/isle')
+    const Pressable = isle.IslePressable
+    function FocusButton({ ref, ...props }: PressableProps & { ref?: Ref<View> }) {
+      useImperativeHandle(ref, () => ({
+        ownerDocument, isConnected: true, focus: () => focused.push(props.testID ?? props.accessibilityLabel),
+      }) as unknown as View)
+      return <Pressable {...props} />
+    }
+    isle.IslePressable = FocusButton
+    try {
+      const screen = await render(<ContextCapacityContent state={{ kind: 'ready', view: view() }} />)
+      const segment = 'chat-context-capacity-segment-tool_outputs'
+      const back = 'chat.contextCapacity.backToComposition'
+      const key = { currentTarget: ownerDocument, target: trigger, type: 'keyup' }
+      ownerDocument.activeElement = trigger
+      await fireEvent(screen.getByTestId(segment), 'press', key)
+      expect(focused).toEqual([back])
+      await fireEvent(screen.getByLabelText(back), 'press', key)
+      expect(focused).toEqual([back, segment])
+      const other = 'chat-context-capacity-segment-system'
+      await fireEvent(screen.getByTestId(other), 'press', { currentTarget: trigger, nativeEvent: { type: 'click', detail: 1 } })
+      expect(focused).toHaveLength(2)
+      const stopPropagation = jest.fn()
+      const escape = { ...key, key: 'Escape', nativeEvent: { type: 'keyup' }, stopPropagation }
+      await fireEvent(screen.getByLabelText(back), 'keyUp', { ...escape, defaultPrevented: true })
+      expect(stopPropagation).not.toHaveBeenCalled()
+      await fireEvent(screen.getByLabelText(back), 'keyUp', escape)
+      expect(stopPropagation).toHaveBeenCalledTimes(1)
+      expect(focused).toEqual([back, segment, other])
+      expect(screen.getByTestId(other)).toBeTruthy()
+      await screen.unmount()
+    } finally {
+      isle.IslePressable = Pressable
+      platform.restore()
+    }
   })
 
   it('moves Web keyboard focus to the first new source or identity without moving it for pointer presses', async () => {

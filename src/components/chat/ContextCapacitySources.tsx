@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
+import { StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IslePressable } from '@/components/ui/isle'
@@ -15,12 +15,7 @@ function useSourcePage() {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const reveal = useWebRevealFocus<Text>()
   function showMore(event: GestureResponderEvent) {
-    if (Platform.OS === 'web') {
-      const press = (event?.nativeEvent ?? event) as unknown as PointerEvent | undefined
-      if (press?.type === 'keyup' || (press?.type === 'click' && press.detail === 0 && !press.pointerType)) {
-        reveal.focusAfterReveal(event, String(visibleCount))
-      }
-    }
+    reveal.focusAfterKeyboardReveal(event, String(visibleCount))
     setVisibleCount(count => count + PAGE_SIZE)
   }
   function rowFocus(index: number) {

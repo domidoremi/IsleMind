@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "context-source-detail-focus",
+  "createdAtMs": 1797816244966,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/components/chat/ContextCapacitySheet.tsx",
+    "src/components/chat/ContextCapacitySources.tsx",
+    "src/hooks/useWebRevealFocus.ts"
+  ],
+  "texts": {
+    "en": "On the web, opening a context source with the keyboard focuses the Back button. Going back or pressing Esc restores focus to the same source group.",
+    "zh-CN": "网页版用键盘打开上下文来源详情时，焦点移到返回按钮。按 Esc 或选择返回，焦点会回到原来的分项。",
+    "ja": "Web 版でキーボードからコンテキストの参照元を開くと、戻るボタンにフォーカスが移ります。Esc キーまたは戻るボタンで元の項目にフォーカスが戻ります。"
+  }
+}

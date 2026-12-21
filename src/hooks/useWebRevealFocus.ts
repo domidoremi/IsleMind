@@ -1,7 +1,9 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Platform, type GestureResponderEvent, type View } from 'react-native'
 
-export function focusedWebPressTarget(event?: GestureResponderEvent) {
+type RevealEvent = GestureResponderEvent | KeyboardEvent<HTMLElement>
+
+export function focusedWebPressTarget(event?: RevealEvent) {
   if (Platform.OS !== 'web' || !event) return undefined
   // RN Web can dispatch keyboard presses from a document keyup listener.
   const candidates = [event.currentTarget, event.target] as unknown as (HTMLElement | undefined)[]
@@ -38,7 +40,7 @@ export function useWebRevealFocus<Target = View>() {
     if (target.ownerDocument === ownerDocument && (!activeElement || activeElement === body || activeElement === trigger)) target.focus()
   }, [request])
 
-  function prepareFocusAfterReveal(event: GestureResponderEvent) {
+  function prepareFocusAfterReveal(event: RevealEvent) {
     pendingFocus.current?.stopWatching()
     pendingFocus.current = null
     const trigger = focusedWebPressTarget(event)
@@ -62,6 +64,13 @@ export function useWebRevealFocus<Target = View>() {
     }
   }
 
-  const focusAfterReveal = (event: GestureResponderEvent, targetId: string | undefined) => prepareFocusAfterReveal(event)?.(targetId)
-  return { targetId: request?.targetId, targetRef, focusAfterReveal, prepareFocusAfterReveal }
+  const focusAfterReveal = (event: RevealEvent, targetId: string | undefined) => prepareFocusAfterReveal(event)?.(targetId)
+  function focusAfterKeyboardReveal(event: RevealEvent, targetId: string) {
+    if (Platform.OS !== 'web') return
+    const press = (event?.nativeEvent ?? event) as unknown as PointerEvent | undefined
+    if (press?.type === 'keyup' || (press?.type === 'click' && press.detail === 0 && !press.pointerType)) {
+      focusAfterReveal(event, targetId)
+    }
+  }
+  return { targetId: request?.targetId, targetRef, focusAfterReveal, focusAfterKeyboardReveal, prepareFocusAfterReveal }
 }
