@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.345",
-  "sourceAndroidVersionCode": 470,
-  "includedThroughCommit": "212050b8729a1186756588a37e4ab39c7a02fbac",
+  "sourceVersion": "1.1.346",
+  "sourceAndroidVersionCode": 471,
+  "includedThroughCommit": "b1bc3f3849a2daf669cf071d9adf972cbea7f3b5",
   "lastUpdate": {
     "date": "2026-12-21",
-    "previousVersion": "1.1.344",
-    "previousVersionCommit": "1ab52e809701648b8aeff2dfc04c4daaea504eb3",
-    "previousIncludedThroughCommit": "7f7b04b4b39a23eb9553b9b9db6e1b9a7a0df80b",
+    "previousVersion": "1.1.345",
+    "previousVersionCommit": "01b8e936609d2e8d1c5b5cf77ecfdab4a4c2bd74",
+    "previousIncludedThroughCommit": "212050b8729a1186756588a37e4ab39c7a02fbac",
     "verifiedLatestPushes": [
-      "7a25a670e9e35ff956c1f733a0b435ac74532b3a",
-      "212050b8729a1186756588a37e4ab39c7a02fbac"
+      "b1bc3f3849a2daf669cf071d9adf972cbea7f3b5"
     ],
-    "checkpointReason": "网页版排队的临时附件在切换聊天、等待写入或等待恢复时可能因刷新而丢失。两项修复补齐这些阶段的离开提醒，合并升补丁版本 1.1.345，Android versionCode 按约定从 469 递增至 470。待恢复附件相关 Jest 8 套 411/411，纯图片排队相关 8 套 386/386；全仓 TypeScript、聊天会话、多模态和产品兼容检查通过。离线 Chrome 使用内存存储和真实草稿模块、React 队列钩子验证刷新确认及解除时机。完整应用、真实持久化后端、移动端和关闭标签页还没验证。"
+    "checkpointReason": "普通发送时，未写入的临时附件可能混入下一条草稿，切换聊天还可能丢失原配文和附件。此次修复保护两条消息的内容，单独升补丁版本 1.1.346，Android versionCode 从 470 递增至 471。相关 Jest 11 套 484/484，全仓 TypeScript、聊天会话、聊天能力、产品体验和多模态兼容检查通过。离线 Chrome 使用真实 React 草稿与提交钩子、内存存储，验证 10 个刷新确认与解除场景。完整应用、真实存储后端和 Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-20",
