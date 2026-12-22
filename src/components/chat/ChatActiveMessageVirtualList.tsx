@@ -190,7 +190,9 @@ export function ChatActiveMessageVirtualList({
         {conversation.messages.length ? renderConversationHeaderSpacer(conversationHeaderTopPadding) : null}
         {messageFocus?.missing ? <ChatMessageFocusNotice missing onDismiss={messageFocus.dismiss} /> : null}
       </View>}
-      ListFooterComponent={<View style={readingColumnStyle}><ChatReplyFallbackNotice conversation={conversation} /></View>}
+      ListFooterComponent={<View style={readingColumnStyle}>
+        <ChatReplyFallbackNotice conversation={conversation} displayMessages={messages} />
+      </View>}
       renderItem={({ item: message, index }) => (
         <View testID={`chat-reading-row-${message.id}`} style={readingColumnStyle}>
         <ChatActiveMessageItem

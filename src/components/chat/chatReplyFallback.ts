@@ -1,5 +1,6 @@
 import { sameModelRoutingPlan } from '@/core/modelRoutingPlan'
-import type { Conversation } from '@/types/chatContracts'
+import { selectConversationDisplayMessages } from '@/modules/conversations'
+import type { Conversation, Message } from '@/types/chatContracts'
 
 /** Kept only by the visible UI for a turn it observes; not a persisted preference. */
 export interface ReplyPreferenceSnapshot {
@@ -13,13 +14,19 @@ export interface ReplyPreferenceSnapshot {
   routingPlan: Conversation['routingPlan']
 }
 
-export function projectReplyFallback(snapshot: ReplyPreferenceSnapshot | undefined, conversation: Conversation) {
+/** Reuse the list projection on render; at press time resolve the current selection again. */
+export function projectReplyFallback(
+  snapshot: ReplyPreferenceSnapshot | undefined,
+  conversation: Conversation,
+  displayMessages: readonly Message[] = selectConversationDisplayMessages(conversation),
+) {
   if (!snapshot || snapshot.conversationId !== conversation.id || snapshot.providerId !== conversation.providerId || snapshot.model !== conversation.model) return undefined
   if (!sameModelRoutingPlan(snapshot.routingPlan, conversation.routingPlan)) return undefined
-  if (conversation.messages.findLast((item) => item.role === 'user')?.id !== snapshot.userMessageId) return undefined
-  const message = conversation.messages.find((item) => item.id === snapshot.responseMessageId)
+  if (displayMessages.findLast(item => item.role === 'user')?.id !== snapshot.userMessageId) return undefined
+  const message = displayMessages.findLast(item => item.id === snapshot.responseMessageId)
   // A candidate approval or historical metadata is not evidence that a route produced output.
   if (!message?.generationProtocol || !message.providerId || !message.model) return undefined
+  if (message.status !== 'streaming' && message.status !== 'done') return undefined
   if (snapshot.routingPlan?.mode === 'group') {
     const group = snapshot.routingPlan.group
     if (!group || message.model !== group.model || !group.members.some(member => member.providerId === message.providerId)) return undefined

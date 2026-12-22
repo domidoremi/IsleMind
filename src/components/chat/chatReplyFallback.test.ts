@@ -24,9 +24,21 @@ it('requires a known initial upstream before inferring a same-connection fallbac
   expect(projectReplyFallback(unavailable, conversation)?.actual).toEqual(backup)
 })
 
+it.each(['cancelled', 'error'] as const)('never proposes the producer of a %s partial reply as a new preference', status => {
+  const partial = { ...conversation, messages: [conversation.messages[0], { ...reply, status }] }
+  expect(projectReplyFallback(snapshot, partial)).toBeUndefined()
+})
+
 it('does not mislabel historical A → B → C selection changes or a new turn as fallback', () => {
   expect(projectReplyFallback(snapshot, { ...conversation, providerId: 'c', model: 'C' })).toBeUndefined()
   expect(projectReplyFallback(snapshot, { ...conversation, messages: [...conversation.messages, { id: 'next', role: 'user' } as Message] })).toBeUndefined()
+})
+
+it('does not attribute a group allocation to another selected version of the same turn', () => {
+  const grouped = { ...conversation, routingPlan: plan, messages: [conversation.messages[0],
+    { ...reply, id: 'first', status: 'done' as const }, { ...reply, answerVersionOf: 'first', status: 'done' as const }] }
+  expect(projectReplyFallback(groupSnapshot, grouped)?.kind).toBe('group')
+  expect(projectReplyFallback(groupSnapshot, { ...grouped, answerVersionSelections: { first: 'first' } })).toBeUndefined()
 })
 
 it('presents group allocation as the actual member, including the first member, without calling it fallback', () => {

@@ -14,6 +14,7 @@ import { lockConversation } from '@/services/conversationLock'
 import { useChatModelBrowse } from './useChatModelBrowse'
 import { useSettingsStore } from '@/store/settingsStore'
 import { getColors } from '@/theme/colors'
+import { selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
 import { getSettingsModelIdentityKey, SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT, SETTINGS_MODEL_FAVORITE_LIMIT } from '@/modules/settings'
 import { chooseCredentialForModel, countProviderCredentialsForModel, createProviderChatResolutionRuntime, createProviderFallbackCandidateBuilder, DEFAULT_PROVIDER_CAPABILITIES, resolveProviderEndpointVariant, type ProviderModelCurrent } from '@/modules/providers'
 import { resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
@@ -35,6 +36,7 @@ const mockListModels = jest.fn(async (_input: { providerId: string; modelId: str
 const mockRefresh = jest.fn()
 const mockRetest = jest.fn()
 const mockAdoptModel = jest.fn(() => true)
+let mockCurrentChat: Conversation | null = null
 const mockSelectionToast = jest.fn()
 const mockUpdateConversation = jest.fn()
 const mockGetProviderParameterEntry = jest.fn()
@@ -100,7 +102,7 @@ const mockSceneChats = [{ id: 'saved%2Fpart', title: 'Original conversation', sy
   { id: 'saved/part', title: 'Unrelated conversation', systemPrompt: 'Unrelated instructions' }]
 jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign((select: (state: unknown) => unknown) => select({
   updateConversation: mockUpdateConversation, conversations: mockSceneChats, currentId: 'saved/part',
-}), { getState: () => ({ switchConversationModel: mockAdoptModel }) }) }))
+}), { getState: () => ({ getCurrent: () => mockCurrentChat, switchConversationModel: mockAdoptModel }) }) }))
 jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
   providerModelAvailabilityPort: { listCurrentModels: (input: Parameters<typeof mockListModels>[0]) => mockListModels(input), refresh: mockRefresh, retest: mockRetest },
   providerModelAvailabilityIntegrationProfile: { pageSize: 50 },
@@ -363,27 +365,82 @@ function observedReply(status: 'streaming' | 'done', actual: AIProvider, model =
   }] })
 }
 
+function replyNotice(chat: Conversation) {
+  return <ChatReplyFallbackNotice conversation={chat} displayMessages={selectConversationDisplayMessages(chat)} />
+}
+
+function alternateReply(status: 'streaming' | 'done' | 'cancelled' | 'error') {
+  const answer = observedReply('done', b).messages[0]
+  return conversation({ messages: [
+    { id: 'question', role: 'user', status: 'done', timestamp: 1, content: 'Question' },
+    { id: 'first', role: 'assistant', status: 'done', timestamp: 2, content: 'First answer' },
+    { ...answer, answerVersionOf: 'first', status, timestamp: 3 },
+  ] })
+}
+
+it('shows fallback attribution only while its answer is displayed, including selection rollback', async () => {
+  const view = await render(replyNotice(alternateReply('streaming')))
+  expect(view.getByTestId('chat-reply-fallback')).toBeTruthy()
+  expect(view.queryByText('modelStatus.adoptFallback')).toBeNull()
+  const completed = alternateReply('done')
+  await view.rerender(replyNotice(completed))
+  expect(view.getByText('modelStatus.adoptFallback')).toBeTruthy()
+  const first = selectConversationAnswerVersion(completed, 'first')
+  await view.rerender(replyNotice(first))
+  expect(view.queryByTestId('chat-reply-fallback')).toBeNull()
+  await view.rerender(replyNotice(completed))
+  expect(view.getByText('modelStatus.adoptFallback')).toBeTruthy()
+})
+
+it.each(['cancelled', 'error'] as const)('does not offer the producer of a hidden %s retry below the previous answer', async status => {
+  const view = await render(replyNotice(alternateReply('streaming')))
+  expect(view.getByTestId('chat-reply-fallback')).toBeTruthy()
+  await view.rerender(replyNotice(alternateReply(status)))
+  expect(view.queryByTestId('chat-reply-fallback')).toBeNull()
+})
+
+it('rechecks the selected answer, route and conversation before adopting a displayed fallback', async () => {
+  const other = provider('connection-c')
+  useSettingsStore.setState({ providers: [a, b, other] })
+  const view = await render(replyNotice(alternateReply('streaming')))
+  const completed = alternateReply('done')
+  await view.rerender(replyNotice(completed))
+  const button = view.getByText('modelStatus.adoptFallback')
+  const replaced = alternateReply('done')
+  replaced.messages[2].providerId = other.id
+  for (const stale of [selectConversationAnswerVersion(completed, 'first'), { ...completed, model: 'other' }, replaced,
+    { ...completed, id: 'another' }, alternateReply('streaming'), null]) {
+    mockCurrentChat = stale
+    await fireEvent.press(button)
+    expect(mockAdoptModel).not.toHaveBeenCalled()
+  }
+  mockCurrentChat = { ...completed, title: 'Renamed' }
+  await fireEvent.press(button)
+  expect(mockAdoptModel).toHaveBeenCalledWith('chat', b.id, 'upstream-shared')
+})
+
 it('does not turn a successful alias into a fallback after editing or removing the connection', async () => {
-  const view = await render(<ChatReplyFallbackNotice conversation={observedReply('streaming', a)} />)
+  const view = await render(replyNotice(observedReply('streaming', a)))
   const edited = { ...a, modelAliases: [{ alias: 'routing-alias', model: 'replacement' }] }
   await act(() => useSettingsStore.setState({ providers: [edited, b] }))
-  await view.rerender(<ChatReplyFallbackNotice conversation={observedReply('done', a)} />)
+  await view.rerender(replyNotice(observedReply('done', a)))
   expect(view.queryByTestId('chat-reply-fallback')).toBeNull()
   await act(() => useSettingsStore.setState({ providers: [b] }))
   expect(view.queryByTestId('chat-reply-fallback')).toBeNull()
 })
 
 it('preserves real same-connection fallback attribution after the preferred alias changes', async () => {
-  const view = await render(<ChatReplyFallbackNotice conversation={observedReply('streaming', a)} />)
-  await view.rerender(<ChatReplyFallbackNotice conversation={observedReply('done', a, 'alternate')} />)
+  const view = await render(replyNotice(observedReply('streaming', a)))
+  await view.rerender(replyNotice(observedReply('done', a, 'alternate')))
   expect(view.getByTestId('chat-reply-fallback')).toBeTruthy()
   await act(() => useSettingsStore.setState({ providers: [{ ...a, modelAliases: [{ alias: 'routing-alias', model: 'alternate' }] }] }))
   expect(view.getByTestId('chat-reply-fallback')).toBeTruthy()
 })
 
 it('keeps the actual producer visible but never adopts a remapped, disabled or blocked target', async () => {
-  const view = await render(<ChatReplyFallbackNotice conversation={observedReply('streaming', a)} />)
-  await view.rerender(<ChatReplyFallbackNotice conversation={observedReply('done', b)} />)
+  const view = await render(replyNotice(observedReply('streaming', a)))
+  mockCurrentChat = observedReply('done', b)
+  await view.rerender(replyNotice(mockCurrentChat))
   const button = view.getByRole('button', { name: 'modelStatus.adoptFallback' })
   const remapped = { ...b, modelAliases: [{ alias: 'upstream-shared', model: 'replacement' }] }
   // The connection changed after render but before the press was delivered.
@@ -412,7 +469,7 @@ it('clears the last allocation instead of offering to adopt it when switching to
       status: streaming ? 'streaming' : 'done', providerId: b.id, model: 'upstream-shared',
       generationProtocol: { schema: 'islemind.message-protocol.v1', adapterId: 'openai-chat' } }] })
     return <>
-      <ChatReplyFallbackNotice conversation={chat} />
+      {replyNotice(chat)}
       <ChatOptionsPanel conversation={chat} provider={a} switchableProviders={[a, b]} settings={{}}
         colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope="essential" onClose={() => {}}
         onSwitchModel={(_provider, _model, selected) => setPlan(selected)} />
@@ -579,6 +636,7 @@ it('keeps an existing conversation panel mounted through consecutive validated r
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockCurrentChat = null
   mockGetProviderParameterEntry.mockReset()
   mockResolveRequestParameters.mockReset()
   mockGetConversationReasoningEffortOptions.mockReset().mockReturnValue([])
