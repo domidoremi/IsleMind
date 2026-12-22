@@ -15,7 +15,11 @@ import { appendToConversationComposerDraft } from './conversationComposerDraftCo
 
 type SourceExcerptInput = Omit<Parameters<typeof formatConversationSourceExcerpt>[0], 'selectedText'>
 
-export function SourceExcerptAction({ source }: { source: SourceExcerptInput }) {
+export function SourceExcerptAction({ source, refreshing }: { source: SourceExcerptInput; refreshing?: boolean }) {
+  const { t } = useTranslation()
+  // Retire the old picker and its callbacks without collapsing every measured section.
+  if (refreshing) return source.availableText.trim()
+    ? <IsleButton compact disabled accessibilityState={{ busy: true }} label={t('source.excerpt.choose')} /> : null
   const key = JSON.stringify([source.conversationId, source.messageId, source.citationId,
     source.scope, source.documentId, source.chunkId, source.updatedAt, source.availableText])
   return <SourceExcerptPicker key={key} source={source} />

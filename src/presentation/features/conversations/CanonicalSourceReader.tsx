@@ -34,7 +34,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
   const { t, i18n } = useTranslation()
   const layout = useWorkspaceLayout()
   const controller = useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource, requestedSectionId })
-  const { document, memory, chunks, citedChunk, selectedChunk, showAll, updatedAt, status, refreshFailed } = controller
+  const { document, memory, chunks, citedChunk, selectedChunk, showAll, updatedAt, status, refreshing, refreshFailed } = controller
   const [detailsKey, setDetailsKey] = useState<string>()
   const detailsIdentity = JSON.stringify([conversationId, messageId, citation.id])
   const commandFocus = useSourceActionFocus(JSON.stringify([
@@ -76,8 +76,9 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           </View>
           <Text selectable accessibilityRole="header" style={[typography.headline, { color: colors.text }]}>{document?.title ?? citation.title}</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
-          {refreshFailed || !detailsOpen ? <Text accessibilityRole={refreshFailed ? 'alert' : undefined} style={[captionStyle, { flex: 1, minWidth: 0 }]}>
-            {t(refreshFailed ? 'contextExperience.documentRefreshFailed' : 'source.currentSavedSourceSummary')}
+          {refreshing || refreshFailed || !detailsOpen ? <Text accessibilityRole={refreshFailed ? 'alert' : undefined}
+            accessibilityLiveRegion="polite" style={[captionStyle, { flex: 1, minWidth: 0 }]}>
+            {t(refreshing ? 'source.loadingSavedSource' : refreshFailed ? 'contextExperience.documentRefreshFailed' : 'source.currentSavedSourceSummary')}
           </Text> : null}
           <IslePressable testID="source-reader-details" accessibilityRole="button" accessibilityLabel={t('source.savedSourceDetails')}
             accessibilityState={{ expanded: detailsOpen }} onPress={() => setDetailsKey(detailsOpen ? undefined : detailsIdentity)}
@@ -86,7 +87,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           </IslePressable>
           </View>
           {detailsOpen ? <View testID="source-reader-metadata" style={{ gap: 8 }}>
-            {!refreshFailed ? <Text style={captionStyle}>{t('source.currentSavedSourceNotice')}</Text> : null}
+            {!refreshing && !refreshFailed ? <Text style={captionStyle}>{t('source.currentSavedSourceNotice')}</Text> : null}
             {updatedAt !== undefined ? <Text style={captionStyle}>
               {t('source.savedUpdatedAt', { date: formatMemoryTime(updatedAt, i18n.language) })}
             </Text> : null}
@@ -117,7 +118,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
               <View style={{ gap: 8, marginTop: 12 }}>
                 <IsleChip>{t(`source.memoryStatus_${memory.status}`)}</IsleChip>
                 <Text selectable style={textStyle}>{memory.content}</Text>
-                <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id, title: citation.title,
+                <SourceExcerptAction refreshing={refreshing} source={{ conversationId, messageId, citationId: citation.id, title: citation.title,
                   scope: 'saved', updatedAt, availableText: memory.content }} />
               </View>
             ) : null}
@@ -131,7 +132,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           </Text>
           {item.headingPath?.length ? <Text style={captionStyle}>{item.headingPath.join(' / ')}</Text> : null}
           <Text selectable style={textStyle}>{item.content}</Text>
-          {document?.status === 'ready' && !refreshFailed ? <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id,
+          {document?.status === 'ready' && !refreshFailed ? <SourceExcerptAction refreshing={refreshing} source={{ conversationId, messageId, citationId: citation.id,
             title: document.title, documentId: document.id, chunkId: item.id, updatedAt,
             scope: 'saved', availableText: item.content }} /> : null}
         </View>

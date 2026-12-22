@@ -91,6 +91,15 @@ function readerProps(readLocalSource: Read): CanonicalSourceReaderProps {
   return { conversationId: 'conversation-a', messageId: 'message-a', messageTimestamp: 1_500, citation,
     readLocalSource, header: <Text>{citation.excerpt}</Text> }
 }
+async function refocusReader(view: Awaited<ReturnType<typeof render>>, props: CanonicalSourceReaderProps) {
+  mockSourceFocused = false
+  try {
+    await view.rerender(<CanonicalSourceReader {...props} />)
+  } finally {
+    mockSourceFocused = true
+  }
+  await view.rerender(<CanonicalSourceReader {...props} />)
+}
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((settle) => { resolve = settle })
@@ -199,6 +208,55 @@ describe('CanonicalSourceReader', () => {
     expect(view.getByText(documentSource().chunks[1].content)).toBeTruthy()
   })
 
+  it.each(['knowledge', 'memory'] as const)('retires an open %s excerpt while rechecking the retained source on return', async kind => {
+    const saved: KnowledgeLocalSource = kind === 'knowledge' ? documentSource() : { type: 'memory', memory: {
+      schema: 'islemind.knowledge-memory-record.v1', id: 'memory-a', content: 'Old memory', status: 'disabled',
+      scope: { kind: 'conversation', id: 'conversation-a' }, sensitivity: 'normal', sourceMessageIds: [],
+      sourceKind: 'manual', createdAt: 1_000, updatedAt: 2_000,
+    } }
+    const original = saved.type === 'knowledge' ? saved.chunks[1].content : saved.memory.content
+    const pending = deferred<KnowledgeLocalSource | undefined>()
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValueOnce(saved).mockReturnValueOnce(pending.promise)
+    const props = readerProps(read)
+    if (kind === 'memory') props.citation = { ...citation, id: 'memory-a', type: 'memory' }
+    const append = jest.fn()
+    const unregister = registerConversationDraftAppender(props.conversationId, append)
+    try {
+      const view = await render(<CanonicalSourceReader {...props} />)
+      const list = view.getByTestId('canonical-source-reader')
+      const choose = () => view.getByRole('button', { name: 'source.excerpt.choose' })
+      await fireEvent.press(choose())
+      await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+      const previousAdd = mockSourceExcerptPress.current!
+      await refocusReader(view, props)
+      expect(view.getByTestId('canonical-source-reader')).toBe(list)
+      expect(view.getByText(original)).toBeTruthy()
+      expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
+      expect(choose()).toBeDisabled()
+      expect(view.getByText('source.loadingSavedSource')).toBeTruthy()
+      await act(() => previousAdd())
+      expect(append).not.toHaveBeenCalled()
+
+      const updated = documentSource()
+      updated.chunks[1].content = 'Revised section'
+      await act(() => pending.resolve(kind === 'knowledge' ? updated : undefined))
+      expect(view.queryByText(original)).toBeNull()
+      expect(view.queryByText('source.loadingSavedSource')).toBeNull()
+      expect(view.getByText('Captured excerpt')).toBeTruthy()
+      if (kind === 'knowledge') {
+        await fireEvent.press(choose())
+        await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+        await fireEvent.press(view.getByTestId('source-excerpt-add'))
+        expect(append).toHaveBeenCalledTimes(1)
+        expect(append.mock.calls[0][0]).toContain('> Revised section')
+      } else {
+        expect(view.getByText('source.savedSourceMissing')).toBeTruthy()
+        expect(view.queryByRole('button', { name: 'source.excerpt.choose' })).toBeNull()
+      }
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { unregister() }
+  })
+
   it.each(['retry succeeds', 'source is unavailable'] as const)('retains the saved section without its excerpt action after a focus refresh fails until %s', async (recovery) => {
     const saved = documentSource()
     const refreshed = documentSource()
@@ -213,16 +271,7 @@ describe('CanonicalSourceReader', () => {
     const excerptAction = { name: 'source.excerpt.choose' }
     expect(section().getByRole('button', excerptAction)).toBeTruthy()
 
-    async function refocus() {
-      mockSourceFocused = false
-      try {
-        await view.rerender(<CanonicalSourceReader {...props} />)
-      } finally {
-        mockSourceFocused = true
-      }
-      await view.rerender(<CanonicalSourceReader {...props} />)
-    }
-    await refocus()
+    await refocusReader(view, props)
     expect(read).toHaveBeenCalledTimes(2)
     expect(view.queryByText(saved.chunks[1].content)).not.toBeNull()
     expect(view.getByTestId('canonical-source-reader')).toBe(list)
@@ -234,7 +283,7 @@ describe('CanonicalSourceReader', () => {
       expect(section().getByText(refreshed.chunks[1].content)).toBeTruthy()
       expect(section().getByRole('button', excerptAction)).toBeTruthy()
     } else {
-      await refocus()
+      await refocusReader(view, props)
       expect(view.getByText('source.savedSourceMissing')).toBeTruthy()
     }
     expect(read).toHaveBeenCalledTimes(3)

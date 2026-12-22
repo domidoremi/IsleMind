@@ -5,7 +5,7 @@ import type { MessageCitation } from '@/types/contextContracts'
 
 type ReadState = { key: string } & (
   | { status: 'loading' | 'missing' | 'unlinked' | 'error' }
-  | { status: 'ready'; source: KnowledgeLocalSource; refreshFailed?: true }
+  | { status: 'ready'; source: KnowledgeLocalSource; refreshState?: 'pending' | 'failed' }
 )
 
 export function useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource, requestedSectionId }: {
@@ -32,7 +32,7 @@ export function useCanonicalSourceController({ conversationId, messageId, citati
       : sourceType === 'memory' ? { type: 'memory', memoryId: sourceId, conversationId } : undefined
     // Revalidate a retained reader without unmounting its measured list.
     setState(previous => previous?.key === key && previous.status === 'ready'
-      ? previous : { key, status: reference ? 'loading' : 'unlinked' })
+      ? { ...previous, refreshState: 'pending' } : { key, status: reference ? 'loading' : 'unlinked' })
     if (reference) void (async () => {
       try {
         const source = await readLocalSource(reference, { signal: controller.signal })
@@ -40,7 +40,7 @@ export function useCanonicalSourceController({ conversationId, messageId, citati
       } catch {
         if (!controller.signal.aborted) setState(previous =>
           previous?.key === key && previous.status === 'ready' && previous.source.type === 'knowledge'
-            ? { ...previous, refreshFailed: true }
+            ? { ...previous, refreshState: 'failed' }
             : { key, status: 'error' })
       }
     })()
@@ -58,7 +58,8 @@ export function useCanonicalSourceController({ conversationId, messageId, citati
   return {
     source, document, memory, chunks, citedChunk, selectedChunk, showAll,
     status: current?.status ?? 'loading',
-    refreshFailed: current?.status === 'ready' && current.refreshFailed === true,
+    refreshing: current?.status === 'ready' && current.refreshState === 'pending',
+    refreshFailed: current?.status === 'ready' && current.refreshState === 'failed',
     updatedAt: document?.updatedAt ?? memory?.updatedAt,
     visibleChunks: showAll ? chunks : selectedChunk ? [selectedChunk] : [],
     toggleSections: () => setExpandedKey(showAll ? undefined : selectionKey),
