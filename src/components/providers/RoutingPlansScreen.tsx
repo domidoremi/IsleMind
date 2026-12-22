@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { BackHandler, Platform, StyleSheet, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { router, useFocusEffect } from 'expo-router'
@@ -23,6 +23,8 @@ import { collectSameModelRoutingMembers, isSameModelRoutingMemberEligible, resol
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { ProviderConfigurationConflictError } from '@/modules/providers'
 
+const TARGET_PAGE_SIZE = 25
+
 function selectedTarget(route?: ModelRouteTarget) {
   return route?.providerId && route.model ? route : undefined
 }
@@ -41,6 +43,9 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
   const [draft, setDraft] = useState<ModelRoutingPlan>()
   const [original, setOriginal] = useState('')
   const [target, setTarget] = useState<'primary' | 'backup'>()
+  const scroll = useRef<ScrollView>(null)
+  const expandedRow = useRef<View>(null)
+  const trigger = useRef<HTMLElement | null>(null)
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -53,15 +58,45 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
   const plans = settings.modelRoutingPlans ?? []
   const dirty = !!draft && JSON.stringify(draft) !== original
   const closeDraft = useSettingsDraft(dirty, busy, () => { setDraft(undefined); setTarget(undefined) }, JSON.stringify(draft))
+  useLayoutEffect(() => {
+    if (!target) return
+    const viewport = scroll.current?.getNativeScrollRef()
+    const row = expandedRow.current
+    if (!viewport || !row) return
+    // Reveal the trigger and start of a long list without moving on every search edit.
+    const bounds = viewport.getBoundingClientRect()
+    const rect = row.getBoundingClientRect()
+    const top = rect.top - bounds.top
+    const delta = top < 0 ? top : Math.max(0, top + Math.min(rect.height, bounds.height) - bounds.height)
+    if (delta) scroll.current?.scrollTo({ y: viewport.scrollTop + delta, animated: false })
+  }, [target])
+  const closePicker = useCallback(() => {
+    if (Platform.OS === 'web') {
+      const row = expandedRow.current as unknown as HTMLElement | null
+      if (row?.contains(row.ownerDocument.activeElement)) trigger.current?.focus()
+    }
+    setTarget(undefined)
+  }, [])
+  const pickerKeyboard = Platform.OS === 'web' ? {
+    // React Native Web's TextInput stops propagation before a bubbling row handler.
+    onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => {
+      if (busy || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing
+        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      closePicker()
+    },
+  } : {}
   const leave = useCallback(() => {
     if (inFlight.current) return
+    if (target) { closePicker(); return }
     if (draft) {
       void closeDraft(() => {})
       return
     }
     if (router.canGoBack()) router.back()
     else router.replace('/settings/providers')
-  }, [draft, closeDraft])
+  }, [draft, closeDraft, target, closePicker])
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return
     const listener = BackHandler.addEventListener('hardwareBackPress', () => { leave(); return true })
@@ -72,7 +107,7 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
     displayAliases: settings.modelDisplayAliases,
   }), [providers, settings.modelDisplayAliases, t])
   const matches = useMemo(() => filterChatModelPickerCandidates({ candidates, scope: { kind: 'all' }, query }), [candidates, query])
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / 25) - 1))
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / TARGET_PAGE_SIZE) - 1))
   const label = (route: ModelRouteTarget) => {
     const provider = providers.find(item => item.id === route.providerId)
     return `${provider ? resolveProviderConnectionLabel(provider, providers, t('providerSettings.customProvider')) : route.providerId} · ${route.model}`
@@ -134,8 +169,43 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
     <Text style={textStyle}>{t(error === 'conflict' ? 'settingsWorkspace.conflict' : 'routing.saveFailed')}</Text>
     {retryDelete ? <IsleButton label={t('common.retry')} disabled={busy} onPress={() => void persist(undefined, retryDelete)} /> : null}
   </View> : null
+  const picker = target && draft ? <View testID="routing-target-picker" style={{ gap: 10 }}>
+    {candidates.length ? <IsleInput testID="routing-search" accessibilityLabel={t('chat.searchProviderOrModel')} value={query}
+      editable={!busy} onChangeText={value => { setQuery(value); setPage(0) }} autoCapitalize="none" autoCorrect={false}
+      placeholder={t('chat.searchProviderOrModel')} placeholderTextColor={colors.textTertiary}
+      inputStyle={typography.body} /> : null}
+    {matches.slice(currentPage * TARGET_PAGE_SIZE, (currentPage + 1) * TARGET_PAGE_SIZE).map(candidate => {
+      const route = { providerId: candidate.provider.id, model: candidate.id }
+      const groupModel = draft.mode === 'group' ? resolveProviderModelAlias(candidate.provider, route.model) : undefined
+      const fullGroup = draft.group && draft.group.members.length >= MAX_MODEL_ROUTING_GROUP_MEMBERS
+        && draft.group.model === groupModel
+        && !draft.group.members.some(member => member.providerId === route.providerId)
+      const issue = targetIssue(route, groupModel) ?? (fullGroup ? t('routing.memberLimit', { count: MAX_MODEL_ROUTING_GROUP_MEMBERS }) : undefined)
+      return <IslePressable key={candidate.key} testID={`routing-target-${candidate.provider.id}-${candidate.id}`}
+        accessibilityRole="button" disabled={!!issue || busy} accessibilityState={{ disabled: !!issue || busy }}
+        onPress={() => { setDraft(draft.mode === 'group' ? withGroup(draft, route) : { ...draft, [target]: route }); closePicker() }}
+        style={{ minHeight: 48, paddingVertical: 8, gap: 3, opacity: issue ? 0.5 : 1 }}>
+        <Text style={[typography.body, { color: colors.text }]}>{label(route)}</Text>
+        {issue ? <Text style={textStyle}>{issue}</Text> : null}
+      </IslePressable>
+    })}
+    {!matches.length ? <Text accessibilityLiveRegion="polite" style={textStyle}>{candidates.length
+      ? t('chat.noProviderModelMatches') : t(providers.length ? 'chat.noAvailableModels' : 'chat.noProviderConnected')}</Text> : null}
+    <View style={styles.actions}>
+      {!candidates.length ? <IsleButton label={t(providers.length ? 'settings.providerManagement' : 'settingsUx.addConnection')}
+        tone="primary" disabled={busy} onPress={() => void closeDraft(() => router.push({
+          pathname: '/settings/providers',
+          params: providers.length ? { returnTo: 'settings' } : { returnTo: 'settings', setup: 'add' },
+        }))} /> : null}
+      {matches.length > TARGET_PAGE_SIZE ? <>
+        <IsleButton label={t('routing.previous')} disabled={busy || currentPage === 0} onPress={() => setPage(currentPage - 1)} />
+        <IsleButton label={t('routing.next')} disabled={busy || (currentPage + 1) * TARGET_PAGE_SIZE >= matches.length} onPress={() => setPage(currentPage + 1)} />
+      </> : null}
+      <IsleButton label={t('common.close')} disabled={busy} onPress={closePicker} />
+    </View>
+  </View> : null
   return <ThemeDetailFrame kind="providers" title={t('routing.title')} contextLabel={draft ? t('common.edit') : t('settings.title')} backLabel={t('common.back')} onBack={leave}>
-    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}>
+    <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}>
       <View style={styles.content}>
         <ModelEnvironmentNavigation current="routing" />
         <Text style={textStyle}>{t('routing.description')}</Text>
@@ -181,43 +251,20 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
             const issue = route && targetIssue(route, draft.group?.model)
             const roleLabel = t(`routing.${role}`)
             const chooseLabel = t('routing.chooseModel')
-            return <View key={role} style={rowStyle}>
+            const expanded = target === role
+            return <View key={role} ref={expanded ? expandedRow : undefined} style={rowStyle} {...(expanded ? pickerKeyboard : {})}>
               <Text style={[typography.label, { color: colors.text }]}>{roleLabel}</Text>
               {route ? <Text style={textStyle}>{label(route)}</Text> : null}
               {issue ? <Text style={textStyle}>{issue}</Text> : null}
               <IsleButton testID={`routing-choose-${role}`} label={chooseLabel} accessibilityLabel={`${roleLabel}: ${chooseLabel}`} disabled={busy}
-                onPress={() => { setTarget(role); setQuery(''); setPage(0) }} />
+                accessibilityState={{ expanded }} onPress={event => {
+                  if (expanded) { closePicker(); return }
+                  if (Platform.OS === 'web') trigger.current = event.currentTarget as unknown as HTMLElement
+                  setTarget(role); setQuery(''); setPage(0)
+                }} />
+              {expanded ? picker : null}
             </View>
           })}
-          {target ? <View testID="routing-target-picker" style={rowStyle}>
-            <Text style={[typography.label, { color: colors.text }]}>{t(`routing.${target}`)}</Text>
-            <IsleInput testID="routing-search" accessibilityLabel={t('chat.searchProviderOrModel')} value={query}
-              editable={!busy}
-              onChangeText={value => { setQuery(value); setPage(0) }} autoCapitalize="none" autoCorrect={false}
-              placeholder={t('chat.searchProviderOrModel')} placeholderTextColor={colors.textTertiary}
-              inputStyle={typography.body} />
-            {matches.slice(currentPage * 25, (currentPage + 1) * 25).map(candidate => {
-              const route = { providerId: candidate.provider.id, model: candidate.id }
-              const groupModel = draft.mode === 'group' ? resolveProviderModelAlias(candidate.provider, route.model) : undefined
-              const fullGroup = draft.group && draft.group.members.length >= MAX_MODEL_ROUTING_GROUP_MEMBERS
-                && draft.group.model === groupModel
-                && !draft.group.members.some(member => member.providerId === route.providerId)
-              const issue = targetIssue(route, groupModel) ?? (fullGroup ? t('routing.memberLimit', { count: MAX_MODEL_ROUTING_GROUP_MEMBERS }) : undefined)
-              return <IslePressable key={candidate.key} testID={`routing-target-${candidate.provider.id}-${candidate.id}`}
-                accessibilityRole="button" disabled={!!issue || busy} accessibilityState={{ disabled: !!issue || busy }}
-                onPress={() => { setDraft(draft.mode === 'group' ? withGroup(draft, route) : { ...draft, [target]: route }); setTarget(undefined) }}
-                style={{ minHeight: 48, paddingVertical: 8, gap: 3, opacity: issue ? 0.5 : 1 }}>
-                <Text style={[typography.body, { color: colors.text }]}>{label({ providerId: candidate.provider.id, model: candidate.id })}</Text>
-                {issue ? <Text style={textStyle}>{issue}</Text> : null}
-              </IslePressable>
-            })}
-            {!matches.length ? <Text style={textStyle}>{t('chat.noProviderModelMatches')}</Text> : null}
-            <View style={styles.actions}>
-              <IsleButton label={t('routing.previous')} disabled={busy || currentPage === 0} onPress={() => setPage(currentPage - 1)} />
-              <IsleButton label={t('routing.next')} disabled={busy || (currentPage + 1) * 25 >= matches.length} onPress={() => setPage(currentPage + 1)} />
-              <IsleButton label={t('common.close')} disabled={busy} onPress={() => setTarget(undefined)} />
-            </View>
-          </View> : null}
           {draft.mode === 'group' ? <RoutingGroupEditor plan={draft} providers={providers} settings={settings} busy={busy} onChange={setDraft} /> : null}
           {draft.mode !== 'fixed' ? <View style={{ gap: 8 }}>
             <Text style={textStyle}>{t('routing.crossProvider')}</Text>
@@ -239,7 +286,7 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
           <View style={styles.actions}>
             <IsleButton testID="routing-save" label={t('common.save')} tone="primary" busy={busy} disabled={!canSave || busy}
               onPress={() => { if (valid && canSave) void persist(valid) }} />
-            <IsleButton label={t('common.cancel')} disabled={busy} onPress={leave} />
+            <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void closeDraft(() => {})} />
           </View>
         </View>}
       </View>

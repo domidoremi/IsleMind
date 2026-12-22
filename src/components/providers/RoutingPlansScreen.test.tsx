@@ -6,6 +6,7 @@ import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { MAX_MODEL_ROUTING_GROUP_MEMBERS, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import type { IsleButtonProps } from '@/components/ui/isle'
 
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 let mockRouteFocused = true
@@ -25,8 +26,8 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke
 jest.mock('@/components/ui/PageFeedback', () => ({ PageFeedbackBoundary: ({ children }: any) => children }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, TextInput } = jest.requireActual('react-native')
-  return { useIsleDialog: () => ({ confirm: mockConfirm }), IslePressable: MockPressable, IsleButton: ({ label, accessibilityLabel, onPress, disabled, testID }: { label: string; accessibilityLabel?: string; onPress: () => void; disabled?: boolean; testID?: string }) =>
-    <MockPressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} testID={testID}><Text>{label}</Text></MockPressable>,
+  return { useIsleDialog: () => ({ confirm: mockConfirm }), IslePressable: MockPressable, IsleButton: ({ label, accessibilityLabel, accessibilityState, onPress, disabled, testID }: IsleButtonProps) =>
+    <MockPressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={accessibilityState} testID={testID}><Text>{label}</Text></MockPressable>,
     IsleInput: ({ inputStyle, ...props }: any) => <TextInput {...props} style={inputStyle} /> }
 })
 jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: ({ children, role, ...props }: any) => {
@@ -291,6 +292,94 @@ it('keeps selected target names and issues visible when connections disappear or
   expect(view.getAllByText('routing.connectionDisabled')).toHaveLength(2)
   expect(view.getByTestId('routing-save')).toBeDisabled()
   expect(save).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('offers the appropriate setup action instead of searching an empty catalog (connected: %s)', async connected => {
+  useSettingsStore.setState({ providers: connected ? [{ ...providers[0], models: [], manualModels: [] }] : [] })
+  const view = await render(<RoutingPlansContent />)
+  await fireEvent.press(view.getByTestId('routing-add'))
+  await fireEvent.press(view.getByTestId('routing-choose-primary'))
+  const picker = within(view.getByTestId('routing-target-picker'))
+  expect(picker.getByText(connected ? 'chat.noAvailableModels' : 'chat.noProviderConnected')).toBeVisible()
+  expect(picker.queryByTestId('routing-search')).toBeNull()
+  expect(picker.queryByText('chat.noProviderModelMatches')).toBeNull()
+  expect(picker.queryByText('routing.previous')).toBeNull()
+  expect(picker.queryByText('routing.next')).toBeNull()
+  await fireEvent.press(picker.getByRole('button', { name: connected ? 'settings.providerManagement' : 'settingsUx.addConnection' }))
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(router.push).toHaveBeenCalledWith({
+    pathname: '/settings/providers',
+    params: connected ? { returnTo: 'settings' } : { returnTo: 'settings', setup: 'add' },
+  })
+  expect(view.queryByTestId('routing-editor')).toBeNull()
+})
+
+it('keeps a changed draft and its picker until setup navigation is approved', async () => {
+  useSettingsStore.setState({ providers: [] })
+  const view = await render(<RoutingPlansContent />)
+  await fireEvent.press(view.getByTestId('routing-add'))
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Deep reading')
+  await fireEvent.press(view.getByTestId('routing-choose-backup'))
+  const setup = () => within(view.getByTestId('routing-target-picker')).getByText('settingsUx.addConnection')
+  await fireEvent.press(setup())
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(router.push).not.toHaveBeenCalled()
+  expect(view.getByTestId('routing-name')).toHaveDisplayValue('Deep reading')
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(setup())
+  await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+  expect(view.queryByTestId('routing-editor')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('only paginates multiple pages of results and keeps search usable when nothing matches', async () => {
+  const models = Array.from({ length: 26 }, (_, i) => i === 25 ? 'special' : 'base-' + i)
+  useSettingsStore.setState({ providers: [{ ...providers[0], models, manualModels: models }] })
+  const view = await render(<RoutingPlansContent />)
+  await fireEvent.press(view.getByTestId('routing-add'))
+  await fireEvent.press(view.getByTestId('routing-choose-primary'))
+  const picker = within(view.getByTestId('routing-target-picker'))
+  expect(picker.getByText('routing.previous')).toBeDisabled()
+  await fireEvent.press(picker.getByText('routing.next'))
+  expect(picker.getByTestId('routing-target-a-special')).toBeEnabled()
+  expect(picker.getByText('routing.next')).toBeDisabled()
+  await fireEvent.changeText(picker.getByTestId('routing-search'), 'base-')
+  expect(picker.getByTestId('routing-target-a-base-24')).toBeEnabled()
+  expect(picker.queryByText('routing.previous')).toBeNull()
+  expect(picker.queryByText('routing.next')).toBeNull()
+  await fireEvent.changeText(picker.getByTestId('routing-search'), 'not-in-catalog')
+  expect(picker.getByText('chat.noProviderModelMatches')).toBeVisible()
+  expect(picker.queryByText('settings.providerManagement')).toBeNull()
+  await fireEvent.changeText(picker.getByTestId('routing-search'), 'special')
+  await fireEvent.press(picker.getByTestId('routing-target-a-special'))
+  expect(view.queryByTestId('routing-target-picker')).toBeNull()
+  expect(view.getByText('a · special')).toBeVisible()
+})
+
+it('closes only the expanded picker on Android back before asking about unsaved changes', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_name, callback) => {
+    listeners.add(callback)
+    return { remove: () => listeners.delete(callback) }
+  })
+  const view = await render(<RoutingPlansContent />)
+  await fireEvent.press(view.getByTestId('routing-add'))
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Keep this')
+  const choose = (role: string, expanded: boolean) => view.getByRole('button', { name: 'routing.' + role + ': routing.chooseModel', expanded })
+  await fireEvent.press(choose('primary', false))
+  expect(choose('primary', true)).toBeVisible()
+  await fireEvent.press(choose('backup', false))
+  expect(choose('backup', true)).toBeVisible()
+  expect(choose('primary', false)).toBeVisible()
+  await act(() => { expect([...listeners][0](backEvent)).toBe(true) })
+  expect(view.queryByTestId('routing-target-picker')).toBeNull()
+  expect(choose('backup', false)).toBeVisible()
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(view.getByTestId('routing-name')).toHaveDisplayValue('Keep this')
+  await act(() => { expect([...listeners][0](backEvent)).toBe(true) })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(router.replace).not.toHaveBeenCalled()
 })
 
 it('saves an explicit primary and backup, reloads it for editing, and defaults to asking across connections', async () => {
