@@ -1866,6 +1866,75 @@ it.each(['edit', 'same-text route change', 'remount', 'retained navigation'] as 
   }
 })
 
+it('steps through local revision changes without rewriting, saving or resending either full text', async () => {
+  const f = fixture()
+  const before = '# 预算\r\n金额：100 元\r\n## 日期\r\n发货：周三\r\n保留的尾注'
+  const proposed = before.replace('100', '180').replace('周三', '周五')
+  f.get.mockResolvedValueOnce({ ...f.durable(), body: before })
+  jest.mocked(f.port.propose).mockResolvedValueOnce(proposed)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const toggle = view.getByRole('button', { name: 'skills.personalTemplates.compare.name' })
+    expect(toggle.props.accessibilityState.expanded).toBe(false)
+    await fireEvent.press(toggle)
+    expect(toggle.props.accessibilityState.expanded).toBe(true)
+    expect(view.getByText('1 / 2')).toBeVisible()
+    expect(view.getByRole('button', { name: 'routing.previous' })).toBeDisabled()
+    expect(view.getByTestId('document-change-before').props.children).toBe('0')
+    expect(view.getByTestId('document-change-proposed').props.children).toBe('8')
+    await fireEvent.press(view.getByRole('button', { name: 'routing.next' }))
+    expect(view.getByText('2 / 2')).toBeVisible()
+    expect(view.getByTestId('document-change-before').props.children).toBe('三')
+    expect(view.getByTestId('document-change-proposed').props.children).toBe('五')
+    expect(view.getByRole('button', { name: 'routing.next' })).toBeDisabled()
+    expect(view.getByTestId('document-revision-before').props.children).toBe(before)
+    expect(view.getByTestId('document-revision-proposed').props.children).toBe(proposed)
+    expect(view.getByTestId('document-body')).toHaveProp('value', before)
+    await fireEvent.press(view.getByRole('button', { name: 'routing.previous' }))
+    expect(view.getByText('1 / 2')).toBeVisible()
+    await fireEvent.press(toggle)
+    expect(view.queryByTestId('document-change-before')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.accept' }))
+    expect(view.getByTestId('document-body')).toHaveProp('value', proposed)
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('shows whitespace insertions and deletions, and resets the comparison for each new proposal', async () => {
+  const f = fixture()
+  const before = 'A \nB\nC'
+  const proposed = 'A\nB\nC\u3000'
+  f.get.mockResolvedValueOnce({ ...f.durable(), body: before })
+  jest.mocked(f.port.propose).mockResolvedValueOnce(proposed).mockResolvedValueOnce('A!\nB\nC?').mockResolvedValueOnce(before)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const generate = () => fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    await generate()
+    await fireEvent.press(view.getByTestId('document-compare'))
+    expect(view.getByTestId('document-change-before').props.children).toBe('·')
+    expect(view.queryByTestId('document-change-proposed')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'routing.next' }))
+    expect(view.getByTestId('document-change-proposed').props.children).toBe('U+3000')
+    expect(view.queryByTestId('document-change-before')).toBeNull()
+    expect(view.getByTestId('document-revision-proposed').props.children).toBe(proposed)
+    await generate()
+    expect(view.getByTestId('document-compare').props.accessibilityState.expanded).toBe(false)
+    await fireEvent.press(view.getByTestId('document-compare'))
+    expect(view.getByText('1 / 2')).toBeVisible()
+    expect(view.getByTestId('document-change-proposed').props.children).toBe('!')
+    await generate()
+    expect(view.queryByTestId('document-compare')).toBeNull()
+    expect(view.getByText('chat.workspaceReviewUnitCount')).toBeVisible()
+    expect(view.getByTestId('document-body')).toHaveProp('value', before)
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('requires explicit generation, review, acceptance and then a separate revision-fenced Save; immutable origin stays cancelled', async () => {
   const f = fixture()
   const originalOrigin = f.durable().origin

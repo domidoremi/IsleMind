@@ -9,6 +9,7 @@ import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { DOCUMENT_REVISION_INPUT_LIMIT, DOCUMENT_REVISION_INSTRUCTION_LIMIT, DocumentRevisionError, sameDocumentRevisionTarget, type DocumentDraft, type DocumentRevisionPort, type DocumentRevisionSource, type DocumentRevisionTarget, type SavedDocument } from '@/modules/documents'
 import { documentDateLabel } from './documentDatePresentation'
 import { documentTextPreview } from './documentTextPreview'
+import { DocumentRevisionComparison } from './DocumentRevisionComparison'
 
 export interface DocumentRevisionBase { draft: DocumentDraft; saved: SavedDocument | null }
 
@@ -48,7 +49,9 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const [running, setRunning] = useState(false)
   useAppUpdateBlocker(open || running || reading !== undefined, 'document-revision')
   const [error, setError] = useState<string>()
-  const [proposal, setProposalState] = useState<{ base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
+  // React can batch clearing a proposal with a fast replacement. Start each review on its own page.
+  const proposalSequence = useRef(0)
+  const [proposal, setProposalState] = useState<{ generation: number; base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
   const proposalRef = useRef<typeof proposal>(undefined)
   const setProposal = useCallback((next: typeof proposal) => {
     // Invalidate captured proposal actions before React commits the next proposal.
@@ -172,7 +175,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     try {
       const body = await port.propose({ draft, instruction: current.instruction, sources: chosen, target }, controller.signal)
       if (!controller.signal.aborted && operation.current === controller && latest.current.draft === draft && latest.current.saved === saved && latest.current.port === port) {
-        setProposal({ base, body, target, sources: chosen })
+        setProposal({ generation: ++proposalSequence.current, base, body, target, sources: chosen })
       }
     } catch (reason) {
       if (!controller.signal.aborted && operation.current === controller) setError(reason instanceof DocumentRevisionError ? reason.code : 'generationFailed')
@@ -254,6 +257,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
       {proposal && proposal.base.draft === draft && proposal.base.saved === saved ? <View testID="document-revision-proposal" style={{ gap: 12 }}>
         <Text selectable style={{ color: colors.textSecondary }}>{t('documents.revision.reviewNotice', { model: `${proposal.target.providerName} · ${proposal.target.upstreamModel}`, count: proposal.sources.length })}</Text>
         {proposal.sources.map((source, index) => <Text key={source.citationId} selectable style={{ color: colors.textSecondary }}>[S{index + 1}] {source.title}</Text>)}
+        <DocumentRevisionComparison key={proposal.generation} before={proposal.base.draft.body} proposed={proposal.body} />
         <Text style={{ color: colors.text, fontWeight: '700' }}>{t('documents.revision.before')}</Text>
         <Text selectable testID="document-revision-before" style={{ color: colors.text }}>{proposal.base.draft.body}</Text>
         <Text style={{ color: colors.text, fontWeight: '700' }}>{t('documents.revision.proposed')}</Text>
