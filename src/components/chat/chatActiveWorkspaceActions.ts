@@ -102,8 +102,10 @@ export function useChatActiveWorkspaceActions({
   }
 
   const repairAgentEvidenceFromMessage = useCallback((item: Message) => {
+    const isCurrent = captureConversationFeedbackGuard(activeConversation.id, getMessageActionSignal())
+    if (!isCurrent()) return
     repairAgentEvidenceDraft({ dialog, message: item, onApplyStarter, t })
-  }, [dialog, onApplyStarter, t])
+  }, [activeConversation.id, dialog, getMessageActionSignal, onApplyStarter, t])
 
   const confirmActionFromMessage = useCallback((item: Message) => {
     if (lifetime.controller.signal.aborted) return

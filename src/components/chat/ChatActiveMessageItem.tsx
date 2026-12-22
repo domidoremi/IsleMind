@@ -234,6 +234,12 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     } else if (retry) await regenerateLastConversationAssistant(id)
   }
 
+  function prepareMessageDraft(item: Message, prepare: typeof continueChatAgentWorkflow) {
+    const isCurrent = captureConversationFeedbackGuard(conversationId, getMessageActionSignal())
+    if (!isCurrent()) return
+    prepare({ dialog, message: item, onApplyStarter, t })
+  }
+
   function runMessageAction(run: (action: MessageAction) => Promise<void>, onFailure: () => void) {
     const signal = getMessageActionSignal()
     const action = { signal, isCurrent: captureConversationFeedbackGuard(conversationId, signal) }
@@ -280,11 +286,11 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         reportingAvailable={Boolean(contentReporting.configuration)}
         onCopyProcessTrace={(item) => copyChatMessageProcessTrace({ dialog, message: item, t })}
         onCopyWorkArtifact={(item) => copyChatMessageWorkArtifact({ dialog, message: item, t })}
-        onContinueWorkArtifact={(item) => continueChatMessageWorkArtifact({ dialog, message: item, onApplyStarter, t })}
-        onContinueAgentWorkflow={(item) => continueChatAgentWorkflow({ dialog, message: item, onApplyStarter, t })}
+        onContinueWorkArtifact={(item) => prepareMessageDraft(item, continueChatMessageWorkArtifact)}
+        onContinueAgentWorkflow={(item) => prepareMessageDraft(item, continueChatAgentWorkflow)}
         onRepairAgentEvidence={repairAgentEvidenceFromMessage}
         onConfirmAction={confirmActionFromMessage}
-        onPrepareAndroidUndo={(item) => prepareAndroidUndoDraft({ dialog, message: item, onApplyStarter, t })}
+        onPrepareAndroidUndo={(item) => prepareMessageDraft(item, prepareAndroidUndoDraft)}
         onSaveWorkflowSkill={(item) => saveWorkflowSkillFromMessage({
           conversationId,
           dialog,

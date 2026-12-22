@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react-native'
 import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
-import { confirmActionForMessage, deleteChatMessageWithConfirmation } from './chatMessageBubbleActions'
+import { confirmActionForMessage, deleteChatMessageWithConfirmation, repairAgentEvidenceDraft } from './chatMessageBubbleActions'
 import { confirmConversationModelSwitch } from './chatModelActions'
 import type { Message } from '@/types/chatContracts'
 
@@ -25,7 +25,7 @@ beforeEach(() => {
 })
 
 it.each(['covered', 'changed conversation', 'unmounted'] as const)(
-  'retires single-message deletion and saved callbacks when its workspace is %s', async navigation => {
+  'retires single-message deletion and evidence repair when the workspace is %s', async navigation => {
     const options: Parameters<typeof useChatActiveWorkspaceActions>[0] = {
       active: true, activeConversation: { id: 'conversation', title: 'Fixture', providerId: 'fixture', model: 'fixture',
         systemPrompt: '', temperature: 0, maxTokens: 128, generationParameterOverrides: {}, messages: [], createdAt: 1, updatedAt: 1 },
@@ -37,6 +37,7 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
     const message = { id: 'message' } as Message
     try {
       const oldDelete = view.result.current.deleteMessage
+      const oldRepair = view.result.current.repairAgentEvidenceFromMessage
       oldDelete(message)
       const initial = jest.mocked(deleteChatMessageWithConfirmation).mock.calls[0][0]
       expect(initial).toEqual(expect.objectContaining({ conversationId: 'conversation', message, removeMessage: options.removeMessage, signal: expect.any(AbortSignal) }))
@@ -46,14 +47,22 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
         activeConversation: { ...options.activeConversation, id: navigation === 'changed conversation' ? 'other' : 'conversation' } })
       expect(initial.signal?.aborted).toBe(true)
       oldDelete(message)
+      oldRepair(message)
+      expect(repairAgentEvidenceDraft).not.toHaveBeenCalled()
       expect(deleteChatMessageWithConfirmation).toHaveBeenCalledTimes(1)
       if (navigation === 'unmounted') return
       if (navigation === 'covered') {
         view.result.current.deleteMessage(message)
+        view.result.current.repairAgentEvidenceFromMessage(message)
         expect(deleteChatMessageWithConfirmation).toHaveBeenCalledTimes(1)
       }
       await view.rerender(options)
       oldDelete(message)
+      oldRepair(message)
+      expect(repairAgentEvidenceDraft).not.toHaveBeenCalled()
+      view.result.current.repairAgentEvidenceFromMessage(message)
+      expect(repairAgentEvidenceDraft).toHaveBeenCalledTimes(1)
+      expect(repairAgentEvidenceDraft).toHaveBeenCalledWith(expect.objectContaining({ message, onApplyStarter: options.onApplyStarter }))
       expect(deleteChatMessageWithConfirmation).toHaveBeenCalledTimes(1)
       view.result.current.deleteMessage(message)
       const current = jest.mocked(deleteChatMessageWithConfirmation).mock.calls[1][0]
@@ -62,6 +71,14 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
     } finally { await view.unmount() }
   },
 )
+
+it('does not draft evidence for a conversation that lost selection before the view switched', async () => {
+  const options = { activeConversation: { id: 'conversation' } } as Parameters<typeof useChatActiveWorkspaceActions>[0]
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  mockChat.currentId = 'other'
+  view.result.current.repairAgentEvidenceFromMessage({ id: 'message' } as Message)
+  expect(repairAgentEvidenceDraft).not.toHaveBeenCalled()
+})
 
 it('does not start single-message deletion from an initially inactive workspace', async () => {
   const options = { active: false, activeConversation: { id: 'conversation' }, t: (key: string) => key } as Parameters<typeof useChatActiveWorkspaceActions>[0]
@@ -141,15 +158,20 @@ it('retires old message callbacks before restore work and permits a new review o
     await act(() => withConversationStoreRestore(async () => {
       expect(signal.aborted).toBe(true)
       previous.confirmActionFromMessage(message)
+      previous.repairAgentEvidenceFromMessage(message)
       previous.deleteMessage(message)
     }))
     previous.deleteMessage(message)
     previous.confirmActionFromMessage(message)
+    previous.repairAgentEvidenceFromMessage(message)
+    expect(repairAgentEvidenceDraft).not.toHaveBeenCalled()
     expect(deleteChatMessageWithConfirmation).not.toHaveBeenCalled()
     expect(confirmActionForMessage).not.toHaveBeenCalled()
     const current = view.result.current
     expect(current.getMessageActionSignal().aborted).toBe(false)
     current.confirmActionFromMessage(message)
+    current.repairAgentEvidenceFromMessage(message)
+    expect(repairAgentEvidenceDraft).toHaveBeenCalledTimes(1)
     expect(confirmActionForMessage).toHaveBeenCalledWith(expect.objectContaining({ signal: current.getMessageActionSignal() }))
   } finally { await view.unmount() }
 })

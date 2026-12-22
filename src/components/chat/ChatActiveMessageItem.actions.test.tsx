@@ -6,6 +6,7 @@ import { withConversationStoreRestore } from '@/presentation/features/conversati
 import { speakText } from '@/services/speech'
 import type { Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
+import { continueChatAgentWorkflow, continueChatMessageWorkArtifact, prepareAndroidUndoDraft } from './chatMessageBubbleActions'
 
 const mockChatState = { currentId: 'source', conversations: [] as Conversation[], draftConversationIds: new Set<string>(),
   selectAnswerVersion: jest.fn(async (_conversationId: string, _messageId: string) => {}) }
@@ -14,6 +15,7 @@ let mockBubbleActions: Record<'regenerate' | 'branch' | 'branch retry', () => vo
 let mockSelectAnswer: () => void
 let mockControlActions: Record<'resume' | 'stop', () => void | Promise<void>>
 let mockSpeakAnswer: () => void
+let mockDraftActions: Record<'artifact' | 'workflow' | 'undo', () => void>
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
@@ -31,7 +33,9 @@ jest.mock('@/presentation/features/conversations/conversationControlCommand', ()
   resumePausedConversationMessage: jest.fn(), stopConversationMessage: jest.fn(),
 }))
 jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => ({ branchConversationFromMessage: jest.fn(() => 'draft') }))
-jest.mock('./chatMessageBubbleActions', () => ({}))
+jest.mock('./chatMessageBubbleActions', () => ({
+  continueChatAgentWorkflow: jest.fn(), continueChatMessageWorkArtifact: jest.fn(), prepareAndroidUndoDraft: jest.fn(),
+}))
 jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect, onStop }: {
   group: { messages: Conversation['messages'] }; onSelect: (message: Conversation['messages'][number]) => void; onStop: () => void
 }) => {
@@ -44,16 +48,22 @@ jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group,
   </>
 } }))
 jest.mock('./ChatMessageFocusNotice', () => ({ ChatMessageFocusNotice: () => null }))
-jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry, onResumePaused, onSpeak }: {
+jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry, onResumePaused, onSpeak,
+  onContinueWorkArtifact, onContinueAgentWorkflow, onPrepareAndroidUndo }: {
   message: Conversation['messages'][number]; onRegenerate: () => void
   onBranch: (message: Conversation['messages'][number]) => void; onRetry: (message: Conversation['messages'][number]) => void
   onResumePaused: (message: Conversation['messages'][number]) => Promise<void>
   onSpeak: (text: string) => void
+  onContinueWorkArtifact: (message: Conversation['messages'][number]) => void
+  onContinueAgentWorkflow: (message: Conversation['messages'][number]) => void
+  onPrepareAndroidUndo: (message: Conversation['messages'][number]) => void
 }) => {
   const { Pressable } = require('react-native')
   mockBubbleActions = { regenerate: onRegenerate, branch: () => onBranch(message), 'branch retry': () => onRetry(message) }
   mockControlActions.resume = () => onResumePaused(message)
   mockSpeakAnswer = () => onSpeak(message.content)
+  mockDraftActions = { artifact: () => onContinueWorkArtifact(message), workflow: () => onContinueAgentWorkflow(message),
+    undo: () => onPrepareAndroidUndo(message) }
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="regenerate" onPress={onRegenerate} />
     <Pressable accessibilityRole="button" accessibilityLabel="branch" onPress={() => onBranch(message)} />
@@ -111,6 +121,26 @@ function answerSelectionFixture() {
   input.props.answerGroup = { rootId: 'answer', messages: source.messages.slice(1), selected }
   return input
 }
+
+it.each([
+  ['artifact', continueChatMessageWorkArtifact], ['workflow', continueChatAgentWorkflow], ['undo', prepareAndroidUndoDraft],
+] as const)('only prepares the %s draft for the current conversation and workspace', async (action, prepare) => {
+  const { props, controller } = fixture('regenerate')
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  const previous = mockDraftActions[action]
+  mockChatState.currentId = 'other'
+  previous()
+  expect(prepare).not.toHaveBeenCalled()
+  controller.abort()
+  mockChatState.currentId = props.conversationId
+  const current = new AbortController()
+  await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
+  previous()
+  expect(prepare).not.toHaveBeenCalled()
+  mockDraftActions[action]()
+  expect(prepare).toHaveBeenCalledTimes(1)
+  expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ message: props.message, onApplyStarter: props.onApplyStarter }))
+})
 
 it('binds speech to the workspace lifetime and ignores its retired callback after returning', async () => {
   const { props, controller } = fixture('regenerate')
