@@ -11,7 +11,7 @@ import { WorkspaceTabs } from '@/presentation/layout/WorkspaceTabs'
 import { buildChatModelPickerCandidates, filterChatModelPickerCandidates } from '@/components/chat/chatModelPickerPresentation'
 import { normalizeModelRoutingPlan, type ModelRoutingPlan, type ScenePlanConfiguration } from '@/core'
 import type { AIProvider } from '@/types/providerContracts'
-import type { ScenePlanForm } from './scenePlanForm'
+import { sceneResourceIds, type ScenePlanForm } from './scenePlanForm'
 import type { ScenePlanCatalog } from './scenePlanWorkspacePort'
 
 const MODEL_PAGE_SIZE = 15
@@ -44,7 +44,6 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
   const mode = <Value extends string>(testID: string, title: string, value: Value, values: readonly Value[], onSelect: (value: Value) => void) =>
     <WorkspaceTabs testID={testID} accessibilityLabel={title} role="radio" value={value} disabled={disabled}
       tabs={values.map(item => ({ value: item, label: t(`scenes.${item}`) }))} onChange={onSelect} />
-  const list = (value: string) => [...new Set(value.split(/[,，\n]/).map(id => id.trim()).filter(Boolean))]
   const candidates = useMemo(() => buildChatModelPickerCandidates({ providers, currentProviderId: null, currentModel: null,
     providerFallbackName: t('providerSettings.customProvider') }), [providers, t])
   const matches = useMemo(() => filterChatModelPickerCandidates({ candidates, scope: { kind: 'all' }, query: modelQuery }), [candidates, modelQuery])
@@ -83,23 +82,23 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
       closeModelPicker()
     },
   } : {}
-  const resourceField = (field: 'skillIds' | 'enabledTools' | 'knowledgeSources') => {
+  const resourceField = (field: keyof ScenePlanForm['resourceModes']) => {
     const options = field === 'skillIds' ? catalog?.skills.map(skill => ({ value: skill.id, label: skill.name })) ?? []
       : field === 'enabledTools' ? catalog?.tools.map(tool => ({ value: tool.id, label: tool.serverName ? `${tool.serverName} / ${tool.name}` : tool.name })) ?? [] : catalog?.knowledge ?? []
-    const value = configuration[field]
+    const saved = configuration[field]?.join('\n') ?? ''
     const selection = form.resourceModes[field]
     const title = t(`scenes.${field}`)
     return <View key={field} style={styles.section}>
       <Text style={label}>{title}</Text>
       {mode(`scene-${field}-mode`, title, selection, ['keep', 'selected', 'none'] as const, next => {
-        onChange({ ...form, resourceModes: { ...form.resourceModes, [field]: next },
-          plan: { ...form.plan, configuration: { ...configuration, [field]: next === 'keep' ? undefined : next === 'none' ? [] : value ?? [] } } })
+        onChange({ ...form, resourceModes: { ...form.resourceModes, [field]: next } })
       })}
-      {selection === 'selected' ? <SettingsReferenceField label={title} value={(value ?? []).join('\n')} options={options}
-        catalogReady={!!catalog && !catalogFailed} disabled={disabled} onChange={text => updateConfiguration({ [field]: list(text) })} /> : null}
+      {selection === 'selected' ? <SettingsReferenceField embedded label={title} value={form.resourceDrafts[field] ?? saved} options={options}
+        catalogReady={!!catalog && !catalogFailed} disabled={disabled}
+        onChange={text => onChange({ ...form, resourceDrafts: { ...form.resourceDrafts, [field]: text === saved ? undefined : text } })} /> : null}
     </View>
   }
-  const variableDefinitions = [...new Map((configuration.skillIds ?? []).flatMap(id => catalog?.skillVariables[id] ?? []).map(variable => [variable.name, variable])).values()]
+  const variableDefinitions = [...new Map(sceneResourceIds(form, 'skillIds').flatMap(id => catalog?.skillVariables[id] ?? []).map(variable => [variable.name, variable])).values()]
   return <View testID="scene-editor" style={styles.root}>
     <Text style={body}>{t('scenes.editorHint')}</Text>
     <IsleInput testID="scene-name" label={t('scenes.name')} accessibilityLabel={t('scenes.name')} value={form.plan.name}

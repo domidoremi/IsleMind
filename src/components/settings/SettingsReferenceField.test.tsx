@@ -13,7 +13,7 @@ jest.mock('@/components/ui/isle', () => {
     },
     IsleSelect: ({ options, onChange, disabled }: any) => {
       mockSelectChange = onChange
-      return <View>{options.map((option: any) => <MockPressable key={option.value} accessibilityLabel={option.label} disabled={disabled} onPress={() => onChange(option.value)}><Text>{option.label}</Text></MockPressable>)}</View>
+      return <View testID="reference-select">{options.map((option: any) => <MockPressable key={option.value} accessibilityLabel={option.label} disabled={disabled} onPress={() => onChange(option.value)}><Text>{option.label}</Text></MockPressable>)}</View>
     },
   }
 })
@@ -28,6 +28,20 @@ it('retains unknown imported IDs, deduplicates additions and supports explicit r
   await fireEvent.press(screen.getByLabelText('settingsReferences.remove legacy · agents.unresolved'))
   expect(onChange).toHaveBeenLastCalledWith('known')
 })
+it('keeps the manual fallback and selected IDs accessible without an empty catalog selector', async () => {
+  const onChange = jest.fn()
+  const tree = (options: { value: string; label: string }[]) => <SettingsReferenceField embedded label="Tools" value="legacy" options={options} onChange={onChange} />
+  const screen = await render(tree([]))
+  expect(screen.queryByText('Tools')).toBeNull()
+  expect(screen.queryByTestId('reference-select')).toBeNull()
+  expect(screen.getByText('settingsReferences.empty')).toBeOnTheScreen()
+  await fireEvent.press(screen.getByLabelText('settingsReferences.manual Tools'))
+  expect(screen.getByLabelText('Tools')).toHaveProp('value', 'legacy')
+  await screen.rerender(tree([{ value: 'new', label: 'New' }]))
+  await fireEvent.press(screen.getByLabelText('New'))
+  expect(onChange).toHaveBeenCalledWith('legacy\nnew')
+})
+
 it('keeps manual compatibility input hidden until requested and makes busy references read-only', async () => {
   const onChange = jest.fn()
   const renderField = (disabled: boolean) => <SettingsReferenceField label="Model" value="legacy-model" multiple={false} options={[{ value: 'next', label: 'Next' }]} onChange={onChange} disabled={disabled} />

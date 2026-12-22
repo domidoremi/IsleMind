@@ -316,6 +316,61 @@ test('saves explicit model, empty scopes and policies, then opens the saved temp
   expect(view.getByTestId('scene-name').props.value).toBe('Writing')
 })
 
+test('preserves separators while typing resource IDs and only normalizes the saved selection', async () => {
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Reading room')
+  await fireEvent.press(view.getByTestId('scene-editor-sections-resources'))
+  await fireEvent.press(view.getByTestId('scene-enabledTools-mode-selected'))
+  const manual = () => view.getByLabelText('settingsReferences.manual scenes.enabledTools')
+  const input = () => {
+    const fields = view.getAllByLabelText('scenes.enabledTools').filter(node => node.props.multiline)
+    expect(fields).toHaveLength(1)
+    return fields[0]
+  }
+  await fireEvent.press(manual())
+  await fireEvent.changeText(input(), 'ref-a\n')
+  expect(input()).toHaveProp('value', 'ref-a\n')
+  await fireEvent.changeText(input(), 'ref-a\nref-b,')
+  expect(input()).toHaveProp('value', 'ref-a\nref-b,')
+  const draft = 'ref-a\nref-b, ref-a，ref-c，'
+  await fireEvent.changeText(input(), draft)
+  await fireEvent.press(view.getByTestId('scene-editor-sections-context'))
+  await fireEvent.press(view.getByTestId('scene-editor-sections-resources'))
+  await fireEvent.press(view.getByTestId('scene-enabledTools-mode-none'))
+  expect(view.queryByLabelText('settingsReferences.manual scenes.enabledTools')).toBeNull()
+  await fireEvent.press(view.getByTestId('scene-enabledTools-mode-selected'))
+  await fireEvent.press(manual())
+  expect(input()).toHaveProp('value', draft)
+  expect(view.getAllByText('scenes.enabledTools')).toHaveLength(1)
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.enabledTools).toEqual(['ref-a', 'ref-b', 'ref-c'])
+})
+
+test('keeps skill variable drafts across temporary mode changes but never saves them for an inactive skill', async () => {
+  port.loadCatalog = async () => ({ ...catalog, skillVariables: { reading: [{ name: 'pages', type: 'number' }] } })
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Reading')
+  await fireEvent.press(view.getByTestId('scene-editor-sections-resources'))
+  await fireEvent.press(view.getByTestId('scene-skillIds-mode-selected'))
+  await fireEvent.press(view.getByLabelText('settingsReferences.manual scenes.skillIds'))
+  const field = view.getAllByLabelText('scenes.skillIds').find(node => node.props.multiline)!
+  await fireEvent.changeText(field, 'reading，')
+  await fireEvent.changeText(view.getByLabelText('pages'), '7')
+  await fireEvent.press(view.getByTestId('scene-skillIds-mode-keep'))
+  expect(view.queryByLabelText('pages')).toBeNull()
+  await fireEvent.press(view.getByTestId('scene-skillIds-mode-selected'))
+  expect(view.getByLabelText('pages')).toHaveProp('value', '7')
+  await fireEvent.press(view.getByTestId('scene-skillIds-mode-none'))
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  const configuration = useSettingsStore.getState().settings.scenePlans![0].configuration
+  expect(configuration.skillIds).toEqual([])
+  expect(configuration.skillVariables).toBeUndefined()
+})
+
 test('failed template writes retain the local editor and retry with the original revision', async () => {
   const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await create(view)

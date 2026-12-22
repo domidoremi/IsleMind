@@ -2,12 +2,15 @@ import { snapshotPlainData, type ScenePlan } from '@/core'
 import { normalizeScenePlan } from '@/modules/settings'
 import type { ScenePlanCatalog } from './scenePlanWorkspacePort'
 
+type ResourceField = 'skillIds' | 'enabledTools' | 'knowledgeSources'
+
 export interface ScenePlanForm {
   plan: ScenePlan
   thresholdText: string
   variableDrafts: Record<string, string>
   modelMode: 'keep' | 'single' | 'routing'
-  resourceModes: Record<'skillIds' | 'enabledTools' | 'knowledgeSources', 'keep' | 'selected' | 'none'>
+  resourceModes: Record<ResourceField, 'keep' | 'selected' | 'none'>
+  resourceDrafts: Partial<Record<ResourceField, string>>
 }
 
 export function scenePlanToForm(plan: ScenePlan, globalThreshold: number): ScenePlanForm {
@@ -16,11 +19,20 @@ export function scenePlanToForm(plan: ScenePlan, globalThreshold: number): Scene
     plan: { ...plan, configuration: { ...plan.configuration } },
     thresholdText: String((plan.configuration.contextPolicy?.remoteCompactThreshold ?? globalThreshold) * 100),
     variableDrafts: Object.fromEntries(Object.entries(plan.configuration.skillVariables ?? {}).map(([name, value]) => [name, String(value)])),
+    resourceDrafts: {},
     modelMode: !plan.configuration.model ? 'keep' : plan.configuration.model.routingPlan ? 'routing' : 'single',
     resourceModes: Object.fromEntries((['skillIds', 'enabledTools', 'knowledgeSources'] as const).map(field => [
       field, plan.configuration[field] === undefined ? 'keep' : plan.configuration[field]!.length ? 'selected' : 'none',
     ])) as ScenePlanForm['resourceModes'],
   }
+}
+
+// Keep unfinished separators in the text field while resolving the same IDs for skill variables and saving.
+export function sceneResourceIds(form: ScenePlanForm, field: ResourceField) {
+  if (form.resourceModes[field] !== 'selected') return []
+  const text = form.resourceDrafts[field]
+  return text === undefined ? form.plan.configuration[field] ?? []
+    : [...new Set(text.split(/[,，\n]/).map(id => id.trim()).filter(Boolean))]
 }
 
 export function scenePlanFromForm(form: ScenePlanForm, catalog: ScenePlanCatalog | undefined): ScenePlan | undefined {
@@ -31,7 +43,11 @@ export function scenePlanFromForm(form: ScenePlanForm, catalog: ScenePlanCatalog
   for (const field of ['skillIds', 'enabledTools', 'knowledgeSources'] as const) {
     if (form.resourceModes[field] === 'keep') delete configuration[field]
     else if (form.resourceModes[field] === 'none') configuration[field] = []
-    else if (!configuration[field]?.length) return undefined
+    else {
+      const ids = sceneResourceIds(form, field)
+      if (!ids.length) return undefined
+      configuration[field] = ids
+    }
   }
   if (configuration.contextPolicy) {
     const text = form.thresholdText.trim()
