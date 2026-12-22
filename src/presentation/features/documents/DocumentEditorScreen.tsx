@@ -30,6 +30,7 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const { draft, saved, loading, error, recoveryError, busy, operation, preview } = editor
   const visibleError = recoveryError ?? error
   const saving = operation === 'save' || operation === 'saveCopy'
+  const saveCopyDisabled = busy || !draft?.title.trim()
   const contextWide = layout.wide && editor.view.panel !== null
   const routeKey = JSON.stringify([editor.id, editor.conversationId, editor.messageId])
   const keyboardViewport = useKeyboardScrollViewport(routeKey)
@@ -83,10 +84,10 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
           </View> : null}
           {draft && recoveryError === 'recoverySaveFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={event => retry(event, editor.retryRecovery)} /> : null}
           {draft && recoveryError === 'recoveryConflict' ? <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'}
-            disabled={busy || !draft.title.trim()} onPress={() => void editor.save(true)} /> : null}
+            disabled={saveCopyDisabled} onPress={() => void editor.save(true)} /> : null}
           {draft && saved && !recoveryError ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             <IsleButton label={t('documents.reload')} busy={operation === 'reload'} disabled={busy} onPress={() => void editor.reload()} />
-            <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'} disabled={busy} onPress={() => void editor.save(true)} />
+            <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'} disabled={saveCopyDisabled} onPress={() => void editor.save(true)} />
           </View> : null}
         </WorkspaceSurface> : null}
         <ActionFeedback phase={editor.copyFeedback.phase} errorLabel={t('chat.clipboardUnavailable')} testID="document-copy-feedback" />
