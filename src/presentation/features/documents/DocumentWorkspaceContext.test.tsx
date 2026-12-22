@@ -1,5 +1,5 @@
-import { useReducer, type Ref } from 'react'
-import { Platform, type PressableProps, type View } from 'react-native'
+import { useImperativeHandle, useReducer, type Ref } from 'react'
+import { Platform, type PressableProps, type View, type ViewProps } from 'react-native'
 import { fireEvent, render } from '@testing-library/react-native'
 import type { DocumentDraft, DocumentRevisionPort } from '@/modules/documents'
 import { DocumentWorkspaceContext } from './DocumentWorkspaceContext'
@@ -38,8 +38,8 @@ const draft: DocumentDraft = {
 const revision = { listTargets: jest.fn(), readSource: jest.fn(), propose: jest.fn() } as DocumentRevisionPort
 const onAccept = jest.fn(), onDelete = jest.fn(), onRemoveReview = jest.fn()
 
-function Workspace() {
-  const [view, dispatch] = useReducer(documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW)
+function Workspace({ initialView = INITIAL_DOCUMENT_EDITOR_VIEW } = {}) {
+  const [view, dispatch] = useReducer(documentEditorViewReducer, initialView)
   return <DocumentWorkspaceContext draft={draft} saved={null} busy={false} view={view} dispatch={dispatch}
     revision={revision} routeKey="saved" wide onAccept={onAccept} onDelete={onDelete} onRemoveReview={onRemoveReview} />
 }
@@ -50,6 +50,33 @@ beforeEach(() => {
   mockOwnerDocument.activeElement = mockOwnerDocument.body
 })
 afterEach(() => jest.restoreAllMocks())
+
+it.each(['web', 'android'] as const)('reveals details only on explicit Web expansion, without moving focus (%s)', async platform => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  const scrollIntoView = jest.fn()
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  function ContextHost({ ref, ...props }: ViewProps & { ref?: Ref<View> }) {
+    useImperativeHandle(ref, () => ({ scrollIntoView }) as unknown as View)
+    return <OriginalView {...props} />
+  }
+  jest.spyOn(native, 'View', 'get').mockReturnValue(function Host(props: ViewProps) {
+    return props.testID === 'document-context-workspace' ? <ContextHost {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof OriginalView)
+  const view = await render(<Workspace initialView={{ ...INITIAL_DOCUMENT_EDITOR_VIEW, panel: 'details' }} />)
+  const toggle = view.getByTestId('document-storage-toggle')
+  await fireEvent.press(toggle)
+  expect(scrollIntoView).not.toHaveBeenCalled()
+
+  const opener = mockControls.get('document-storage-toggle')!
+  mockOwnerDocument.activeElement = opener
+  await fireEvent.press(toggle)
+  expect(mockOwnerDocument.activeElement).toBe(opener)
+  if (platform === 'web') expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+  await view.rerender(<Workspace />)
+  await fireEvent.press(view.getByTestId('document-context-close'))
+  expect(scrollIntoView).toHaveBeenCalledTimes(platform === 'web' ? 1 : 0)
+})
 
 it.each([
   { name: 'origin', trigger: 'document-origin-toggle', platform: 'web', focused: true },

@@ -1,4 +1,4 @@
-import { useRef, type Dispatch } from 'react'
+import { useLayoutEffect, useRef, type Dispatch } from 'react'
 import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -31,6 +31,19 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
   const toolRefs = useRef<Record<string, View | null>>({})
+  const workspaceRef = useRef<View>(null)
+  const revealDetails = useRef(false)
+  function toggleDetails() {
+    revealDetails.current = view.panel !== 'details'
+    dispatch({ type: 'toggle-panel', panel: 'details' })
+  }
+  useLayoutEffect(() => {
+    if (Platform.OS === 'web' && revealDetails.current && view.panel === 'details') {
+      const workspace = workspaceRef.current as (View & { scrollIntoView?: HTMLElement['scrollIntoView'] }) | null
+      workspace?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
+    revealDetails.current = false
+  }, [view.panel])
   const originOpen = view.panel === 'sources' && view.sourceTab === 'origin'
   const reviewOpen = view.panel === 'sources' && view.sourceTab === 'review'
   const selectSource = (tab: 'origin' | 'review') => dispatch(
@@ -54,12 +67,12 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
       <Text style={[typography.label, { color: selected ? colors.text : colors.textSecondary, flexShrink: 1 }]}>{visibleLabel}</Text>
     </IslePressable>
 
-  return <View testID="document-context-workspace" style={{ minWidth: 0, gap: 12 }}>
+  return <View ref={workspaceRef} testID="document-context-workspace" style={{ minWidth: 0, gap: 12 }}>
     <View testID="document-context-actions" style={[styles.tools, { flexDirection: wide ? 'column' : 'row' }]}>
       {draft.origin ? tool('document-origin-toggle', t(originOpen ? 'documents.hideOrigin' : 'documents.showOrigin'), t('taskWorkspace.sources'), 'source', originOpen, () => selectSource('origin')) : null}
       {draft.reviewContext ? tool('document-review-toggle', t(reviewOpen ? 'documents.review.hide' : 'documents.review.show'), t('taskWorkspace.review'), 'list-check', reviewOpen, () => selectSource('review')) : null}
       {tool('document-revision-toggle', t(view.panel === 'revision' ? 'documents.revision.close' : 'documents.revision.open'), t('taskWorkspace.revision'), 'edit', view.panel === 'revision', () => dispatch({ type: 'toggle-panel', panel: 'revision' }))}
-      {tool('document-storage-toggle', t('documents.storage'), t('taskWorkspace.details'), 'settings-sliders', view.panel === 'details', () => dispatch({ type: 'toggle-panel', panel: 'details' }))}
+      {tool('document-storage-toggle', t('documents.storage'), t('taskWorkspace.details'), 'settings-sliders', view.panel === 'details', toggleDetails)}
     </View>
     <WorkspaceSurface role="support" testID="document-context-panel"
       style={view.panel === null ? styles.hidden : { gap: 14 }}>
