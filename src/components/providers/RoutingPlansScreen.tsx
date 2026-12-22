@@ -23,6 +23,10 @@ import { collectSameModelRoutingMembers, isSameModelRoutingMemberEligible, resol
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { ProviderConfigurationConflictError } from '@/modules/providers'
 
+function selectedTarget(route?: ModelRouteTarget) {
+  return route?.providerId && route.model ? route : undefined
+}
+
 export function RoutingPlansScreen({ planId }: { planId?: string } = {}) {
   return <PageFeedbackBoundary><SettingsEditBoundary><RoutingPlansContent planId={planId} /></SettingsEditBoundary></PageFeedbackBoundary>
 }
@@ -69,8 +73,7 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
   }), [providers, settings.modelDisplayAliases, t])
   const matches = useMemo(() => filterChatModelPickerCandidates({ candidates, scope: { kind: 'all' }, query }), [candidates, query])
   const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / 25) - 1))
-  const label = (route?: ModelRouteTarget) => {
-    if (!route) return t('routing.chooseModel')
+  const label = (route: ModelRouteTarget) => {
     const provider = providers.find(item => item.id === route.providerId)
     return `${provider ? resolveProviderConnectionLabel(provider, providers, t('providerSettings.customProvider')) : route.providerId} · ${route.model}`
   }
@@ -174,12 +177,15 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
             tabs={(['fixed', 'fallback', 'group'] as const).map(value => ({ value, label: t(`routing.${value}`) }))}
             onChange={mode => { setDraft(mode === 'group' ? withGroup(draft) : { ...draft, mode, group: undefined }); setTarget(undefined) }} />
           {(['primary', ...(draft.mode === 'fallback' ? ['backup'] : [])] as ('primary' | 'backup')[]).map(role => {
-            const issue = targetIssue(draft[role], draft.group?.model)
+            const route = selectedTarget(draft[role])
+            const issue = route && targetIssue(route, draft.group?.model)
+            const roleLabel = t(`routing.${role}`)
+            const chooseLabel = t('routing.chooseModel')
             return <View key={role} style={rowStyle}>
-              <Text style={[typography.label, { color: colors.text }]}>{t(`routing.${role}`)}</Text>
-              <Text style={textStyle}>{label(draft[role])}</Text>
+              <Text style={[typography.label, { color: colors.text }]}>{roleLabel}</Text>
+              {route ? <Text style={textStyle}>{label(route)}</Text> : null}
               {issue ? <Text style={textStyle}>{issue}</Text> : null}
-              <IsleButton testID={`routing-choose-${role}`} label={t('routing.chooseModel')} disabled={busy}
+              <IsleButton testID={`routing-choose-${role}`} label={chooseLabel} accessibilityLabel={`${roleLabel}: ${chooseLabel}`} disabled={busy}
                 onPress={() => { setTarget(role); setQuery(''); setPage(0) }} />
             </View>
           })}
@@ -225,7 +231,7 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
             {draft.mode === 'fallback' && draft.backup && sameModelRoute(draft.primary, draft.backup)
               ? <Text accessibilityRole="alert" style={textStyle}>{t('routing.duplicateTarget')}</Text> : null}
             <Text style={[typography.label, { color: colors.text }]}>{t('routing.preview')}</Text>
-            <RoutingPlanFlow plan={draft} providers={providers} issueForTarget={route => targetIssue(route, draft.group?.model)} />
+            <RoutingPlanFlow plan={draft} providers={providers} issueForTarget={route => selectedTarget(route) && targetIssue(route, draft.group?.model)} />
             <Text style={textStyle}>{t(`routing.${draft.mode}Hint`)}</Text>
             <Text style={textStyle}>{t('routing.previewHint')}</Text>
           </WorkspaceSurface>

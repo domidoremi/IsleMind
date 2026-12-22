@@ -263,6 +263,36 @@ it('opens a deferred plan link after an unrelated deletion fails', async () => {
   } finally { fail(new Error('test cleanup')) }
 })
 
+it.each([0, 2])('shows one action and one preview placeholder per empty routing target with %i connections', async count => {
+  useSettingsStore.setState({ providers: providers.slice(0, count) })
+  const view = await render(<RoutingPlansContent />)
+  await fireEvent.press(view.getByTestId('routing-add'))
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Research')
+
+  expect(view.queryByText('·')).toBeNull()
+  expect(view.getAllByText('routing.chooseModel')).toHaveLength(4)
+  for (const role of ['primary', 'backup']) {
+    expect(view.getByRole('button', { name: `routing.${role}: routing.chooseModel` })).toHaveTextContent('routing.chooseModel')
+    expect(within(view.getByTestId(`routing-flow-${role}`)).getByText('routing.chooseModel')).toBeTruthy()
+  }
+  expect(view.getByTestId('routing-save')).toBeDisabled()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('keeps selected target names and issues visible when connections disappear or become disabled', async () => {
+  const view = await render(<RoutingPlansContent />)
+  await fill(view)
+  expect(view.getByTestId('routing-save')).toBeEnabled()
+  await act(() => useSettingsStore.setState({ providers: [{ ...providers[1], enabled: false }] }))
+
+  expect(view.getByText('a · gpt-4o-mini')).toBeTruthy()
+  expect(view.getByText('b · gpt-4o-mini')).toBeTruthy()
+  expect(view.getAllByText('routing.connectionMissing')).toHaveLength(2)
+  expect(view.getAllByText('routing.connectionDisabled')).toHaveLength(2)
+  expect(view.getByTestId('routing-save')).toBeDisabled()
+  expect(save).not.toHaveBeenCalled()
+})
+
 it('saves an explicit primary and backup, reloads it for editing, and defaults to asking across connections', async () => {
   const view = await render(<RoutingPlansContent />)
   await fill(view)
