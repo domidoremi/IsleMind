@@ -74,6 +74,7 @@ const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilit
   lastApkUpdateCheckAt: undefined as number | undefined,
   lastApkUpdateCheckChannel: undefined as 'stable' | 'every-release' | undefined,
   apkUpdateChannel: 'stable' as 'stable' | 'every-release',
+  apkUpdateCheckIntervalMinutes: undefined as number | undefined,
   systemStatusNotificationsEnabled: false,
 } }
 let mockMotion = 'full'
@@ -248,6 +249,7 @@ beforeEach(() => {
   mockState.settings.autoApkDownloadEnabled = false
   mockState.settings.apkUpdateBannerEnabled = true
   mockState.settings.apkUpdateChannel = 'stable'
+  mockState.settings.apkUpdateCheckIntervalMinutes = undefined
   mockState.settings.lastApkUpdateCheckAt = undefined
   mockState.settings.lastApkUpdateCheckChannel = undefined
   mockState.settings.systemStatusNotificationsEnabled = false
@@ -646,6 +648,30 @@ it.each(['channel-change', 'panel-change', 'unmount'] as const)('cancels a manua
   if (interruption === 'channel-change') {
     expect(screen.getByRole('button', { name: 'settings.checkApk' })).toBeEnabled()
   }
+})
+
+it.each(['web', 'android'] as const)('identifies preview eligibility and the selected update preferences on %s without checking', async os => {
+  jest.replaceProperty(Platform, 'OS', os)
+  const screen = await render(<SystemSettingsPanelContent panel="updates" />)
+  const option = (name: string) => screen.getByRole('button', { name })
+  const expectSelected = (name: string, selected: boolean) => {
+    if (os === 'web') expect(option(name)).toHaveProp('aria-pressed', selected)
+    else expect(option(name)).toHaveProp('accessibilityState', expect.objectContaining({ selected }))
+  }
+
+  expect(screen.getByText('updates.channelEveryRelease · updates.channelDescription')).toBeVisible()
+  expectSelected('updates.channelStable', true)
+  expectSelected('updates.channelEveryRelease', false)
+  expectSelected('updates.interval1440', true)
+  expectSelected('updates.interval60', false)
+  await fireEvent.press(option('updates.channelEveryRelease'))
+  await fireEvent.press(option('updates.interval60'))
+  expectSelected('updates.channelStable', false)
+  expectSelected('updates.channelEveryRelease', true)
+  expectSelected('updates.interval1440', false)
+  expectSelected('updates.interval60', true)
+  expect(checkLatestApkRelease).not.toHaveBeenCalled()
+  expect(prepareApkRelease).not.toHaveBeenCalled()
 })
 
 it('clears completed manual feedback when the selected update channel changes', async () => {

@@ -135,6 +135,7 @@ const BACKGROUND_INTENSITY_OPTIONS: readonly { id: ThemeBackgroundIntensity; lab
 ]
 
 const settingsChipPressableStyle = { minWidth: 44, minHeight: 44, justifyContent: 'center' as const }
+const updatePreferenceRowStyle: ViewStyle = { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }
 const themeModeCardHeight = 58
 const APK_UPDATE_BANNER_ID = 'apk-update-progress'
 const APK_UPDATE_FEEDBACK_CLEAR_DELAY_MS = 12_000
@@ -2024,24 +2025,26 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 />
             <SettingsSection id="apk-update-interval">
               <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{t('updates.checkInterval')}</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <View style={updatePreferenceRowStyle}>
                 {([30, 60, 360, 1440] as const).map((minutes) => (
-                  <IsleButton key={minutes} label={t(`updates.interval${minutes}`)}
-                    tone={(settings.apkUpdateCheckIntervalMinutes ?? 1440) === minutes ? 'primary' : 'soft'}
+                  <UpdatePreferenceOption key={minutes} label={t(`updates.interval${minutes}`)}
+                    selected={(settings.apkUpdateCheckIntervalMinutes ?? 1440) === minutes}
                     onPress={() => updateSettings({ apkUpdateCheckIntervalMinutes: minutes })} />
                 ))}
               </View>
             </SettingsSection>
             <SettingsSection id="apk-update-channel">
               <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{t('updates.channel')}</Text>
-              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>{t('updates.channelDescription')}</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <View style={[updatePreferenceRowStyle, { marginBottom: 6 }]}>
                 {(['stable', 'every-release'] as const).map((channel) => (
-                  <IsleButton key={channel} label={t(`updates.channel${channel === 'stable' ? 'Stable' : 'EveryRelease'}`)}
-                    tone={apkUpdateChannel === channel ? 'primary' : 'soft'}
+                  <UpdatePreferenceOption key={channel} label={t(channel === 'stable' ? 'updates.channelStable' : 'updates.channelEveryRelease')}
+                    selected={apkUpdateChannel === channel}
                     onPress={() => updateSettings({ apkUpdateChannel: channel })} />
                 ))}
               </View>
+              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>
+                <Text style={{ color: colors.text, fontWeight: '700' }}>{t('updates.channelEveryRelease')}</Text> · {t('updates.channelDescription')}
+              </Text>
             </SettingsSection>
             <IsleToggle
               icon={foreground => <AppIcon name="stop" color={foreground} size={18} />}
@@ -2095,6 +2098,17 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     </>
   )
 })
+
+function UpdatePreferenceOption({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+  return (
+    <IslePressable haptic accessibilityRole="button" accessibilityLabel={label}
+      aria-pressed={Platform.OS === 'web' ? selected : undefined}
+      accessibilityState={Platform.OS === 'web' ? undefined : { selected }}
+      onPress={onPress} style={[settingsChipPressableStyle, { maxWidth: '100%' }]}>
+      <IsleChip active={selected}>{label}{selected ? ' ✓' : ''}</IsleChip>
+    </IslePressable>
+  )
+}
 
 function SettingsInlineLabel({ title, detail }: { title: string; detail: string }) {
   const { colors } = useAppTheme()
