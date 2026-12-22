@@ -10,6 +10,7 @@ import type { ScenePlanChangeField } from '@/modules/conversations'
 import type { AIProvider } from '@/types/providerContracts'
 import type { ModelRoutingPlan, ToolDeclarationMode } from '@/core'
 import type { ScenePlanPreview as Preview } from './scenePlanWorkspacePort'
+import { sceneThresholdText } from './scenePlanForm'
 
 export function ScenePlanPreview({ preview, providers, threshold, declarationMode, stale, busy, headingRef, onApply, onRefresh }: {
   preview: Preview
@@ -62,8 +63,8 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
       return !text ? t('scenes.emptyPrompt') : expandedPrompt || text.length <= 240 ? text : `${text.slice(0, 240)}…`
     }
     if (field === 'contextPolicyOverride') return value
-      ? `${(value as { remoteCompactThreshold: number }).remoteCompactThreshold * 100}%`
-      : t('scenes.inheritValue', { value: `${threshold * 100}%` })
+      ? `${sceneThresholdText((value as { remoteCompactThreshold: number }).remoteCompactThreshold)}%`
+      : t('scenes.inheritValue', { value: `${sceneThresholdText(threshold)}%` })
     if (field === 'toolDeclarationModeOverride') return value ? t(`toolDeclarations.${value as ToolDeclarationMode}`)
       : t('scenes.inheritValue', { value: t(`toolDeclarations.${declarationMode}`) })
     return value === undefined ? '—' : String(value)

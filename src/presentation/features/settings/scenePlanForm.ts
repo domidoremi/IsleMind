@@ -13,11 +13,16 @@ export interface ScenePlanForm {
   resourceDrafts: Partial<Record<ResourceField, string>>
 }
 
+export function sceneThresholdText(ratio: number): string {
+  // At 10–200%, the eight-character field fits seven significant digits and a decimal point.
+  return String(Number((ratio * 100).toPrecision(7)))
+}
+
 export function scenePlanToForm(plan: ScenePlan, globalThreshold: number): ScenePlanForm {
   plan = snapshotPlainData(plan)
   return {
     plan: { ...plan, configuration: { ...plan.configuration } },
-    thresholdText: String((plan.configuration.contextPolicy?.remoteCompactThreshold ?? globalThreshold) * 100),
+    thresholdText: sceneThresholdText(plan.configuration.contextPolicy?.remoteCompactThreshold ?? globalThreshold),
     variableDrafts: Object.fromEntries(Object.entries(plan.configuration.skillVariables ?? {}).map(([name, value]) => [name, String(value)])),
     resourceDrafts: {},
     modelMode: !plan.configuration.model ? 'keep' : plan.configuration.model.routingPlan ? 'routing' : 'single',
@@ -52,8 +57,10 @@ export function scenePlanFromForm(form: ScenePlanForm, catalog: ScenePlanCatalog
   if (configuration.contextPolicy) {
     const text = form.thresholdText.trim()
     if (!text || !/^\d+(?:\.\d+)?$/.test(text)) return undefined
-    const remoteCompactThreshold = Number(text) / 100
-    configuration.contextPolicy = { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold }
+    // An imported ratio can have more precision than the editor displays.
+    if (text !== sceneThresholdText(configuration.contextPolicy.remoteCompactThreshold)) {
+      configuration.contextPolicy = { ...configuration.contextPolicy, remoteCompactThreshold: Number(text) / 100 }
+    }
   }
   if (configuration.skillIds?.length) {
     const definitions = new Map(configuration.skillIds.flatMap(id => catalog?.skillVariables[id] ?? []).map(variable => [variable.name, variable]))
