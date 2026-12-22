@@ -5,11 +5,13 @@ import { useTranslation } from 'react-i18next'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { getConversationStoreRestoreRevision } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { usageRouteIdentity } from '@/presentation/features/settings/usageNavigation'
 import { useChatStore } from '@/store/chatStore'
 
 import { CompressionBanner, ConversationHealthBanner } from './ChatStatusBanners'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
+import { pushChatSettingsRoute } from './chatSettingsRoutes'
 import { ProgramErrorBanner } from './ProgramErrorBanner'
 import { ConversationTaskStatusCard } from './ConversationTaskStatusCard'
 import { cancelConversationTask, type ConversationTaskStatusState } from './conversationTaskState'
@@ -199,7 +201,11 @@ export function ChatActiveStatusLayer({
           <View style={{ width: '100%', maxWidth: 520, alignSelf: 'center' }}>
             <ConversationHealthBanner
               health={providerHealth}
-              onConfigure={goSettings}
+              onConfigure={() => {
+                const providerId = usageRouteIdentity(providerHealth.providerId)
+                if (!providerId) return goSettings()
+                pushChatSettingsRoute('/settings/providers', { providerId: encodeURIComponent(providerId), tab: 'connection' })
+              }}
               onSwitch={() => {
                 markChromeActive()
                 setComposerPanel(null)

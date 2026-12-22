@@ -138,8 +138,7 @@ export function FloatingChrome({
             themeId={canonicalThemeId}
             colors={colors}
             title={modelTitle}
-            subtitle={providerHealth?.code ? providerHealth.title : header.title}
-            subtitleColor={providerHealth?.code ? providerHealthTone.foreground : undefined}
+            subtitle={header.title}
             modelIcon={<ProviderBrandIcon brand={resolveProviderBrand(provider, conversation.model ?? '')} size={18} variant={isDark ? 'onDark' : 'onLight'} />}
             modelStatusColor={providerHealth?.code ? providerHealthTone.foreground : colors.textTertiary}
             modelMenuOpen={showOptions}

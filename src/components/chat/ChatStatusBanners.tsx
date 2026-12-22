@@ -123,7 +123,7 @@ function MinimalCompactHealthBanner({ health, primaryAction, primaryGlyph, prima
         haptic
         onPress={primaryAction}
         accessibilityRole="button"
-        accessibilityLabel={health.title}
+        accessibilityLabel={`${health.title} · ${primaryLabel}`}
         accessibilityHint={health.description}
         style={{
           minHeight: 52,
@@ -159,7 +159,7 @@ function MonetCompactHealthBanner({ health, primaryAction, primaryGlyph, primary
         haptic
         onPress={primaryAction}
         accessibilityRole="button"
-        accessibilityLabel={health.title}
+        accessibilityLabel={`${health.title} · ${primaryLabel}`}
         accessibilityHint={health.description}
         style={{
           minHeight: 58,
@@ -194,7 +194,7 @@ function MaterialCompactHealthBanner({ health, primaryAction, primaryGlyph, prim
         haptic
         onPress={primaryAction}
         accessibilityRole="button"
-        accessibilityLabel={health.title}
+        accessibilityLabel={`${health.title} · ${primaryLabel}`}
         accessibilityHint={health.description}
         style={{
           minHeight: 58,
@@ -224,7 +224,7 @@ function CanonicalCompactHealthBanner({ health, primaryAction, primaryGlyph, pri
   const material = family === 'material'
   return (
     <View testID={`chat-health-experience-${family}`} style={{ alignSelf: 'stretch', paddingHorizontal: glass ? 8 : 0 }}>
-      <IslePressable haptic onPress={primaryAction} accessibilityRole="button" accessibilityLabel={health.title} accessibilityHint={health.description} style={{ minHeight: material ? 62 : 58, padding: material ? 12 : 10, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: glass ? design.semantic.radius.extraLarge : material ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : material ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: glass || material ? 1 : 0, borderBottomWidth: glass || material ? 1 : StyleSheet.hairlineWidth, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
+      <IslePressable haptic onPress={primaryAction} accessibilityRole="button" accessibilityLabel={`${health.title} · ${primaryLabel}`} accessibilityHint={health.description} style={{ minHeight: material ? 62 : 58, padding: material ? 12 : 10, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: glass ? design.semantic.radius.extraLarge : material ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : material ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: glass || material ? 1 : 0, borderBottomWidth: glass || material ? 1 : StyleSheet.hairlineWidth, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
         <CompactHealthBannerContent health={health} primaryGlyph={primaryGlyph} primaryLabel={primaryLabel}
           leading={<View style={{ width: material ? 32 : 11, height: material ? 32 : 11, borderRadius: material ? design.semantic.radius.medium : 6, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}>
             <AppIcon name="warning" color={tone.foreground} size={material ? 16 : 9} />
