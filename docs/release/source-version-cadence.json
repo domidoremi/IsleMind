@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.364",
-  "sourceAndroidVersionCode": 489,
-  "includedThroughCommit": "39a2fd26f6dbcb6cb9ca74e5d730f90ba6e722a9",
+  "sourceVersion": "1.1.366",
+  "sourceAndroidVersionCode": 491,
+  "includedThroughCommit": "05b474bd417893fc36784d34476fca96692111ca",
   "lastUpdate": {
-    "date": "2026-12-21",
-    "previousVersion": "1.1.363",
-    "previousVersionCommit": "fd31ab5de3f8de413a7dd5232230a9bb2ee9069b",
-    "previousIncludedThroughCommit": "673a4bbe764c5f704d2927441ef4dee47381d300",
+    "date": "2026-12-22",
+    "previousVersion": "1.1.365",
+    "previousVersionCommit": "c73b6702e54d2411b6b9869ff495634b68a9207d",
+    "previousIncludedThroughCommit": "b67299eca211ddf99d048a43f81c2b0dfaabc283",
     "verifiedLatestPushes": [
-      "39a2fd26f6dbcb6cb9ca74e5d730f90ba6e722a9"
+      "05b474bd417893fc36784d34476fca96692111ca"
     ],
-    "checkpointReason": "GitHub 发布历史请求超时或被取消后，若 fetch 忽略 AbortSignal 并迟到返回响应，现会取消未读响应体；HTTP 错误和声明超限响应也会在读取前取消。更新交付 Jest 714/714、TypeScript 与 Release readiness compatibility 检查通过；真实网络和真机行为还没验证。该请求生命周期修复按补丁策略将源码从 1.1.363 升至 1.1.364，Android versionCode 从 488 递增至 489。"
+    "checkpointReason": "语音合成原先会完整缓冲成功响应后再转 Base64，缺少大小限制；现在限制为 16 MiB，读取前检查 Content-Length，并在支持流式读取的运行时按实际累计字节数限制，超限或取消时取消响应并释放 reader。旧式原生 arrayBuffer 回退只能在缓冲完成后检查实际大小。providerTransportUtils 与 providerMediaAdapter 定向 Jest 55/55、TypeScript 检查通过。Medium Phone API 37.0 模拟器当前安装 1.1.363（versionCode 488）只用于既有界面检查；本轮源码未构建、未安装，新的 1.1.366 行为在模拟器还没验证。此资源占用缺陷按补丁策略从 1.1.365 / 490 升至 1.1.366 / 491。"
   },
   "lastPublication": {
     "date": "2026-12-21",

@@ -44,12 +44,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.365.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.366.md)
 
 ### 現在のソースの主な変更
 
+- 生成音声の応答を 16 MiB に制限し、大きすぎる音声によるメモリ使用を抑えます。
 - プロバイダーの確認がタイムアウトまたはキャンセルされた後、遅れて届いた応答を破棄します。
-- リリース履歴の取得がタイムアウトまたはキャンセルされた後、遅れて届いた応答を破棄します。
 - ファイルのインポートをキャンセルすると、保留中のファイルメタデータ取得を待たなくなります。
 
 ## ドキュメント
