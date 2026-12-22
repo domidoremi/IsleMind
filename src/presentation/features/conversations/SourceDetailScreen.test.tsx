@@ -809,11 +809,27 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(read).not.toHaveBeenCalled()
   })
 
+  it('does not direct a bare Web source route to a nonexistent picker', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    useLocalSearchParams.mockReturnValue({})
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>()
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    expect(view.getByText('source.noSource')).toBeTruthy()
+    expect(view.queryByText('source.noSourceMessage')).toBeNull()
+    expect(view.queryByTestId('source-navigation-column')).toBeNull()
+    expect(ThemeDetailFrame.mock.calls.at(-1)?.[0]).toMatchObject({ subtitle: undefined, backLabel: 'common.back' })
+    expect(view.queryByRole('button', { name: 'common.copy' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'source.openOriginal' })).toBeNull()
+    expect(WebView).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it('never substitutes the first citation when the requested identity is missing', async () => {
     useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: 'missing', url: 'https://example.test' })
     const read = jest.fn<ReturnType<Read>, Parameters<Read>>()
     const view = await render(<SourceDetailScreen readLocalSource={read} />)
     expect(view.getByText('source.noSource')).toBeTruthy()
+    expect(view.queryByText('source.noSourceMessage')).toBeNull()
     expect(view.queryByText(citation.excerpt!)).toBeNull()
     expect(read).not.toHaveBeenCalled()
     expect(WebView).not.toHaveBeenCalled()
@@ -828,9 +844,31 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(undefined)
     const view = await render(<SourceDetailScreen readLocalSource={read} />)
     expect(view.getByText('source.noSource')).toBeTruthy()
+    expect(view.queryByText('source.noSourceMessage')).toBeNull()
     expect(read).not.toHaveBeenCalled()
     expect(WebView).not.toHaveBeenCalled()
     expect(view.queryByText(citation.excerpt!)).toBeNull()
+  })
+
+  it('points above only when a selectable citation is above the empty reader', async () => {
+    const dimensions = jest.spyOn(Dimensions, 'get')
+    dimensions.mockReturnValue({ width: 1280, height: 900, fontScale: 1, scale: 1 })
+    citations = [citation, { ...citation, id: 'citation-b', title: 'Another source' }]
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: 'missing' })
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>()
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    expect(view.getByText('source.noSource')).toBeTruthy()
+    expect(view.queryByText('source.noSourceMessage')).toBeNull()
+    expect(view.getByRole('button', { name: '2. Another source' })).toBeEnabled()
+
+    dimensions.mockReturnValue({ width: 360, height: 720, fontScale: 1, scale: 1 })
+    await view.rerender(<SourceDetailScreen readLocalSource={read} />)
+    expect(view.getByText('source.noSourceMessage')).toBeTruthy()
+    expect(read).not.toHaveBeenCalled()
+    expect(router.setParams).not.toHaveBeenCalled()
+    await openSourcePicker(view)
+    await fireEvent.press(view.getByRole('button', { name: '2. Another source' }))
+    expect(router.setParams).toHaveBeenCalledWith(expect.objectContaining({ citationId: 'citation-b' }))
   })
 
   it('reads local retained text without opening its origin URL, even with a legacy URL parameter', async () => {
