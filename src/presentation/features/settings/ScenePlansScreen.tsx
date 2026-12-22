@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { router, useFocusEffect } from 'expo-router'
-import { StyleSheet, View, type GestureResponderEvent } from 'react-native'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IsleSelect, useIsleDialog } from '@/components/ui/isle'
@@ -196,31 +196,32 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     setSelected(plan); setTask('apply'); setPreview(undefined); setApplied(undefined)
     setPreviewInvalid(false); setFeedback(undefined)
   }
-  async function makePreview(signal: AbortSignal, event?: GestureResponderEvent) {
-    if (!selected) return
+  async function withReviewFocus(event: GestureResponderEvent, destination: 'scene-preview-heading' | 'scene-refresh-preview' | 'scene-applied-message', work: () => Promise<void>) {
     const press = (event?.nativeEvent ?? event) as unknown as PointerEvent | undefined
     const keyboard = press?.type === 'keyup' || (press?.type === 'click' && press.detail === 0 && !press.pointerType)
     const trigger = keyboard ? focusedWebPressTarget(event) : undefined
-    const focusReview = trigger && event ? previewFocus.prepareFocusAfterReveal(event) : undefined
-    const doc = trigger?.ownerDocument
-    const route = doc?.defaultView?.location.href
-    let focusMoved = false
-    const rememberFocusMove = (next: FocusEvent) => { if (next.target !== trigger) focusMoved = true }
-    const stopWatching = () => {
-      doc?.removeEventListener('focusin', rememberFocusMove)
-      focusReview?.(undefined)
-    }
-    doc?.addEventListener('focusin', rememberFocusMove)
-    if (doc) signal.addEventListener('abort', stopWatching, { once: true })
+    if (!trigger || !readSignal || readSignal.aborted) return work()
+    const doc = trigger.ownerDocument
+    const route = doc.defaultView?.location.href
+    const finish = previewFocus.prepareFocusAfterReveal(event, destination === 'scene-refresh-preview' ? 'trigger' : 'target')
+    const cancel = () => finish?.(undefined)
+    // A write can outlive the focused route. Only the focus request ends on blur.
+    readSignal.addEventListener('abort', cancel, { once: true })
     try {
+      await work()
+      if (!readSignal.aborted && doc.defaultView?.location.href === route) finish?.(destination)
+    } finally {
+      cancel()
+      readSignal.removeEventListener('abort', cancel)
+    }
+  }
+  function makePreview(event: GestureResponderEvent) {
+    if (!selected) return
+    void operation(signal => withReviewFocus(event, preview ? 'scene-refresh-preview' : 'scene-preview-heading', async () => {
       const result = await port.preview(selected.id, target)
       if (signal.aborted) return
       setPreview(result); setPreviewInvalid(false); setApplied(undefined)
-      if (!focusMoved && doc?.defaultView?.location.href === route) focusReview?.('scene-preview-heading')
-    } finally {
-      stopWatching()
-      if (doc) signal.removeEventListener('abort', stopWatching)
-    }
+    }), 'scenes.previewFailed', { readOnly: true })
   }
   const notice = feedback ? <Text testID="scene-feedback" accessibilityRole={feedback.error ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[typography.body, { color: feedback.error ? colors.ui.tone.warning.foreground : colors.textSecondary }]}>{t(feedback.key)}</Text> : null
@@ -294,7 +295,10 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const application = selected ? <View style={styles.root}>
     {notice}
     {applied ? <View testID="scene-applied" style={styles.root}>
-      <Text accessibilityLiveRegion="polite" style={[typography.body, { color: colors.text }]}>{t(applied.persisted ? 'scenes.applied' : 'scenes.draftApplied')}</Text>
+      <Text accessibilityLiveRegion="polite" style={[typography.body, { color: colors.text }]}
+        {...(Platform.OS === 'web' ? { ref: previewFocus.targetRef, tabIndex: -1, testID: 'scene-applied-message' } : {})}>
+        {t(applied.persisted ? 'scenes.applied' : 'scenes.draftApplied')}
+      </Text>
       <IsleButton testID="scene-open-conversation" label={t('scenes.openConversation')} onPress={() => onOpenConversation(applied.conversationId)} />
     </View> : <>
       <Text style={[typography.body, { color: colors.textSecondary }]}>{t('scenes.chooseTargetHint')}</Text>
@@ -312,14 +316,14 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       </View> : !targets.loading && targets.hasMore ? <IsleButton compact testID="scene-target-older"
         label={t('scenes.moreTargets')} disabled={busy} onPress={targets.load} /> : null}
       {!preview ? <IsleButton testID="scene-preview" label={t('scenes.preview')} tone="primary" busy={busy} disabled={busy}
-        onPress={event => void operation(signal => makePreview(signal, event), 'scenes.previewFailed', { readOnly: true })} /> : <ScenePlanPreview
+        onPress={makePreview} /> : <ScenePlanPreview
           preview={preview} providers={providers} threshold={threshold} declarationMode={settings.toolDeclarationMode ?? 'full'} stale={stale} busy={busy}
           headingRef={previewFocus.targetRef}
-          onRefresh={() => void operation(makePreview, 'scenes.previewFailed', { readOnly: true })}
-          onApply={() => { if (!stale) void operation(async signal => {
+          onRefresh={makePreview}
+          onApply={event => { if (!stale) void operation(signal => withReviewFocus(event, 'scene-applied-message', async () => {
             const result = await port.apply(preview, signal)
             if (!signal.aborted) setApplied({ conversationId: result.conversation.id, persisted: result.persisted })
-          }, 'scenes.applyFailed') }} />}
+          }), 'scenes.applyFailed') }} />}
     </>}
     <IsleButton label={t('scenes.editTemplate')} disabled={busy} onPress={() => {
       const latest = plans.find(plan => plan.id === selected.id)

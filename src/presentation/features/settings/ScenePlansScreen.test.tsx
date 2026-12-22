@@ -470,6 +470,47 @@ test.each([
   }
 })
 
+test.each(['refresh', 'apply', 'apply after blur', 'apply by pointer', 'apply after tab'] as const)(
+  'keeps keyboard navigation at the scene action or its result: %s', async action => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' })
+    seedPlan()
+    const body = {}
+    const listeners = new Set<(event: { target: object }) => void>()
+    const ownerDocument = { body, activeElement: body,
+      addEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.add(listener),
+      removeEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.delete(listener),
+    }
+    const trigger = { ownerDocument, isConnected: true, focus: jest.fn() }
+    const result = { ownerDocument, isConnected: true, focus: jest.fn() }
+    const screen = () => <ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />
+    const view = await render(screen())
+    await fireEvent.press(view.getByTestId('scene-saved-research'))
+    await fireEvent.press(view.getByTestId('scene-preview'))
+    const refresh = action === 'refresh'
+    const preview = await port.preview(plan.id, { kind: 'conversation', conversationId: 'c' })
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    if (refresh) (port.preview as jest.Mock).mockImplementationOnce(() => pending.then(() => preview))
+    else (port.apply as jest.Mock).mockImplementationOnce(() => pending.then(() => ({ conversation, persisted: true })))
+    mockPreviewHeading = result
+    ownerDocument.activeElement = trigger
+    const nativeEvent = action === 'apply by pointer' ? { type: 'click', detail: 1, pointerType: 'mouse' } : { type: 'keyup' }
+    await fireEvent(view.getByTestId(refresh ? 'scene-refresh-preview' : 'scene-apply'), 'press', { nativeEvent, target: trigger })
+    if (action === 'apply after blur') {
+      mockFocused = false
+      await view.rerender(screen())
+      expect(listeners.size).toBe(0)
+    }
+    if (action === 'apply after tab') for (const listener of listeners) listener({ target: {} })
+    ownerDocument.activeElement = body
+    await act(async () => finish())
+    if (!refresh) expect(view.getByText('scenes.applied').props.tabIndex).toBe(-1)
+    expect(trigger.focus).toHaveBeenCalledTimes(refresh ? 1 : 0)
+    expect(result.focus).toHaveBeenCalledTimes(action === 'apply' ? 1 : 0)
+    expect(listeners.size).toBe(0)
+  },
+)
+
 test.each(['failure', 'unmount', 'blur'] as const)('releases pending preview focus listeners after %s', async outcome => {
   Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' })
   seedPlan()

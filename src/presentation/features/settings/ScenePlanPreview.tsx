@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Platform, StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -20,8 +20,8 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
   stale: boolean
   busy: boolean
   headingRef?(node: Text | null): void
-  onApply(): void
-  onRefresh(): void
+  onApply(event: GestureResponderEvent): void
+  onRefresh(event: GestureResponderEvent): void
 }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
