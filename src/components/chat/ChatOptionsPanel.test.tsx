@@ -34,6 +34,8 @@ let mockNetwork = { isConnected: true, isInternetReachable: true }
 const mockListModels = jest.fn(async (_input: { providerId: string; modelId: string; limit: number }): Promise<readonly ProviderModelCurrent[]> => [])
 const mockRefresh = jest.fn()
 const mockRetest = jest.fn()
+const mockAdoptModel = jest.fn(() => true)
+const mockSelectionToast = jest.fn()
 const mockUpdateConversation = jest.fn()
 const mockGetProviderParameterEntry = jest.fn()
 const mockResolveRequestParameters = jest.fn()
@@ -89,16 +91,16 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable, View, Text, TextInput } = jest.requireActual('react-native')
   return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleChip: Text, IsleSearchField: TextInput,
     IsleButton: ({ label, testID, onPress }: { label: string; testID?: string; onPress: () => void }) => <Pressable testID={testID} accessibilityRole="button" onPress={onPress}><Text>{label}</Text></Pressable>,
-    IsleScreen: ({ children }: any) => children, useIsleDialog: () => ({ confirm: async () => true }),
+    IsleScreen: ({ children }: any) => children, useIsleDialog: () => ({ confirm: async () => true, toast: mockSelectionToast }),
     IsleInput: ({ testID, value, onChangeText }: any) => <TextInput testID={testID} value={value} onChangeText={onChangeText} />,
     IsleSelect: ({ testID, value, options }: any) => <Text testID={testID}>{options.find((option: any) => option.value === value)?.label}</Text>,
     IslePanel: ({ children, style, contentStyle }: { children: React.ReactNode; style: object; contentStyle: object }) => <View style={[style, contentStyle]}>{children}</View> }
 })
 const mockSceneChats = [{ id: 'saved%2Fpart', title: 'Original conversation', systemPrompt: 'Original instructions' },
   { id: 'saved/part', title: 'Unrelated conversation', systemPrompt: 'Unrelated instructions' }]
-jest.mock('@/store/chatStore', () => ({ useChatStore: (select: (state: unknown) => unknown) => select({
+jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign((select: (state: unknown) => unknown) => select({
   updateConversation: mockUpdateConversation, conversations: mockSceneChats, currentId: 'saved/part',
-}) }))
+}), { getState: () => ({ switchConversationModel: mockAdoptModel }) }) }))
 jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
   providerModelAvailabilityPort: { listCurrentModels: (input: Parameters<typeof mockListModels>[0]) => mockListModels(input), refresh: mockRefresh, retest: mockRetest },
   providerModelAvailabilityIntegrationProfile: { pageSize: 50 },
@@ -353,6 +355,54 @@ function routingGroup() {
     primary: { providerId: a.id, model: 'routing-alias' }, crossProvider: 'ask' as const,
     group: { model: 'upstream-shared', strategy: 'round-robin' as const, members: [{ providerId: a.id, model: 'routing-alias' }, { providerId: b.id, model: 'routing-alias' }] } }
 }
+
+function observedReply(status: 'streaming' | 'done', actual: AIProvider, model = 'upstream-shared') {
+  return conversation({ messages: [{ id: 'reply', role: 'assistant', content: 'Answer', timestamp: 1, status,
+    ...(status === 'done' && { providerId: actual.id, model,
+      generationProtocol: { schema: 'islemind.message-protocol.v1', adapterId: 'openai-chat' } }),
+  }] })
+}
+
+it('does not turn a successful alias into a fallback after editing or removing the connection', async () => {
+  const view = await render(<ChatReplyFallbackNotice conversation={observedReply('streaming', a)} />)
+  const edited = { ...a, modelAliases: [{ alias: 'routing-alias', model: 'replacement' }] }
+  await act(() => useSettingsStore.setState({ providers: [edited, b] }))
+  await view.rerender(<ChatReplyFallbackNotice conversation={observedReply('done', a)} />)
+  expect(view.queryByTestId('chat-reply-fallback')).toBeNull()
+  await act(() => useSettingsStore.setState({ providers: [b] }))
+  expect(view.queryByTestId('chat-reply-fallback')).toBeNull()
+})
+
+it('preserves real same-connection fallback attribution after the preferred alias changes', async () => {
+  const view = await render(<ChatReplyFallbackNotice conversation={observedReply('streaming', a)} />)
+  await view.rerender(<ChatReplyFallbackNotice conversation={observedReply('done', a, 'alternate')} />)
+  expect(view.getByTestId('chat-reply-fallback')).toBeTruthy()
+  await act(() => useSettingsStore.setState({ providers: [{ ...a, modelAliases: [{ alias: 'routing-alias', model: 'alternate' }] }] }))
+  expect(view.getByTestId('chat-reply-fallback')).toBeTruthy()
+})
+
+it('keeps the actual producer visible but never adopts a remapped, disabled or blocked target', async () => {
+  const view = await render(<ChatReplyFallbackNotice conversation={observedReply('streaming', a)} />)
+  await view.rerender(<ChatReplyFallbackNotice conversation={observedReply('done', b)} />)
+  const button = view.getByRole('button', { name: 'modelStatus.adoptFallback' })
+  const remapped = { ...b, modelAliases: [{ alias: 'upstream-shared', model: 'replacement' }] }
+  // The connection changed after render but before the press was delivered.
+  const state = useSettingsStore.getState()
+  const live = jest.spyOn(useSettingsStore, 'getState').mockReturnValue({ ...state, providers: [a, remapped] })
+  try { await fireEvent.press(button) } finally { live.mockRestore() }
+  expect(mockAdoptModel).not.toHaveBeenCalled()
+  expect(mockSelectionToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'modelStatus.selectionFailed' }))
+  for (const providers of [[a, remapped], [a, { ...b, enabled: false }], [a]]) {
+    await act(() => useSettingsStore.setState({ providers }))
+    expect(view.getByTestId('chat-reply-fallback')).toBeTruthy()
+    expect(view.queryByText('modelStatus.adoptFallback')).toBeNull()
+  }
+  await act(() => useSettingsStore.setState({ providers: [a, b], settings: { ...initial.settings, providerBlocklist: [b.id] } }))
+  expect(view.queryByText('modelStatus.adoptFallback')).toBeNull()
+  await act(() => useSettingsStore.setState({ settings: initial.settings }))
+  await fireEvent.press(view.getByText('modelStatus.adoptFallback'))
+  expect(mockAdoptModel).toHaveBeenCalledWith('chat', b.id, 'upstream-shared')
+})
 
 it('clears the last allocation instead of offering to adopt it when switching to the same single model', async () => {
   useSettingsStore.setState({ providers: [a, b] })
