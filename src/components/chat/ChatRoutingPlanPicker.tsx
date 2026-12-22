@@ -9,7 +9,7 @@ import type { ProviderModelAccessInput } from '@/bootstrap/providerModelAccess'
 import { resolveProviderConnectionLabel } from '@/presentation/features/settings/providerPresentation'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Conversation } from '@/types/chatContracts'
-import type { ModelRoutingGroupStrategy, ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { modelRoutingPlanTargets, type ModelRoutingGroupStrategy, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { normalizeSearchText } from '@/utils/text'
 import { useEffect, useMemo, useState } from 'react'
 import { buildSameModelRoutingPlans, resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
@@ -40,10 +40,18 @@ export function ChatRoutingPlanPicker({ conversation, providers, settings, disab
     const provider = providers.find(item => item.id === target.providerId)
     return `${provider ? resolveProviderConnectionLabel(provider, providers, t('providerSettings.customProvider')) : target.providerId} · ${target.model}`
   }
+  const policyLabel = (plan: ModelRoutingPlan) => [
+    t(`routing.${plan.mode}`),
+    plan.group && t(`routing.strategyName.${plan.group.strategy}`),
+    plan.mode !== 'fixed' && t(`routing.${plan.crossProvider}`),
+  ].filter(Boolean).join(' · ')
   const terms = normalizeSearchText(query).split(' ').filter(Boolean)
   const [visibleCount, setVisibleCount] = useState(10)
   useEffect(() => setVisibleCount(10), [query])
-  const matches = choices.filter(plan => terms.every(term => normalizeSearchText(`${plan.name} ${plan.primary.model} ${plan.backup?.model ?? ''} ${(plan.group?.members ?? [plan.primary, ...(plan.backup ? [plan.backup] : [])]).map(label).join(' ')}`).includes(term)))
+  const matches = !expanded || !terms.length ? choices : choices.filter(plan => {
+    const text = normalizeSearchText([plan.name, policyLabel(plan), ...modelRoutingPlanTargets(plan).map(label)].join(' '))
+    return terms.every(term => text.includes(term))
+  })
   return <View testID="chat-routing-plans" style={{ gap: 6, marginBottom: 8 }}>
     <IslePressable testID="chat-routing-plans-toggle" accessibilityRole="button" accessibilityLabel={t('routing.title')}
       accessibilityState={{ expanded }} accessibilityValue={{ text: current?.name ?? '' }} onPress={() => setExpanded(value => !value)}
@@ -72,15 +80,17 @@ export function ChatRoutingPlanPicker({ conversation, providers, settings, disab
       const selection = resolveRoutingPlanSelection(plan, providers, settings)
       const allowed = !!selection && !disabledReason
       const selected = plan === current
+      const policy = policyLabel(plan)
+      const targets = modelRoutingPlanTargets(plan).map(label)
       return <View key={`${plan.id}:${index}`} style={{ gap: 10 }}><IslePressable testID={`routing-plan-choice-${plan.id}-${index}`} accessibilityRole="button"
-        accessibilityLabel={`${plan.name} · ${t(`routing.${plan.mode}`)} · ${(plan.group?.members ?? [plan.primary, ...(plan.backup ? [plan.backup] : [])]).map(label).join(' · ')}`}
+        accessibilityLabel={`${plan.name} · ${policy} · ${targets.join(' · ')}`}
         accessibilityState={{ selected, disabled: !allowed }} disabled={!allowed}
         onPress={() => { if (allowed) onSelect(selection.provider, selection.model, plan) }}
         style={{ minHeight: 54, padding: 12, gap: 6, borderRadius: semantic.radius.medium, borderWidth: 1, borderColor: selected ? semantic.color.primary : 'transparent',
           backgroundColor: selected ? semantic.color.primaryContainer : 'transparent', opacity: allowed ? 1 : 0.6 }}>
         <Text style={[semantic.typography.body, { color: selected ? semantic.color.onPrimaryContainer : colors.text, fontWeight: '600' }]}>{plan.name}{selected ? ` · ${t('routing.selected')}` : ''}</Text>
-        <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{plan.group ? plan.group.members.map(target => label(target)).join('\n') : `${label(plan.primary)}${plan.backup ? ` → ${label(plan.backup)}` : ''}`}</Text>
-        <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{t(`routing.${plan.mode}`)}{plan.group ? ` · ${t(`routing.strategyName.${plan.group.strategy}`)}` : ''}{plan.mode !== 'fixed' ? ` · ${t(`routing.${plan.crossProvider}`)}` : ''}</Text>
+        <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{targets.join(plan.group ? '\n' : ' → ')}</Text>
+        <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{policy}</Text>
         {!selection && !selected ? <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{t('routing.primaryUnavailable')}</Text> : null}
       </IslePressable>
       {selected && plan.group && selection ? <View testID="chat-routing-group-options" style={{ gap: 10, padding: 12 }}>

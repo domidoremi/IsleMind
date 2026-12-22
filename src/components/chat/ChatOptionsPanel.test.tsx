@@ -383,6 +383,24 @@ it('shows an equivalent saved group once but keeps an edited template alongside 
   expect(view.getByTestId('routing-plan-choice-group-1')).not.toBeSelected()
 })
 
+it('distinguishes matching names by strategy and connection consent in search and accessible labels', async () => {
+  const plan = routingGroup()
+  const changed = { ...plan, crossProvider: 'allow' as const, group: { ...plan.group, strategy: 'priority' as const } }
+  const others = Array.from({ length: 5 }, (_, index) => ({ ...plan, id: 'other-' + index, name: 'Other ' + index }))
+  useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [changed, ...others] } })
+  const { view, onSwitchModel } = await panel({ chat: conversation({ routingPlan: plan }) })
+  await openOptions(view)
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+  const active = /^Group · routing\.group · routing\.strategyName\.round-robin · routing\.ask · /u
+  const edited = /^Group · routing\.group · routing\.strategyName\.priority · routing\.allow · /u
+  expect(view.getByRole('button', { name: active })).toBeSelected()
+  expect(view.getByRole('button', { name: edited })).not.toBeSelected()
+  await fireEvent.changeText(view.getByLabelText('routing.search'), 'Group priority routing.allow')
+  expect(view.queryByRole('button', { name: active })).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: edited }))
+  expect(onSwitchModel).toHaveBeenCalledWith(a, 'routing-alias', changed)
+})
+
 it('keeps routing plans searchable but blocks all route changes during a streaming reply', async () => {
   const plan = routingGroup()
   const plans = Array.from({ length: 6 }, (_, i) => ({ ...plan, id: 'other-' + i, name: 'Alternative ' + i }))

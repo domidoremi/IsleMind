@@ -287,7 +287,7 @@ export function FloatingComposer({
       const primary = selection.provider
       return [{ id: `routing:${plan.id}:${index}`, providerId: primary.id, providerLabel: plan.group
         ? `${t('routing.members', { count: plan.group.members.length })} · ${t(`routing.strategyName.${plan.group.strategy}`)}`
-        : `${t('routing.title')} · ${primary.name}`,
+        : `${t(`routing.${plan.mode}`)} · ${primary.name}`,
         model: selection.model, modelLabel: plan.name, brand: resolveProviderBrand(primary, selection.model), routingPlan: plan }]
     })
     return [...planned, ...regular]

@@ -1073,6 +1073,7 @@ export function ModelMenu({
           >
             {items.length ? items.map((item) => {
               const active = item.id === selectedId
+              const consent = item.routingPlan && item.routingPlan.mode !== 'fixed' ? t(`routing.${item.routingPlan.crossProvider}`) : undefined
               return (
                 <IslePressable
                   key={item.id}
@@ -1090,11 +1091,12 @@ export function ModelMenu({
                     }
                   }}
                   accessibilityRole="radio"
-                  accessibilityLabel={`${item.providerLabel} · ${item.modelLabel}`}
+                  accessibilityLabel={[item.providerLabel, item.modelLabel, consent].filter(Boolean).join(' · ')}
                   accessibilityState={{ checked: active, selected: active, disabled: selectionDisabled || !visible }}
                   style={{
                     minHeight: 48,
                     paddingHorizontal: 11,
+                    paddingVertical: consent ? 4 : 0,
                     borderRadius: colors.ui.radius.field,
                     flexDirection: 'row',
                     alignItems: 'center',
@@ -1109,7 +1111,8 @@ export function ModelMenu({
                   </View>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13, lineHeight: 18, fontWeight: active ? '700' : '500' }}>{item.modelLabel}</Text>
-                    <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, marginTop: 1 }}>{item.providerLabel}</Text>
+                    <Text numberOfLines={item.routingPlan?.group ? undefined : 1} style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, marginTop: 1 }}>{item.providerLabel}</Text>
+                    {consent ? <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 17 }}>{consent}</Text> : null}
                   </View>
                   <View style={{ width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: active ? colors.ui.control.primaryBackground : colors.ui.semantic.chrome.border, alignItems: 'center', justifyContent: 'center' }}>
                     {active ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.ui.control.primaryBackground }} /> : null}

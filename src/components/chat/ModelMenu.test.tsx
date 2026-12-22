@@ -103,6 +103,33 @@ it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as 
   },
 )
 
+it.each(['group', 'fallback'] as const)('shows and announces consent for otherwise identical %s options', async mode => {
+  const primary = { providerId: 'one', model: 'shared' }
+  const backup = { providerId: 'two', model: 'shared' }
+  const choices: ModelMenuItem[] = (['ask', 'allow'] as const).map(crossProvider => ({
+    ...items[0], id: crossProvider, model: 'shared', modelLabel: 'Work',
+    routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'work', name: 'Work', primary, mode, crossProvider,
+      ...(mode === 'group' ? { group: { model: 'shared', members: [primary, backup], strategy: 'priority' } } : { backup }) },
+  }))
+  const screen = await render(<ModelMenu {...baseProps} items={choices} selectedId="ask" />)
+  expect(screen.getByText('routing.ask')).toBeTruthy()
+  expect(screen.getByText('routing.allow')).toBeTruthy()
+  expect(screen.getByRole('radio', { name: /routing\.ask/ })).toBeChecked()
+  const alternative = screen.getByRole('radio', { name: /routing\.allow/ })
+  expect(alternative).not.toBeChecked()
+  await fireEvent.press(alternative)
+  expect(baseProps.onSelect).toHaveBeenCalledWith(choices[1])
+})
+
+it('omits cross-connection consent for fixed and ordinary models', async () => {
+  const fixed: ModelMenuItem = { ...items[0], routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'work', name: 'Work',
+    primary: { providerId: 'one', model: 'model-a' }, mode: 'fixed', crossProvider: 'ask' } }
+  const screen = await render(<ModelMenu {...baseProps} items={[fixed, items[1]]} />)
+  expect(screen.queryByText('routing.ask')).toBeNull()
+  expect(screen.getByLabelText('Connection A · Model A')).toBeChecked()
+  expect(screen.getByLabelText('Connection B · Model B')).not.toBeChecked()
+})
+
 it.each([false, 'throw'] as const)('retains the menu after rejected selection (%s)', async outcome => {
   const onSelect = jest.fn(() => {
     if (outcome === 'throw') throw new Error('selection failed')
