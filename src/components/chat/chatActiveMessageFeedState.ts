@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { Platform } from 'react-native'
 import { useTranslation } from 'react-i18next'
 
@@ -54,6 +54,7 @@ export function useChatActiveMessageFeedState({
     toggleSelectedMessage,
   } = messageSelectionController
   const {
+    assistantNavigationItems,
     handleListContentSizeChange,
     handleListLayout,
     handleListLoad,
@@ -68,9 +69,16 @@ export function useChatActiveMessageFeedState({
     messageListMaintainVisibleContentPosition,
     messageListViewabilityConfig,
     requestMessageLayoutScroll,
+    scrollToAssistantNavigationItem,
   } = messageListController
   const messageListDrawDistance = resolveMessageListDrawDistance(Platform.OS, viewportHeight)
   const messageListMotion = resolveMessageListMotion(displayedMessageCount, motion)
+  const revealDisplayedAttempt = useCallback((messageId: string) => {
+    const target = assistantNavigationItems.find(item => item.messageId === messageId)
+    if (!target) return false
+    scrollToAssistantNavigationItem(target, { animated: messageListMotion === 'full', settle: true })
+    return true
+  }, [assistantNavigationItems, messageListMotion, scrollToAssistantNavigationItem])
   const messageListExtraData = useMemo(() => buildMessageListExtraData({
     activeActionMessageId,
     isStreaming,
@@ -111,6 +119,7 @@ export function useChatActiveMessageFeedState({
     multiSelectActive,
     quoteMessage,
     requestMessageLayoutScroll,
+    revealDisplayedAttempt,
     selectedMessageIds,
     rewindingMessageIds,
     startMessageMultiSelect,

@@ -45,6 +45,7 @@ export interface ChatActiveMessageItemProps {
   conversationId: string
   message: Message
   answerGroup?: ConversationAnswerGroup<Message>
+  onRevealDisplayedAttempt?: (messageId: string) => boolean
   answerBusy?: boolean
   linkedMessage?: Message
   onDismissLink?: () => void
@@ -78,6 +79,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   conversationId,
   message: selectedMessage,
   answerGroup,
+  onRevealDisplayedAttempt,
   answerBusy = false,
   linkedMessage,
   onDismissLink,
@@ -372,7 +374,9 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onStop={() => void stopAnswer()}
         onPreviewAttempt={item => {
           onActionMessageChange(null)
-          setPreview(item ? { selectedId: selectedMessage.id, attemptId: item.id } : undefined)
+          // A paused retry already has its own row and a single in-flight resume control.
+          const revealed = item && onRevealDisplayedAttempt?.(item.id)
+          setPreview(item && !revealed ? { selectedId: selectedMessage.id, attemptId: item.id } : undefined)
           onDismissLink?.()
         }}
         onSelect={item => void selectAnswer(item)} /> : null}

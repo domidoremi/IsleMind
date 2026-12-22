@@ -119,6 +119,7 @@ export function ChatActiveMessageVirtualList({
     multiSelectActive,
     quoteMessage,
     requestMessageLayoutScroll,
+    revealDisplayedAttempt,
     selectedMessageIds,
     rewindingMessageIds,
     startMessageMultiSelect,
@@ -199,6 +200,8 @@ export function ChatActiveMessageVirtualList({
           conversationId={conversation.id}
           message={message}
           answerGroup={groupsBySelectedId.get(message.id)}
+          onRevealDisplayedAttempt={messages[index + 1] && messages[index + 1] === groupsBySelectedId.get(message.id)?.messages.at(-1)
+            ? revealDisplayedAttempt : undefined}
           answerBusy={answerBusy}
           linkedMessage={messageFocus?.target?.rowId === message.id ? messageFocus.target.message : undefined}
           onDismissLink={messageFocus?.dismiss}

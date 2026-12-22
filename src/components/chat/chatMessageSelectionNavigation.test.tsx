@@ -45,6 +45,7 @@ const mockMessageContentRenders = new Map<string, number>()
 const mockTranslate = (key: string) => key
 let mockTranslationInstance: ReturnType<typeof createInstance> | undefined
 const mockApplyStarter = jest.fn()
+const mockJumpToReply = jest.fn()
 let mockDialog: ReturnType<typeof useIsleDialog>
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
@@ -130,7 +131,10 @@ jest.mock('@shopify/flash-list', () => ({ FlashList: ({ data, renderItem, keyExt
 } }))
 jest.mock('./ChatReplyFallbackNotice', () => ({ ChatReplyFallbackNotice: () => null }))
 jest.mock('./chatActiveWorkspaceLayoutState', () => ({ useChatActiveWorkspaceLayoutState: () => ({}) }))
-jest.mock('./chatMessageListScrollState', () => ({ useChatMessageListScrollController: () => ({}) }))
+jest.mock('./chatMessageListScrollState', () => ({ useChatMessageListScrollController: ({ messages }: Pick<Conversation, 'messages'>) => ({
+  assistantNavigationItems: require('./messageListNavigation').buildAssistantNavigationItems(messages),
+  scrollToAssistantNavigationItem: mockJumpToReply,
+}) }))
 jest.mock('@/presentation/layout/WorkspaceViewport', () => ({ useWorkspaceViewport: () => ({ width: 400, height: 800, fontScale: 1 }) }))
 jest.mock('@/components/chat/ChatWorkspace', () => {
   const { useChatActiveWorkspaceControllers } = require('./chatActiveWorkspaceControllers')
@@ -671,7 +675,7 @@ it.each(['unavailable', 'failure'] as const)('retains the actual continuation lo
   }
 }, 15000)
 
-function delayedControlFixture(stopping: boolean) {
+function delayedControlFixture(stopping: boolean, withInterruptedAttempt = false) {
   mockSingleMessageActions = true
   const previous = useChatStore.getState()
   const source = conversation('source'), next = conversation('next')
@@ -682,6 +686,8 @@ function delayedControlFixture(stopping: boolean) {
         history: [{ stage: 'paused' as const, startedAt: 3, traceId: 'harness-pause-v1:synthetic-run:9' }],
       } } : {}) })
   if (!stopping) expect(getPausedConversationResponseAction(source.messages[2])).toEqual({ runId: 'synthetic-run', journalSequence: 9 })
+  if (withInterruptedAttempt) source.messages.splice(2, 0, { id: 'source-stopped', role: 'assistant', content: 'Interrupted attempt',
+    timestamp: 3, status: 'cancelled', answerVersionOf: 'source-answer' })
   const original = JSON.stringify([source, next])
   const records = new Map([source, next].map(record => [record.id, record]))
   let finish!: (value: boolean) => void, reject!: (error: Error) => void
@@ -709,6 +715,39 @@ function delayedControlFixture(stopping: boolean) {
   }
   return { source, next, previous, original, records, persistence, runtime, finish, reject, release }
 }
+
+it.each(['none', 'full'] as const)('locates a paused retry from history without duplicating its resume control (motion: %s)', async motion => {
+  const { source, original, runtime, finish, release } = delayedControlFixture(false, true)
+  mockMotion = motion
+  mockActualMessageBubble = true
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByText('answerVersions.attempts'))
+    await fireEvent.press(view.getByText(/^answerVersions.attempt · answerVersions.stopped/))
+    expect(view.getByText('Interrupted attempt')).toBeVisible()
+    expect(mockJumpToReply).not.toHaveBeenCalled()
+    const historyEntry = view.getByText(/^answerVersions.attempt · agentTasks.status.paused/)
+    await fireEvent.press(historyEntry)
+    expect(view.getAllByTestId('chat-message-source-attempt')).toHaveLength(1)
+    expect(view.getByText('Retained completed answer')).toBeVisible()
+    expect(mockJumpToReply).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'source-attempt', messageIndex: 2 }),
+      { animated: motion === 'full', settle: true })
+    expect(runtime.resumePausedResponse).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    await fireEvent.press(historyEntry)
+    expect(view.getByRole('button', { name: 'messageBubble.resumePending' })).toBeDisabled()
+    expect(view.queryByRole('button', { name: 'messageBubble.resumePaused' })).toBeNull()
+    expect(runtime.resumePausedResponse).toHaveBeenCalledTimes(1)
+    expect(runtime.resumePausedResponse).toHaveBeenCalledWith(source.id, 'source-attempt', { runId: 'synthetic-run', journalSequence: 9 }, undefined)
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+  } finally {
+    await act(async () => finish(true))
+    await view?.unmount()
+    release()
+  }
+}, 15000)
 
 it.each(['resolve', 'reject'] as const)('ignores a late Stop lookup (%s) after stopping a newer live reply on the same route', async outcome => {
   const { source, next, runtime, finish, reject, release } = delayedControlFixture(true)
