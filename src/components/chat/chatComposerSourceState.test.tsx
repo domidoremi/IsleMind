@@ -57,6 +57,44 @@ beforeEach(() => {
   }))
 })
 
+it('keeps each available source kind visible in the eight @ suggestions and the rest searchable', async () => {
+  const skills = Array.from({ length: 10 }, (_, i) => ({ ...skill, id: 'skill-' + i }))
+  jest.mocked(listSkills).mockReset().mockResolvedValue(skills)
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([{
+    schema: 'islemind.knowledge-document-record.v1', id: 'doc', title: 'Notes',
+    status: 'ready', mimeType: 'text/plain', size: 32, chunkCount: 1, createdAt: 1, updatedAt: 1,
+  }])
+  const props = options()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const suggestions = () => view.result.current.composerReferences.slice(0, 8).map(item => item.id)
+  expect(suggestions()).toEqual(expect.arrayContaining(['skill-0', 'doc', 'memo']))
+  const commandRefs = skills.slice(2).reverse().map(({ id }) => ({ id, type: 'skill' as const }))
+  await view.rerender({ ...props, runtimeConversation: { ...conversation, commandRefs } })
+  expect(suggestions().slice(0, 3)).toEqual(['skill-9', 'skill-8', 'skill-7'])
+  expect(suggestions()).toEqual(expect.arrayContaining(['doc', 'memo']))
+  expect(view.result.current.composerReferences.map(item => item.id).sort()).toEqual(['doc', 'memo', ...skills.map(item => item.id)])
+})
+
+it('uses only live @ labels and permissions, scoped by conversation and reference kind', async () => {
+  jest.mocked(listSkills).mockReset().mockResolvedValue([{ ...skill, id: 'memo' }])
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const props = options()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const labels = () => view.result.current.composerReferences.map(item => item.label)
+  const commandRefs = [
+    { id: 'missing', type: 'knowledge' as const, label: 'Deleted item', value: 'old' },
+    { id: 'memo', type: 'memory' as const, label: 'Old label', value: 'old' },
+    { id: 'memo', type: 'memory' as const }, { id: 'memo', type: 'skill' as const },
+  ]
+  const selected = { ...props, runtimeConversation: { ...conversation, commandRefs } }
+  await view.rerender(selected)
+  expect(labels()).toEqual(['Remember', skill.name])
+  await view.rerender({ ...selected, settings: { skillsEnabled: false } })
+  expect(labels()).toEqual(['Remember'])
+  await view.rerender({ ...props, runtimeConversation: { ...conversation, id: 'other' } })
+  expect(labels()).toEqual([skill.name, 'Remember'])
+})
+
 it.each(['existing', 'create'] as const)('applies a skill to the unsent setup draft without a store update (%s)', async action => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const template = { ...skill, firstUserMessage: 'Start here' }

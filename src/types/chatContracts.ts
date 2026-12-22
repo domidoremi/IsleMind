@@ -136,7 +136,8 @@ export interface Conversation {
   skillSnapshot?: SkillSnapshot
   enabledTools?: string[]
   knowledgeSources?: string[]
-  commandRefs?: CommandReference[]
+  /** Recent @ choices. Older records may include display data; resolve it from live sources only. */
+  commandRefs?: (Pick<CommandReference, 'type' | 'id'> | CommandReference)[]
   systemPrompt: string
   temperature: number
   topP?: number

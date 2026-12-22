@@ -13,7 +13,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias } from '@/types/settingsContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 
-import { buildComposerCommands, buildComposerReferences, collectSkillVariableDefaults } from './chatComposerData'
+import { buildComposerCommands, buildComposerReferences, collectSkillVariableDefaults, orderComposerReferences } from './chatComposerData'
 import { invalidateComposerSourceCache, loadComposerSourceSnapshot, type ComposerSourceSnapshot } from './chatComposerSourceCache'
 import { providerHasSpecificPolicyModel, type ModelAccessSettings } from './chatModelSelection'
 import { SkillVariableDialogBody } from './SkillVariableDialogBody'
@@ -233,7 +233,7 @@ export function useChatComposerSourceState({
     ]
   )
 
-  const composerReferences = useMemo(
+  const availableReferences = useMemo(
     () => !active ? [] : buildComposerReferences({
       providers,
       skills: selectableSkills,
@@ -245,6 +245,10 @@ export function useChatComposerSourceState({
       hasRules: modelAccessHasRules || hasProviderModelAccessRules(modelAccessSettings),
     }),
     [active, knowledgeDocuments, memoryItems, modelAccessHasRules, modelAccessSettings, providers, selectableSkills, settings.modelDisplayAliases, t]
+  )
+  const composerReferences = useMemo(
+    () => orderComposerReferences(availableReferences, runtimeConversation?.commandRefs),
+    [availableReferences, runtimeConversation?.commandRefs],
   )
 
   useEffect(() => {

@@ -4,11 +4,11 @@ import { withConversationStoreRestore } from '@/presentation/features/conversati
 import { useChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import { confirmActionForMessage, deleteChatMessageWithConfirmation, repairAgentEvidenceDraft } from './chatMessageBubbleActions'
 import { confirmConversationModelSwitch } from './chatModelActions'
-import type { Message } from '@/types/chatContracts'
+import type { Conversation, Message } from '@/types/chatContracts'
 
 const mockStop = jest.fn()
 const mockError = jest.fn()
-const mockChat = { currentId: 'conversation', setError: mockError }
+const mockChat = { currentId: 'conversation', setError: mockError, conversations: [] as Pick<Conversation, 'id' | 'commandRefs'>[] }
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({
   stopConversationMessage: (...args: unknown[]) => mockStop(...args),
 }))
@@ -22,17 +22,58 @@ jest.mock('./chatMessageBubbleActions', () => ({ confirmActionForMessage: jest.f
 beforeEach(() => {
   jest.clearAllMocks()
   mockChat.currentId = 'conversation'
+  mockChat.conversations = []
+})
+
+function workspaceOptions(): Parameters<typeof useChatActiveWorkspaceActions>[0] {
+  return {
+    active: true, activeConversation: { id: 'conversation', title: 'Fixture', providerId: 'fixture', model: 'fixture',
+      systemPrompt: '', temperature: 0, maxTokens: 128, generationParameterOverrides: {}, messages: [], createdAt: 1, updatedAt: 1 },
+    removeMessage: jest.fn(), dialog: {} as Parameters<typeof useChatActiveWorkspaceActions>[0]['dialog'], modelAccessSettings: {},
+    onApplyStarter: jest.fn(), setShowOptions: jest.fn(), switchConversationModel: jest.fn(), updateConversation: jest.fn(),
+    t: ((key: string) => key) as Parameters<typeof useChatActiveWorkspaceActions>[0]['t'],
+  }
+}
+
+it('keeps only the latest twelve @ identities, including repeat choices before the next render', async () => {
+  const options = workspaceOptions()
+  mockChat.conversations = [options.activeConversation]
+  options.updateConversation = jest.fn((id: string, updates: Partial<Conversation>) => {
+    mockChat.conversations = [{ id, ...updates }]
+  })
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  const remember = view.result.current.rememberCommandReference
+  const memory = { id: '11', type: 'memory' as const, label: 'Excerpt', value: 'Full text', metadata: { status: 'active' } }
+  for (let i = 0; i < 12; i++) remember({ ...memory, id: String(i) })
+  remember({ ...memory, type: 'knowledge' })
+  remember(memory)
+  remember(memory)
+  expect(mockChat.conversations[0].commandRefs).toEqual([
+    { type: 'memory', id: '11' }, { type: 'knowledge', id: '11' },
+    ...Array.from({ length: 10 }, (_, i) => ({ id: String(10 - i), type: 'memory' })),
+  ])
+  expect(options.updateConversation).toHaveBeenCalledTimes(14)
+})
+
+it('does not remember a reference from a deselected or restored workspace', async () => {
+  const options = workspaceOptions()
+  mockChat.conversations = [options.activeConversation]
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  const remember = view.result.current.rememberCommandReference
+  const reference = { id: 'doc', type: 'knowledge' as const, label: 'Notes', value: 'doc' }
+  mockChat.currentId = 'other'
+  remember(reference)
+  mockChat.currentId = 'conversation'
+  await act(() => withConversationStoreRestore(async () => undefined))
+  remember(reference)
+  expect(options.updateConversation).not.toHaveBeenCalled()
+  view.result.current.rememberCommandReference(reference)
+  expect(options.updateConversation).toHaveBeenCalledTimes(1)
 })
 
 it.each(['covered', 'changed conversation', 'unmounted'] as const)(
   'retires single-message deletion and evidence repair when the workspace is %s', async navigation => {
-    const options: Parameters<typeof useChatActiveWorkspaceActions>[0] = {
-      active: true, activeConversation: { id: 'conversation', title: 'Fixture', providerId: 'fixture', model: 'fixture',
-        systemPrompt: '', temperature: 0, maxTokens: 128, generationParameterOverrides: {}, messages: [], createdAt: 1, updatedAt: 1 },
-      removeMessage: jest.fn(), dialog: {} as Parameters<typeof useChatActiveWorkspaceActions>[0]['dialog'], modelAccessSettings: {},
-      onApplyStarter: jest.fn(), setShowOptions: jest.fn(), switchConversationModel: jest.fn(), updateConversation: jest.fn(),
-      t: ((key: string) => key) as Parameters<typeof useChatActiveWorkspaceActions>[0]['t'],
-    }
+    const options = workspaceOptions()
     const view = await renderHook((props: typeof options) => useChatActiveWorkspaceActions(props), { initialProps: options })
     const message = { id: 'message' } as Message
     try {

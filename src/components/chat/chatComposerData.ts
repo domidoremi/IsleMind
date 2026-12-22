@@ -2,7 +2,7 @@ import type { TFunction } from 'i18next'
 
 import type { ComposerCommand } from '@/components/chat/Composer'
 import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
-import type { CommandReference } from '@/types/chatContracts'
+import type { CommandReference, Conversation } from '@/types/chatContracts'
 import type { KnowledgeDocument, MemoryItem } from '@/types/contextContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias } from '@/types/settingsContracts'
@@ -19,6 +19,7 @@ import { resolveChatModelDisplayName } from './chatIdentityPresentation'
 import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 
 const COMPOSER_REFERENCE_MODEL_LIMIT = 12
+export const COMPOSER_REFERENCE_HISTORY_LIMIT = 12
 
 export function buildComposerCommands({
   skills,
@@ -113,6 +114,28 @@ export function buildComposerReferences({
     metadata: { status: memory.status },
   }))
   return [...providerRefs, ...modelRefs, ...skillRefs, ...knowledgeRefs, ...memoryRefs]
+}
+
+export function orderComposerReferences(references: CommandReference[], history: Conversation['commandRefs']): CommandReference[] {
+  const recent = new Set<CommandReference>()
+  for (const key of history?.slice(0, COMPOSER_REFERENCE_HISTORY_LIMIT) ?? []) {
+    const live = references.find(item => item.type === key?.type && item.id === key.id)
+    if (live) recent.add(live)
+  }
+
+  // Composer shows eight matches. Reserve space for each kind without trimming the search index.
+  if (references.length <= 8 && !recent.size) return references
+  const first = new Set([...recent].slice(0, 3))
+  if (references.length > 8) {
+    const visible = new Set([...first].map(item => item.type))
+    for (const item of references) {
+      if (visible.has(item.type)) continue
+      visible.add(item.type)
+      first.add(item)
+    }
+  }
+  for (const item of recent) first.add(item)
+  return [...first, ...references.filter(item => !first.has(item))]
 }
 
 export function collectSkillVariableDefaults(skills: SkillDefinition[]): Record<string, string | number | boolean> {

@@ -10,6 +10,7 @@ import type { Attachment, CommandReference, Conversation, Message } from '@/type
 import type { AIProvider } from '@/types/providerContracts'
 
 import type { useIsleDialog } from '@/components/ui/isle'
+import { COMPOSER_REFERENCE_HISTORY_LIMIT } from './chatComposerData'
 import type { ModelAccessSettings } from './chatModelSelection'
 import { confirmConversationModelSwitch } from './chatModelActions'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
@@ -81,11 +82,21 @@ export function useChatActiveWorkspaceActions({
     }
   }, [getMessageActionSignal, t])
 
-  function rememberCommandReference(reference: CommandReference) {
-    const existing = activeConversation.commandRefs ?? []
-    if (existing.some((item) => item.type === reference.type && item.id === reference.id)) return
-    updateConversation(activeConversation.id, { commandRefs: [reference, ...existing].slice(0, 12) })
-  }
+  const rememberCommandReference = useCallback(({ id, type }: CommandReference) => {
+    const isCurrent = captureConversationFeedbackGuard(activeConversation.id, getMessageActionSignal())
+    if (!isCurrent()) return
+    const current = useChatStore.getState().conversations.find(item => item.id === activeConversation.id)
+    if (!current) return
+    const existing = current.commandRefs ?? []
+    if (existing[0]?.type === type && existing[0].id === id) return
+    const commandRefs = [{ id, type }]
+    for (const item of existing) {
+      if (!item?.id || !item.type || commandRefs.some(key => key.type === item.type && key.id === item.id)) continue
+      commandRefs.push({ id: item.id, type: item.type })
+      if (commandRefs.length === COMPOSER_REFERENCE_HISTORY_LIMIT) break
+    }
+    updateConversation(current.id, { commandRefs })
+  }, [activeConversation.id, getMessageActionSignal, updateConversation])
 
   function confirmSwitchModel(nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan'], intent?: 'routing-preference') {
     if (lifetime.controller.signal.aborted) return false
