@@ -3,7 +3,12 @@ import { AbortController as NativeAbortController, AbortSignal as NativeAbortSig
 import { installAbortSignalPatch } from 'expo/src/winter/AbortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { createProviderMediaAdapter, type ProviderMediaAdapterDependencies } from './providerMediaAdapter'
-import { MAX_PROVIDER_RESPONSE_CHARACTERS, ProviderResponseLimitError } from './providerTransportUtils'
+import {
+  MAX_PROVIDER_MEDIA_RESPONSE_BYTES,
+  MAX_PROVIDER_RESPONSE_CHARACTERS,
+  ProviderResponseByteLimitError,
+  ProviderResponseLimitError,
+} from './providerTransportUtils'
 
 const provider: AIProvider = {
   id: 'media-fixture', type: 'openai-compatible', name: 'Media fixture',
@@ -61,6 +66,20 @@ it.each(['speech', 'transcription'] as const)('returns a valid %s result', async
   expect(init?.headers).toEqual(kind === 'speech'
     ? { Authorization: 'Bearer synthetic-key', 'Content-Type': 'application/json' }
     : { Authorization: 'Bearer synthetic-key' })
+})
+
+it('rejects an oversized speech response before binary conversion', async () => {
+  const cancel = jest.fn(async () => undefined)
+  const arrayBuffer = jest.fn(async () => new ArrayBuffer(0))
+  const response = {
+    ok: true,
+    headers: { get: () => String(MAX_PROVIDER_MEDIA_RESPONSE_BYTES + 1) },
+    body: { cancel },
+    arrayBuffer,
+  } as unknown as Response
+  await expect(run('speech', async () => response)).rejects.toBeInstanceOf(ProviderResponseByteLimitError)
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(arrayBuffer).not.toHaveBeenCalled()
 })
 
 describe.each(['modern', 'React Native'] as const)('%s media lifetime', runtime => {

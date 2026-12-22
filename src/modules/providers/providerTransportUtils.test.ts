@@ -1,4 +1,12 @@
-import { fetchProviderWithTimeout, MAX_PROVIDER_RESPONSE_CHARACTERS, safeProviderResponseJson, safeProviderResponseText } from './providerTransportUtils'
+import {
+  fetchProviderWithTimeout,
+  MAX_PROVIDER_MEDIA_RESPONSE_BYTES,
+  MAX_PROVIDER_RESPONSE_CHARACTERS,
+  ProviderResponseByteLimitError,
+  safeProviderResponseArrayBuffer,
+  safeProviderResponseJson,
+  safeProviderResponseText,
+} from './providerTransportUtils'
 
 test('cancels an unread response returned after its request deadline', async () => {
   jest.useFakeTimers()
@@ -70,6 +78,67 @@ test('cancelling a partially read stream rejects with the original reason instea
 test('bounded JSON reads preserve transport failures instead of masking them as parse errors', async () => {
   const failure = new Error('Synthetic response read failed')
   await expect(safeProviderResponseJson({ text: async () => { throw failure } })).rejects.toBe(failure)
+})
+
+test('accepts exactly the bounded binary response size', async () => {
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(stream) { stream.enqueue(new Uint8Array(MAX_PROVIDER_MEDIA_RESPONSE_BYTES)); stream.close() },
+  }, { highWaterMark: 0 })
+  const buffer = await safeProviderResponseArrayBuffer({ body, arrayBuffer: jest.fn(async () => new ArrayBuffer(0)) })
+  expect(buffer.byteLength).toBe(MAX_PROVIDER_MEDIA_RESPONSE_BYTES)
+  expect(body.locked).toBe(false)
+})
+
+test('rejects a declared oversized binary response before reading it', async () => {
+  const cancel = jest.fn(async () => undefined)
+  const arrayBuffer = jest.fn(async () => new ArrayBuffer(0))
+  const body = { cancel } as unknown as ReadableStream<Uint8Array<ArrayBuffer>>
+  await expect(safeProviderResponseArrayBuffer({
+    body,
+    arrayBuffer,
+    headers: { get: () => String(MAX_PROVIDER_MEDIA_RESPONSE_BYTES + 1) } as unknown as Headers,
+  })).rejects.toBeInstanceOf(ProviderResponseByteLimitError)
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(arrayBuffer).not.toHaveBeenCalled()
+})
+
+test('rejects an oversized binary response while streaming and releases its reader', async () => {
+  const cleanup = Promise.withResolvers<void>()
+  const cancel = jest.fn(() => cleanup.promise)
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(stream) { stream.enqueue(new Uint8Array(MAX_PROVIDER_MEDIA_RESPONSE_BYTES + 1)) },
+    cancel,
+  }, { highWaterMark: 0 })
+  try {
+    await expect(safeProviderResponseArrayBuffer({ body, arrayBuffer: jest.fn(async () => new ArrayBuffer(0)) }))
+      .rejects.toBeInstanceOf(ProviderResponseByteLimitError)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(body.locked).toBe(false)
+  } finally { cleanup.resolve() }
+})
+
+test('rejects an oversized native buffer when streaming is unavailable', async () => {
+  const buffer = new ArrayBuffer(MAX_PROVIDER_MEDIA_RESPONSE_BYTES + 1)
+  const arrayBuffer = jest.fn(async () => buffer)
+  await expect(safeProviderResponseArrayBuffer({ arrayBuffer })).rejects.toBeInstanceOf(ProviderResponseByteLimitError)
+  expect(arrayBuffer).toHaveBeenCalledTimes(1)
+})
+
+test('cancelling a binary response releases its reader without waiting for transport cleanup', async () => {
+  const controller = new AbortController()
+  const reason = new Error('Binary read stopped')
+  const reading = Promise.withResolvers<void>()
+  const cleanup = Promise.withResolvers<void>()
+  const cancel = jest.fn(() => cleanup.promise)
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({ pull() { reading.resolve() }, cancel }, { highWaterMark: 0 })
+  const result = safeProviderResponseArrayBuffer({ body, arrayBuffer: jest.fn(async () => new ArrayBuffer(0)) }, controller.signal)
+  try {
+    await reading.promise
+    controller.abort(reason)
+    await expect(Promise.race([result, new Promise<void>(resolve => setImmediate(resolve))])).rejects.toBe(reason)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(body.locked).toBe(false)
+  } finally { cleanup.resolve() }
 })
 
 test('bounded streamed text releases its cursor on success and overflow', async () => {

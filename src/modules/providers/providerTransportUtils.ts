@@ -82,8 +82,12 @@ export async function fetchProviderStreamWithTimeout(
 }
 
 export const MAX_PROVIDER_RESPONSE_CHARACTERS = 4 * 1024 * 1024
+export const MAX_PROVIDER_MEDIA_RESPONSE_BYTES = 16 * 1024 * 1024
 export class ProviderResponseLimitError extends Error {
   constructor() { super('Provider response exceeds the text parsing limit'); this.name = 'ProviderResponseLimitError' }
+}
+export class ProviderResponseByteLimitError extends Error {
+  constructor() { super('Provider response exceeds the byte limit'); this.name = 'ProviderResponseByteLimitError' }
 }
 
 export async function readProviderResponseTextWithAbort(read: () => Promise<string>, signal: AbortSignal): Promise<string> {
@@ -113,6 +117,79 @@ export function safeProviderResponseText(
   signal?: AbortSignal,
 ): Promise<string> {
   return readProviderResponseText(response, signal, false)
+}
+
+export async function safeProviderResponseArrayBuffer(
+  response: Pick<Response, 'arrayBuffer'> & Partial<Pick<Response, 'body' | 'headers'>>,
+  signal?: AbortSignal,
+): Promise<ArrayBuffer> {
+  if (signal) throwIfProviderRetryAborted(signal)
+  const contentLength = Number(response.headers?.get('content-length'))
+  if (contentLength > MAX_PROVIDER_MEDIA_RESPONSE_BYTES) {
+    void response.body?.cancel().catch(() => undefined)
+    throw new ProviderResponseByteLimitError()
+  }
+
+  const reader = response.body?.getReader?.()
+  const cancel = () => { void reader?.cancel().catch(() => undefined) }
+  try {
+    if (!reader) {
+      // Older native fetch implementations buffer natively. Check Content-Length
+      // when available, then verify the actual buffer before base64 encoding.
+      const buffer = await response.arrayBuffer()
+      if (signal) throwIfProviderRetryAborted(signal)
+      if (buffer.byteLength > MAX_PROVIDER_MEDIA_RESPONSE_BYTES) throw new ProviderResponseByteLimitError()
+      return buffer
+    }
+
+    signal?.addEventListener('abort', cancel, { once: true })
+    if (signal?.aborted) cancel()
+    const chunkSize = 64 * 1024
+    const chunks: Uint8Array[] = []
+    let pending = new Uint8Array(chunkSize)
+    let pendingLength = 0
+    let totalBytes = 0
+    let reads = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (signal) throwIfProviderRetryAborted(signal)
+      if (value?.byteLength) {
+        if (value.byteLength > MAX_PROVIDER_MEDIA_RESPONSE_BYTES - totalBytes) throw new ProviderResponseByteLimitError()
+        totalBytes += value.byteLength
+        let sourceOffset = 0
+        while (sourceOffset < value.byteLength) {
+          const length = Math.min(chunkSize - pendingLength, value.byteLength - sourceOffset)
+          pending.set(value.subarray(sourceOffset, sourceOffset + length), pendingLength)
+          sourceOffset += length
+          pendingLength += length
+          if (pendingLength === chunkSize) {
+            chunks.push(pending)
+            pending = new Uint8Array(chunkSize)
+            pendingLength = 0
+          }
+        }
+      }
+      if (done) {
+        if (pendingLength) chunks.push(pending.subarray(0, pendingLength))
+        const buffer = new ArrayBuffer(totalBytes)
+        const output = new Uint8Array(buffer)
+        let offset = 0
+        for (const chunk of chunks) {
+          output.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        return buffer
+      }
+      if (++reads % 16 === 0) await new Promise<void>(resolve => setExecutionTimeout(resolve, 0))
+    }
+  } catch (error) {
+    if (signal) throwIfProviderRetryAborted(signal)
+    cancel()
+    throw error
+  } finally {
+    if (reader) signal?.removeEventListener('abort', cancel)
+    reader?.releaseLock()
+  }
 }
 
 async function readProviderResponseText(
