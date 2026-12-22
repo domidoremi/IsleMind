@@ -243,6 +243,21 @@ it('reserves a real scroll viewport above the keyboard and measured composer ins
   expect(input.setupState.submitSetup).not.toHaveBeenCalled()
 })
 
+it('reserves space for the connection action before offering setup instructions', async () => {
+  const input = props()
+  const tree = (width: number, height: number) => (
+    <WorkspaceViewport value={{ width, height, scale: 1, fontScale: 1 }}>
+      <ChatSetupWorkspace {...input} />
+    </WorkspaceViewport>
+  )
+  const screen = await render(tree(568, 320))
+  expect(screen.getByTestId('entry-task-delegate').props.showIntroDescription).toBe(false)
+  await screen.rerender(tree(390, 400))
+  expect(screen.getByTestId('entry-task-delegate').props.showIntroDescription).toBe(false)
+  await screen.rerender(tree(320, 568))
+  expect(screen.getByTestId('entry-task-delegate').props.showIntroDescription).toBe(true)
+})
+
 it('keeps the home title below measured theme chrome when text or material grows', async () => {
   const input = props()
   const screen = await render(<ChatSetupWorkspace {...input} />)

@@ -31,6 +31,8 @@ import type { ComposerKeyboardMotion } from './chatWorkspaceKeyboard'
 import { ChatSetupThemeExperience } from './theme-experiences/ChatSetupThemeExperience'
 
 const CHAT_SETUP_HEADER_HEIGHT = 58
+// Leave room for the title, a wrapped hint, the connection button and their spacing.
+const CHAT_SETUP_INTRO_MIN_HEIGHT = 184
 
 interface ChatSetupWorkspaceProps {
   backgroundState: IsleBackgroundState
@@ -134,8 +136,8 @@ export function ChatSetupWorkspace({
   const setupContentTopPadding = setupLayout.compactLandscape
     ? setupHeaderBottom + setupLayout.contentHeaderGap
     : Math.max(setupHeaderBottom + 12, compactViewport ? 68 : 80)
-  const hideSetupContent = compactEditing || (keyboardVisible &&
-    setupViewportHeight - composerBottomInset - keyboardLift - setupContentTopPadding < 112)
+  const entryHeight = setupViewportHeight - composerBottomInset - keyboardLift - setupContentTopPadding
+  const hideSetupContent = compactEditing || (keyboardVisible && entryHeight < 112)
   const chatSystemPromptPlaceholder = t(CHAT_PRESENTATION_CATALOG.systemPromptPlaceholderKey)
   const setupModelTitle = setupState.setupConversation.routingPlan?.name ?? setupState.emptyHeaderSubtitle ?? getProviderDisplayModel(setupState.homeProvider, setupState.setupConversation.model)
   const openAiConfiguration = () => {
@@ -205,6 +207,7 @@ export function ChatSetupWorkspace({
             }}
           >
             <ChatEntryTasks title={chatEmptyTitle} ready={setupState.hasAvailableModel} hasProvider={setupState.hasEnabledProvider}
+              showIntroDescription={setupLayout.showIntroDescription && entryHeight >= CHAT_SETUP_INTRO_MIN_HEIGHT}
               draftPresence={draftPresence} composing={keyboardVisible} onStarter={onStarter} onConfigure={openAiConfiguration} />
           </ScrollView>
         ) : (

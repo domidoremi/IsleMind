@@ -80,6 +80,9 @@ it('keeps the connection action without the first-use instructions when composin
   const screen = await render(<ChatEntryTasks {...input} composing />)
   expect(screen.queryByText('settingsUx.startHint')).toBeNull()
   expect(screen.getByTestId('chat-entry-connection')).toBeVisible()
+  await screen.rerender(<ChatEntryTasks {...input} showIntroDescription={false} />)
+  expect(screen.queryByText('settingsUx.startHint')).toBeNull()
+  expect(screen.getByTestId('chat-entry-connection')).toBeVisible()
   for (const draftPresence of ['loading', 'draft'] as const) {
     await screen.rerender(<ChatEntryTasks {...input} hasProvider draftPresence={draftPresence} />)
     expect(screen.queryByText('chat.syncModelsBeforeChat')).toBeNull()

@@ -7,12 +7,13 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { CHAT_PRESENTATION_CATALOG, type ChatStarterDefinition } from '@/presentation/features/chat/chatPresentationCatalog'
 import type { ComposerDraftPresence } from './composerDraftState'
 
-export function ChatEntryTasks({ title, ready, hasProvider, draftPresence, composing = false, onStarter, onConfigure }: {
+export function ChatEntryTasks({ title, ready, hasProvider, draftPresence, composing = false, showIntroDescription = true, onStarter, onConfigure }: {
   title: string
   ready: boolean
   hasProvider: boolean
   draftPresence: ComposerDraftPresence
   composing?: boolean
+  showIntroDescription?: boolean
   onStarter: (starter: ChatStarterDefinition) => void
   onConfigure: () => void
 }) {
@@ -26,7 +27,7 @@ export function ChatEntryTasks({ title, ready, hasProvider, draftPresence, compo
       style={[semantic.typography.headline, styles.center, { color: colors.text }]}>
       {ready ? title : t(hasProvider ? 'chat.noAvailableModels' : 'chat.noProviderConnected')}
     </Text>
-    {!ready && !composing && draftPresence === 'empty' ? (
+    {!ready && showIntroDescription && !composing && draftPresence === 'empty' ? (
       <Text style={[semantic.typography.body, styles.center, { color: colors.textSecondary, maxWidth: 400 }]}>
         {t(hasProvider ? 'chat.syncModelsBeforeChat' : 'settingsUx.startHint')}
       </Text>
