@@ -147,8 +147,16 @@ it('retains the loaded list and metadata while revalidating after a guide visit'
   expect(screen.getByText('Saved text a')).toBe(text)
   expect(screen.queryByLabelText('source.loadingSavedSource')).toBeNull()
   expect(screen.getByLabelText('contextExperience.sourceDetails').props.accessibilityState.expanded).toBe(true)
+  const refresh = () => screen.getByLabelText('source.refreshSavedSource')
+  expect(refresh()).toBeDisabled()
+  expect(refresh().props.accessibilityState.busy).toBe(true)
+  await fireEvent.press(refresh())
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read.mock.calls[1][1]?.signal?.aborted).toBe(false)
   await act(() => pending.resolve(document()))
   expect(screen.getByTestId('knowledge-document-reader')).toBe(list)
+  expect(refresh()).toBeEnabled()
+  expect(refresh().props.accessibilityState.busy).toBe(false)
 })
 
 it('keeps the same document list mounted during an explicit refresh and removes it after a missing result', async () => {
@@ -178,10 +186,11 @@ it('keeps the same document list mounted during an explicit refresh and removes 
 
 it('keeps the open text and details after a refresh error and replaces them after a successful retry', async () => {
   const original = document()
+  const retry = deferred<KnowledgeLocalSource | undefined>()
   const updated = { ...original, document: { ...original.document, updatedAt: 3 },
     chunks: original.chunks.map(chunk => ({ ...chunk, content: 'Newly saved text a' })) }
   const read: jest.MockedFunction<Read> = jest.fn().mockResolvedValueOnce(original)
-    .mockRejectedValueOnce(Error('unavailable')).mockResolvedValueOnce(updated)
+    .mockRejectedValueOnce(Error('unavailable')).mockReturnValueOnce(retry.promise)
   const screen = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
   const text = await screen.findByText('Saved text a')
   const list = screen.getByTestId('knowledge-document-reader')
@@ -197,7 +206,12 @@ it('keeps the open text and details after a refresh error and replaces them afte
   expect(refresh()).not.toBeDisabled()
 
   await fireEvent.press(refresh())
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(refresh()).toBeDisabled()
+  expect(screen.getByText('Saved text a')).toBe(text)
+  await act(() => retry.resolve(updated))
   expect(await screen.findByText('Newly saved text a')).toBeTruthy()
+  expect(refresh()).toBeEnabled()
   expect(screen.queryByText('Saved text a')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()
 })

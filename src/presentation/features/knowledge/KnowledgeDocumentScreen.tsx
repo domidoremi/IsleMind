@@ -15,7 +15,7 @@ import { formatKnowledgeMeta } from '@/services/contextAssetFormatters'
 
 type SavedDocument = Extract<KnowledgeLocalSource, { type: 'knowledge' }>
 type ReadState = { documentId: string; attempt: number } & (
-  { status: 'loading' | 'missing' | 'error' } | { status: 'ready'; source: SavedDocument; refreshFailed?: true }
+  { status: 'loading' | 'missing' | 'error' } | { status: 'ready'; source: SavedDocument; refresh?: 'pending' | 'failed' }
 )
 
 /** Browses the current local document without manufacturing a conversation or a citation. */
@@ -30,7 +30,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
   const [state, setState] = useState<ReadState>()
   const [detailsFor, setDetailsFor] = useState<string>()
   const current = state?.documentId === documentId && (state.status === 'ready' || state.attempt === attempt) ? state : undefined
-  const refreshing = current?.status === 'ready' && current.attempt !== attempt
+  const refresh = current?.status === 'ready' ? (current.attempt === attempt ? current.refresh : 'pending') : undefined
   const status = current?.status ?? 'loading'
   const source = current?.status === 'ready' ? current.source : undefined
   const document = source?.document
@@ -60,7 +60,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
     const controller = new AbortController()
     const read = { documentId, attempt }
     setState(previous => previous?.documentId === documentId && previous.status === 'ready'
-      ? previous : { ...read, status: documentId ? 'loading' : 'missing' })
+      ? { ...previous, ...read, refresh: 'pending' } : { ...read, status: documentId ? 'loading' : 'missing' })
     if (documentId) void (async () => {
       try {
         const value = await readLocalSource({ type: 'knowledge', documentId }, { signal: controller.signal })
@@ -68,7 +68,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
           ? { ...read, status: 'ready', source: value } : { ...read, status: 'missing' })
       } catch {
         if (!controller.signal.aborted) setState(previous => previous?.documentId === documentId && previous.status === 'ready'
-          ? { ...previous, ...read, refreshFailed: true } : { ...read, status: 'error' })
+          ? { ...previous, ...read, refresh: 'failed' } : { ...read, status: 'error' })
       }
     })()
     return () => controller.abort()
@@ -110,7 +110,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
             </Text>
             <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('contextExperience.savedTextNotice')}</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
-              <IsleButton compact label={t('source.refreshSavedSource')} disabled={status === 'loading'} busy={refreshing} onPress={refreshSavedSource} />
+              <IsleButton compact label={t('source.refreshSavedSource')} disabled={status === 'loading'} busy={refresh === 'pending'} onPress={refreshSavedSource} />
               {document ? <IslePressable accessibilityRole="button" accessibilityLabel={t('contextExperience.sourceDetails')}
                 accessibilityState={{ expanded: detailsFor === documentId }} onPress={() => setDetailsFor(detailsFor === documentId ? undefined : documentId)}
                 style={{ minHeight: 44, justifyContent: 'center' }}>
@@ -122,7 +122,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
             {status === 'missing' || status === 'error' ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.textSecondary }]}>
               {t(status === 'missing' ? 'contextExperience.documentMissing' : 'source.savedSourceReadFailed')}
             </Text> : null}
-            {current?.status === 'ready' && current.refreshFailed ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.textSecondary }]}>
+            {refresh === 'failed' ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.textSecondary }]}>
               {t('contextExperience.documentRefreshFailed')}
             </Text> : null}
             {document && document.status !== 'ready' ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.textSecondary }]}>{t('source.savedDocumentNotReady')}</Text> : null}
