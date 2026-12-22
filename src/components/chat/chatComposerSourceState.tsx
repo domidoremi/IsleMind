@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 
 import type { ComposerCommand } from '@/components/chat/Composer'
@@ -65,7 +65,7 @@ export interface ChatComposerSourceState {
 }
 
 export function useChatComposerSourceState({
-  active,
+  active: pageActive,
   applyQuickStartDraft,
   dialog,
   modelAccessHasRules,
@@ -90,7 +90,30 @@ export function useChatComposerSourceState({
   const skillsRefreshRevisionRef = useRef(0)
   const creatingDefaultSkillRef = useRef(false)
   const skillsEnabled = settings.skillsEnabled ?? true
-  const lifetime = useChatMessageLifetime(active && skillsEnabled, runtimeConversation?.id ?? '__setup__')
+  const lifetime = useChatMessageLifetime(pageActive && skillsEnabled, runtimeConversation?.id ?? '__setup__')
+  const sourceRevision = pageActive ? lifetime.revision : null
+  const active = sourceRevision !== null
+  const [displayedRevision, setDisplayedRevision] = useState(sourceRevision)
+  const wasActive = useRef(pageActive)
+
+  // Never bind the new chat lifetime to commands from the previous source lists.
+  if (displayedRevision !== sourceRevision) {
+    setDisplayedRevision(sourceRevision)
+    setSkills([])
+    setKnowledgeDocuments([])
+    setMemoryItems([])
+  }
+
+  useLayoutEffect(() => {
+    // A retained chat can return from editing sources before the cache TTL expires.
+    if (pageActive && !wasActive.current) invalidateComposerSourceCache()
+    wasActive.current = pageActive
+    return () => {
+      skillsRefreshRevisionRef.current += 1
+      pendingSourceSkillsRevisionRef.current = null
+    }
+  }, [pageActive, sourceRevision])
+
   const selectableSkills = useMemo(() => skillsEnabled ? skills.filter(isSkillSelectableWithWorkflowSkillState) : [], [skills, skillsEnabled])
 
   const collectSkillVariableValues = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal): Promise<Record<string, string | number | boolean> | null> => {
@@ -184,6 +207,12 @@ export function useChatComposerSourceState({
     }
     skillsCommitRevisionRef.current += 1
     invalidateComposerSourceCache()
+    if (signal.aborted) {
+      // The write finished outside its originating chat. Reconcile with storage
+      // instead of inserting a possibly pre-restore skill into the current list.
+      setSourceLoadRevision((revision) => revision + 1)
+      return
+    }
     setSkills((items) => [skill, ...items.filter((item) => item.id !== skill.id)])
     if (sourceLoadPromiseRef.current) {
       pendingSourceSkillsRevisionRef.current = skillsCommitRevisionRef.current
@@ -282,7 +311,7 @@ export function useChatComposerSourceState({
         sourceLoadPromiseRef.current = null
       }
     }
-  }, [active, sourceLoadRevision])
+  }, [active, sourceRevision, sourceLoadRevision])
 
   return {
     composerCommands,

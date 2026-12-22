@@ -1,3 +1,8 @@
+import {
+  abortOnConversationStoreRestore,
+  getConversationStoreRestoreRevision,
+  isConversationStoreRevisionCurrent,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { KnowledgeDocument, MemoryItem } from '@/types/contextContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 
@@ -17,6 +22,7 @@ export const COMPOSER_SOURCE_CACHE_TTL_MS = 15_000
 
 let cache: { expiresAt: number; snapshot: ComposerSourceSnapshot } | null = null
 let cacheGeneration = 0
+let cacheRestoreRevision = 0
 let inFlight: ComposerSourceLoadEntry | null = null
 
 interface ComposerSourceLoadEntry {
@@ -71,6 +77,7 @@ function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
 function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSourceLoadEntry {
   const generation = cacheGeneration
   const controller = new AbortController()
+  const detach = abortOnConversationStoreRestore(controller)
   const token = {}
   let complete = true
   const promise = (async () => {
@@ -109,7 +116,7 @@ function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSource
     // A failed shared load no longer has consumers for any remaining source reads.
     controller.abort()
     throw error
-  }) }
+  }).finally(detach) }
   inFlight = entry
   return entry
 }
@@ -119,13 +126,19 @@ export async function loadComposerSourceSnapshot(
   signal?: AbortSignal,
   onInvalidation: 'abort' | 'reload' = 'abort',
 ): Promise<ComposerSourceSnapshot> {
-  while (!signal?.aborted) {
+  // Recovery may have replaced all three sources while no chat was mounted.
+  const revision = getConversationStoreRestoreRevision()
+  if (cacheRestoreRevision !== revision) {
+    invalidateComposerSourceCache()
+    cacheRestoreRevision = revision
+  }
+  while (!signal?.aborted && isConversationStoreRevisionCurrent(revision)) {
     if (cache && cache.expiresAt > globalThis.performance.now()) return cache.snapshot
     const generation = cacheGeneration
     const entry = inFlight ?? startComposerSourceLoad(loaders)
     try {
       const snapshot = await awaitWithAbort(entry.promise, signal)
-      if (generation === cacheGeneration) return snapshot
+      if (generation === cacheGeneration && isConversationStoreRevisionCurrent(revision)) return snapshot
       throw createAbortError()
     } catch (error) {
       // Only an explicit invalidation can start another shared read.

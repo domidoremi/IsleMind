@@ -197,6 +197,8 @@ it('creates and applies just one default skill when the command repeats during t
 
 it.each(['current', 'reopened'] as const)('allows retry after a failed default skill write and only warns the originating chat (%s)', async state => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  // Reopening re-reads storage while the first, unsuccessful write is pending.
+  jest.mocked(listSkills).mockReset().mockResolvedValue([])
   const write = Promise.withResolvers<SkillDefinition>()
   jest.mocked(upsertSkill).mockReturnValueOnce(write.promise)
   const props = { ...options(), runtimeConversation: conversation }
@@ -243,6 +245,22 @@ it.each(['current', 'reopened', 'restored', 'disabled'] as const)('keeps the sav
     expect(props.dialog.toast).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
     if (state === 'current') expect(props.updateConversation).toHaveBeenCalledWith(conversation.id, { systemPrompt: skill.systemPrompt })
   } finally { await view.unmount() }
+})
+
+it('does not resurrect a default skill missing from the restored store after a late save', async () => {
+  const write = Promise.withResolvers<SkillDefinition>()
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  jest.mocked(listSkills).mockReset().mockResolvedValue([])
+  jest.mocked(upsertSkill).mockReturnValueOnce(write.promise)
+  const props = { ...options(), runtimeConversation: conversation }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  view.result.current.composerCommands.find(command => command.id === 'create-skill')?.run?.()
+  expect(upsertSkill).toHaveBeenCalledTimes(1)
+  await act(() => withConversationStoreRestore(async () => undefined))
+  await act(async () => { write.resolve(skill) })
+  expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['memo'])
+  expect(view.result.current.composerCommands.map(item => item.id)).toContain('create-skill')
+  expect(props.updateConversation).not.toHaveBeenCalled()
 })
 
 it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted', 'disabled'] as const)('scopes a skill variable prompt and its draft to the active chat (%s)', async state => {
@@ -429,6 +447,61 @@ it('keeps initial sources available when a newer skill refresh fails', async () 
     await act(async () => { documents.resolve() })
     expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
   } finally { await view.unmount() }
+})
+
+it.each(['reopen', 'restore', 'restore while unmounted'] as const)('withholds old references and skill commands until sources reload after %s', async change => {
+  const documents = Promise.withResolvers<Awaited<ReturnType<typeof knowledgeRepository.listDocuments>>>()
+  const old = { schema: 'islemind.knowledge-document-record.v1' as const, id: 'old', title: 'Removed',
+    status: 'ready' as const, mimeType: 'text/plain', size: 32, chunkCount: 1, createdAt: 1, updatedAt: 1 }
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValueOnce([old]).mockReturnValue(documents.promise)
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce([skill]).mockResolvedValue([{ ...skill, id: 'replacement' }])
+  const props = options()
+  let view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const references = () => view.result.current.composerReferences.map(item => item.id)
+  expect(references()).toEqual([skill.id, 'old', 'memo'])
+  const oldCommand = view.result.current.composerCommands.find(item => item.id === 'skill-added')
+  expect(oldCommand).toBeDefined()
+  jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([])
+  if (change === 'reopen') {
+    await view.rerender({ ...props, active: false })
+    expect(view.result.current.memoryItems).toEqual([])
+    await view.rerender(props)
+  } else {
+    if (change === 'restore while unmounted') await view.unmount()
+    await act(() => withConversationStoreRestore(async () => undefined))
+    if (change === 'restore while unmounted') view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  }
+  expect(references()).toEqual([])
+  expect(view.result.current.memoryItems).toEqual([])
+  expect(view.result.current.composerCommands.map(command => command.id)).toContain('model-picker')
+  expect(view.result.current.composerCommands.map(command => command.id)).not.toContain('skill-added')
+  await act(async () => { oldCommand?.run?.() })
+  expect(applySkillStack).not.toHaveBeenCalled()
+  await act(async () => { documents.resolve([{ ...old, id: 'current', title: 'New' }]) })
+  expect(references()).toEqual(['replacement', 'current'])
+  expect(knowledgeRepository.listDocuments).toHaveBeenCalledTimes(2)
+})
+
+it('pauses source reads during restore and ignores an older explicit skill refresh', async () => {
+  const refresh = Promise.withResolvers<SkillDefinition[]>()
+  const restoring = Promise.withResolvers<void>()
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce([skill]).mockReturnValueOnce(refresh.promise)
+    .mockResolvedValue([{ ...skill, id: 'replacement' }])
+  const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+  const pending = view.result.current.refreshSkills()
+  let recovery: Promise<void> | undefined
+  try {
+    await act(async () => { recovery = withConversationStoreRestore(() => restoring.promise) })
+    expect(view.result.current.composerReferences).toEqual([])
+    expect(view.result.current.memoryItems).toEqual([])
+    expect(listSkills).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { restoring.resolve(); await recovery })
+    await act(async () => { refresh.resolve([skill]); await pending })
+  }
+  expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['replacement', 'memo'])
+  expect(listSkills).toHaveBeenCalledTimes(3)
 })
 
 it('reloads a saved skill when reopening the chat after a failed list refresh', async () => {

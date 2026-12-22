@@ -5,6 +5,7 @@ import {
   type ComposerSourceSnapshot,
 } from './chatComposerSourceCache'
 import type { SkillDefinition } from '@/types/skillContracts'
+import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 
 function createSkill(id: string): SkillDefinition {
   return {
@@ -160,6 +161,28 @@ describe('chat composer source cache', () => {
 
     await expect(firstPromise).rejects.toMatchObject({ name: 'AbortError' })
     await expect(secondPromise).resolves.toMatchObject({ skills: [{ id: 'surviving' }] })
+  })
+
+  it('cancels in-flight sources before recovery and never retries them against the replacement store', async () => {
+    const skills = deferred<SkillDefinition[]>()
+    const loadSkills = jest.fn(() => skills.promise)
+    const loadDocuments = jest.fn(async (_signal?: AbortSignal) => [])
+    const loaders = { loadSkills, loadDocuments, loadMemories: async () => [] }
+    const pending = loadComposerSourceSnapshot(loaders, undefined, 'reload')
+    const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    try {
+      await withConversationStoreRestore(async () => {
+        expect(loadDocuments.mock.calls[0][0]?.aborted).toBe(true)
+        await expect(loadComposerSourceSnapshot(loaders)).rejects.toMatchObject({ name: 'AbortError' })
+      })
+      await cancelled
+      expect(loadSkills).toHaveBeenCalledTimes(1)
+      const fresh = await loadComposerSourceSnapshot({ ...loaders, loadSkills: async () => [createSkill('new')] })
+      expect(fresh.skills.map(item => item.id)).toEqual(['new'])
+    } finally {
+      skills.resolve([createSkill('old')])
+      await cancelled
+    }
   })
 
   it('does not let an invalidated in-flight result repopulate the cache', async () => {
