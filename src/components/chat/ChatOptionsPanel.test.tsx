@@ -338,6 +338,16 @@ it('selects an explicit routing plan and keeps the active snapshot after its tem
   expect(view.getByText('routing.snapshotHint')).toBeTruthy()
 })
 
+it('labels a missing backup as unavailable instead of publishing its internal connection ID', async () => {
+  const plan: Conversation['routingPlan'] = { schema: 'islemind.model-routing-plan.v1', id: 'work', name: 'Work', mode: 'fallback',
+    primary: { providerId: a.id, model: 'routing-alias' }, backup: { providerId: 'deleted-id', model: 'other' }, crossProvider: 'ask' }
+  const { view } = await panel({ providers: [a], chat: conversation({ routingPlan: plan }) })
+  await openOptions(view)
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+  expect(view.getByText('Team gateway · routing-alias → routing.memberUnavailable · other')).toBeTruthy()
+  expect(view.getByTestId('routing-plan-choice-work-0').props.accessibilityLabel).not.toContain('deleted-id')
+})
+
 function routingGroup() {
   return { schema: 'islemind.model-routing-plan.v1' as const, id: 'group', name: 'Group', mode: 'group' as const,
     primary: { providerId: a.id, model: 'routing-alias' }, crossProvider: 'ask' as const,

@@ -1,4 +1,5 @@
 import { buildSameModelRoutingPlans, resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
+import { modelRoutingPlanTargets } from '@/core/modelRoutingPlan'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { useCompactKeyboardEditing } from '@/presentation/layout/useCompactKeyboardEditing'
 import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
@@ -30,7 +31,7 @@ import { ChatComposerRetentionContext } from './useChatWorkspaceRetention'
 import { useComposerReasoningControl } from './useComposerReasoningControl'
 import { ComposerReasoningBar } from './ComposerReasoningBar'
 import { RuntimeRepairIntentCard, type RuntimeRepairIntent } from './RuntimeRepairIntentCard'
-import { resolveChatModelDisplayName } from './chatIdentityPresentation'
+import { createChatConnectionLabels, resolveChatModelDisplayName } from './chatIdentityPresentation'
 import { buildModelQuickOptions, getChatRoutingChoices, getModelQuickOptionId, type ModelAccessSettings } from './chatModelSelection'
 import { ComposerOverlay, ModelMenu, ModelSelector, type ModelMenuItem } from './FloatingComposerSurfaces'
 import { resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
@@ -265,29 +266,31 @@ export function FloatingComposer({
   )
 
   const modelMenuItems = useMemo<ModelMenuItem[]>(() => {
-    const options = buildModelQuickOptions(switchableProviders ?? [], modelAccessSettings)
+    const providers = switchableProviders ?? []
+    const labels = createChatConnectionLabels(providers, t('providerSettings.customProvider'), t('routing.memberUnavailable'))
+    const options = buildModelQuickOptions(providers, modelAccessSettings)
     const regular = options.map((option) => {
       const source = getProviderModelSource(option.provider, option.model)
       const sourceLabel = source?.automatic ? t('providerSettings.automaticRouting') : source?.name
       return {
         id: option.id,
         providerId: option.provider.id,
-        providerLabel: [option.provider.name || option.provider.id, sourceLabel].filter(Boolean).join(' · '),
+        providerLabel: [labels.connection(option.provider.id), sourceLabel].filter(Boolean).join(' · '),
         model: option.model,
         modelLabel: resolveChatModelDisplayName(option.provider, option.model, modelDisplayAliases),
         brand: resolveProviderBrand(option.provider, option.model),
       }
     })
     const saved = getChatRoutingChoices(conversation.routingPlan, routingPlans)
-    const generated = buildSameModelRoutingPlans(switchableProviders ?? [], modelAccessSettings, model => t('routing.allMatchingGroup', { model }), saved)
+    const generated = buildSameModelRoutingPlans(providers, modelAccessSettings, model => t('routing.allMatchingGroup', { model }), saved)
     const plans = [...saved, ...generated.slice(0, 12)]
     const planned: ModelMenuItem[] = plans.flatMap((plan, index) => {
-      const selection = resolveRoutingPlanSelection(plan, switchableProviders ?? [], modelAccessSettings)
+      const selection = resolveRoutingPlanSelection(plan, providers, modelAccessSettings)
       if (!selection) return []
       const primary = selection.provider
       return [{ id: `routing:${plan.id}:${index}`, providerId: primary.id, providerLabel: plan.group
         ? `${t('routing.members', { count: plan.group.members.length })} · ${t(`routing.strategyName.${plan.group.strategy}`)}`
-        : `${t(`routing.${plan.mode}`)} · ${primary.name}`,
+        : `${t(`routing.${plan.mode}`)} · ${modelRoutingPlanTargets(plan).map(labels.target).join(' → ')}`,
         model: selection.model, modelLabel: plan.name, brand: resolveProviderBrand(primary, selection.model), routingPlan: plan }]
     })
     return [...planned, ...regular]

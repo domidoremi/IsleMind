@@ -6,7 +6,6 @@ import { AppIcon } from '@/components/ui/AppIcon'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { ProviderModelAccessInput } from '@/bootstrap/providerModelAccess'
-import { resolveProviderConnectionLabel } from '@/presentation/features/settings/providerPresentation'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Conversation } from '@/types/chatContracts'
 import { modelRoutingPlanTargets, type ModelRoutingGroupStrategy, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
@@ -15,6 +14,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { buildSameModelRoutingPlans, resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
 import { WorkspaceTabs } from '@/presentation/layout/WorkspaceTabs'
 import { getChatRoutingChoices } from './chatModelSelection'
+import { createChatConnectionLabels } from './chatIdentityPresentation'
 
 export function ChatRoutingPlanPicker({ conversation, providers, settings, disabledReason, onSelect, onManage }: {
   conversation: Conversation
@@ -36,10 +36,8 @@ export function ChatRoutingPlanPicker({ conversation, providers, settings, disab
     const saved = getChatRoutingChoices(current, plans)
     return expanded ? [...saved, ...buildSameModelRoutingPlans(providers, settings, model => t('routing.allMatchingGroup', { model }), saved)] : saved
   }, [current, expanded, plans, providers, settings, t])
-  const label = (target: ModelRoutingPlan['primary']) => {
-    const provider = providers.find(item => item.id === target.providerId)
-    return `${provider ? resolveProviderConnectionLabel(provider, providers, t('providerSettings.customProvider')) : target.providerId} · ${target.model}`
-  }
+  const { target: label } = useMemo(() => createChatConnectionLabels(providers,
+    t('providerSettings.customProvider'), t('routing.memberUnavailable')), [providers, t])
   const policyLabel = (plan: ModelRoutingPlan) => [
     t(`routing.${plan.mode}`),
     plan.group && t(`routing.strategyName.${plan.group.strategy}`),

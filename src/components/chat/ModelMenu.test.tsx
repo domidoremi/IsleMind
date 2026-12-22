@@ -121,6 +121,13 @@ it.each(['group', 'fallback'] as const)('shows and announces consent for otherwi
   expect(baseProps.onSelect).toHaveBeenCalledWith(choices[1])
 })
 
+it('allows long connection labels to wrap so the distinguishing ordinal stays visible', async () => {
+  const providerLabel = 'Team connection · shared.enterprise.example.test · 2'
+  const screen = await render(<ModelMenu {...baseProps} items={[{ ...items[0], providerLabel }]} />)
+  expect(screen.getByText(providerLabel).props.numberOfLines).toBeUndefined()
+  expect(screen.getByRole('radio', { name: providerLabel + ' · Model A' })).toBeChecked()
+})
+
 it('omits cross-connection consent for fixed and ordinary models', async () => {
   const fixed: ModelMenuItem = { ...items[0], routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'work', name: 'Work',
     primary: { providerId: 'one', model: 'model-a' }, mode: 'fixed', crossProvider: 'ask' } }

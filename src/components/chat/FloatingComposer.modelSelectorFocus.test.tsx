@@ -50,7 +50,9 @@ jest.mock('@/components/ui/ProviderBrandIcon', () => ({
 jest.mock('@/components/ui/isle', () => ({
   ISLE_MIN_TOUCH_TARGET: 44, IslePressable: require('react-native').Pressable,
 }))
-jest.mock('./chatIdentityPresentation', () => ({ resolveChatModelDisplayName: () => 'Model' }))
+jest.mock('./chatIdentityPresentation', () => ({
+  ...jest.requireActual('./chatIdentityPresentation'), resolveChatModelDisplayName: () => 'Model',
+}))
 jest.mock('./useComposerReasoningControl', () => ({
   useComposerReasoningControl: ({ value }: { value?: ReasoningEffort }) => ({ options: mockReasoningOptions, value }),
 }))
@@ -82,6 +84,7 @@ jest.mock('./FloatingComposerSurfaces', () => ({
       testID: 'focus-test-model-menu', accessibilityValue: { text: JSON.stringify(anchor) },
     }, items.map(item => require('react').createElement(require('react-native').Pressable, {
       key: item.id, accessibilityRole: 'radio', accessibilityLabel: item.modelLabel,
+      accessibilityValue: { text: item.providerLabel },
       accessibilityState: { checked: item.id === selectedId }, onPress: () => onSelect(item),
     })))
     : null,
@@ -248,6 +251,35 @@ it('offers the expanded matching group from the quick menu without altering the 
   expect(onSwitchModel).toHaveBeenCalledWith(providers[0], model, expect.objectContaining({ crossProvider: 'ask',
     group: { model, strategy: 'round-robin', members: [...members, { providerId: 'c', model }] },
   }))
+})
+
+it('identifies same-name connections and route targets without exposing private paths or internal IDs', async () => {
+  const model = 'gpt-4o-mini'
+  const providers: AIProvider[] = ['second', 'first', 'third'].map(id => ({
+    id, name: 'Team', type: 'openai', apiKey: '', enabled: true, models: [model], manualModels: [model],
+    baseUrl: 'https://' + (id === 'third' ? 'other.test' : 'team.test') + '/' + id + '/v1',
+  }))
+  const primary = { providerId: providers[0].id, model }
+  const backup = { providerId: providers[1].id, model }
+  const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'saved', name: 'Work', mode: 'fallback',
+    primary, backup, crossProvider: 'ask' }
+  const onSwitchModel = jest.fn(() => true)
+  const conversation = { ...props().conversation, ...primary, routingPlan: plan }
+  const { input, screen, finishMeasurement } = await mount('web', { conversation, provider: providers[0],
+    switchableProviders: providers, onSwitchModel })
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  const options = screen.getAllByRole('radio', { name: 'Model' })
+  expect(options.map(item => item.props.accessibilityValue.text)).toEqual([
+    'Team · team.test · 2', 'Team · team.test · 1', 'Team · other.test',
+  ])
+  const route = () => screen.getByRole('radio', { name: 'Work' }).props.accessibilityValue.text
+  expect(route()).toBe('routing.fallback · Team · team.test · 2 · gpt-4o-mini → Team · team.test · 1 · gpt-4o-mini')
+  await fireEvent.press(options[1])
+  expect(onSwitchModel).toHaveBeenCalledWith(providers[1], model, undefined)
+  await screen.rerender(<FloatingComposer {...input} switchableProviders={[{ ...providers[0], name: '', baseUrl: undefined }]} />)
+  expect(route()).toBe('routing.fallback · providerSettings.customProvider · gpt-4o-mini → routing.memberUnavailable · gpt-4o-mini')
+  expect(screen.getByRole('radio', { name: 'Model' }).props.accessibilityValue.text).toBe('providerSettings.customProvider')
 })
 
 it.each(['b:c', 'd:c'])('matches only the current provider/model identity for %s', async model => {
