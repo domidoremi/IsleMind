@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { BackHandler, Keyboard, Platform, StyleSheet, View } from 'react-native'
+import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IsleInput, IslePressable, IsleSelect } from '@/components/ui/isle'
 import { SettingsReferenceField } from '@/components/settings/SettingsReferenceField'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { WorkspaceTabs } from '@/presentation/layout/WorkspaceTabs'
 import { buildChatModelPickerCandidates, filterChatModelPickerCandidates } from '@/components/chat/chatModelPickerPresentation'
 import { normalizeModelRoutingPlan, type ModelRoutingPlan, type ScenePlanConfiguration } from '@/core'
@@ -14,13 +16,14 @@ import type { ScenePlanCatalog } from './scenePlanWorkspacePort'
 
 const MODEL_PAGE_SIZE = 15
 
-export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabled, onChange, reloadCatalog, catalogFailed }: {
+export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabled, onChange, onManageModels, reloadCatalog, catalogFailed }: {
   form: ScenePlanForm
   catalog?: ScenePlanCatalog
   providers: AIProvider[]
   routingPlans: ModelRoutingPlan[]
   disabled: boolean
   onChange(form: ScenePlanForm): void
+  onManageModels(destination: 'providers' | 'routing'): void
   reloadCatalog(): void
   catalogFailed: boolean
 }) {
@@ -31,6 +34,9 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
   const [modelPicker, setModelPicker] = useState(false)
   const [modelQuery, setModelQuery] = useState('')
   const [modelPage, setModelPage] = useState(0)
+  const modelGroup = useRef<View>(null)
+  const modelTrigger = useRef<View>(null)
+  const pageFocus = useWebRevealFocus()
   const configuration = form.plan.configuration
   const body = { ...typography.body, color: colors.textSecondary }
   const label = { ...typography.label, color: colors.text }
@@ -44,6 +50,39 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
   const matches = useMemo(() => filterChatModelPickerCandidates({ candidates, scope: { kind: 'all' }, query: modelQuery }), [candidates, modelQuery])
   const page = Math.min(modelPage, Math.max(0, Math.ceil(matches.length / MODEL_PAGE_SIZE) - 1))
   const modelMode = form.modelMode
+  const needsRouting = modelMode === 'routing' && !routingPlans.length && !configuration.model?.routingPlan
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web' || (!modelPicker && !needsRouting)) return
+    const group = modelGroup.current as unknown as HTMLElement | null
+    if (!group) return
+    const tall = group.clientHeight > group.ownerDocument.documentElement.clientHeight
+    group.scrollIntoView({ block: tall ? 'start' : 'nearest', inline: 'nearest', behavior: 'instant' })
+  }, [modelPicker, needsRouting, page])
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android' || !modelPicker) return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (Keyboard.isVisible()) return false
+      setModelPicker(false)
+      return true
+    })
+    return () => subscription.remove()
+  }, [modelPicker]))
+  function closeModelPicker() {
+    if (Platform.OS === 'web') {
+      const group = modelGroup.current as unknown as HTMLElement | null
+      if (group?.contains(group.ownerDocument.activeElement)) modelTrigger.current?.focus()
+    }
+    setModelPicker(false)
+  }
+  const pickerKeyboard = Platform.OS === 'web' && modelPicker ? {
+    onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => {
+      if (disabled || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing
+        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      closeModelPicker()
+    },
+  } : {}
   const resourceField = (field: 'skillIds' | 'enabledTools' | 'knowledgeSources') => {
     const options = field === 'skillIds' ? catalog?.skills.map(skill => ({ value: skill.id, label: skill.name })) ?? []
       : field === 'enabledTools' ? catalog?.tools.map(tool => ({ value: tool.id, label: tool.serverName ? `${tool.serverName} / ${tool.name}` : tool.name })) ?? [] : catalog?.knowledge ?? []
@@ -68,12 +107,13 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
     <IsleInput testID="scene-description" label={t('scenes.description')} accessibilityLabel={t('scenes.description')} value={form.plan.description ?? ''}
       maxLength={240} editable={!disabled} onChangeText={description => onChange({ ...form, plan: { ...form.plan, description } })} />
     <WorkspaceTabs testID="scene-editor-sections" accessibilityLabel={t('scenes.configuration')} role="tab" value={section}
-      disabled={disabled} tabs={(['conversation', 'resources', 'context'] as const).map(value => ({ value, label: t(`scenes.${value}`) }))} onChange={setSection} />
+      disabled={disabled} tabs={(['conversation', 'resources', 'context'] as const).map(value => ({ value, label: t(`scenes.${value}`) }))}
+      onChange={value => { if (value !== section) setModelPicker(false); setSection(value) }} />
     {section === 'conversation' ? <>
-      <View style={styles.section}>
+      <View ref={modelGroup} style={styles.section} {...pickerKeyboard}>
         <Text style={label}>{t('scenes.model')}</Text>
         {mode('scene-model-mode', t('scenes.model'), modelMode, ['keep', 'single', 'routing'] as const, value => {
-          if (value === 'routing' && modelMode === 'routing') return
+          if (value === 'routing' && modelMode === 'routing') { setModelPicker(false); return }
           const model = value === 'keep' ? undefined : value === 'routing' && routingPlans[0]
             ? { target: { ...routingPlans[0].primary }, routingPlan: normalizeModelRoutingPlan(routingPlans[0]) } : configuration.model
           onChange({ ...form, modelMode: value, plan: { ...form.plan, configuration: { ...configuration, model } } })
@@ -83,34 +123,46 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
           {modelMode === 'routing' && configuration.model.routingPlan?.name ? `${configuration.model.routingPlan.name} · ` : ''}
           {providers.find(provider => provider.id === configuration.model?.target.providerId)?.name ?? configuration.model.target.providerId} · {configuration.model.target.model}
         </Text> : null}
-        {modelMode === 'routing' ? <>
+        {modelMode === 'routing' && routingPlans.length > 0 ?
           <IsleSelect accessibilityLabel={t('scenes.chooseRouting')} placeholder={t('scenes.chooseRouting')} disabled={disabled}
             value={configuration.model?.routingPlan?.id}
             options={routingPlans.map(plan => ({ value: plan.id, label: plan.name }))}
             onChange={id => { const plan = routingPlans.find(item => item.id === id); if (plan) updateConfiguration({ model: { target: { ...plan.primary }, routingPlan: normalizeModelRoutingPlan(plan) } }) }} />
-          <Text style={body}>{t('scenes.routingSnapshotHint')}</Text>
+          : null}
+        {modelMode === 'routing' && configuration.model?.routingPlan ? <Text style={body}>{t('scenes.routingSnapshotHint')}</Text> : null}
+        {modelMode === 'routing' && !routingPlans.length ? <>
+          <Text style={body}>{t('scenes.noRoutingPlans')}</Text>
+          <IsleButton testID="scene-create-routing" label={t('routing.title')} disabled={disabled} onPress={() => onManageModels('routing')} />
         </> : null}
-        {modelMode === 'routing' && !routingPlans.length ? <Text style={body}>{t('scenes.noRoutingPlans')}</Text> : null}
         <IsleButton testID="scene-choose-model" label={t('routing.chooseModel')} disabled={disabled}
+          accessibilityState={{ expanded: modelPicker }} pressableRef={Platform.OS === 'web' ? modelTrigger : undefined}
           onPress={() => { setModelPicker(open => !open); setModelQuery(''); setModelPage(0) }} />
         {modelPicker ? <View testID="scene-model-picker" style={styles.section}>
-          <IsleInput testID="scene-model-search" accessibilityLabel={t('chat.searchProviderOrModel')} placeholder={t('chat.searchProviderOrModel')}
+          {candidates.length ? <IsleInput testID="scene-model-search" accessibilityLabel={t('chat.searchProviderOrModel')} placeholder={t('chat.searchProviderOrModel')}
             value={modelQuery} editable={!disabled} autoCapitalize="none" autoCorrect={false}
-            onChangeText={value => { setModelQuery(value); setModelPage(0) }} />
-          {matches.slice(page * MODEL_PAGE_SIZE, (page + 1) * MODEL_PAGE_SIZE).map(candidate => <IslePressable key={candidate.key}
+            onChangeText={value => { setModelQuery(value); setModelPage(0) }} /> : null}
+          {matches.slice(page * MODEL_PAGE_SIZE, (page + 1) * MODEL_PAGE_SIZE).map((candidate, index) => <IslePressable key={candidate.key}
+            ref={index === 0 ? pageFocus.targetRef : undefined}
             testID={`scene-model-${candidate.provider.id}-${candidate.id}`} accessibilityRole="button"
             accessibilityLabel={`${candidate.provider.name} · ${candidate.id}`} disabled={disabled}
             onPress={() => { onChange({ ...form, modelMode: 'single', plan: { ...form.plan, configuration: { ...configuration,
-              model: { target: { providerId: candidate.provider.id, model: candidate.id } } } } }); setModelPicker(false) }}
+              model: { target: { providerId: candidate.provider.id, model: candidate.id } } } } }); closeModelPicker() }}
             style={[styles.modelRow, { borderColor: colors.ui.section.divider }]}>
             <Text style={[typography.body, { color: colors.text }]}>{candidate.provider.name} · {candidate.id}</Text>
             {candidate.upstreamModel !== candidate.id ? <Text style={body}>{t('scenes.aliasTarget', { model: candidate.upstreamModel })}</Text> : null}
           </IslePressable>)}
-          {!matches.length ? <Text style={body}>{t('chat.noProviderModelMatches')}</Text> : null}
+          {!matches.length ? <Text accessibilityLiveRegion="polite" style={body}>{candidates.length
+            ? t('chat.noProviderModelMatches') : t(providers.length ? 'chat.noAvailableModels' : 'chat.noProviderConnected')}</Text> : null}
           <View style={styles.actions}>
-            <IsleButton label={t('routing.previous')} disabled={disabled || page === 0} onPress={() => setModelPage(page - 1)} />
-            <IsleButton label={t('routing.next')} disabled={disabled || (page + 1) * MODEL_PAGE_SIZE >= matches.length} onPress={() => setModelPage(page + 1)} />
-            <IsleButton label={t('common.close')} disabled={disabled} onPress={() => setModelPicker(false)} />
+            {!candidates.length ? <IsleButton label={t(providers.length ? 'settings.providerManagement' : 'settingsUx.addConnection')}
+              tone="primary" disabled={disabled} onPress={() => onManageModels('providers')} /> : null}
+            {matches.length > MODEL_PAGE_SIZE ? <>
+              <IsleButton label={t('routing.previous')} disabled={disabled || page === 0}
+                onPress={event => { pageFocus.focusAfterKeyboardReveal(event, 'first'); setModelPage(page - 1) }} />
+              <IsleButton label={t('routing.next')} disabled={disabled || (page + 1) * MODEL_PAGE_SIZE >= matches.length}
+                onPress={event => { pageFocus.focusAfterKeyboardReveal(event, 'first'); setModelPage(page + 1) }} />
+            </> : null}
+            <IsleButton label={t('common.close')} disabled={disabled} onPress={closeModelPicker} />
           </View>
         </View> : null}
       </View>

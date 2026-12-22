@@ -14,6 +14,7 @@ export type IsleMotionPreset = 'none' | 'press' | 'entrance' | 'loop'
 
 export interface IsleButtonProps {
   label: string
+  pressableRef?: Parameters<typeof BaseIsleButton>[0]['pressableRef']
   accessibilityLabel?: string
   accessibilityRole?: PressableProps['accessibilityRole']
   accessibilityState?: PressableProps['accessibilityState']
@@ -32,12 +33,13 @@ export interface IsleButtonProps {
   textStyle?: StyleProp<TextStyle>
 }
 
-export function IsleButton({ label, accessibilityLabel, accessibilityRole, accessibilityState, testID, icon, onPress, disabled = false, busy = false, feedbackPhase, feedbackLabel, tone = 'soft', compact = false, block = false, multiline = false, style, textStyle }: IsleButtonProps) {
+export function IsleButton({ label, pressableRef, accessibilityLabel, accessibilityRole, accessibilityState, testID, icon, onPress, disabled = false, busy = false, feedbackPhase, feedbackLabel, tone = 'soft', compact = false, block = false, multiline = false, style, textStyle }: IsleButtonProps) {
   const pending = busy || feedbackPhase === 'pending'
   const phase = pending ? 'pending' : feedbackPhase
   return (
     <><BaseIsleButton
       label={label}
+      pressableRef={pressableRef}
       accessibilityLabel={phase === 'success' && feedbackLabel ? `${accessibilityLabel ?? label}. ${feedbackLabel}` : accessibilityLabel}
       accessibilityRole={accessibilityRole}
       accessibilityState={{ ...accessibilityState, busy: pending || accessibilityState?.busy === true }}

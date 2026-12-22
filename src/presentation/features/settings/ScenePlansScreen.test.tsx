@@ -1,5 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { Platform, type Text as NativeText, type TextProps } from 'react-native'
+import { BackHandler, Platform, type Text as NativeText, type TextProps } from 'react-native'
+import { router } from 'expo-router'
 import { ScenePlansScreen } from './ScenePlansScreen'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
@@ -54,8 +55,9 @@ jest.mock('@/components/ui/isle', () => {
   const React = jest.requireActual('react')
   const { Pressable, Text, TextInput, View } = jest.requireActual('react-native')
   return { IslePressable: Pressable, useIsleDialog: () => ({ confirm: async () => true }),
-    IsleButton: ({ label, onPress, disabled, busy, testID, accessibilityLabel }: any) =>
-      <Pressable onPress={onPress} disabled={disabled || busy} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} testID={testID}><Text>{label}</Text></Pressable>,
+    IsleButton: ({ label, onPress, disabled, busy, testID, accessibilityLabel, accessibilityState }: any) =>
+      <Pressable onPress={onPress} disabled={disabled || busy} accessibilityRole="button" accessibilityState={accessibilityState}
+        accessibilityLabel={accessibilityLabel ?? label} testID={testID}><Text>{label}</Text></Pressable>,
     IsleInput: ({ label, inputStyle, ...props }: any) => <TextInput {...props} style={inputStyle} />,
     IsleSelect: ({ options, value, onChange, testID, accessibilityLabel, disabled }: any) => {
       const [open, setOpen] = React.useState(false)
@@ -198,6 +200,74 @@ test('replaces the routing snapshot when explicitly selecting its updated source
   await fireEvent.press(view.getByTestId('scene-save'))
   await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
   expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(updatedRoute)
+})
+
+test('keeps the routing snapshot usable without offering an empty selector when the source is gone', async () => {
+  const savedPlan = { ...plan, configuration: { model: { target: routing.primary, routingPlan: routing } } }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [savedPlan], modelRoutingPlans: [] } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  expect(view.queryByRole('button', { name: 'scenes.chooseRouting' })).toBeNull()
+  expect(view.getByText('scenes.routingSnapshotHint')).toBeOnTheScreen()
+  expect(view.getByTestId('scene-model-value')).toHaveTextContent('Primary route · Connection A · gpt-4o-mini')
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Saved snapshot')
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(routing)
+})
+
+test('opens connection management without a search or pagination for an empty model catalog', async () => {
+  useSettingsStore.setState({ providers: [{ ...provider, models: [], manualModels: [] }] })
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.press(view.getByTestId('scene-model-mode-single'))
+  expect(view.getByText('chat.noAvailableModels')).toBeOnTheScreen()
+  expect(view.queryByTestId('scene-model-search')).toBeNull()
+  expect(view.queryByText('routing.next')).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'settings.providerManagement' }))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/providers', params: { returnTo: 'scenes' } })
+})
+
+test('shows pagination only for more than one page and keeps search available after no matches', async () => {
+  const models = [...Array.from({ length: 15 }, (_, i) => 'entry-' + i), 'other']
+  useSettingsStore.setState({ providers: [{ ...provider, models, manualModels: models }] })
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.press(view.getByTestId('scene-choose-model'))
+  expect(view.getByTestId('scene-choose-model').props.accessibilityState).toMatchObject({ expanded: true })
+  expect(view.getByText('routing.previous')).toBeDisabled()
+  await fireEvent.press(view.getByText('routing.next'))
+  expect(view.getByTestId('scene-model-a-other')).toBeOnTheScreen()
+  expect(view.getByText('routing.next')).toBeDisabled()
+  await fireEvent.changeText(view.getByTestId('scene-model-search'), 'entry-')
+  expect(view.getByTestId('scene-model-a-entry-0')).toBeOnTheScreen()
+  expect(view.getByTestId('scene-model-a-entry-14')).toBeOnTheScreen()
+  expect(view.queryByText('routing.next')).toBeNull()
+  await fireEvent.changeText(view.getByTestId('scene-model-search'), 'unknown')
+  expect(view.getByText('chat.noProviderModelMatches')).toBeOnTheScreen()
+  expect(view.getByTestId('scene-model-search')).toBeOnTheScreen()
+  expect(view.queryByText('settings.providerManagement')).toBeNull()
+  await fireEvent.press(view.getByText('common.close'))
+  expect(view.getByTestId('scene-choose-model').props.accessibilityState).toMatchObject({ expanded: false })
+})
+
+test('Android back closes the visible picker first and does not intercept other editor sections', async () => {
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' })
+  const remove = jest.fn()
+  const listener = jest.spyOn(BackHandler, 'addEventListener').mockReturnValue({ remove })
+  try {
+    const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+    await fireEvent.press(view.getByTestId('settings-task-edit'))
+    await fireEvent.press(view.getByTestId('scene-choose-model'))
+    await act(() => { expect(listener.mock.calls.at(-1)?.[1]({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(true) })
+    expect(view.queryByTestId('scene-model-picker')).toBeNull()
+    expect(view.getByTestId('scene-editor')).toBeOnTheScreen()
+    expect(remove).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByTestId('scene-choose-model'))
+    await fireEvent.press(view.getByTestId('scene-editor-sections-context'))
+    expect(remove).toHaveBeenCalledTimes(2)
+    await fireEvent.press(view.getByTestId('scene-editor-sections-conversation'))
+    expect(view.queryByTestId('scene-model-picker')).toBeNull()
+  } finally { listener.mockRestore() }
 })
 
 test.each(['keep', 'routing'] as const)('closing the model picker without choosing retains the saved %s configuration', async mode => {

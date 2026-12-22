@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useFocusEffect } from 'expo-router'
+import { router, useFocusEffect } from 'expo-router'
 import { StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -253,6 +253,10 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     </View> : null}
     <ScenePlanEditor form={form} catalog={catalog} catalogFailed={catalogFailed} providers={providers}
       routingPlans={settings.modelRoutingPlans ?? []} disabled={busy} reloadCatalog={() => setCatalogRefresh(value => value + 1)}
+      onManageModels={destination => void leave(() => {
+        if (destination === 'routing') router.push('/settings/routing')
+        else router.push({ pathname: '/settings/providers', params: providers.length ? { returnTo: 'scenes' } : { returnTo: 'scenes', setup: 'add' } })
+      })}
       onChange={value => { if (!inFlight.current) { updateForm(value); setFeedback(undefined) } }} />
     {!valid && form.plan.name.trim() ? <Text testID="scene-invalid" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.invalid')}</Text> : null}
     {formConflict && feedback?.key === 'scenes.templateConflict' ? null : notice}
