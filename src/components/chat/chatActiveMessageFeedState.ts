@@ -4,8 +4,6 @@ import { useTranslation } from 'react-i18next'
 
 import type { MotionIntensity } from '@/theme/themeMotion'
 import type { ConversationTaskActivityRecord } from '@/modules/tasks'
-import type { Conversation } from '@/types/chatContracts'
-import { selectConversationDisplayMessages } from '@/modules/conversations'
 
 import {
   buildMessageListAccessibility,
@@ -22,7 +20,7 @@ type ChatMessageListController = ReturnType<typeof useChatMessageListScrollContr
 export interface ChatActiveMessageFeedStateInput {
   activeActionMessageId: string | null
   activityLabel: string
-  conversation: Conversation
+  displayedMessageCount: number
   isStreaming: boolean
   messageListController: ChatMessageListController
   messageSelectionController: ChatMessageSelectionController
@@ -35,7 +33,7 @@ export interface ChatActiveMessageFeedStateInput {
 export function useChatActiveMessageFeedState({
   activeActionMessageId,
   activityLabel,
-  conversation,
+  displayedMessageCount,
   isStreaming,
   messageListController,
   messageSelectionController,
@@ -72,9 +70,7 @@ export function useChatActiveMessageFeedState({
     requestMessageLayoutScroll,
   } = messageListController
   const messageListDrawDistance = resolveMessageListDrawDistance(Platform.OS, viewportHeight)
-  const displayedMessageCount = useMemo(() => selectConversationDisplayMessages(conversation).length,
-    [conversation.messages, conversation.answerVersionSelections])
-  const messageListMotion = resolveMessageListMotion(conversation.messages.length, motion)
+  const messageListMotion = resolveMessageListMotion(displayedMessageCount, motion)
   const messageListExtraData = useMemo(() => buildMessageListExtraData({
     activeActionMessageId,
     isStreaming,

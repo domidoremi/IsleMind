@@ -29,6 +29,7 @@ export function conversationAnswerGroups<T extends VersionMessage>(
     }
   }
   for (const group of groups) {
+    if (group.messages.length === 1) continue
     const completed = group.messages.filter(message => message.status === 'done' || message.status === undefined)
     const selectedId = conversation.answerVersionSelections?.[group.rootId]
     group.selected = completed.find(message => message.id === selectedId)
@@ -97,11 +98,36 @@ export function selectConversationRequestMessages<T extends VersionMessage>(
   return result
 }
 
-/** Keep the completed answer readable while running. Stopped attempts stay in its history. */
-export function selectConversationDisplayMessages<T extends VersionMessage>(conversation: VersionConversation<T>): T[] {
-  return conversationAnswerGroups(conversation).flatMap(group => {
+export interface ConversationDisplay<T extends VersionMessage> {
+  messages: T[]
+  /** Only rows with alternatives own a version picker. */
+  groupsBySelectedId: ReadonlyMap<string, ConversationAnswerGroup<T>>
+  latestGroup: ConversationAnswerGroup<T> | undefined
+}
+
+/** One render projection for the list, navigation, reading count and latest answer. */
+export function projectConversationDisplay<T extends VersionMessage>(conversation: VersionConversation<T>): ConversationDisplay<T> {
+  const groupsBySelectedId = new Map<string, ConversationAnswerGroup<T>>()
+  if (!conversation.messages.some(message => message.answerVersionOf)) {
+    const last = conversation.messages.at(-1)
+    return {
+      messages: conversation.messages.slice(), groupsBySelectedId,
+      latestGroup: last && { rootId: last.id, selected: last, messages: [last] },
+    }
+  }
+  const groups = conversationAnswerGroups(conversation)
+  const messages: T[] = []
+  for (const group of groups) {
+    messages.push(group.selected)
+    if (group.messages.length === 1) continue
+    groupsBySelectedId.set(group.selected.id, group)
+    // Keep the completed answer readable while running. Stopped attempts stay in its history.
     const latest = group.messages.at(-1)!
-    return latest !== group.selected && (latest.status === 'streaming' || latest.status === 'sending')
-      ? [group.selected, latest] : [group.selected]
-  })
+    if (latest !== group.selected && (latest.status === 'streaming' || latest.status === 'sending')) messages.push(latest)
+  }
+  return { messages, groupsBySelectedId, latestGroup: groups.at(-1) }
+}
+
+export function selectConversationDisplayMessages<T extends VersionMessage>(conversation: VersionConversation<T>): T[] {
+  return projectConversationDisplay(conversation).messages
 }

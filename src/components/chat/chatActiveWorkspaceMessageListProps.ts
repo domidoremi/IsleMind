@@ -3,6 +3,7 @@ import type { ChatActiveWorkspaceViewProps } from './chatActiveWorkspaceLayerPro
 
 export function buildChatActiveMessageListProps({
   conversation: activeConversation,
+  display,
   active,
   provider,
   activityLabel,
@@ -47,6 +48,7 @@ export function buildChatActiveMessageListProps({
 }: ChatActiveWorkspaceViewProps): ChatActiveMessageListProps {
   return {
     conversation: activeConversation,
+    display,
     active,
     provider,
     multimodalPolicy,

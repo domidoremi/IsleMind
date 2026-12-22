@@ -134,7 +134,7 @@ jest.mock('./chatMessageListScrollState', () => ({ useChatMessageListScrollContr
 jest.mock('@/presentation/layout/WorkspaceViewport', () => ({ useWorkspaceViewport: () => ({ width: 400, height: 800, fontScale: 1 }) }))
 jest.mock('@/components/chat/ChatWorkspace', () => {
   const { useChatActiveWorkspaceControllers } = require('./chatActiveWorkspaceControllers')
-  const { conversationAnswerGroups } = jest.requireActual<typeof import('@/modules/conversations')>('@/modules/conversations')
+  const { projectConversationDisplay } = jest.requireActual<typeof import('@/modules/conversations')>('@/modules/conversations')
   const { ChatActiveMessageFeed } = require('./ChatActiveMessageFeed')
   const { buildChatActiveMessageListProps } = require('./chatActiveWorkspaceMessageListProps')
   const { useIsleDialog } = require('@/components/ui/isle/Dialog')
@@ -143,14 +143,15 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
   const noop = () => {}
   const refreshSkills = async () => {}
   return { ChatWorkspace: ({ active, conversation }: { active: boolean; conversation: Conversation }) => {
-    const lastAnswer = conversationAnswerGroups(conversation).at(-1)?.selected
+    const display = projectConversationDisplay(conversation)
+    const lastAnswer = display.latestGroup?.selected
     const controllers = useChatActiveWorkspaceControllers({
-      active, conversation, dialog: useIsleDialog(), onApplyStarter: mockApplyStarter,
+      active, conversation, display, dialog: useIsleDialog(), onApplyStarter: mockApplyStarter,
       updateConversation: useChatStore.getState().updateConversation, removeMessage: useChatStore.getState().removeMessage, modelAccessSettings: {},
     })
     const selection = controllers.messageSelectionController
     const feed = buildChatActiveMessageListProps({
-      active, conversation, provider: undefined, multimodalPolicy: {}, memoryStatus: {},
+      active, conversation, display, provider: undefined, multimodalPolicy: {}, memoryStatus: {},
       modeEmptyTitle: '', modeEmptyDescription: '', activityLabel: '', isStreaming: false, motion: mockMotion,
       regenerableAssistantId: lastAnswer?.role === 'assistant' ? lastAnswer.id : undefined,
       conversationTasks: [], viewportHeight: 800, messageListBottomPadding: 0,

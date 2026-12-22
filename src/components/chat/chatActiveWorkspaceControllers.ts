@@ -1,6 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useChatMessageFocus } from './chatMessageFocus'
-import { selectConversationDisplayMessages } from '@/modules/conversations'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { useTranslation } from 'react-i18next'
 
@@ -13,6 +12,7 @@ import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
 
 export function useChatActiveWorkspaceControllers({
   conversation: activeConversation,
+  display,
   active = true,
   focusMessageId,
   onDismissMessageFocus,
@@ -40,8 +40,7 @@ export function useChatActiveWorkspaceControllers({
   modelAccessSettings,
 }: ChatActiveWorkspaceProps) {
   const { t, i18n } = useTranslation()
-  const messageFocus = useChatMessageFocus(activeConversation, focusMessageId, onDismissMessageFocus)
-  const displayMessages = useMemo(() => selectConversationDisplayMessages(activeConversation), [activeConversation.messages, activeConversation.answerVersionSelections])
+  const messageFocus = useChatMessageFocus(activeConversation, focusMessageId, onDismissMessageFocus, display)
   const { width: activeWindowWidth, height: activeWindowHeight, fontScale: activeFontScale } = useWorkspaceViewport()
   const {
     conversationTasks,
@@ -107,7 +106,7 @@ export function useChatActiveWorkspaceControllers({
     listRef,
     messageListBottomPadding,
     messageListTopInset: layoutState.messageListTopInset,
-    messages: displayMessages,
+    messages: display.messages,
     allMessages: activeConversation.messages,
     onCloseOverlays: layoutState.closeOptionsFromBackground,
     pagerGesturePersistentlyLocked: workspaceOverlayLocked,

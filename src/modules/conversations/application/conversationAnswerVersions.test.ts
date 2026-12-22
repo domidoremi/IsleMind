@@ -3,7 +3,7 @@ import { createConversationBranchDraft } from './conversationBranch'
 import { parseConversationSnapshot } from '../domain/conversationSnapshot'
 import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion } from './conversationAnswerVersions'
 import {
-  conversationAnswerGroups, hasValidConversationAnswerVersions, selectConversationDisplayMessages, selectConversationRequestMessages,
+  conversationAnswerGroups, hasValidConversationAnswerVersions, projectConversationDisplay, selectConversationDisplayMessages, selectConversationRequestMessages,
 } from '../domain/conversationAnswerVersions'
 
 function message(id: string, status: Message['status'] = 'done', answerVersionOf?: string): Message {
@@ -16,6 +16,33 @@ function fixture(): Conversation {
     messages: [{ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 }, message('a'), message('b', 'done', 'a')] }
 }
 const ids = (messages: readonly Message[]) => messages.map(message => message.id)
+
+it('indexes only the displayed owner of alternatives, retaining a running retry and the selected answer together', () => {
+  const chosen = selectConversationAnswerVersion(fixture(), 'a')
+  const streaming = message('c', 'streaming', 'a')
+  const chat = { ...chosen, messages: [...chosen.messages, streaming] }
+  const display = projectConversationDisplay(chat)
+  expect(ids(display.messages)).toEqual(['question', 'a', 'c'])
+  expect([...display.groupsBySelectedId.keys()]).toEqual(['a'])
+  expect(display.groupsBySelectedId.get('a')).toBe(display.latestGroup)
+  expect(display.latestGroup?.selected).toBe(chosen.messages[1])
+  expect(display.messages.at(-1)).toBe(streaming)
+  const completed = { ...chat, messages: [...chosen.messages, message('c', 'done', 'a')] }
+  const updated = projectConversationDisplay(selectConversationAnswerVersion(completed, 'c'))
+  expect([...updated.groupsBySelectedId.keys()]).toEqual(['c'])
+  expect(ids(updated.messages)).toEqual(['question', 'c'])
+  expect(ids(display.messages)).toEqual(['question', 'a', 'c'])
+})
+
+it('keeps legacy rows independent and the displayed array separate from retained history', () => {
+  const messages = [message('legacy'), message('next', 'streaming')]
+  const display = projectConversationDisplay({ messages })
+  expect(display.messages).toEqual(messages)
+  expect(display.messages).not.toBe(messages)
+  expect(display.groupsBySelectedId.size).toBe(0)
+  expect(display.latestGroup?.selected).toBe(messages[1])
+  expect(projectConversationDisplay({ messages: [] }).latestGroup).toBeUndefined()
+})
 
 it('keeps immutable message/source/request identities and selects a single completed answer for provider context', () => {
   const conversation = fixture()

@@ -17,7 +17,7 @@ import { useMainPagerGestureLock } from '@/components/main/MainPagerGestureLock'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { sendConversationMessage as sendMessage } from '@/presentation/features/conversations/conversationMessageCommand'
-import { conversationAnswerGroups, getConversationMetrics, isMessageResponseActive } from '@/modules/conversations'
+import { getConversationMetrics, isMessageResponseActive, projectConversationDisplay } from '@/modules/conversations'
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
 import type { Attachment, Conversation, Message } from '@/types/chatContracts'
 import { getConversationReasoningEffortOptions } from '@/bootstrap/providerConversationGeneration'
@@ -172,7 +172,9 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
   const isStreaming = !!streamingMessage
   const runtimeConversationId = runtimeConversation?.id
   const runtimeConversationTitle = runtimeConversation?.title
-  const latestAnswerGroup = useMemo(() => runtimeConversation ? conversationAnswerGroups(runtimeConversation).at(-1) : undefined, [runtimeConversation])
+  const display = useMemo(() => runtimeConversation ? projectConversationDisplay(runtimeConversation) : undefined,
+    [runtimeConversation?.messages, runtimeConversation?.answerVersionSelections])
+  const latestAnswerGroup = display?.latestGroup
   const latestCompression = useMemo<CompressionSummary | null>(() => findLatestCompressionSummary(latestAnswerGroup), [latestAnswerGroup])
   const lastAnswer = latestAnswerGroup?.selected
   const regenerableAssistantId = !isStreaming && lastAnswer?.role === 'assistant' && runtimeConversation?.messages.some(message => message.role === 'user')
@@ -438,7 +440,7 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
     )
   }
 
-  if (!runtimeConversation) return null
+  if (!runtimeConversation || !display) return null
   return (
     <CompactKeyboardEditingContext.Provider value={compactKeyboardEditing}>
       <ChatActiveWorkspace
@@ -446,6 +448,7 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
       focusMessageId={focusMessageId}
       onDismissMessageFocus={onDismissMessageFocus}
       conversation={runtimeConversation}
+      display={display}
       provider={provider}
       providerHealth={providerHealth}
       latestCompression={latestCompression}

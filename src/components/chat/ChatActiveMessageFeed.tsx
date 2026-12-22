@@ -4,6 +4,7 @@ import type { FlashListRef } from '@shopify/flash-list'
 
 import type { useIsleDialog } from '@/components/ui/isle'
 import type { MotionIntensity } from '@/theme/themeMotion'
+import type { ConversationDisplay } from '@/modules/conversations'
 import type { ConversationTaskActivityRecord } from '@/modules/tasks'
 import type { ChatMultimodalPolicy } from '@/presentation/features/chat/chatMultimodalPolicy'
 import type { ProductMobileMessageListLayout } from '@/presentation/layout/productMobileLayout'
@@ -24,6 +25,7 @@ type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEm
 
 export interface ChatActiveMessageFeedProps {
   conversation: Conversation
+  display: ConversationDisplay<Message>
   messageFocus?: ChatMessageFocus
   provider: AIProvider | undefined
   multimodalPolicy: ChatMultimodalPolicy
@@ -60,6 +62,7 @@ export interface ChatActiveMessageFeedProps {
 
 export function ChatActiveMessageFeed({
   conversation,
+  display,
   messageFocus,
   provider,
   multimodalPolicy,
@@ -96,7 +99,7 @@ export function ChatActiveMessageFeed({
   const feedState = useChatActiveMessageFeedState({
     activeActionMessageId,
     activityLabel,
-    conversation,
+    displayedMessageCount: display.messages.length,
     isStreaming,
     messageListController,
     messageSelectionController,
@@ -110,6 +113,7 @@ export function ChatActiveMessageFeed({
     <ChatActiveMessageVirtualList
       key={conversation.id}
       conversation={conversation}
+      display={display}
       messageFocus={messageFocus}
       provider={provider}
       multimodalPolicy={multimodalPolicy}

@@ -7,7 +7,7 @@ import type { ComposerCommand } from '@/components/chat/Composer'
 import type { useAppTheme } from '@/hooks/useAppTheme'
 import type { MotionIntensity } from '@/theme/themeMotion'
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
-import type { ConversationMetrics } from '@/modules/conversations'
+import type { ConversationDisplay, ConversationMetrics } from '@/modules/conversations'
 import type { useSettingsStore } from '@/store/settingsStore'
 import type { Attachment, CommandReference, Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -27,6 +27,7 @@ export interface ChatActiveWorkspaceProps {
   focusMessageId?: string
   onDismissMessageFocus?: () => void
   conversation: Conversation
+  display: ConversationDisplay<Message>
   provider: AIProvider | undefined
   providerHealth: ConversationHealth | null
   latestCompression: CompressionSummary | null

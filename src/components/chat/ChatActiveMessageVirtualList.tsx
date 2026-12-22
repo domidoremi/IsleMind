@@ -2,7 +2,7 @@ import { useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } f
 import { View } from 'react-native'
 import type { ChatMessageFocus } from './chatMessageFocus'
 import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
-import { conversationAnswerGroups, selectConversationDisplayMessages } from '@/modules/conversations'
+import type { ConversationDisplay } from '@/modules/conversations'
 import { FlashList, type FlashListRef } from '@shopify/flash-list'
 
 import type { useIsleDialog } from '@/components/ui/isle'
@@ -26,6 +26,7 @@ type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEm
 
 export interface ChatActiveMessageVirtualListProps {
   conversation: Conversation
+  display: ConversationDisplay<Message>
   messageFocus?: ChatMessageFocus
   provider: AIProvider | undefined
   multimodalPolicy: ChatMultimodalPolicy
@@ -57,6 +58,7 @@ export interface ChatActiveMessageVirtualListProps {
 
 export function ChatActiveMessageVirtualList({
   conversation,
+  display,
   messageFocus,
   provider,
   multimodalPolicy,
@@ -86,15 +88,13 @@ export function ChatActiveMessageVirtualList({
   feedState,
 }: ChatActiveMessageVirtualListProps) {
   const scrollIndicatorStyle = useAppScrollIndicatorStyle()
-  const messages = useMemo(() => selectConversationDisplayMessages(conversation), [conversation.messages, conversation.answerVersionSelections])
+  const { messages, groupsBySelectedId } = display
   const scrollTarget = messageFocus?.scrollTarget
   // Seed the recycler once per conversation, using displayed rows rather than
   // raw answer versions. The controller handles exact alignment after layout.
   const { current: initialScrollIndex } = useRef(scrollTarget
     ? scrollTarget.index ?? undefined
     : messages.length ? messages.length - 1 : undefined)
-  const groupsBySelectedId = useMemo(() => new Map(conversationAnswerGroups(conversation)
-    .filter(group => group.messages.length > 1).map(group => [group.selected.id, group])), [conversation.messages, conversation.answerVersionSelections])
   const answerBusy = conversation.messages.some(message => message.status === 'streaming' || message.status === 'sending')
   const {
     editUserMessage,

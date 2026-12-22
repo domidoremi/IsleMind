@@ -3,10 +3,11 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import en from '@/i18n/resources/en.json'
 import type { Conversation, Message } from '@/types/chatContracts'
-import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
+import { appendConversationAnswerAttempt, projectConversationDisplay, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
 import { ChatActiveMessageVirtualList, type ChatActiveMessageVirtualListProps } from './ChatActiveMessageVirtualList'
 import { resolveChatMessageFocus } from './chatMessageFocus'
 import { useChatActiveMessageFeedState } from './chatActiveMessageFeedState'
+import { LONG_MESSAGE_LIST_ANIMATION_THRESHOLD } from './chatWorkspaceConstants'
 
 const mockRowRenders = new Map<string, number>()
 
@@ -28,11 +29,12 @@ jest.mock('@shopify/flash-list', () => ({
 }))
 jest.mock('./ChatActiveMessageItem', () => {
   const React = require('react'), { Text, View } = require('react-native')
-  return { ChatActiveMessageItem: React.memo(({ message, activeActionMessageId }: {
-    message: Message; activeActionMessageId: string | null
+  return { ChatActiveMessageItem: React.memo(({ message, activeActionMessageId, motion }: {
+    message: Message; activeActionMessageId: string | null; motion: string
   }) => {
     mockRowRenders.set(message.id, (mockRowRenders.get(message.id) ?? 0) + 1)
     return React.createElement(View, { testID: 'row-' + message.id },
+      React.createElement(Text, { testID: 'motion-' + message.id }, motion),
       React.createElement(Text, { testID: 'menu-' + message.id }, activeActionMessageId ?? 'closed'))
   }) }
 })
@@ -57,7 +59,7 @@ function fixture(): ChatActiveMessageVirtualListProps {
   }
   const noop = jest.fn()
   return {
-    conversation, provider: undefined, multimodalPolicy: {}, memoryStatus: {},
+    conversation, display: projectConversationDisplay(conversation), provider: undefined, multimodalPolicy: {}, memoryStatus: {},
     modeEmptyTitle: '', modeEmptyDescription: '', viewportHeight: 600,
     messageListBottomPadding: 100, emptyConversationTopPadding: 80, conversationHeaderTopPadding: 40,
     messageListLayout: { readingColumnMaxWidth: 600, horizontalPadding: 12 },
@@ -84,15 +86,13 @@ it('seeds at the displayed tail and keeps that seed when the same conversation g
   expect(screen.queryByTestId('row-stopped-answer')).toBeNull()
   expect(screen.getByTestId('virtual-list').props.initialScrollIndex).toBe(3)
 
-  await screen.rerender(<ChatActiveMessageVirtualList {...props} conversation={{
-    ...conversation, messages: [...conversation.messages, message('new-answer')],
-  }} />)
+  const longer = { ...conversation, messages: [...conversation.messages, message('new-answer')] }
+  await screen.rerender(<ChatActiveMessageVirtualList {...props} conversation={longer} display={projectConversationDisplay(longer)} />)
   expect(screen.getByTestId('row-new-answer')).toBeVisible()
   expect(screen.getByTestId('virtual-list').props.initialScrollIndex).toBe(3)
 
-  await screen.rerender(<ChatActiveMessageVirtualList {...props} conversation={{
-    ...conversation, messages: conversation.messages.slice(0, 4),
-  }} />)
+  const shorter = { ...conversation, messages: conversation.messages.slice(0, 4) }
+  await screen.rerender(<ChatActiveMessageVirtualList {...props} conversation={shorter} display={projectConversationDisplay(shorter)} />)
   expect(screen.getByTestId('virtual-list').props.initialScrollIndex).toBeUndefined()
 })
 
@@ -140,7 +140,7 @@ it('moves the menu to another answer without rerendering unrelated question rows
   expect(screen.getByTestId('menu-last-answer').props.children).toBe('closed')
 })
 
-it.each([false, true])('announces the displayed message count across answer versions (generating: %s)', async generating => {
+it.each([false, true])('uses displayed rows for announcements and motion across answer versions (generating: %s)', async generating => {
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } })
   const props = fixture()
@@ -149,9 +149,10 @@ it.each([false, true])('announces the displayed message count across answer vers
   const activityLabel = 'Synthetic generation'
   const noop = jest.fn()
   function Owner() {
+    const display = projectConversationDisplay(conversation)
     const feedState = useChatActiveMessageFeedState({
-      conversation, activityLabel, isStreaming: generating, activeActionMessageId: null,
-      conversationTasks: [], motion: 'none', viewportHeight: 600,
+      displayedMessageCount: display.messages.length, activityLabel, isStreaming: generating, activeActionMessageId: null,
+      conversationTasks: [], motion: 'full', viewportHeight: 600,
       messageListController: {} as Parameters<typeof useChatActiveMessageFeedState>[0]['messageListController'],
       messageSelectionController: { selectedMessageIds: new Set(), rewindingMessageIds: new Set(), selectedMessageSignature: '',
         multiSelectActive: false, editUserMessage: noop, quoteMessage: noop, startMessageMultiSelect: noop, toggleSelectedMessage: noop,
@@ -159,7 +160,7 @@ it.each([false, true])('announces the displayed message count across answer vers
         deleteSelectedMessages: noop, exportSelectedMessages: noop, selectedMessages: [],
       } as Parameters<typeof useChatActiveMessageFeedState>[0]['messageSelectionController'],
     })
-    return <ChatActiveMessageVirtualList {...props} conversation={conversation} feedState={feedState} />
+    return <ChatActiveMessageVirtualList {...props} conversation={conversation} display={display} feedState={feedState} />
   }
   const tree = () => <I18nextProvider i18n={i18n}><Owner /></I18nextProvider>
   const view = await render(tree())
@@ -188,6 +189,17 @@ it.each([false, true])('announces the displayed message count across answer vers
     conversation = { ...conversation, messages: conversation.messages.map(value => value.id === running.id ? { ...value, status: 'done' as const } : value) }
     await view.rerender(tree())
     expectCount(4)
+    const limit = LONG_MESSAGE_LIST_ANIMATION_THRESHOLD
+    const stopped = Array.from({ length: limit }, (_, i) => message('retry-' + i, { status: 'cancelled', answerVersionOf: 'last-answer' }))
+    conversation = { ...conversation, messages: [...conversation.messages, ...stopped] }
+    await view.rerender(tree())
+    expectCount(4)
+    expect(view.getByTestId('motion-question')).toHaveTextContent('full')
+    const more = Array.from({ length: limit - 4 }, (_, i) => message('legacy-' + i))
+    conversation = { ...conversation, messages: [...conversation.messages, ...more] }
+    await view.rerender(tree())
+    expectCount(limit)
+    expect(view.getByTestId('motion-question')).toHaveTextContent('reduced')
     conversation = { ...conversation, ...retainConversationMessages(conversation, conversation.messages.slice(0, 1)) }
     await view.rerender(tree())
     expectCount(1)
