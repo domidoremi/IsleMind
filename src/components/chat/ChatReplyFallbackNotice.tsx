@@ -3,6 +3,7 @@ import { View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, useIsleDialog } from '@/components/ui/isle'
+import { snapshotPlainData } from '@/core/plainDataSnapshot'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -17,15 +18,16 @@ export function ChatReplyFallbackNotice({ conversation }: { conversation: Conver
   const dialog = useIsleDialog()
   const providers = useSettingsStore((state) => state.providers)
   const [snapshot, setSnapshot] = useState<ReplyPreferenceSnapshot>()
+  const { id, providerId, model, routingPlan } = conversation
   const streaming = conversation.messages.findLast((item) => item.role === 'assistant' && item.status === 'streaming')
   useEffect(() => {
-    if (!streaming || !conversation.providerId || !conversation.model) return
-    setSnapshot((previous) => previous?.responseMessageId === streaming.id && previous.conversationId === conversation.id ? previous : {
-      conversationId: conversation.id, responseMessageId: streaming.id,
+    if (!streaming || !providerId || !model) return
+    setSnapshot((previous) => previous?.responseMessageId === streaming.id && previous.conversationId === id ? previous : {
+      conversationId: id, responseMessageId: streaming.id,
       userMessageId: conversation.messages.findLast((item) => item.role === 'user')?.id,
-      providerId: conversation.providerId!, model: conversation.model!,
+      providerId, model, routingPlan: snapshotPlainData(routingPlan),
     })
-  }, [conversation.id, conversation.providerId, conversation.model, streaming?.id])
+  }, [id, providerId, model, routingPlan, streaming?.id])
   const fallback = projectReplyFallback(snapshot, conversation, providers)
   if (!fallback) return null
   const label = (target: { providerId: string; model: string }) => {

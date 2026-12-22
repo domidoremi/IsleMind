@@ -13,6 +13,7 @@ import {
   resolveProviderModelAliasAccess,
   type ProviderModelAccessInput,
 } from '@/bootstrap/providerModelAccess'
+import { sameModelRoutingPlan, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { PROVIDER_PLATFORM_DEFAULT_TEMPERATURE } from '@/modules/providers'
 import { getModelConfig } from '@/types/modelCatalog'
 import type { Conversation } from '@/types/chatContracts'
@@ -32,6 +33,11 @@ const HOME_MODEL_HIGHLIGHT_LIMIT = 4
 const DEFAULT_SETUP_TEMPERATURE = PROVIDER_PLATFORM_DEFAULT_TEMPERATURE
 
 export type ModelAccessSettings = NonNullable<ProviderModelAccessInput['settings']>
+
+/** The conversation keeps its selected snapshot even when a template changes or disappears. */
+export function getChatRoutingChoices(current: ModelRoutingPlan | undefined, saved: readonly ModelRoutingPlan[] = []) {
+  return current ? [current, ...saved.filter(plan => !sameModelRoutingPlan(plan, current))] : saved
+}
 
 export function pickModelAccessSettings(settings: ModelAccessSettings): ModelAccessSettings {
   return {

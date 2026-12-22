@@ -55,6 +55,19 @@ export function sameModelRoute(left: ModelRouteTarget, right: ModelRouteTarget):
   return left.providerId === right.providerId && left.model === right.model
 }
 
+/** A saved plan can be edited in place by ID; member order affects routing. */
+export function sameModelRoutingPlan(left: ModelRoutingPlan | undefined, right: ModelRoutingPlan | undefined): boolean {
+  if (left === right) return true
+  if (!left || !right || left.schema !== right.schema || left.id !== right.id || left.name !== right.name
+    || left.mode !== right.mode || left.crossProvider !== right.crossProvider || !sameModelRoute(left.primary, right.primary)) return false
+  if (left.mode === 'fallback') return !!left.backup && !!right.backup && sameModelRoute(left.backup, right.backup)
+  if (left.mode === 'fixed') return true
+  const a = left.group
+  const b = right.group
+  return !!a && !!b && a.model === b.model && a.strategy === b.strategy && a.members.length === b.members.length
+    && a.members.every((member, index) => sameModelRoute(member, b.members[index]))
+}
+
 export function modelRoutingPlanTargets(plan: ModelRoutingPlan): ModelRouteTarget[] {
   return plan.mode === 'group' ? plan.group?.members ?? []
     : [plan.primary, ...(plan.mode === 'fallback' && plan.backup ? [plan.backup] : [])]

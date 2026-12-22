@@ -2,9 +2,15 @@ import { projectReplyFallback, type ReplyPreferenceSnapshot } from './chatReplyF
 import type { Conversation, Message } from '@/types/chatContracts'
 import { PROVIDER_PROTOCOL_ADAPTER_IDS } from '@/types/providerContracts'
 
-const snapshot: ReplyPreferenceSnapshot = { conversationId: 'c', responseMessageId: 'reply', userMessageId: 'user', providerId: 'a', model: 'A' }
+const snapshot: ReplyPreferenceSnapshot = { conversationId: 'c', responseMessageId: 'reply', userMessageId: 'user', providerId: 'a', model: 'A', routingPlan: undefined }
 const reply = { id: 'reply', role: 'assistant', status: 'streaming', providerId: 'b', model: 'B', generationProtocol: { schema: 'islemind.message-protocol.v1', adapterId: PROVIDER_PROTOCOL_ADAPTER_IDS[0] } } as Message
 const conversation = { id: 'c', providerId: 'a', model: 'A', messages: [{ id: 'user', role: 'user' }, reply] } as Conversation
+const primary = { providerId: 'a', model: 'A' }
+const backup = { providerId: 'b', model: 'B' }
+const plan = { schema: 'islemind.model-routing-plan.v1', id: 'group', name: 'Group',
+  mode: 'group', primary, crossProvider: 'ask',
+  group: { model: 'B', strategy: 'round-robin', members: [primary, backup] } } satisfies NonNullable<Conversation['routingPlan']>
+const groupSnapshot = { ...snapshot, routingPlan: plan }
 
 it('shows temporary fallback only for the captured turn and actual producing attribution', () => {
   expect(projectReplyFallback(snapshot, conversation, [])?.actual).toEqual({ providerId: 'b', model: 'B' })
@@ -18,10 +24,31 @@ it('does not mislabel historical A → B → C selection changes or a new turn a
 })
 
 it('presents group allocation as the actual member, including the first member, without calling it fallback', () => {
-  const grouped: Conversation = { ...conversation, routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'group', name: 'Group',
-    mode: 'group', primary: { providerId: 'a', model: 'A' }, crossProvider: 'ask',
-    group: { model: 'B', strategy: 'round-robin', members: [{ providerId: 'a', model: 'A' }, { providerId: 'b', model: 'B' }] } } }
-  expect(projectReplyFallback(snapshot, grouped, [])).toMatchObject({ kind: 'group', actual: { providerId: 'b', model: 'B' } })
-  expect(projectReplyFallback(snapshot, { ...grouped, messages: [grouped.messages[0], { ...reply, providerId: 'a' }] }, [])?.kind).toBe('group')
-  expect(projectReplyFallback(snapshot, { ...grouped, messages: [grouped.messages[0], { ...reply, providerId: 'unlisted' }] }, [])).toBeUndefined()
+  const grouped = { ...conversation, routingPlan: { ...plan, group: { members: [{ ...primary }, { ...backup }], model: 'B', strategy: plan.group.strategy } } }
+  expect(projectReplyFallback(groupSnapshot, grouped, [])).toMatchObject({ kind: 'group', actual: backup })
+  expect(projectReplyFallback(groupSnapshot, { ...grouped, messages: [grouped.messages[0], { ...reply, providerId: 'a' }] }, [])?.kind).toBe('group')
+  expect(projectReplyFallback(groupSnapshot, { ...grouped, messages: [grouped.messages[0], { ...reply, providerId: 'unlisted' }] }, [])).toBeUndefined()
+})
+
+it('does not reclassify a reply when selecting the same primary with or without a group', () => {
+  expect(projectReplyFallback(groupSnapshot, conversation, [])).toBeUndefined()
+  expect(projectReplyFallback(snapshot, { ...conversation, routingPlan: plan }, [])).toBeUndefined()
+})
+
+it('hides an old allocation after the same plan changes strategy, consent or members', () => {
+  const alternatives: Conversation['routingPlan'][] = [
+    { ...plan, group: { ...plan.group, strategy: 'priority' } },
+    { ...plan, crossProvider: 'allow' },
+    { ...plan, group: { ...plan.group, members: [primary, { ...backup, model: 'another-alias' }] } },
+  ]
+  for (const routingPlan of alternatives) {
+    expect(projectReplyFallback(groupSnapshot, { ...conversation, routingPlan }, [])).toBeUndefined()
+  }
+})
+
+it('ties a fallback to the original backup as well as the primary', () => {
+  const routingPlan = { ...plan, mode: 'fallback' as const, group: undefined, backup }
+  const captured = { ...snapshot, routingPlan }
+  expect(projectReplyFallback(captured, { ...conversation, routingPlan }, [])?.kind).toBe('fallback')
+  expect(projectReplyFallback(captured, { ...conversation, routingPlan: { ...routingPlan, backup: { ...backup, providerId: 'c' } } }, [])).toBeUndefined()
 })

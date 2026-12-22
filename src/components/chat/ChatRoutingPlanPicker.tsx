@@ -14,6 +14,7 @@ import { normalizeSearchText } from '@/utils/text'
 import { useEffect, useMemo, useState } from 'react'
 import { buildSameModelRoutingPlans, resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
 import { WorkspaceTabs } from '@/presentation/layout/WorkspaceTabs'
+import { getChatRoutingChoices } from './chatModelSelection'
 
 export function ChatRoutingPlanPicker({ conversation, providers, settings, disabledReason, onSelect, onManage }: {
   conversation: Conversation
@@ -32,8 +33,7 @@ export function ChatRoutingPlanPicker({ conversation, providers, settings, disab
   const [query, setQuery] = useState('')
   const currentUnavailable = !!current && !resolveRoutingPlanSelection(current, providers, settings)
   const choices = useMemo(() => {
-    // Keep the selected snapshot visible after the saved template is edited/deleted.
-    const saved = current ? [current, ...(plans ?? []).filter(plan => JSON.stringify(plan) !== JSON.stringify(current))] : plans ?? []
+    const saved = getChatRoutingChoices(current, plans)
     return expanded ? [...saved, ...buildSameModelRoutingPlans(providers, settings, model => t('routing.allMatchingGroup', { model }), saved)] : saved
   }, [current, expanded, plans, providers, settings, t])
   const label = (target: ModelRoutingPlan['primary']) => {
@@ -71,7 +71,7 @@ export function ChatRoutingPlanPicker({ conversation, providers, settings, disab
     {matches.slice(0, visibleCount).map((plan, index) => {
       const selection = resolveRoutingPlanSelection(plan, providers, settings)
       const allowed = !!selection && !disabledReason
-      const selected = JSON.stringify(current) === JSON.stringify(plan)
+      const selected = plan === current
       return <View key={`${plan.id}:${index}`} style={{ gap: 10 }}><IslePressable testID={`routing-plan-choice-${plan.id}-${index}`} accessibilityRole="button"
         accessibilityLabel={`${plan.name} · ${t(`routing.${plan.mode}`)} · ${(plan.group?.members ?? [plan.primary, ...(plan.backup ? [plan.backup] : [])]).map(label).join(' · ')}`}
         accessibilityState={{ selected, disabled: !allowed }} disabled={!allowed}

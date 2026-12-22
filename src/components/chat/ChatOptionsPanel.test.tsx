@@ -6,6 +6,7 @@ import { Keyboard, Platform, ScrollView, StyleSheet, Text, TextInput, type Keybo
 import ScenePlansRoute from '../../../app/settings/scenes'
 import type { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
 import { ChatOptionsPanel } from './ChatOptionsPanel'
+import { ChatReplyFallbackNotice } from './ChatReplyFallbackNotice'
 import { useState } from 'react'
 import { confirmConversationModelSwitch } from './chatModelActions'
 import { clearActiveStream, setActiveStream } from '@/services/chatStreamLifecycle'
@@ -342,6 +343,45 @@ function routingGroup() {
     primary: { providerId: a.id, model: 'routing-alias' }, crossProvider: 'ask' as const,
     group: { model: 'upstream-shared', strategy: 'round-robin' as const, members: [{ providerId: a.id, model: 'routing-alias' }, { providerId: b.id, model: 'routing-alias' }] } }
 }
+
+it('clears the last allocation instead of offering to adopt it when switching to the same single model', async () => {
+  useSettingsStore.setState({ providers: [a, b] })
+  function Workspace({ streaming }: { streaming: boolean }) {
+    const [routingPlan, setPlan] = useState<Conversation['routingPlan']>(routingGroup)
+    const chat = conversation({ routingPlan, messages: [{ id: 'reply', role: 'assistant', content: 'Answer', timestamp: 1,
+      status: streaming ? 'streaming' : 'done', providerId: b.id, model: 'upstream-shared',
+      generationProtocol: { schema: 'islemind.message-protocol.v1', adapterId: 'openai-chat' } }] })
+    return <>
+      <ChatReplyFallbackNotice conversation={chat} />
+      <ChatOptionsPanel conversation={chat} provider={a} switchableProviders={[a, b]} settings={{}}
+        colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope="essential" onClose={() => {}}
+        onSwitchModel={(_provider, _model, selected) => setPlan(selected)} />
+    </>
+  }
+  const view = await render(<Workspace streaming />)
+  expect(view.getByTestId('chat-reply-group')).toBeTruthy()
+  expect(view.queryByText('routing.useFixedMember')).toBeNull()
+  await view.rerender(<Workspace streaming={false} />)
+  expect(view.getByText('routing.useFixedMember')).toBeTruthy()
+  await fireEvent.press(view.getByTestId(optionId(a.id)))
+  expect(view.queryByTestId('chat-reply-group')).toBeNull()
+  expect(view.queryByTestId('chat-reply-fallback')).toBeNull()
+  expect(view.queryByText('modelStatus.adoptFallback')).toBeNull()
+})
+
+it('shows an equivalent saved group once but keeps an edited template alongside the active snapshot', async () => {
+  const plan = routingGroup()
+  const saved = { ...plan, group: { members: plan.group.members, model: plan.group.model, strategy: plan.group.strategy } }
+  useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [saved] } })
+  const { view } = await panel({ chat: conversation({ routingPlan: plan }) })
+  await openOptions(view)
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+  expect(view.getByTestId('routing-plan-choice-group-0')).toBeSelected()
+  expect(view.queryByTestId('routing-plan-choice-group-1')).toBeNull()
+  await act(() => useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [{ ...saved, crossProvider: 'allow' }] } }))
+  expect(view.getByTestId('routing-plan-choice-group-0')).toBeSelected()
+  expect(view.getByTestId('routing-plan-choice-group-1')).not.toBeSelected()
+})
 
 it('keeps routing plans searchable but blocks all route changes during a streaming reply', async () => {
   const plan = routingGroup()

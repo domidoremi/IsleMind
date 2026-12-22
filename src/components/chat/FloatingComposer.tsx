@@ -31,7 +31,7 @@ import { useComposerReasoningControl } from './useComposerReasoningControl'
 import { ComposerReasoningBar } from './ComposerReasoningBar'
 import { RuntimeRepairIntentCard, type RuntimeRepairIntent } from './RuntimeRepairIntentCard'
 import { resolveChatModelDisplayName } from './chatIdentityPresentation'
-import { buildModelQuickOptions, getModelQuickOptionId, type ModelAccessSettings } from './chatModelSelection'
+import { buildModelQuickOptions, getChatRoutingChoices, getModelQuickOptionId, type ModelAccessSettings } from './chatModelSelection'
 import { ComposerOverlay, ModelMenu, ModelSelector, type ModelMenuItem } from './FloatingComposerSurfaces'
 import { resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
 import { COMPOSER_INPUT_MIN_HEIGHT } from './floatingComposerGeometry'
@@ -278,8 +278,7 @@ export function FloatingComposer({
         brand: resolveProviderBrand(option.provider, option.model),
       }
     })
-    const current = conversation.routingPlan
-    const saved = current ? [current, ...(routingPlans ?? []).filter(plan => JSON.stringify(plan) !== JSON.stringify(current))] : routingPlans ?? []
+    const saved = getChatRoutingChoices(conversation.routingPlan, routingPlans)
     const generated = buildSameModelRoutingPlans(switchableProviders ?? [], modelAccessSettings, model => t('routing.allMatchingGroup', { model }), saved)
     const plans = [...saved, ...generated.slice(0, 12)]
     const planned: ModelMenuItem[] = plans.flatMap((plan, index) => {
