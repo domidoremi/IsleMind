@@ -35,7 +35,8 @@ export function ChatEntryTasks({ title, ready, hasProvider, draftPresence, compo
       </IslePressable>)}
     </View> : <IsleButton testID="chat-entry-connection" tone="primary" multiline
       label={t(hasProvider ? 'settings.providerManagement' : 'settingsUx.addConnection')} onPress={onConfigure}
-      icon={color => <AppIcon name={hasProvider ? 'model' : 'add'} size={17} color={color} />} />}
+      icon={color => <AppIcon name={hasProvider ? 'model' : 'add'} size={17} color={color} />}
+      style={{ alignSelf: 'center' }} />}
   </View>
 }
 

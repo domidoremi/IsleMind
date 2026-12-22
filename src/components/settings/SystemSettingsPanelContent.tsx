@@ -2336,7 +2336,7 @@ function ThemeFamilyCard({
           </Text>
           <ThemeRadioMark active={active} disabled={disabled} />
         </View>
-        <Text numberOfLines={2} style={{ minHeight: 40, color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '600' }}>
+        <Text style={{ minHeight: 40, color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '600' }}>
           {detail}
         </Text>
       </MotiView>

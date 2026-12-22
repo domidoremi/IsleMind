@@ -311,6 +311,7 @@ function assertSourceIntegration() {
   const chatHeaderSource = fs.readFileSync(path.join(root, 'src/components/chat/FloatingChrome.tsx'), 'utf8')
   const chatPersistentHeaderSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatPersistentHeader.tsx'), 'utf8')
   const chatSetupSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatSetupWorkspace.tsx'), 'utf8')
+  const chatEntryTasksSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatEntryTasks.tsx'), 'utf8')
   const chatAiConfigurationSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatAiConfigurationSheet.tsx'), 'utf8')
   const settingsScreenSource = fs.readFileSync(path.join(root, 'src/components/main/SettingsScreenContent.tsx'), 'utf8')
   const settingsNavigationSource = fs.readFileSync(path.join(root, 'src/components/settings/SettingsNavigationContent.tsx'), 'utf8')
@@ -341,6 +342,7 @@ function assertSourceIntegration() {
   assert.match(settingsScreenSource, /<SettingsNavigationContent[\s\S]*shellNavigation=\{shellNavigation\}[\s\S]*onHome=\{onHome\}/, 'Settings forwards shell navigation and return to its shared navigation content')
   assert.ok(settingsNavigationSource.includes('common.backToChat') && settingsNavigationSource.includes("t('settings.title')") && settingsNavigationSource.includes("accessibilityLabel={t('settings.search')}"), 'Settings navigation owns accessible return, title, and search actions')
   assert.ok(chatHeaderSource.includes('navigationOnLeft={!leadingChromeIsBack}') && chatPersistentHeaderSource.includes('<AppNavigationButton />') && chatPersistentHeaderSource.includes('chat.newConversation'), 'Chat uses the shared menu and keeps a direct new-conversation action')
+  assert.match(chatEntryTasksSource, /<IsleButton testID="chat-entry-connection"[\s\S]*?style=\{\{ alignSelf: 'center' \}\}/, 'the chat setup action overrides the shared button’s leading default so it centers beneath the heading')
   assert.match(chatPersistentHeaderSource, /width: ISLE_MIN_TOUCH_TARGET,[\s\S]*height: ISLE_MIN_TOUCH_TARGET/, 'Chat header navigation exposes physical 44dp controls')
   assert.ok(chatHeaderSource.includes('onOpenModelPicker') && chatHeaderSource.includes('<ChatAiConfigurationSheet') && chatSetupSource.includes('<ChatAiConfigurationSheet') && chatAiConfigurationSource.includes('chat-ai-configuration-panel'), 'Chat model triggers reach one unified AI configuration sheet')
   assert.ok(chatAiConfigurationSource.includes('resolveProductMobileChatConfigurationSheetLayout') && chatAiConfigurationSource.includes('height: sheetLayout.height') && chatAiConfigurationSource.includes("maxHeight: '100%'") && chatAiConfigurationSource.includes('<KeyboardAvoidingView'), 'AI configuration uses shared viewport-safe sheet geometry and keyboard-aware containment')
@@ -358,6 +360,9 @@ function assertSourceIntegration() {
   const settingsToggleSource = systemSettingsSource.split('function SettingsToggleRow')[1]?.split('function SettingsMiniSwitch')[0] ?? ''
   assert.match(settingsToggleSource, /<Text[^>]*>\s*\{description\}/, 'notification descriptions remain visible in the system settings toggle')
   assert.doesNotMatch(settingsToggleSource, /numberOfLines=/, 'notification titles and descriptions wrap fully at large text sizes')
+  const themeFamilyCardSource = systemSettingsSource.split('function ThemeFamilyCard')[1]?.split('function ThemeFamilyPreview')[0] ?? ''
+  assert.ok(themeFamilyCardSource, 'theme family card source is available for mobile layout checks')
+  assert.doesNotMatch(themeFamilyCardSource, /numberOfLines\s*=/, 'theme family descriptions wrap fully instead of clipping to a fixed line count')
   assert.ok(settingsNavigationSource.includes('<IsleSearchField') && searchFieldSource.includes('style={{ width: 44, height: 44'), 'Settings search exposes a shared physical 44dp clear action')
   assert.ok(settingsNavigationSource.includes("placeholder={t('settings.search')}") && searchFieldSource.includes('minHeight: 44'), 'Settings search input exposes a physical 44dp target')
   assert.match(apiKeyPanelSource, /function ChoiceButton[\s\S]*minHeight: ISLE_MIN_TOUCH_TARGET/, 'provider model choices expose physical 44dp targets')
@@ -425,7 +430,6 @@ function assertSourceIntegration() {
   const chatActiveWorkspaceControllersSource = fs.readFileSync(path.join(root, 'src/components/chat/chatActiveWorkspaceControllers.ts'), 'utf8')
   const chatActiveWorkspaceLayoutSource = fs.readFileSync(path.join(root, 'src/components/chat/chatActiveWorkspaceLayoutState.ts'), 'utf8')
   const chatSetupWorkspaceSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatSetupWorkspace.tsx'), 'utf8')
-  const chatEntryTasksSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatEntryTasks.tsx'), 'utf8')
   const chatWorkspaceKeyboardSource = fs.readFileSync(path.join(root, 'src/components/chat/chatWorkspaceKeyboard.ts'), 'utf8')
   const chatEmptyStateSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatEmptyState.tsx'), 'utf8')
   const floatingComposerSource = fs.readFileSync(path.join(root, 'src/components/chat/FloatingComposer.tsx'), 'utf8')

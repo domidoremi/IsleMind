@@ -61,6 +61,7 @@ it('offers the appropriate recovery action only when there is no ready model', a
   expect(screen.queryByTestId('chat-entry-connection')).toBeNull()
   await screen.rerender(<ChatEntryTasks {...input} />)
   expect(screen.getByTestId('chat-entry-connection')).toHaveTextContent('settingsUx.addConnection')
+  expect(screen.getByTestId('chat-entry-connection')).toHaveStyle({ alignSelf: 'center' })
   expect(screen.queryByTestId('chat-entry-task-choices')).toBeNull()
   await screen.rerender(<ChatEntryTasks {...input} hasProvider />)
   expect(screen.getByTestId('chat-entry-connection')).toHaveTextContent('settings.providerManagement')
