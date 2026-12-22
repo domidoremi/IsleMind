@@ -340,6 +340,32 @@ it.each(['synthetic-local-only', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlLW9ub
   expect(submit.mock.calls[0][0].enabled).toBe(false)
 })
 
+it('keeps the empty address hint without announcing an error before manual entry', async () => {
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={jest.fn()} />)
+  const address = screen.getByLabelText('providerSettings.baseUrl')
+  const next = screen.getByRole('button', { name: 'settingsUx.nextModels' })
+  expect(address.props.accessibilityHint).toBe('providerIssue.missingBaseUrl')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(next).toBeDisabled()
+
+  await fireEvent.changeText(address, 'not a URL')
+  expect(screen.getByRole('alert')).toHaveProp('accessibilityLiveRegion', 'polite')
+  expect(next).toBeDisabled()
+  await fireEvent.changeText(address, '')
+  expect(screen.getByRole('alert')).toHaveTextContent('providerIssue.missingBaseUrl')
+  expect(next).toBeDisabled()
+  await fireEvent.changeText(address, 'https://manual-fixture.invalid/v1')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(next).toBeEnabled()
+})
+
+it('explains the missing address when a credential is entered first', async () => {
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={jest.fn()} />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.tokens'), 'local')
+  expect(screen.getByRole('alert')).toHaveTextContent('providerIssue.missingBaseUrl')
+  expect(screen.getByRole('button', { name: 'settingsUx.nextModels' })).toBeDisabled()
+})
+
 it('keeps an unreadable token draft visible rather than saving a connection without it', async () => {
   const submit = jest.fn()
   const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
