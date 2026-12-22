@@ -240,7 +240,9 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
     void (async () => {
       try {
         if (!await rename(conversation.id, nextTitle)) throw new Error('conversation_rename_not_completed')
-        if (!signal?.aborted) closeRename(true)
+        // Recycling the row ends its focus ownership, not the committed change to search results.
+        const restoreFocus = signal?.aborted ? false : closeRename(true)
+        onRenamed?.(restoreFocus)
         dialog.toast({
           title: t('conversation.renameSaved'),
           message: t('conversation.renameSavedMessage', { title: nextTitle }),
@@ -268,7 +270,7 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
     // Search results can unmount during a refresh; the search box remains available.
     returnFocusToActions.current = ownsFocus && !(saved && onRenamed)
     setRenaming(false)
-    if (saved) onRenamed?.(ownsFocus)
+    return ownsFocus
   }
 
   function startRename() {

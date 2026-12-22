@@ -51,7 +51,7 @@ const renameLabel = `conversation.renameAccessibilityLabel: ${conversation.title
 const deleteLabel = `conversation.deleteAccessibilityLabel: ${conversation.title}`
 const submitEvent = { nativeEvent: { text: 'Revised notes' } }
 
-function row(props: { interactionDisabled?: boolean; onOpen?: (id: string) => void; onRenamed?: () => void } = {}) {
+function row(props: { interactionDisabled?: boolean; onOpen?: (id: string) => void; onRenamed?: (restoreFocus: boolean) => void } = {}) {
   return <ConversationRow conversation={conversation} index={0} themeId="minimal" now={1} {...props} />
 }
 
@@ -218,6 +218,19 @@ it('submits by Save after blur and ignores a second submission while the write i
   await act(async () => { finish(true) })
   expect(onRenamed).toHaveBeenCalledTimes(1)
   expect(screen.queryByLabelText(renameLabel)).toBeNull()
+})
+
+it.each([true, false])('refreshes search without restoring focus only on a committed rename after row recycling (saved: %s)', async saved => {
+  let finish!: (saved: boolean) => void
+  mockRename.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve }))
+  const onRenamed = jest.fn()
+  const view = await render(row({ onRenamed }))
+  await editTitle()
+  await fireEvent.press(button('common.save'))
+  await view.unmount()
+  expect(onRenamed).not.toHaveBeenCalled()
+  await act(async () => { finish(saved) })
+  expect(onRenamed.mock.calls).toEqual(saved ? [[false]] : [])
 })
 
 it('keeps the draft when Done fails and accepts a retry', async () => {
