@@ -13,10 +13,12 @@ it('keeps the first history message below the measured connection warning at nar
   const health = { code: 'provider_missing' } as ConversationHealth
   const { result, rerender } = await renderHook((props: Parameters<typeof useChatActiveWorkspaceLayoutState>[0]) => useChatActiveWorkspaceLayoutState(props), { initialProps: { ...input, providerHealth: health } })
   await act(() => result.current.setProviderHealthHeight(84))
+  expect(result.current.providerHealthClearance).toBe(result.current.providerHealthTopOffset + 84 + 8)
   expect(result.current.conversationHeaderTopPadding).toBeGreaterThanOrEqual(result.current.providerHealthTopOffset + 84 + 8)
   expect(result.current.messageListTopInset).toBe(result.current.conversationHeaderTopPadding)
   await rerender({ ...input, providerHealth: health, activeWindowWidth: 960, chromeHeight: 100 })
   await act(() => result.current.setProviderHealthHeight(60))
+  expect(result.current.providerHealthClearance).toBe(result.current.providerHealthTopOffset + 60 + 8)
   expect(result.current.conversationHeaderTopPadding).toBeGreaterThanOrEqual(result.current.providerHealthTopOffset + 60 + 8)
 })
 
@@ -46,6 +48,7 @@ it('restores the original spacing when a connection warning is removed', async (
   await act(() => result.current.setProviderHealthHeight(84))
   expect(result.current.conversationHeaderTopPadding).toBeGreaterThan(initial)
   await rerender(input)
+  expect(result.current.providerHealthClearance).toBe(0)
   expect(result.current.conversationHeaderTopPadding).toBe(initial)
 })
 

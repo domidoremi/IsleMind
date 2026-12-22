@@ -85,6 +85,7 @@ export function useChatActiveWorkspaceLayoutState({
     messageListTopInset: messageListLayout.topInset,
     messageListClipTop: Math.max(0, visualTopInset + topChromeInset, chromeCollapsed ? 0 : chromeHeight, healthClearance),
     providerHealthTopOffset,
+    providerHealthClearance: healthClearance,
     setProviderHealthHeight,
   }
 }

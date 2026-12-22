@@ -33,6 +33,7 @@ export type ChatActiveStatusLayerProps = Pick<
   primaryConversationTask: ConversationTaskStatusState['primaryConversationTask']
   primaryConversationTaskMessage: ConversationTaskStatusState['primaryConversationTaskMessage']
   providerHealthTopOffset: number
+  providerHealthClearance: number
   onProviderHealthHeight: (height: number) => void
   confirmActionFromMessage: ChatActiveWorkspaceActions['confirmActionFromMessage']
   repairAgentEvidenceFromMessage: ChatActiveWorkspaceActions['repairAgentEvidenceFromMessage']
@@ -56,6 +57,7 @@ export function ChatActiveStatusLayer({
   primaryConversationTask,
   primaryConversationTaskMessage,
   providerHealthTopOffset,
+  providerHealthClearance,
   onProviderHealthHeight,
   confirmActionFromMessage,
   repairAgentEvidenceFromMessage,
@@ -149,7 +151,7 @@ export function ChatActiveStatusLayer({
           task={primaryConversationTask}
           taskCount={activeConversationTaskCount}
           message={primaryConversationTaskMessage}
-          topOffset={Math.max(providerHealthTopOffset, chromeAwareTopOffset)}
+          topOffset={Math.max(providerHealthTopOffset, chromeAwareTopOffset, providerHealthClearance)}
           compact={compactViewport}
           cancelling={cancelling}
           onCancel={cancelPrimaryConversationTask}

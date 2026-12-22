@@ -22,6 +22,7 @@ export function buildChatActiveStatusLayerProps({
   chromeHeight,
   layoutState: {
     providerHealthTopOffset,
+    providerHealthClearance,
     setProviderHealthHeight,
   },
   primaryConversationTask,
@@ -44,6 +45,7 @@ export function buildChatActiveStatusLayerProps({
     primaryConversationTask,
     primaryConversationTaskMessage,
     providerHealthTopOffset,
+    providerHealthClearance,
     onProviderHealthHeight: setProviderHealthHeight,
     confirmActionFromMessage,
     repairAgentEvidenceFromMessage,

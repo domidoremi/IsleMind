@@ -22,8 +22,8 @@ jest.mock('./ProgramErrorBanner', () => {
 })
 jest.mock('./ConversationTaskStatusCard', () => {
   const { Pressable: MockPressable } = require('react-native')
-  return { ConversationTaskStatusCard: ({ onCancel, cancelling }: { onCancel: () => void; cancelling: boolean }) => (
-    <MockPressable accessibilityRole="button" accessibilityLabel="Cancel task" disabled={cancelling} onPress={() => { onCancel() }} />
+  return { ConversationTaskStatusCard: ({ onCancel, cancelling, topOffset }: { onCancel: () => void; cancelling: boolean; topOffset: number }) => (
+    <MockPressable accessibilityRole="button" accessibilityLabel="Cancel task" style={{ top: topOffset }} disabled={cancelling} onPress={() => { onCancel() }} />
   ) }
 })
 jest.mock('./conversationTaskState', () => ({ cancelConversationTask: jest.fn() }))
@@ -35,7 +35,7 @@ const task = { id: 'task', conversationId: conversation.id } as NonNullable<Chat
 const props: ChatActiveStatusLayerProps = {
   conversation, providerHealth: null, latestCompression: null, compactViewport: true,
   visualTopInset: 0, topChromeInset: 0, chromeHeight: 0, providerHealthTopOffset: 0,
-  onProviderHealthHeight: jest.fn(),
+  providerHealthClearance: 0, onProviderHealthHeight: jest.fn(),
   activeConversationTaskCount: 0, primaryConversationTask: undefined, primaryConversationTaskMessage: undefined,
   goSettings: jest.fn(), markChromeActive: jest.fn(), setShowOptions: jest.fn(), setComposerPanel: jest.fn(),
   confirmActionFromMessage: jest.fn(), repairAgentEvidenceFromMessage: jest.fn(), safeStopMessage: jest.fn(),
@@ -54,6 +54,20 @@ it('reports the actual connection warning height and releases the reserved space
   expect(props.onProviderHealthHeight).toHaveBeenLastCalledWith(84)
   await view.rerender(<ChatActiveStatusLayer {...props} providerHealth={null} />)
   expect(props.onProviderHealthHeight).toHaveBeenLastCalledWith(0)
+})
+
+it('keeps the workflow controls below a connection warning and returns them to the chrome when it clears', async () => {
+  const health = { code: 'provider_missing' } as NonNullable<ChatActiveStatusLayerProps['providerHealth']>
+  const running = { ...props, primaryConversationTask: task, visualTopInset: 24, topChromeInset: 10, chromeHeight: 64, providerHealthTopOffset: 86 }
+  const view = await render(<ChatActiveStatusLayer {...running} providerHealth={health} providerHealthClearance={86 + 84 + 8} />)
+  const cancel = () => view.getByRole('button', { name: 'Cancel task' })
+  expect(view.getByTestId('chat-provider-health-banner')).toHaveStyle({ top: 86 })
+  expect(cancel()).toHaveStyle({ top: 178 })
+  jest.mocked(cancelConversationTask).mockResolvedValue('superseded')
+  await fireEvent.press(cancel())
+  expect(cancelConversationTask).toHaveBeenCalledWith(expect.objectContaining({ task }))
+  await view.rerender(<ChatActiveStatusLayer {...running} />)
+  expect(cancel()).toHaveStyle({ top: 106 })
 })
 
 it.each(['error', 'cancelled'] as const)('does not resurrect a projected %s when retry removes its message', async status => {
