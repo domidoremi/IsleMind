@@ -11,6 +11,8 @@ import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { acceptNumericDraft, commitNumericDraft, type NumericDraftKind, type NumericDraftRange } from '@/components/ui/numericDraft'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IslePanel, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { useConversationLock } from '@/hooks/useConversationLock'
+import { hasActiveStream, subscribeActiveStreams } from '@/services/chatStreamLifecycle'
 import { isWebClipboardWritePending, subscribeWebClipboardWrites } from '@/platform/native/clipboard'
 import { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
 import { useChatStore } from '@/store/chatStore'
@@ -89,6 +91,10 @@ export function ChatOptionsPanel({
   const evidenceLocale = i18n.resolvedLanguage ?? i18n.language
   const { isLiquidGlass, isMonet, canonicalThemeId } = useAppTheme()
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const streamActive = useSyncExternalStore(subscribeActiveStreams, () => hasActiveStream(conversation.id), () => false)
+  const activeReply = useMemo(() => streamActive || conversation.messages.some(message => message.status === 'streaming'), [conversation.messages, streamActive])
+  const conversationLocked = useConversationLock(conversation.id)
+  const lockReason = conversationLocked ? t('chat.modelSwitchBlocked') : undefined
   const { width: windowWidth } = useWindowDimensions()
   const [optionsFor, setOptionsFor] = useState<string | null>(null)
   const showingOptions = optionsFor === conversation.id
@@ -209,7 +215,7 @@ export function ChatOptionsPanel({
           credentialBlocked: hasCredentialBlockEvidence(modelProvider), providerDisabled: !modelProvider.enabled,
           policyBlocked: !resolveProviderModelAliasAccess({ provider: modelProvider, model: id, settings }).allowed,
           incompatible: config.chatCompatible === false,
-          activeReply: conversation.messages.some((message) => message.status === 'streaming'),
+          activeReply,
         })
         const evidenceLabel = current && !current.invalidated ? [credentialSourceLabel(current.credentialSource, modelProvider, t),
             current.evidence ? t(`modelStatus.source.${current.evidence.source}`) : '',
@@ -221,7 +227,7 @@ export function ChatOptionsPanel({
         const noEligibleGroup = !!groups?.length && !groups.some(group => group.enabled !== false
           && credentialCanUseProviderModel(modelProvider, group, id, upstreamModel))
         const blockedReason = projection.blockedReason ? t(`modelStatus.${projection.blockedReason}`)
-          : noEligibleGroup ? t('apiKeyPanel.modelKeyUnavailable') : undefined
+          : lockReason ?? (noEligibleGroup ? t('apiKeyPanel.modelKeyUnavailable') : undefined)
         return {
           key, provider: modelProvider, id, favorite: favoriteKeys.has(key), name: displayName,
           connectionLabel: resolveProviderConnectionLabel(modelProvider, orderedProviders, providerFallbackName),
@@ -232,7 +238,7 @@ export function ChatOptionsPanel({
             t(`modelStatus.${projection.availability}`), evidenceLabel].filter(Boolean).join(' · '),
           blockedReason,
         }
-      })), [pageModelCandidates, modelDisplayAliases, favoriteKeys, availabilityRows, availabilitySnapshot, availabilityRequest, network.isConnected, network.isInternetReachable, settings, conversation.messages, orderedProviders, providerFallbackName, t, evidenceLocale, catalogRevision])
+      })), [pageModelCandidates, modelDisplayAliases, favoriteKeys, availabilityRows, availabilitySnapshot, availabilityRequest, network.isConnected, network.isInternetReachable, settings, activeReply, lockReason, orderedProviders, providerFallbackName, t, evidenceLocale, catalogRevision])
   const selectedModelGroups = useMemo(() => orderedProviders.flatMap((item) => {
     const groups = groupModelPickerItemsByToken(item, selectedModels.filter((model) => model.provider.id === item.id), t)
     const isCurrent = (model: ModelPickerItem) => model.provider.id === conversation.providerId && model.id === conversation.model
@@ -527,6 +533,7 @@ export function ChatOptionsPanel({
           </View>
         ) : null}
         <ChatRoutingPlanPicker conversation={conversation} providers={orderedProviders} settings={settings}
+          disabledReason={activeReply ? t('modelStatus.activeReply') : lockReason}
           onSelect={onSwitchModel} onManage={() => { closePanel(); router.push('/settings/routing') }} />
         {onManageProviders ? <IslePressable testID="chat-ai-provider-connection-section" accessibilityRole="button"
           accessibilityLabel={t(currentProvider ? 'settings.providerManagement' : 'chat.connectProvider')}

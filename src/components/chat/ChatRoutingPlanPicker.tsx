@@ -15,10 +15,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { buildSameModelRoutingPlans, resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
 import { WorkspaceTabs } from '@/presentation/layout/WorkspaceTabs'
 
-export function ChatRoutingPlanPicker({ conversation, providers, settings, onSelect, onManage }: {
+export function ChatRoutingPlanPicker({ conversation, providers, settings, disabledReason, onSelect, onManage }: {
   conversation: Conversation
   providers: readonly AIProvider[]
   settings?: ProviderModelAccessInput['settings']
+  disabledReason?: string
   onSelect: (provider: AIProvider, model: string, plan?: ModelRoutingPlan, intent?: 'routing-preference') => void
   onManage: () => void
 }) {
@@ -56,6 +57,9 @@ export function ChatRoutingPlanPicker({ conversation, providers, settings, onSel
       {t('routing.primaryUnavailable')}
     </Text> : null}
     {expanded ? <>
+      {disabledReason && choices.length > 0 ? <Text accessibilityLiveRegion="polite" style={[semantic.typography.caption, { color: colors.textSecondary }]}>
+        {disabledReason}
+      </Text> : null}
       {choices.length > 5 || query ? <IsleSearchField value={query} onChangeText={setQuery}
         accessibilityLabel={t('routing.search')} placeholder={t('routing.search')}
         clearAccessibilityLabel={t('common.clearSearch')} onClear={() => setQuery('')} /> : null}
@@ -66,26 +70,26 @@ export function ChatRoutingPlanPicker({ conversation, providers, settings, onSel
       </IslePressable>
     {matches.slice(0, visibleCount).map((plan, index) => {
       const selection = resolveRoutingPlanSelection(plan, providers, settings)
-      const allowed = !!selection
+      const allowed = !!selection && !disabledReason
       const selected = JSON.stringify(current) === JSON.stringify(plan)
       return <View key={`${plan.id}:${index}`} style={{ gap: 10 }}><IslePressable testID={`routing-plan-choice-${plan.id}-${index}`} accessibilityRole="button"
         accessibilityLabel={`${plan.name} · ${t(`routing.${plan.mode}`)} · ${(plan.group?.members ?? [plan.primary, ...(plan.backup ? [plan.backup] : [])]).map(label).join(' · ')}`}
         accessibilityState={{ selected, disabled: !allowed }} disabled={!allowed}
-        onPress={() => { if (selection) onSelect(selection.provider, selection.model, plan) }}
+        onPress={() => { if (allowed) onSelect(selection.provider, selection.model, plan) }}
         style={{ minHeight: 54, padding: 12, gap: 6, borderRadius: semantic.radius.medium, borderWidth: 1, borderColor: selected ? semantic.color.primary : 'transparent',
           backgroundColor: selected ? semantic.color.primaryContainer : 'transparent', opacity: allowed ? 1 : 0.6 }}>
         <Text style={[semantic.typography.body, { color: selected ? semantic.color.onPrimaryContainer : colors.text, fontWeight: '600' }]}>{plan.name}{selected ? ` · ${t('routing.selected')}` : ''}</Text>
         <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{plan.group ? plan.group.members.map(target => label(target)).join('\n') : `${label(plan.primary)}${plan.backup ? ` → ${label(plan.backup)}` : ''}`}</Text>
         <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{t(`routing.${plan.mode}`)}{plan.group ? ` · ${t(`routing.strategyName.${plan.group.strategy}`)}` : ''}{plan.mode !== 'fixed' ? ` · ${t(`routing.${plan.crossProvider}`)}` : ''}</Text>
-        {!allowed && !selected ? <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{t('routing.primaryUnavailable')}</Text> : null}
+        {!selection && !selected ? <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{t('routing.primaryUnavailable')}</Text> : null}
       </IslePressable>
       {selected && plan.group && selection ? <View testID="chat-routing-group-options" style={{ gap: 10, padding: 12 }}>
         <Text style={[semantic.typography.label, { color: colors.text }]}>{t('routing.strategy')}</Text>
-        <WorkspaceTabs testID="chat-routing-group-strategy" role="radio" accessibilityLabel={t('routing.strategy')} minItemWidth={160}
+        <WorkspaceTabs testID="chat-routing-group-strategy" role="radio" disabled={!allowed} accessibilityLabel={t('routing.strategy')} minItemWidth={160}
           value={plan.group.strategy} tabs={(['priority', 'round-robin', 'health-first'] as ModelRoutingGroupStrategy[]).map(value => ({ value, label: t(`routing.strategyName.${value}`) }))}
           onChange={strategy => onSelect(selection.provider, selection.model, { ...plan, group: { ...plan.group!, strategy } }, 'routing-preference')} />
         <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{t(`routing.strategyHint.${plan.group.strategy}`)}</Text>
-        <WorkspaceTabs testID="chat-routing-group-consent" role="radio" accessibilityLabel={t('routing.crossProvider')} minItemWidth={140}
+        <WorkspaceTabs testID="chat-routing-group-consent" role="radio" disabled={!allowed} accessibilityLabel={t('routing.crossProvider')} minItemWidth={140}
           value={plan.crossProvider} tabs={(['ask', 'allow'] as const).map(value => ({ value, label: t(`routing.${value}`) }))}
           onChange={crossProvider => onSelect(selection.provider, selection.model, { ...plan, crossProvider }, 'routing-preference')} />
         <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{t('routing.groupConsentHint')}</Text>

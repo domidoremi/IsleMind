@@ -8,6 +8,8 @@ import type { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboar
 import { ChatOptionsPanel } from './ChatOptionsPanel'
 import { useState } from 'react'
 import { confirmConversationModelSwitch } from './chatModelActions'
+import { clearActiveStream, setActiveStream } from '@/services/chatStreamLifecycle'
+import { lockConversation } from '@/services/conversationLock'
 import { useChatModelBrowse } from './useChatModelBrowse'
 import { useSettingsStore } from '@/store/settingsStore'
 import { getColors } from '@/theme/colors'
@@ -84,7 +86,7 @@ jest.mock('@/hooks/useAppTheme', () => ({
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: { strong: 2 } }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, View, Text, TextInput } = jest.requireActual('react-native')
-  return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleChip: Text,
+  return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleChip: Text, IsleSearchField: TextInput,
     IsleButton: ({ label, testID, onPress }: { label: string; testID?: string; onPress: () => void }) => <Pressable testID={testID} accessibilityRole="button" onPress={onPress}><Text>{label}</Text></Pressable>,
     IsleScreen: ({ children }: any) => children, useIsleDialog: () => ({ confirm: async () => true }),
     IsleInput: ({ testID, value, onChangeText }: any) => <TextInput testID={testID} value={value} onChangeText={onChangeText} />,
@@ -335,10 +337,65 @@ it('selects an explicit routing plan and keeps the active snapshot after its tem
   expect(view.getByText('routing.snapshotHint')).toBeTruthy()
 })
 
-it('edits the selected group strategy and consent within the conversation without modifying the saved template', async () => {
-  const plan = { schema: 'islemind.model-routing-plan.v1' as const, id: 'group', name: 'Group', mode: 'group' as const,
+function routingGroup() {
+  return { schema: 'islemind.model-routing-plan.v1' as const, id: 'group', name: 'Group', mode: 'group' as const,
     primary: { providerId: a.id, model: 'routing-alias' }, crossProvider: 'ask' as const,
     group: { model: 'upstream-shared', strategy: 'round-robin' as const, members: [{ providerId: a.id, model: 'routing-alias' }, { providerId: b.id, model: 'routing-alias' }] } }
+}
+
+it('keeps routing plans searchable but blocks all route changes during a streaming reply', async () => {
+  const plan = routingGroup()
+  const plans = Array.from({ length: 6 }, (_, i) => ({ ...plan, id: 'other-' + i, name: 'Alternative ' + i }))
+  useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: plans } })
+  const { view, onSwitchModel } = await panel({ chat: conversation({ routingPlan: plan,
+    messages: [{ id: 'active', role: 'assistant', content: '', timestamp: 1, status: 'streaming' }],
+  }) })
+  await openOptions(view)
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+  for (const id of ['routing-plan-choice-group-0', 'chat-routing-group-strategy-health-first', 'chat-routing-group-consent-allow']) {
+    const choice = view.getByTestId(id)
+    expect(choice).toBeDisabled()
+    await fireEvent.press(choice)
+  }
+  await fireEvent.changeText(view.getByLabelText('routing.search'), 'Alternative 4')
+  expect(view.queryByTestId('chat-routing-group-options')).toBeNull()
+  const alternative = view.getByTestId('routing-plan-choice-other-4-0')
+  expect(alternative).toBeDisabled()
+  await fireEvent.press(alternative)
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  expect(view.getByText('modelStatus.activeReply')).toBeTruthy()
+  expect(view.queryByText('routing.primaryUnavailable')).toBeNull()
+})
+
+it('tracks stream ownership and conversation locks independently of the displayed messages', async () => {
+  const { view, onSwitchModel, chat } = await panel({ chat: conversation({ routingPlan: routingGroup() }) })
+  const stream = { controller: new AbortController(), messageId: 'reply' }
+  let release: (() => void) | undefined
+  try {
+    await act(() => setActiveStream('other-chat', stream))
+    expect(view.getByTestId(optionId(a.id))).toBeEnabled()
+    await act(() => setActiveStream(chat.id, stream))
+    expect(view.getByTestId(optionId(a.id))).toBeDisabled()
+    expect(view.getByTestId(favoriteId(a.id))).toBeEnabled()
+    await openOptions(view)
+    await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+    const strategy = () => view.getByTestId('chat-routing-group-strategy-health-first')
+    expect(strategy()).toBeDisabled()
+    await act(() => { release = lockConversation(chat.id); clearActiveStream(chat.id) })
+    expect(view.queryByText('modelStatus.activeReply')).toBeNull()
+    expect(view.getByText('chat.modelSwitchBlocked')).toBeTruthy()
+    expect(strategy()).toBeDisabled()
+    await act(() => release?.())
+    expect(strategy()).toBeEnabled()
+    await fireEvent.press(strategy())
+    expect(onSwitchModel).toHaveBeenCalledTimes(1)
+  } finally {
+    await act(() => { release?.(); clearActiveStream(chat.id); clearActiveStream('other-chat') })
+  }
+})
+
+it('edits the selected group strategy and consent within the conversation without modifying the saved template', async () => {
+  const plan = routingGroup()
   useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [plan] } })
   const { view, onSwitchModel } = await panel({ chat: conversation({ routingPlan: plan }) })
   await openOptions(view)
@@ -374,9 +431,7 @@ it('offers all matching connections when a saved Home group does not include a n
 })
 
 it('keeps an existing conversation panel mounted through consecutive validated route adjustments', async () => {
-  const plan = { schema: 'islemind.model-routing-plan.v1' as const, id: 'group', name: 'Group', mode: 'group' as const,
-    primary: { providerId: a.id, model: 'routing-alias' }, crossProvider: 'ask' as const,
-    group: { model: 'upstream-shared', strategy: 'round-robin' as const, members: [{ providerId: a.id, model: 'routing-alias' }, { providerId: b.id, model: 'routing-alias' }] } }
+  const plan = routingGroup()
   useSettingsStore.setState({ providers: [a, b], settings: { ...initial.settings, modelRoutingPlans: [plan] } })
   function ActivePanel() {
     const [chat, setChat] = useState(conversation({ routingPlan: plan }))

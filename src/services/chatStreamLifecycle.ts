@@ -18,6 +18,7 @@ export interface StreamCleanupTaskHandle {
 }
 
 const activeControllers = new Map<string, ActiveStreamHandle>()
+const activeStreamListeners = new Set<() => void>()
 const cleanupTasks = new Map<string, StreamCleanupTaskHandle>()
 let streamAborter: ((conversationId: string) => void) | null = null
 let streamStateCleaner: {
@@ -29,12 +30,31 @@ export function getActiveStream(conversationId: string): ActiveStreamHandle | un
   return activeControllers.get(conversationId)
 }
 
+/** Subscribe to changes in hasActiveStream, not handoffs between handles for the same reply. */
+export function subscribeActiveStreams(listener: () => void): () => void {
+  activeStreamListeners.add(listener)
+  return () => { activeStreamListeners.delete(listener) }
+}
+
+function notifyActiveStreams(): void {
+  for (const listener of Array.from(activeStreamListeners)) {
+    if (!activeStreamListeners.has(listener)) continue
+    try {
+      listener()
+    } catch {
+      // An observer must not interrupt a reply or its cancellation and cleanup.
+    }
+  }
+}
+
 export function setActiveStream(conversationId: string, handle: ActiveStreamHandle): void {
+  const wasActive = activeControllers.has(conversationId)
   activeControllers.set(conversationId, handle)
+  if (!wasActive) notifyActiveStreams()
 }
 
 export function clearActiveStream(conversationId: string): void {
-  activeControllers.delete(conversationId)
+  if (activeControllers.delete(conversationId)) notifyActiveStreams()
 }
 
 export function registerStreamCleanupTask(handle: StreamCleanupTaskHandle): () => void {
@@ -108,7 +128,10 @@ export function abortAllStreams(): void {
     abortActiveController(conversationId)
     streamAborter?.(conversationId)
   }
-  activeControllers.clear()
+  if (activeControllers.size) {
+    activeControllers.clear()
+    notifyActiveStreams()
+  }
   clearAllStreamCleanupTasks()
   clearAllStreamState()
 }

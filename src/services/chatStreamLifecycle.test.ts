@@ -1,8 +1,14 @@
 import {
+  abortAllStreams,
+  abortStream,
+  clearActiveStream,
   clearAllStreamCleanupTasks,
   clearStreamCleanupTasks,
+  hasActiveStream,
   listStreamCleanupTasks,
   registerStreamCleanupTask,
+  setActiveStream,
+  subscribeActiveStreams,
   type StreamCleanupTaskHandle,
 } from './chatStreamLifecycle'
 
@@ -21,6 +27,26 @@ function task(id: string, overrides: Partial<StreamCleanupTaskHandle> = {}): Str
 }
 
 afterEach(() => clearAllStreamCleanupTasks())
+
+it('publishes stream membership changes after mutation and releases observers', () => {
+  const handle = () => ({ controller: new AbortController(), messageId: 'reply' })
+  const observed: boolean[] = []
+  const unsubscribe = subscribeActiveStreams(() => observed.push(hasActiveStream(conversationId)))
+  try {
+    setActiveStream(conversationId, handle())
+    setActiveStream(conversationId, handle())
+    abortStream(conversationId)
+    clearActiveStream(conversationId)
+    setActiveStream(conversationId, handle())
+    abortAllStreams()
+    unsubscribe()
+    setActiveStream(conversationId, handle())
+    expect(observed).toEqual([true, false, true, false])
+  } finally {
+    unsubscribe()
+    clearActiveStream(conversationId)
+  }
+})
 
 describe.each([
   ['conversation', () => clearStreamCleanupTasks(conversationId)],
