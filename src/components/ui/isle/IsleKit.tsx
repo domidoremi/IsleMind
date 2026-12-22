@@ -232,9 +232,9 @@ export function IsleButton({
   const customForeground = StyleSheet.flatten(textStyle)?.color
   const iconForeground = !disabled && typeof customForeground === 'string' ? customForeground : foreground
   const minimumButtonHeight = resolveMinimumTouchTargetHeight(height, flattenedStyle, ISLE_MIN_TOUCH_TARGET)
-  // The native button omits Web checkbox state; use the host that maps it to ARIA.
-  const webCheckbox = Platform.OS === 'web' && accessibilityRole === 'checkbox'
-  if (palette.themeId === 'animal-island-ui' && !webCheckbox) {
+  // The native button omits Web checkbox and disclosure states; use the host that maps them to ARIA.
+  const needsWebState = Platform.OS === 'web' && (accessibilityRole === 'checkbox' || accessibilityState?.expanded !== undefined)
+  if (palette.themeId === 'animal-island-ui' && !needsWebState) {
     const labelStyle = [labelTypography, { fontSize, lineHeight: Math.max(labelTypography?.lineHeight ?? 16, fontSize + 4), textAlign: 'center' as const }, textStyle, disabled && !loading ? { color: disabledStyle.foreground } : null]
     const metrics = resolveWebTextMetricsStyle(labelStyle)
     return <NativeButton type={type} size={size} danger={danger} ghost={ghost} block={block} loading={loading} disabled={disabled} multiline={multiline}
@@ -617,7 +617,8 @@ export function IsleSwitch({
     setInternal(next)
     onChange?.(next)
   }
-  if (palette.themeId === 'animal-island-ui') {
+  // The native switch always renders a switch role on Web, even when disabled.
+  if (palette.themeId === 'animal-island-ui' && !(decorative && Platform.OS === 'web')) {
     return <View accessible={false} accessibilityElementsHidden={decorative || undefined}
       importantForAccessibility={decorative ? 'no-hide-descendants' : undefined}
       pointerEvents={decorative ? 'none' : undefined}
