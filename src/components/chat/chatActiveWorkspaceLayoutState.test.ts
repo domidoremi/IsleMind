@@ -22,6 +22,42 @@ it('keeps the first history message below the measured connection warning at nar
   expect(result.current.conversationHeaderTopPadding).toBeGreaterThanOrEqual(result.current.providerHealthTopOffset + 60 + 8)
 })
 
+it('reserves the measured workflow card for the first message, empty state and navigation targets', async () => {
+  const { result, rerender } = await renderHook((props: Parameters<typeof useChatActiveWorkspaceLayoutState>[0]) => useChatActiveWorkspaceLayoutState(props), { initialProps: input })
+  const original = result.current.messageListLayout
+  await act(() => result.current.setTaskCardHeight(57))
+  expect(result.current.taskCardTopOffset).toBe(72)
+  expect(result.current.messageListClipTop).toBe(137)
+  expect(result.current.messageListTopInset).toBe(137)
+  expect(result.current.conversationHeaderTopPadding).toBe(137)
+  expect(result.current.emptyConversationTopPadding).toBe(137)
+
+  await act(() => result.current.setTaskCardHeight(106))
+  expect(result.current.messageListClipTop).toBe(186)
+  await rerender({ ...input, activeWindowWidth: 960, chromeHeight: 100 })
+  expect(result.current.messageListTopInset).toBe(222)
+  await act(() => result.current.setTaskCardHeight(0))
+  await rerender(input)
+  expect(result.current.messageListLayout).toEqual(original)
+  expect(result.current.messageListClipTop).toBe(64)
+})
+
+it('moves the same task and reading boundary together as a warning appears and clears', async () => {
+  const props = { ...input, visualTopInset: 24, topChromeInset: 10 }
+  const { result, rerender } = await renderHook((value: Parameters<typeof useChatActiveWorkspaceLayoutState>[0]) => useChatActiveWorkspaceLayoutState(value), { initialProps: props })
+  await act(() => result.current.setTaskCardHeight(62))
+  expect(result.current.taskCardTopOffset).toBe(106)
+  expect(result.current.messageListTopInset).toBe(176)
+  await rerender({ ...props, providerHealth: { code: 'provider_missing' } as ConversationHealth })
+  await act(() => result.current.setProviderHealthHeight(84))
+  expect(result.current.providerHealthTopOffset).toBe(86)
+  expect(result.current.taskCardTopOffset).toBe(178)
+  expect(result.current.messageListTopInset).toBe(248)
+  expect(result.current.messageListClipTop).toBe(248)
+  await rerender(props)
+  expect(result.current.messageListClipTop).toBe(176)
+})
+
 it('clips content below visible chrome and keeps the status-bar boundary when chrome collapses', async () => {
   const props = { ...input, chromeHeight: 118, visualTopInset: 24, topChromeInset: 10 }
   const { result, rerender } = await renderHook((value: Parameters<typeof useChatActiveWorkspaceLayoutState>[0]) => useChatActiveWorkspaceLayoutState(value), { initialProps: props })

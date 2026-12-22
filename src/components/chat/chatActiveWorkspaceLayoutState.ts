@@ -41,6 +41,7 @@ export function useChatActiveWorkspaceLayoutState({
   visualTopInset,
 }: ChatActiveWorkspaceLayoutStateOptions) {
   const [providerHealthHeight, setProviderHealthHeight] = useState(0)
+  const [taskCardHeight, setTaskCardHeight] = useState(0)
   const providerHealthTopOffset = Math.max(
     resolveFloatingNoticeTopOffset({
       visualTopInset,
@@ -59,11 +60,15 @@ export function useChatActiveWorkspaceLayoutState({
   })
   const healthClearance = providerHealth?.code && providerHealthHeight > 0
     ? providerHealthTopOffset + providerHealthHeight + FLOATING_NOTICE_TOP_GAP : 0
+  const chromeAwareTopOffset = visualTopInset + topChromeInset + chromeHeight + FLOATING_NOTICE_TOP_GAP
+  const taskCardTopOffset = Math.max(providerHealthTopOffset, chromeAwareTopOffset, healthClearance)
+  const statusClearance = taskCardHeight > 0
+    ? taskCardTopOffset + taskCardHeight + FLOATING_NOTICE_TOP_GAP : healthClearance
   const messageListLayout = {
     ...baseMessageListLayout,
-    topInset: Math.max(baseMessageListLayout.topInset, healthClearance),
-    conversationHeaderTopPadding: Math.max(baseMessageListLayout.conversationHeaderTopPadding, healthClearance),
-    emptyConversationTopPadding: Math.max(baseMessageListLayout.emptyConversationTopPadding, healthClearance),
+    topInset: Math.max(baseMessageListLayout.topInset, statusClearance),
+    conversationHeaderTopPadding: Math.max(baseMessageListLayout.conversationHeaderTopPadding, statusClearance),
+    emptyConversationTopPadding: Math.max(baseMessageListLayout.emptyConversationTopPadding, statusClearance),
   }
   function collapseChrome() {
     if (chromeCollapseLocked || providerHealth?.code) return
@@ -83,7 +88,10 @@ export function useChatActiveWorkspaceLayoutState({
     emptyConversationTopPadding: messageListLayout.emptyConversationTopPadding,
     messageListLayout,
     messageListTopInset: messageListLayout.topInset,
-    messageListClipTop: Math.max(0, visualTopInset + topChromeInset, chromeCollapsed ? 0 : chromeHeight, healthClearance),
+    messageListClipTop: Math.max(0, visualTopInset + topChromeInset, chromeCollapsed ? 0 : chromeHeight, statusClearance),
+    chromeAwareTopOffset,
+    taskCardTopOffset,
+    setTaskCardHeight,
     providerHealthTopOffset,
     providerHealthClearance: healthClearance,
     setProviderHealthHeight,

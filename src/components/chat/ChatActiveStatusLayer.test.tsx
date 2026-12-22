@@ -5,8 +5,20 @@ import type { Conversation, Message } from '@/types/chatContracts'
 import { ChatActiveStatusLayer, type ChatActiveStatusLayerProps } from './ChatActiveStatusLayer'
 import { cancelConversationTask, type ConversationTaskCancellationOutcome } from './conversationTaskState'
 
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ isLiquidGlass: false }) }))
+let mockTheme = 'minimal'
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key === 'chat.taskCardCancel' ? 'Cancel task' : key }) }))
+jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
+  const colors = require('@/theme/colors').getColors('light', mockTheme)
+  return { colors, design: colors.design, canonicalThemeId: mockTheme, isLiquidGlass: mockTheme === 'liquid-glass' }
+} }))
+jest.mock('@/components/ui/isle', () => {
+  const { Pressable } = require('react-native')
+  return { IslePressable: ({ onPress, ...props }: { onPress: () => void }) => (
+    <Pressable {...props} onPress={() => { onPress() }} />
+  ) }
+})
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+jest.mock('@/components/ui/AppLoadingIndicator', () => ({ AppLoadingIndicator: () => null }))
 jest.mock('@/store/chatStore', () => ({
   useChatStore: require('zustand').create((set: (patch: object) => void) => ({
     error: null,
@@ -20,12 +32,6 @@ jest.mock('./ProgramErrorBanner', () => {
     <View accessibilityRole="alert"><Text>{message}</Text><MockPressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismiss} /></View>
   ) }
 })
-jest.mock('./ConversationTaskStatusCard', () => {
-  const { Pressable: MockPressable } = require('react-native')
-  return { ConversationTaskStatusCard: ({ onCancel, cancelling, topOffset }: { onCancel: () => void; cancelling: boolean; topOffset: number }) => (
-    <MockPressable accessibilityRole="button" accessibilityLabel="Cancel task" style={{ top: topOffset }} disabled={cancelling} onPress={() => { onCancel() }} />
-  ) }
-})
 jest.mock('./conversationTaskState', () => ({ cancelConversationTask: jest.fn() }))
 
 const failure = 'Local fixture returned HTTP 503'
@@ -34,14 +40,15 @@ const conversation = { id: 'chat', messages: [message] } as Conversation
 const task = { id: 'task', conversationId: conversation.id } as NonNullable<ChatActiveStatusLayerProps['primaryConversationTask']>
 const props: ChatActiveStatusLayerProps = {
   conversation, providerHealth: null, latestCompression: null, compactViewport: true,
-  visualTopInset: 0, topChromeInset: 0, chromeHeight: 0, providerHealthTopOffset: 0,
-  providerHealthClearance: 0, onProviderHealthHeight: jest.fn(),
+  chromeAwareTopOffset: 8, providerHealthTopOffset: 0, taskCardTopOffset: 8,
+  onProviderHealthHeight: jest.fn(), onTaskCardHeight: jest.fn(),
   activeConversationTaskCount: 0, primaryConversationTask: undefined, primaryConversationTaskMessage: undefined,
   goSettings: jest.fn(), markChromeActive: jest.fn(), setShowOptions: jest.fn(), setComposerPanel: jest.fn(),
   confirmActionFromMessage: jest.fn(), repairAgentEvidenceFromMessage: jest.fn(), safeStopMessage: jest.fn(),
 }
 
 beforeEach(() => {
+  mockTheme = 'minimal'
   useChatStore.setState({ currentId: conversation.id, error: null })
   jest.mocked(cancelConversationTask).mockReset()
   jest.clearAllMocks()
@@ -58,16 +65,39 @@ it('reports the actual connection warning height and releases the reserved space
 
 it('keeps the workflow controls below a connection warning and returns them to the chrome when it clears', async () => {
   const health = { code: 'provider_missing' } as NonNullable<ChatActiveStatusLayerProps['providerHealth']>
-  const running = { ...props, primaryConversationTask: task, visualTopInset: 24, topChromeInset: 10, chromeHeight: 64, providerHealthTopOffset: 86 }
-  const view = await render(<ChatActiveStatusLayer {...running} providerHealth={health} providerHealthClearance={86 + 84 + 8} />)
+  const running = { ...props, primaryConversationTask: task, chromeAwareTopOffset: 106, taskCardTopOffset: 106, providerHealthTopOffset: 86 }
+  const view = await render(<ChatActiveStatusLayer {...running} providerHealth={health} taskCardTopOffset={86 + 84 + 8} />)
   const cancel = () => view.getByRole('button', { name: 'Cancel task' })
   expect(view.getByTestId('chat-provider-health-banner')).toHaveStyle({ top: 86 })
-  expect(cancel()).toHaveStyle({ top: 178 })
+  expect(view.getByTestId('chat-task-status-card')).toHaveStyle({ top: 178 })
   jest.mocked(cancelConversationTask).mockResolvedValue('superseded')
   await fireEvent.press(cancel())
   expect(cancelConversationTask).toHaveBeenCalledWith(expect.objectContaining({ task }))
   await view.rerender(<ChatActiveStatusLayer {...running} />)
-  expect(cancel()).toHaveStyle({ top: 106 })
+  expect(view.getByTestId('chat-task-status-card')).toHaveStyle({ top: 106 })
+})
+
+it.each([
+  ['minimal', true], ['monet', true], ['material', true], ['liquid-glass', true],
+  ['animal-island-ui', true], ['minimal', false],
+] as const)('measures and releases the %s workflow card (compact: %s)', async (theme, compactViewport) => {
+  mockTheme = theme
+  const view = await render(<ChatActiveStatusLayer {...props} primaryConversationTask={task} compactViewport={compactViewport} />)
+  await fireEvent(view.getByTestId('chat-task-status-card'), 'layout', { nativeEvent: { layout: { height: 61.2 } } })
+  expect(props.onTaskCardHeight).toHaveBeenLastCalledWith(62)
+  await view.rerender(<ChatActiveStatusLayer {...props} />)
+  expect(props.onTaskCardHeight).toHaveBeenLastCalledWith(0)
+})
+
+it('releases the task space while a program error replaces the card and measures again on dismissal', async () => {
+  const view = await render(<ChatActiveStatusLayer {...props} primaryConversationTask={task} />)
+  await fireEvent(view.getByTestId('chat-task-status-card'), 'layout', { nativeEvent: { layout: { height: 81 } } })
+  await act(() => useChatStore.getState().setError('Network unavailable'))
+  expect(view.queryByTestId('chat-task-status-card')).toBeNull()
+  expect(props.onTaskCardHeight).toHaveBeenLastCalledWith(0)
+  await fireEvent.press(view.getByRole('button', { name: 'Dismiss' }))
+  await fireEvent(view.getByTestId('chat-task-status-card'), 'layout', { nativeEvent: { layout: { height: 94 } } })
+  expect(props.onTaskCardHeight).toHaveBeenLastCalledWith(94)
 })
 
 it.each(['error', 'cancelled'] as const)('does not resurrect a projected %s when retry removes its message', async status => {

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
@@ -16,17 +17,36 @@ import { collectVisibleProcessTraces, getActiveTraceStageLabel, getActiveTraceTi
 
 const QUICK_TOOL_HIT_SLOP = { top: 8, right: 6, bottom: 8, left: 6 }
 
-export function ConversationTaskStatusCard(props: {
+type TaskStatusCardProps = {
   task: ConversationTaskActivityRecord
   taskCount: number
   message?: Message
   topOffset: number
+  onHeightChange: (height: number) => void
   compact: boolean
   cancelling: boolean
   onCancel: () => void
   onRepairAgentEvidence?: (message: Message) => void
   onConfirmAction?: (message: Message) => void
+}
+
+function TaskCardFrame({ topOffset, onHeightChange, elevation, children }: Pick<TaskStatusCardProps, 'topOffset' | 'onHeightChange'> & {
+  elevation: number
+  children: ReactNode
 }) {
+  return (
+    <View
+      testID="chat-task-status-card"
+      pointerEvents="box-none"
+      onLayout={event => onHeightChange(Math.ceil(event.nativeEvent.layout.height))}
+      style={{ position: 'absolute', top: topOffset, left: 14, right: 14, zIndex: 44, elevation }}
+    >
+      {children}
+    </View>
+  )
+}
+
+export function ConversationTaskStatusCard(props: TaskStatusCardProps) {
   const { colors, canonicalThemeId } = useAppTheme()
   if (canonicalThemeId !== 'minimal' && props.compact) return <CanonicalTaskStatusCard {...props} family={canonicalThemeId} />
   if (props.compact && colors.ui.family === 'monet') return <MonetTaskStatusCard {...props} />
@@ -35,13 +55,13 @@ export function ConversationTaskStatusCard(props: {
   return <SharedTaskStatusCard {...props} family={canonicalThemeId} />
 }
 
-function CanonicalTaskStatusCard(props: Parameters<typeof ConversationTaskStatusCard>[0] & { family: Exclude<CanonicalThemeId, 'minimal'> }) {
+function CanonicalTaskStatusCard(props: TaskStatusCardProps & { family: Exclude<CanonicalThemeId, 'minimal'> }) {
   const projection = useTaskStatusProjection(props)
   const { colors, design } = useAppTheme()
   const tone = colors.ui.tone.warning
   const glass = props.family === 'liquid-glass'
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', top: props.topOffset, left: 14, right: 14, zIndex: 44, elevation: glass ? 0 : 4 }}>
+    <TaskCardFrame topOffset={props.topOffset} onHeightChange={props.onHeightChange} elevation={glass ? 0 : 4}>
       <View testID={`chat-task-experience-${props.family}`} style={{ width: '100%', maxWidth: 520, alignSelf: 'center', padding: glass ? 8 : 0 }}>
         <View accessibilityRole="summary" accessibilityLabel={projection.t('chat.taskCardAccessibilityLabel')} style={{ minHeight: 62, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 9, borderRadius: glass || props.family === 'material' ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : props.family === 'material' ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: 1, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
           <View style={{ width: 32, height: 32, borderRadius: props.family === 'material' ? design.semantic.radius.medium : design.semantic.radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}><AppIcon name="workflow" color={tone.foreground} size={15} strokeWidth={appIconStroke.strong} /></View>
@@ -56,7 +76,7 @@ function CanonicalTaskStatusCard(props: Parameters<typeof ConversationTaskStatus
           <TaskCancelButton onCancel={props.onCancel} compact cancelling={props.cancelling} />
         </View>
       </View>
-    </View>
+    </TaskCardFrame>
   )
 }
 
@@ -65,22 +85,14 @@ function SharedTaskStatusCard({
   taskCount,
   message,
   topOffset,
+  onHeightChange,
   compact,
   cancelling,
   onCancel,
   onRepairAgentEvidence,
   onConfirmAction,
   family = 'minimal',
-}: {
-  task: ConversationTaskActivityRecord
-  taskCount: number
-  message?: Message
-  topOffset: number
-  compact: boolean
-  cancelling: boolean
-  onCancel: () => void
-  onRepairAgentEvidence?: (message: Message) => void
-  onConfirmAction?: (message: Message) => void
+}: TaskStatusCardProps & {
   family?: CanonicalThemeId
 }) {
   const { colors, isLiquidGlass } = useAppTheme()
@@ -90,7 +102,7 @@ function SharedTaskStatusCard({
   const borderColor = family === 'liquid-glass' ? colors.ui.semantic.chrome.border : colors.ui.semantic.chrome.border
   const tone = colors.ui.tone.warning
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', top: topOffset, left: 14, right: 14, zIndex: 44, elevation: isLiquidGlass ? 0 : 6 }}>
+    <TaskCardFrame topOffset={topOffset} onHeightChange={onHeightChange} elevation={isLiquidGlass ? 0 : 6}>
       <View
         style={{ width: '100%', maxWidth: 520, alignSelf: 'center' }}
       >
@@ -147,20 +159,8 @@ function SharedTaskStatusCard({
           </View>
         </View>
       </View>
-    </View>
+    </TaskCardFrame>
   )
-}
-
-type TaskStatusCardProps = {
-  task: ConversationTaskActivityRecord
-  taskCount: number
-  message?: Message
-  topOffset: number
-  compact: boolean
-  cancelling: boolean
-  onCancel: () => void
-  onRepairAgentEvidence?: (message: Message) => void
-  onConfirmAction?: (message: Message) => void
 }
 
 function useTaskStatusProjection({ task, taskCount, message, onRepairAgentEvidence, onConfirmAction }: Pick<TaskStatusCardProps, 'task' | 'taskCount' | 'message' | 'onRepairAgentEvidence' | 'onConfirmAction'>) {
@@ -197,7 +197,7 @@ function MinimalTaskStatusCard(props: TaskStatusCardProps) {
   const projection = useTaskStatusProjection(props)
   const tone = colors.ui.tone.warning
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', top: props.topOffset, left: 14, right: 14, zIndex: 44, elevation: 6 }}>
+    <TaskCardFrame topOffset={props.topOffset} onHeightChange={props.onHeightChange} elevation={6}>
       <View
         testID="chat-task-experience-minimal"
         style={{ width: '100%', maxWidth: 520, alignSelf: 'center' }}
@@ -215,7 +215,7 @@ function MinimalTaskStatusCard(props: TaskStatusCardProps) {
           <TaskCancelButton onCancel={props.onCancel} compact cancelling={props.cancelling} />
         </View>
       </View>
-    </View>
+    </TaskCardFrame>
   )
 }
 
@@ -224,7 +224,7 @@ function MonetTaskStatusCard(props: TaskStatusCardProps) {
   const projection = useTaskStatusProjection(props)
   const tone = colors.ui.tone.warning
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', top: props.topOffset, left: 14, right: 14, zIndex: 44, elevation: 6 }}>
+    <TaskCardFrame topOffset={props.topOffset} onHeightChange={props.onHeightChange} elevation={6}>
       <View
         testID="chat-task-experience-monet"
         style={{ width: '100%', maxWidth: 520, alignSelf: 'center' }}
@@ -242,7 +242,7 @@ function MonetTaskStatusCard(props: TaskStatusCardProps) {
           <TaskCancelButton onCancel={props.onCancel} compact cancelling={props.cancelling} />
         </View>
       </View>
-    </View>
+    </TaskCardFrame>
   )
 }
 
@@ -251,7 +251,7 @@ function MaterialTaskStatusCard(props: TaskStatusCardProps) {
   const projection = useTaskStatusProjection(props)
   const tone = colors.ui.tone.warning
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', top: props.topOffset, left: 14, right: 14, zIndex: 44, elevation: 6 }}>
+    <TaskCardFrame topOffset={props.topOffset} onHeightChange={props.onHeightChange} elevation={6}>
       <View
         testID="chat-task-experience-material"
         style={{ width: '100%', maxWidth: 520, alignSelf: 'center' }}
@@ -269,7 +269,7 @@ function MaterialTaskStatusCard(props: TaskStatusCardProps) {
           <TaskCancelButton onCancel={props.onCancel} compact cancelling={props.cancelling} />
         </View>
       </View>
-    </View>
+    </TaskCardFrame>
   )
 }
 

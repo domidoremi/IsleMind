@@ -21,19 +21,18 @@ export type ChatActiveStatusLayerProps = Pick<
   | 'providerHealth'
   | 'latestCompression'
   | 'compactViewport'
-  | 'visualTopInset'
-  | 'topChromeInset'
   | 'goSettings'
   | 'markChromeActive'
   | 'setShowOptions'
   | 'setComposerPanel'
 > & {
   activeConversationTaskCount: number
-  chromeHeight: number
+  chromeAwareTopOffset: number
+  taskCardTopOffset: number
+  onTaskCardHeight: (height: number) => void
   primaryConversationTask: ConversationTaskStatusState['primaryConversationTask']
   primaryConversationTaskMessage: ConversationTaskStatusState['primaryConversationTaskMessage']
   providerHealthTopOffset: number
-  providerHealthClearance: number
   onProviderHealthHeight: (height: number) => void
   confirmActionFromMessage: ChatActiveWorkspaceActions['confirmActionFromMessage']
   repairAgentEvidenceFromMessage: ChatActiveWorkspaceActions['repairAgentEvidenceFromMessage']
@@ -46,18 +45,17 @@ export function ChatActiveStatusLayer({
   providerHealth,
   latestCompression,
   compactViewport,
-  visualTopInset,
-  topChromeInset,
   goSettings,
   markChromeActive,
   setShowOptions,
   setComposerPanel,
   activeConversationTaskCount,
-  chromeHeight,
+  chromeAwareTopOffset,
+  taskCardTopOffset,
+  onTaskCardHeight,
   primaryConversationTask,
   primaryConversationTaskMessage,
   providerHealthTopOffset,
-  providerHealthClearance,
   onProviderHealthHeight,
   confirmActionFromMessage,
   repairAgentEvidenceFromMessage,
@@ -75,13 +73,17 @@ export function ChatActiveStatusLayer({
     ? conversationError
     : null
   const [programError, setProgramError] = useState<string | null>(incomingProgramError)
-  const chromeAwareTopOffset = visualTopInset + topChromeInset + chromeHeight + 8
+  const showTaskCard = Boolean(primaryConversationTask && !programError)
   const showCompressionBanner = Boolean(latestCompression?.metadata) && !programError && !primaryConversationTask && !providerHealth?.code
 
   useLayoutEffect(() => {
     setCancelling(false)
     return () => { pendingCancellation.current = null }
   }, [active, activeConversation.id, primaryConversationTask?.id, restoreRevision])
+
+  useLayoutEffect(() => {
+    if (!showTaskCard) onTaskCardHeight(0)
+  }, [showTaskCard, onTaskCardHeight])
 
   useEffect(() => {
     if (!providerHealth?.code || programError) onProviderHealthHeight(0)
@@ -146,12 +148,13 @@ export function ChatActiveStatusLayer({
         />
       ) : null}
 
-      {primaryConversationTask && !programError ? (
+      {primaryConversationTask && showTaskCard ? (
         <ConversationTaskStatusCard
           task={primaryConversationTask}
           taskCount={activeConversationTaskCount}
           message={primaryConversationTaskMessage}
-          topOffset={Math.max(providerHealthTopOffset, chromeAwareTopOffset, providerHealthClearance)}
+          topOffset={taskCardTopOffset}
+          onHeightChange={onTaskCardHeight}
           compact={compactViewport}
           cancelling={cancelling}
           onCancel={cancelPrimaryConversationTask}
