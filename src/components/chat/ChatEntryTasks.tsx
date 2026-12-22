@@ -26,6 +26,11 @@ export function ChatEntryTasks({ title, ready, hasProvider, draftPresence, compo
       style={[semantic.typography.headline, styles.center, { color: colors.text }]}>
       {ready ? title : t(hasProvider ? 'chat.noAvailableModels' : 'chat.noProviderConnected')}
     </Text>
+    {!ready && !composing && draftPresence === 'empty' ? (
+      <Text style={[semantic.typography.body, styles.center, { color: colors.textSecondary, maxWidth: 400 }]}>
+        {t(hasProvider ? 'chat.syncModelsBeforeChat' : 'settingsUx.startHint')}
+      </Text>
+    ) : null}
     {ready ? <View testID="chat-entry-task-choices" style={styles.choices}>
       {CHAT_PRESENTATION_CATALOG.starters.map(starter => <IslePressable key={starter.id} testID={`chat-entry-task-${starter.id}`}
         accessibilityRole="button" haptic onPress={() => onStarter(starter)}
