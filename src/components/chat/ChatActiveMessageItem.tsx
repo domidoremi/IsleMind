@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { memo, useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MotiView } from 'moti'
 import { router } from 'expo-router'
@@ -107,15 +107,14 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   isRewinding = false,
 }: ChatActiveMessageItemProps) {
   const { t } = useTranslation()
-  const [previewAttemptId, setPreviewAttemptId] = useState<string>()
-  const previousSelectedMessageId = useRef(selectedMessage.id)
+  const [preview, setPreview] = useState<{ selectedId: string; attemptId: string }>()
+  const previewAttempt = preview && (multiSelectActive || preview.selectedId === selectedMessage.id)
+    ? answerGroup?.messages.find(item => item.id === preview.attemptId) : undefined
   const selectedAnswer = multiSelectActive ? answerGroup?.messages.find(item => selectedMessageIds.has(item.id)) : undefined
-  const message = linkedMessage ?? answerGroup?.messages.find(item => item.id === previewAttemptId) ?? selectedAnswer ?? selectedMessage
+  const message = linkedMessage ?? previewAttempt ?? selectedAnswer ?? selectedMessage
   useEffect(() => {
-    if (multiSelectActive || previousSelectedMessageId.current === selectedMessage.id) return
-    previousSelectedMessageId.current = selectedMessage.id
-    setPreviewAttemptId(undefined)
-  }, [multiSelectActive, selectedMessage.id])
+    if (preview && !previewAttempt) setPreview(undefined)
+  }, [preview, previewAttempt])
   const isDraftConversation = useChatStore(state => state.draftConversationIds.has(conversationId))
   const capturedProvider = useSettingsStore((state) => message.providerId
     ? state.providers.find((item) => item.id === message.providerId)
@@ -134,7 +133,8 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     try {
       await useChatStore.getState().selectAnswerVersion(conversationId, item.id)
       if (!isCurrent()) return
-      setPreviewAttemptId(undefined)
+      // A different attempt may have been opened while the selection was saving.
+      setPreview(current => current === preview ? undefined : current)
       onDismissLink?.()
     } catch {
       if (!isCurrent()) return
@@ -261,7 +261,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
       {linkedMessage && onDismissLink ? <ChatMessageFocusNotice preview={message.id !== selectedMessage.id}
         canSelect={message.id !== selectedMessage.id && message.status === 'done'} disabled={answerBusy || multiSelectActive}
         dismissDisabled={multiSelectActive && message.id !== selectedMessage.id}
-        onSelect={() => void selectAnswer(message)} onDismiss={() => { setPreviewAttemptId(undefined); onDismissLink() }} /> : null}
+        onSelect={() => void selectAnswer(message)} onDismiss={() => { setPreview(undefined); onDismissLink() }} /> : null}
       <MessageBubble
         conversationId={conversationId}
         message={message}
@@ -367,11 +367,12 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onDelete={deleteMessage}
         onConfigure={openAgentWorkflowSettings}
       />
-      {answerGroup ? <AnswerVersionNavigator group={answerGroup} displayedMessage={message} busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={!!linkedMessage}
+      {answerGroup ? <AnswerVersionNavigator key={answerGroup.rootId} group={answerGroup} displayedMessage={message}
+        busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={!!linkedMessage}
         onStop={() => void stopAnswer()}
         onPreviewAttempt={item => {
           onActionMessageChange(null)
-          setPreviewAttemptId(item?.id)
+          setPreview(item ? { selectedId: selectedMessage.id, attemptId: item.id } : undefined)
           onDismissLink?.()
         }}
         onSelect={item => void selectAnswer(item)} /> : null}

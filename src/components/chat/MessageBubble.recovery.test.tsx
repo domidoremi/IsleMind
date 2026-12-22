@@ -352,6 +352,30 @@ function ActiveMessageFixture({ answer, conversationId = props.conversationId, n
     startMessageMultiSelect={noop} {...navigation} />
 }
 
+it('retains expanded history within a turn and resets it when a recycled row changes turns', async () => {
+  function row(rootId: string, version: number, multiSelectActive = false) {
+    const first: Message = { id: rootId, role: 'assistant', status: 'done', content: rootId + ' first', timestamp: 1 }
+    const second: Message = { ...first, id: rootId + '-second', answerVersionOf: rootId, content: rootId + ' second' }
+    const stopped: Message = { ...second, id: rootId + '-stopped', status: 'cancelled', model: rootId + ' model', content: rootId + ' partial' }
+    const selected = version === 1 ? first : second
+    return <ActiveMessageFixture answer={selected} navigation={{ multiSelectActive,
+      answerGroup: { rootId, messages: [first, second, stopped], selected } }} />
+  }
+  const view = await render(row('A', 1))
+  try {
+    await fireEvent.press(view.getByText('answerVersions.attempts'))
+    await view.rerender(row('A', 2))
+    await fireEvent.press(view.getByText('A model'))
+    expect(view.getByText('A partial')).toBeVisible()
+    await view.rerender(row('B', 1, true))
+    expect(view.getByText('B first')).toBeVisible()
+    expect(view.queryByText('B model')).toBeNull()
+    await view.rerender(row('A', 2, true))
+    expect(view.getByText('A second')).toBeVisible()
+    expect(view.queryByText('A partial')).toBeNull()
+  } finally { await view.unmount() }
+})
+
 it.each(['selected preview', 'selected current', 'busy preview'] as const)('keeps linked preview selection visible before returning (%s)', async mode => {
   const preview: Message = { ...message, id: 'old-answer', status: 'done', content: 'Earlier synthetic answer.' }
   const answer: Message = { ...preview, id: 'current-answer', answerVersionOf: preview.id, content: 'Current synthetic answer.', timestamp: 2 }

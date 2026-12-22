@@ -808,9 +808,12 @@ it.each([
   }
 }, 15000)
 
-it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
-  (['resolve', 'reject'] as const).map(outcome => ({ navigation, outcome })),
-))('retires answer-selection feedback after its actual route is $navigation and returns before $outcome', async ({ navigation, outcome }) => {
+it.each([
+  ...(['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+    (['resolve', 'reject'] as const).map(outcome => ({ navigation, outcome })),
+  ),
+  { navigation: 'same chat', outcome: 'resolve' } as const,
+])('protects current feedback and newer previews when selection settles ($navigation, $outcome)', async ({ navigation, outcome }) => {
   mockSingleMessageActions = true
   const previous = useChatStore.getState()
   const source = conversation('source'), next = conversation('next')
