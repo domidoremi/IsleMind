@@ -44,7 +44,8 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const threshold = settings.remoteCompactThreshold ?? 0.8
   const [task, setTask] = useState<'edit' | 'apply'>()
   const [form, setForm] = useState<ScenePlanForm>()
-  const [base, setBase] = useState<{ signature: string; plan: ScenePlan | null }>()
+  // Captures and conflict copies already contain unsaved work; a blank new plan does not.
+  const [base, setBase] = useState<{ cleanSignature: string | null; plan: ScenePlan | null }>()
   const baseline = useRef(base)
   function updateBase(value: typeof base) { baseline.current = value; setBase(value) }
   const [selected, setSelected] = useState<ScenePlan>()
@@ -97,7 +98,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const dialog = useIsleDialog()
   const leave = useSettingsLeave()
   const signature = JSON.stringify(form)
-  const dirty = !!form && !!base && (base.plan === null || signature !== base.signature)
+  const dirty = !!form && !!base && signature !== base.cleanSignature
   const formConflict = !busy && !!form && !!base && scenePlanVersion(plans.find(plan => plan.id === form.plan.id)) !== scenePlanVersion(base.plan)
   const valid = form ? scenePlanFromForm(form, catalog) : undefined
   const stale = previewInvalid || !!preview && scenePlanVersion(plans.find(plan => plan.id === preview.plan.id)) !== scenePlanVersion(preview.plan)
@@ -109,11 +110,11 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     if (draftSnapshot.current.signature !== signature) draftSnapshot.current = { signature, captureIntent: latestCapture.current }
     setForm(value)
   }
-  function clearDraft() { updateForm(undefined); updateBase(undefined); setFeedback(undefined) }
+  function clearDraft() { updateForm(undefined); updateBase(undefined); setTask(undefined); setFeedback(undefined) }
   const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, draftSnapshot.current, () => draftSnapshot.current, () => {
     const currentBase = baseline.current
     const currentSignature = draftSnapshot.current.signature
-    return currentSignature !== undefined && !!currentBase && (currentBase.plan === null || currentSignature !== currentBase.signature)
+    return currentSignature !== undefined && !!currentBase && currentSignature !== currentBase.cleanSignature
   })
 
   useEffect(() => {
@@ -129,7 +130,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = plan ?? { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration: {} }
     const next = scenePlanToForm(source, threshold)
-    updateForm(next); updateBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
+    updateForm(next); updateBase({ cleanSignature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
     setTask('edit'); setPreview(undefined); setApplied(undefined); setFeedback(undefined)
   }
   async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string,
@@ -161,7 +162,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration }
     const next = scenePlanToForm(source, threshold)
-    updateForm(next); updateBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
+    updateForm(next); updateBase({ cleanSignature: null, plan: null }); setTask('edit')
     setTarget({ kind: 'conversation', conversationId: sourceId })
     setSelected(undefined); setPreview(undefined); setApplied(undefined); setPreviewInvalid(false)
   }
@@ -247,7 +248,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton testID="scene-save-as-new" label={t('scenes.saveAsNew')} disabled={busy || plans.length >= SCENE_PLAN_LIMIT}
         onPress={() => {
           const next = { ...form, plan: { ...form.plan, id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, revision: 1 } }
-          updateForm(next); updateBase({ signature: JSON.stringify(next), plan: null }); setFeedback(undefined)
+          updateForm(next); updateBase({ cleanSignature: null, plan: null }); setFeedback(undefined)
         }} />
     </View> : null}
     <ScenePlanEditor form={form} catalog={catalog} catalogFailed={catalogFailed} providers={providers}
@@ -259,9 +260,9 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton testID="scene-save" label={t('common.save')} tone="primary" busy={busy} disabled={!valid || busy || formConflict || !base}
         onPress={() => { if (valid && base) void operation(async signal => {
           await savePlan(valid, base.plan)
-          if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.saved', error: false }) }
+          if (!signal.aborted) { clearDraft(); setFeedback({ key: 'scenes.saved', error: false }) }
         }, 'scenes.saveFailed') }} />
-      <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void leave(() => { clearDraft(); setTask(undefined) })} />
+      <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void leave(clearDraft)} />
       {base?.plan ? <IsleButton testID="scene-delete" label={t('common.delete')} tone="danger" disabled={busy}
         onPress={() => void operation(async signal => {
           const controller = new AbortController()
@@ -272,7 +273,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
               || controller.signal.aborted || signal.aborted) return
           } finally { if (confirmation.current === controller) confirmation.current = undefined }
           await removePlan(form.plan.id, base.plan!)
-          if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.deleted', error: false }) }
+          if (!signal.aborted) { clearDraft(); setFeedback({ key: 'scenes.deleted', error: false }) }
         }, 'scenes.deleteFailed')} /> : null}
     </View>
   </View> : null

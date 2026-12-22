@@ -302,6 +302,37 @@ it('retires the failed draft feedback after the workspace Back discard guard app
   expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
 })
 
+it('returns to the scene list after approving a draft discard from another model tab', async () => {
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Unpublished scene')
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('model-environment-routing'))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished scene')
+  await fireEvent.press(view.getByTestId('model-environment-routing'))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(view.getByTestId('settings-task-edit')).toBeOnTheScreen()
+  expect(view.getByTestId('scene-edit-original-scene')).toBeOnTheScreen()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('lets a blank new scene close without a warning but protects a captured configuration before typing', async () => {
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.press(view.getByTestId('workspace-back'))
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(view.getByTestId('settings-task-edit')).toBeOnTheScreen()
+
+  await view.rerender(workspace({ conversationId: conversation.id, captureOnOpen: true }))
+  await waitFor(() => expect(view.getByTestId('scene-editor')).toBeOnTheScreen())
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('workspace-back'))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(view.getByTestId('scene-editor')).toBeOnTheScreen()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+})
+
 it('clears a failed unchanged editor when cancel closes it without a discard confirmation', async () => {
   const view = await screen()
   await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
