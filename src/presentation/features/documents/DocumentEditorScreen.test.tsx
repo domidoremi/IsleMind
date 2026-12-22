@@ -2416,6 +2416,58 @@ it.each(['succeeds', 'fails'] as const)('keeps the current source read when a re
   }
 })
 
+it('keeps reading a revision source while editing instructions and refreshing or changing models', async () => {
+  const f = fixture()
+  const first = f.port.listTargets()[0]
+  const second = { ...first, providerId: 'second', providerName: 'Second', model: 'other', upstreamModel: 'other' }
+  jest.mocked(f.port.listTargets).mockReturnValue([first, second])
+  const pending = deferred<DocumentRevisionSource>()
+  jest.mocked(f.port.readSource).mockReturnValueOnce(pending.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const generate = retainedPress(view.getByRole('button', { name: 'documents.revision.generate' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    const signal = jest.mocked(f.port.readSource).mock.calls[0][2]
+    const instruction = 'Compare the latest figures.'
+    await fireEvent.changeText(view.getByTestId('document-revision-instruction'), instruction)
+    expect(signal.aborted).toBe(false)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.refreshModels' }))
+    await fireEvent.press(view.getByRole('button', { name: 'Second · other' }))
+    expect(signal.aborted).toBe(false)
+    expect(view.getByRole('button', { name: 'documents.revision.generate' })).toBeDisabled()
+    await act(() => generate())
+    expect(f.port.propose).not.toHaveBeenCalled()
+    await act(() => pending.resolve(f.source))
+    expect(view.getByTestId('document-revision-source-cite')).toHaveTextContent(f.source.text)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ instruction, target: second, sources: [f.source] }), expect.any(AbortSignal))
+    expect(f.port.readSource).toHaveBeenCalledTimes(1)
+  } finally { await act(() => pending.resolve(f.source)); await view.unmount() }
+})
+
+it('keeps reading a second revision source when including the first, without auto-including the second', async () => {
+  const f = fixture()
+  const second = { ...f.source, citationId: 'second', documentId: 'source-2', title: 'Other', text: 'Preview only' }
+  f.durable().origin?.citations.push({ id: 'second', type: 'knowledge', title: second.title, documentId: second.documentId })
+  const pending = deferred<DocumentRevisionSource>()
+  jest.mocked(f.port.readSource).mockResolvedValueOnce(f.source).mockReturnValueOnce(pending.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getAllByRole('button', { name: 'documents.revision.readSource' })[0])
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    expect(jest.mocked(f.port.readSource).mock.calls[1][2].aborted).toBe(false)
+    expect(view.getByRole('button', { name: 'documents.revision.generate' })).toBeDisabled()
+    await act(() => pending.resolve(second))
+    expect(view.getByTestId('document-revision-source-second')).toHaveTextContent(second.text)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ sources: [f.source] }), expect.any(AbortSignal))
+  } finally { await act(() => pending.resolve(second)); await view.unmount() }
+})
+
 it('reads only on demand and sends a source only after an explicit include selection', async () => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)

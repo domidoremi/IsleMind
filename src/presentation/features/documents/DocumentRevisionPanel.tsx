@@ -76,13 +76,17 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     })
   }, [port, updateInputs])
 
-  const cancel = useCallback(() => {
+  const cancelGeneration = useCallback(() => {
     if (operation.current) {
       operation.current.abort(); operation.current = null
       setRunning(false); setError('cancelled')
     }
-    sourceRead.current?.abort(); sourceRead.current = null; setReading(undefined)
   }, [])
+
+  const cancel = useCallback(() => {
+    cancelGeneration()
+    sourceRead.current?.abort(); sourceRead.current = null; setReading(undefined)
+  }, [cancelGeneration])
 
   useLayoutEffect(() => {
     activeRequestVisit.current = open ? requestVisit : null
@@ -116,12 +120,13 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     }
   }, [cancel])
 
-  function refreshTargets() { cancel(); setProposal(undefined); loadTargets(false) }
+  // Input changes invalidate the proposal, but a source read only depends on its citation and origin.
+  function invalidate() { cancelGeneration(); setProposal(undefined); setError(undefined) }
+  function refreshTargets() { invalidate(); loadTargets(false) }
   function toggleOpen() {
     cancel(); setProposal(undefined); setError(undefined)
     setOpen(!open)
   }
-  function invalidate() { cancel(); setProposal(undefined); setError(undefined) }
 
   async function read(citationId: string) {
     if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || !draft.origin || latest.current.disabled || sourceRead.current || operation.current) return
