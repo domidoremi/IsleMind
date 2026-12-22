@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import * as Clipboard from 'expo-clipboard'
 import { router, Stack, useLocalSearchParams } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
@@ -14,7 +14,7 @@ import { useDocumentEditorController } from '@/presentation/features/documents/u
 import { speakText } from '@/services/speech'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import { writeClipboardText } from '@/platform/native/clipboard'
-import type { Conversation, Message } from '@/types/chatContracts'
+import type { Attachment, Conversation, Message } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 import { ContextCapacitySheet } from './ContextCapacitySheet'
 import { MessageBubble } from './MessageBubble'
@@ -42,7 +42,12 @@ const mockUsageStatistics = jest.fn<Promise<UsageStatisticsSnapshot>, [UsageReco
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({
-  t: (key: string, values?: { reason?: string }) => key === 'messageBubble.pausedResponseReason' ? `Paused: ${values?.reason}` : key,
+  t: (key: string, values?: { reason?: string; name?: string; number?: number }) => {
+    if (key === 'messageBubble.pausedResponseReason') return `Paused: ${values?.reason}`
+    if (key === 'chat.savedDocuments.readSnapshot') return `Read document · ${values?.name}`
+    if (key === 'documents.sameTimeNumber') return `Document ${values?.number}`
+    return key
+  },
   i18n: { language: 'en' },
 }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockFamily), canonicalThemeId: mockFamily }) }))
@@ -95,8 +100,8 @@ jest.mock('@/components/ui/isle', () => {
     IslePressable: Pressable,
     IsleInput: TextInput,
     IslePanel: ({ children }: any) => <View>{children}</View>,
-    IsleButton: ({ label, onPress, testID, disabled }: any) =>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} testID={testID} disabled={disabled} />,
+    IsleButton: ({ label, onPress, testID, disabled, accessibilityState }: any) =>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={accessibilityState} onPress={onPress} testID={testID} disabled={disabled} />,
     useIsleDialog: () => ({ confirm: async () => false }),
     ISLE_MIN_TOUCH_TARGET: 44,
   }
@@ -234,7 +239,7 @@ it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGE
   const original = JSON.stringify({ saved, user })
   const view = await render(<MessageBubble {...props} message={user} />)
   try {
-    await fireEvent.press(view.getByRole('button', { name: 'chat.savedDocuments.readSnapshot' }))
+    await fireEvent.press(view.getByRole('button', { name: 'Read document · Captured title' }))
     expect(view.getByTestId('message-document-text').props.children).toBe(textSnapshot.text)
     expect(view.getByText(textSnapshot.title)).toBeVisible()
     await fireEvent.press(view.getByRole('button', { name: 'source.savedSourceDetails' }))
@@ -247,6 +252,49 @@ it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGE
     expect(get).toHaveBeenCalledTimes(1)
     expect(get).toHaveBeenCalledWith(saved.id, {})
     expect(JSON.stringify({ saved, user })).toBe(original)
+  } finally { await view.unmount() }
+})
+
+function retainedDocument(documentId: string, title: string, text: string): Attachment {
+  return { id: `saved-document:${documentId}`, type: 'text', uri: '', name: title, mimeType: 'text/plain', size: text.length,
+    textSnapshot: { schema: 'islemind.document-attachment.v1', documentId, revision: `rev-${text}`, title, text, updatedAt: 100 } }
+}
+
+it('distinguishes equivalent snapshot titles in attachment order and keeps the full heading scrollable', async () => {
+  const title = 'Café ' + '資料'.repeat(110)
+  const secondTitle = title.normalize('NFD')
+  const user: Message = { ...message, role: 'user', status: 'done', content: 'Compare', attachments: [
+    retainedDocument('z', title, 'first'), retainedDocument('other', 'Notes', 'notes'), retainedDocument('a', secondTitle, 'second'),
+  ] }
+  const view = await render(<MessageBubble {...props} message={user} />)
+  try {
+    expect(view.getByRole('button', { name: 'Read document · Notes' })).toBeEnabled()
+    await fireEvent.press(view.getByRole('button', { name: `Document 2 · Read document · ${secondTitle}` }))
+    const content = within(view.getByTestId('message-document-scroll'))
+    expect(content.getByRole('header', { name: secondTitle })).toBeVisible()
+    expect(content.getByText('second')).toBeVisible()
+    expect(content.queryByRole('button', { name: 'common.close' })).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'source.savedSourceDetails', expanded: false }))
+    expect(view.getByRole('button', { name: 'source.savedSourceDetails', expanded: true })).toBeVisible()
+    expect(view.getByText('rev-second')).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'common.close' }))
+    await fireEvent.press(view.getByRole('button', { name: `Document 1 · Read document · ${title}` }))
+    expect(view.getByTestId('message-document-text').props.children).toBe('first')
+    expect(view.queryByText('rev-first')).toBeNull()
+  } finally { await view.unmount() }
+})
+
+it('closes the snapshot reader when a recycled bubble shows the same document in another message', async () => {
+  const user: Message = { ...message, id: 'before', role: 'user', status: 'done', content: 'Read', attachments: [retainedDocument('a', 'Notes', 'before')] }
+  const view = await render(<MessageBubble {...props} message={user} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'Read document · Notes' }))
+    expect(view.getByTestId('message-document-text').props.children).toBe('before')
+    const next = { ...user, id: 'after', attachments: [retainedDocument('a', 'Notes', 'after')] }
+    await view.rerender(<MessageBubble {...props} message={next} />)
+    expect(view.queryByTestId('message-document-reader')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'Read document · Notes' }))
+    expect(view.getByTestId('message-document-text').props.children).toBe('after')
   } finally { await view.unmount() }
 })
 

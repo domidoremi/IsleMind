@@ -18,33 +18,37 @@ export function MessageTextAttachments({ attachments }: { attachments: readonly 
   const { t, i18n } = useTranslation()
   const insets = useSafeAreaInsets()
   const { height } = useWindowDimensions()
-  const [selected, setSelected] = useState<string>()
+  const [selected, setSelected] = useState<number>()
   const [details, setDetails] = useState(false)
-  const items = attachments.filter(item => item.textSnapshot)
-  const snapshot = items.find(item => item.id === selected)?.textSnapshot
+  const items = attachments.flatMap(({ id, textSnapshot }) => textSnapshot
+    ? [{ id, snapshot: textSnapshot, titleKey: textSnapshot.title.trim().normalize('NFC') }] : [])
+  const snapshot = selected === undefined ? undefined : items[selected]?.snapshot
   const typography = colors.design!.semantic.typography
   if (!items.length) return null
   return <View style={{ gap: 6, marginBottom: 8 }}>
-    {items.map(item => <IsleButton key={item.id} testID={`message-document-${item.id}`} compact
-      label={t('chat.savedDocuments.readSnapshot', { name: item.textSnapshot!.title })} onPress={() => { setDetails(false); setSelected(item.id) }} />)}
+    {items.map((item, index) => {
+      const peers = items.filter(other => other.titleKey === item.titleKey)
+      const label = t('chat.savedDocuments.readSnapshot', { name: item.snapshot.title })
+      const ordinal = peers.length > 1 ? t('documents.sameTimeNumber', { number: peers.indexOf(item) + 1 }) : undefined
+      return <IsleButton key={`${index}:${item.id}`} testID={`message-document-${item.id}`} compact
+        label={ordinal ? `${ordinal} · ${label}` : label} onPress={() => { setDetails(false); setSelected(index) }} />
+    })}
     {snapshot ? <Modal visible transparent animationType="none" onRequestClose={() => setSelected(undefined)}>
       <View testID="message-document-reader" accessibilityViewIsModal style={{ flex: 1, justifyContent: 'flex-end', alignItems: 'center' }}>
         <AppBackdrop onPress={() => setSelected(undefined)} style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }]} />
         <WorkspaceSurface role="reading" style={{ width: '100%', maxWidth: 760, height: Math.max(160, height - insets.top - 32),
           backgroundColor: colors.ui.semantic.surface.base, padding: 16, paddingBottom: Math.max(16, insets.bottom), gap: 12 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text accessibilityRole="header" style={[typography.title, { flex: 1, color: colors.text }]}>{snapshot.title}</Text>
-            <IsleButton compact label={t('common.close')} onPress={() => setSelected(undefined)} />
-          </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 20 }}>
+          <ScrollView testID="message-document-scroll" style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ gap: 12, paddingBottom: 20 }}>
+            <Text accessibilityRole="header" selectable style={[typography.title, { color: colors.text }]}>{snapshot.title}</Text>
             <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('chat.savedDocuments.snapshotNotice')}</Text>
-            <IsleButton compact label={t('source.savedSourceDetails')} onPress={() => setDetails(value => !value)} />
+            <IsleButton compact label={t('source.savedSourceDetails')} accessibilityState={{ expanded: details }} onPress={() => setDetails(value => !value)} />
             {details ? <View style={{ gap: 6 }}>
               <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{documentDateLabel(snapshot.updatedAt, i18n.language)} · {snapshot.documentId}</Text>
               <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{snapshot.revision}</Text>
             </View> : null}
             <Text selectable testID="message-document-text" style={[typography.body, { color: colors.text }]}>{snapshot.text}</Text>
           </ScrollView>
+          <IsleButton compact block label={t('common.close')} onPress={() => setSelected(undefined)} />
         </WorkspaceSurface>
       </View>
     </Modal> : null}

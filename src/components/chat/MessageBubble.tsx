@@ -882,7 +882,9 @@ function MessageBody({
           {t('messageBubble.attachmentCount', { count: message.attachments.length })}
         </Text>
       ) : null}
-      {message.attachments?.some(item => item.textSnapshot) ? <MessageTextAttachments attachments={message.attachments} /> : null}
+      {message.attachments?.some(item => item.textSnapshot) ? (
+        <MessageTextAttachments key={`${conversationId}:${message.id}`} attachments={message.attachments} />
+      ) : null}
       <RenderGuard label={t('messageBubble.messageContent')} fallbackText={displayText} compact>
         {displayText ? (
           <MessageBodyReveal active={isStreamingContent}>
