@@ -28,6 +28,97 @@ async function setup(loadSummaryPage: ConversationSummaryReader['loadSummaryPage
     onClose={onClose} onSelect={onSelect} onOpenChat={onOpenChat} />) }
 }
 
+function retainedPress(element: ReturnType<Awaited<ReturnType<typeof render>>['getByRole']>): () => void {
+  let fiber = element.unstable_fiber
+  while (fiber !== null) {
+    const props: unknown = fiber.memoizedProps
+    if (props && typeof props === 'object' && 'onPress' in props && typeof props.onPress === 'function') {
+      const handler = props.onPress
+      return () => { handler() }
+    }
+    if (fiber.return === null || typeof fiber.return.type === 'string') break
+    fiber = fiber.return
+  }
+  throw new Error('Press handler unavailable')
+}
+
+it('distinguishes same-day titles across pages by local time, including ties and unnamed sources', async () => {
+  const now = new Date(2026, 3, 28, 10, 41, 35).getTime()
+  const row = (id: string, title: string, updatedAt: number) => ({ id, title, updatedAt })
+  const recent = row('recent', 'Résumé', now)
+  const older = row('older', ' Résumé '.normalize('NFD'), now - 1000)
+  const load = jest.fn(async ({ cursor }: ConversationSummaryPageInput = {}) => cursor
+    ? { summaries: [recent, older, row('blank-1', ' ', 0), row('blank-2', '', 0)], hasMore: false }
+    : { summaries: [recent, row('unique', 'Budget', now)], hasMore: true, nextCursor: 'older' })
+  const { view, onSelect } = await setup(load)
+  try {
+    const date = new Date(now).toLocaleDateString('en')
+    const time = (value: number) => new Date(value).toLocaleTimeString('en')
+    const item = (id: string) => view.getByTestId('agent-task-source-' + id)
+    expect(within(item('recent')).getByText(date)).toBeTruthy()
+    await fireEvent.press(view.getByTestId('agent-task-sources-more'))
+    expect(within(item('unique')).getByText(date)).toBeTruthy()
+    expect(within(item('recent')).getByText(date + ' · ' + time(now))).toBeTruthy()
+    expect(within(item('older')).getByText(date + ' · ' + time(now - 1000))).toBeTruthy()
+    const tied = new Date(0).toLocaleDateString('en') + ' · ' + time(0)
+    expect(within(item('blank-1')).getByText(tied + ' · 1/2')).toBeTruthy()
+    expect(within(item('blank-2')).getByText(tied + ' · 2/2')).toBeTruthy()
+    expect(view.getByRole('button', { name: 'conversation.untitled, ' + tied + ' · 2/2' })).toBe(item('blank-2'))
+    await fireEvent.press(item('blank-2'))
+    expect(onSelect.mock.calls).toEqual([['blank-2']])
+    expect(load).toHaveBeenCalledTimes(2)
+  } finally { await view.unmount() }
+})
+
+it('ignores presses retained across a search round trip and lets the new row win', async () => {
+  let current = 'previous'
+  const { view, onSelect } = await setup(async () => ({ summaries: [summary(current, 'Budget')], hasMore: false }))
+  try {
+    const choosePrevious = retainedPress(view.getByTestId('agent-task-source-previous'))
+    await fireEvent.changeText(view.getByLabelText('taskExperience.searchSource'), 'other')
+    current = 'current'
+    await fireEvent.press(view.getByRole('button', { name: 'common.clearSearch' }))
+    const row = await view.findByTestId('agent-task-source-current')
+    await act(choosePrevious)
+    expect(onSelect).not.toHaveBeenCalled()
+    await fireEvent.press(row)
+    expect(onSelect.mock.calls).toEqual([['current']])
+  } finally { await view.unmount() }
+})
+
+it('invalidates a retained empty-state action as soon as the search changes, before render', async () => {
+  const { view, onOpenChat } = await setup(async () => ({ summaries: [], hasMore: false }))
+  try {
+    const open = retainedPress(view.getByRole('button', { name: 'taskExperience.goToChat' }))
+    await act(() => {
+      view.getByLabelText('taskExperience.searchSource').props.onChangeText('report')
+      open()
+    })
+    expect(onOpenChat).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.clearSearch' }))
+    await fireEvent.press(view.getByRole('button', { name: 'taskExperience.goToChat' }))
+    expect(onOpenChat).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('ignores a delayed previous-page command instead of getting stuck loading its already-used cursor', async () => {
+  const load = jest.fn(async ({ cursor }: ConversationSummaryPageInput = {}) => ({
+    summaries: [summary(cursor ?? 'first', 'Page ' + (cursor ?? 'first'))], hasMore: cursor !== 'last',
+    nextCursor: cursor ? 'last' : 'second',
+  }))
+  const { view } = await setup(load)
+  try {
+    const more = () => view.getByTestId('agent-task-sources-more')
+    const previous = retainedPress(more())
+    await fireEvent.press(more())
+    expect(view.getByText('Page second')).toBeTruthy()
+    await act(previous)
+    await fireEvent.press(more())
+    expect(view.getByText('Page last')).toBeTruthy()
+    expect(load.mock.calls.map(([input]) => input?.cursor)).toEqual([undefined, 'second', 'last'])
+  } finally { await view.unmount() }
+})
+
 it.each([
   { name: 'an invalid future date', updatedAt: Number.MAX_SAFE_INTEGER, expected: '—' },
   { name: 'an invalid past date', updatedAt: -Number.MAX_SAFE_INTEGER, expected: '—' },

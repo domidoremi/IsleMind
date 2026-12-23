@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTranslation } from 'react-i18next'
@@ -17,6 +17,38 @@ import { normalizeSearchText } from '@/utils/text'
 const SOURCE_PAGE_SIZE = 24
 const SOURCE_SEARCH_DELAY_MS = 150
 
+const searchKey = (text: string) => normalizeSearchText(text).normalize('NFC')
+
+/** Show extra precision only when loaded titles and dates collide, without reading messages. */
+function sourceDateLabels(rows: readonly ConversationSummary[], untitledTitle: string, locale?: string): string[] {
+  if (!rows.length) return []
+  const dates = new Intl.DateTimeFormat(locale)
+  const labels = rows.map(({ updatedAt }) => {
+    const date = new Date(updatedAt)
+    return Number.isFinite(date.getTime()) ? dates.format(date) : '—'
+  })
+  function collisions(indices: number[]) {
+    const groups = new Map<string, number[]>()
+    for (const index of indices) {
+      const key = JSON.stringify([searchKey(rows[index].title.trim() || untitledTitle), labels[index]])
+      const group = groups.get(key)
+      if (group) group.push(index)
+      else groups.set(key, [index])
+    }
+    return [...groups.values()].filter(group => group.length > 1)
+  }
+  const repeated = collisions([...rows.keys()]).flat()
+  if (!repeated.length) return labels
+  const times = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+  for (const index of repeated) {
+    if (labels[index] !== '—') labels[index] += ' · ' + times.format(rows[index].updatedAt)
+  }
+  for (const group of collisions(repeated)) {
+    group.forEach((index, order) => { labels[index] += ` · ${order + 1}/${group.length}` })
+  }
+  return labels
+}
+
 /** The picker reads saved conversations without changing the selected chat or History's pagination. */
 export function AgentTaskSourcePicker({ repository, onClose, onSelect, onOpenChat }: {
   repository: ConversationSummaryReader
@@ -31,7 +63,8 @@ export function AgentTaskSourcePicker({ repository, onClose, onSelect, onOpenCha
   const moved = useRef(false)
   const titleRef = useRef<View>(null)
   const searchRef = useRef<TextInput>(null)
-  const needle = normalizeSearchText(query)
+  const needle = searchKey(query)
+  const requested = useRef(needle)
   const untitledTitle = t('conversation.untitled')
   const web = Platform.OS === 'web'
   const dialogLabel = t('taskExperience.chooseSource')
@@ -60,13 +93,15 @@ export function AgentTaskSourcePicker({ repository, onClose, onSelect, onOpenCha
               {color => <AppIcon name="close" size={18} color={color} />}
             </IsleIconButton>
           </View>
-          <IsleSearchField testID="agent-task-source-search" inputRef={searchRef} value={query} onChangeText={setQuery}
+          <IsleSearchField testID="agent-task-source-search" inputRef={searchRef} value={query}
+            onChangeText={text => { requested.current = searchKey(text); setQuery(text) }}
             onClear={web ? () => searchRef.current?.focus() : undefined}
             maxLength={200} autoCorrect={false} autoCapitalize="none" clearAccessibilityLabel={t('common.clearSearch')}
             placeholder={t('taskExperience.searchSource')} accessibilityLabel={t('taskExperience.searchSource')} />
           {/* Only the results reset on a new search; the input keeps focus and selection. */}
           <AgentTaskSourceResults key={JSON.stringify([needle, untitledTitle])} repository={repository}
-            query={needle} untitledTitle={untitledTitle} titleRef={titleRef} onSelect={id => move(() => onSelect(id))} onOpenChat={() => move(onOpenChat)} />
+            query={needle} untitledTitle={untitledTitle} titleRef={titleRef} isCurrent={() => !moved.current && requested.current === needle}
+            onSelect={id => move(() => onSelect(id))} onOpenChat={() => move(onOpenChat)} />
         </View>
       </KeyboardAvoidingView>
     </View>
@@ -76,22 +111,29 @@ export function AgentTaskSourcePicker({ repository, onClose, onSelect, onOpenCha
 type SourceResults = { rows: ConversationSummary[]; cursor?: string; phase: 'loading' | 'ready' | 'failed'; added?: number }
 const emptyResults: SourceResults = { rows: [], phase: 'loading' }
 
-function AgentTaskSourceResults({ repository, query, untitledTitle, titleRef, onSelect, onOpenChat }: {
+function AgentTaskSourceResults({ repository, query, untitledTitle, titleRef, isCurrent, onSelect, onOpenChat }: {
   repository: ConversationSummaryReader; query: string; untitledTitle: string; titleRef: RefObject<View | null>
-  onSelect(id: string): void; onOpenChat(): void
+  isCurrent(): boolean; onSelect(id: string): void; onOpenChat(): void
 }) {
   const { t, i18n } = useTranslation()
   const { colors, design } = useAppTheme()
   const [results, setResults] = useState(emptyResults)
   const [pageCursor, setPageCursor] = useState<string>()
   const [retry, setRetry] = useState(0)
-  const pending = useRef(false)
+  const displayed = useRef<SourceResults | null>(null)
   const footerRef = useRef<View>(null)
   const lastRowRef = useRef<View>(null)
   const { rows, cursor, phase, added } = results
   const web = Platform.OS === 'web'
 
-  useLayoutEffect(() => { if (phase !== 'loading') pending.current = false }, [phase])
+  const locale = i18n?.resolvedLanguage ?? i18n?.language
+  const labels = useMemo(() => sourceDateLabels(rows, untitledTitle, locale), [rows, untitledTitle, locale])
+  // A delayed press belongs only to its original page, even if the same search is opened again.
+  useLayoutEffect(() => {
+    displayed.current = results
+    return () => { displayed.current = null }
+  }, [results])
+  const acceptsPress = () => isCurrent() && displayed.current === results
 
   useEffect(() => {
     const controller = new AbortController()
@@ -129,8 +171,8 @@ function AgentTaskSourceResults({ repository, query, untitledTitle, titleRef, on
   }, [repository, query, untitledTitle, titleRef, pageCursor, retry, web])
 
   const requestPage = (event: GestureResponderEvent) => {
-    if (pending.current || phase === 'loading' || (phase === 'ready' && !cursor)) return
-    pending.current = true
+    if (!acceptsPress() || phase === 'loading' || (phase === 'ready' && !cursor)) return
+    displayed.current = null
     if (web) {
       const button = event.currentTarget as unknown as HTMLElement | null
       if (button && button.ownerDocument?.activeElement === button) {
@@ -154,7 +196,7 @@ function AgentTaskSourceResults({ repository, query, untitledTitle, titleRef, on
       <Text accessibilityLiveRegion="polite" style={[design.semantic.typography.body, { color: colors.textSecondary }]}>
         {t(query ? 'taskExperience.noSourceMatches' : 'taskExperience.noSources')}
       </Text>
-      {!query ? <IsleButton compact label={t('taskExperience.goToChat')} onPress={onOpenChat} /> : null}
+      {!query ? <IsleButton compact label={t('taskExperience.goToChat')} onPress={() => { if (acceptsPress()) onOpenChat() }} /> : null}
     </View>}
     ListFooterComponent={phase !== 'ready' || cursor ? <View ref={footerRef} testID="agent-task-source-page-status"
       tabIndex={web ? -1 : undefined}>
@@ -166,15 +208,15 @@ function AgentTaskSourceResults({ repository, query, untitledTitle, titleRef, on
       </View> : <IsleButton compact testID="agent-task-sources-more" label={t('taskExperience.moreSources')}
         style={{ alignSelf: 'center', marginTop: 8 }} onPress={requestPage} />}
     </View> : null}
-    renderItem={({ item }) => {
-      const date = new Date(item.updatedAt)
-      const dateLabel = Number.isFinite(date.getTime()) ? date.toLocaleDateString(i18n?.resolvedLanguage ?? i18n?.language) : '—'
+    renderItem={({ item, index }) => {
+      const title = item.title.trim() || untitledTitle
+      const dateLabel = labels[index]
       return <IslePressable ref={web && item.id === lastId ? lastRowRef : undefined}
-      testID={`agent-task-source-${item.id}`} accessibilityRole="button"
-      onPress={() => onSelect(item.id)} style={[styles.row, { borderBottomColor: colors.ui.section.divider }]}>
+      testID={`agent-task-source-${item.id}`} accessibilityRole="button" accessibilityLabel={`${title}, ${dateLabel}`}
+      onPress={() => { if (acceptsPress()) onSelect(item.id) }} style={[styles.row, { borderBottomColor: colors.ui.section.divider }]}>
       <AppIcon name="conversation" size={18} color={colors.textSecondary} />
       <View style={styles.rowCopy}>
-        <Text numberOfLines={2} style={[design.semantic.typography.label, { color: colors.text }]}>{item.title.trim() || untitledTitle}</Text>
+        <Text numberOfLines={2} style={[design.semantic.typography.label, { color: colors.text }]}>{title}</Text>
         <Text style={[design.semantic.typography.caption, { color: colors.textSecondary }]}>
           {dateLabel}
         </Text>
@@ -186,7 +228,7 @@ function AgentTaskSourceResults({ repository, query, untitledTitle, titleRef, on
 }
 
 const styles = StyleSheet.create({
-  modal: { flex: 1, justifyContent: 'flex-end', alignItems: 'center' },
+  modal: { flex: 1, width: '100%', justifyContent: 'flex-end', alignItems: 'center' },
   sheet: { height: '78%', width: '100%', maxWidth: 560, minWidth: 0, gap: 8, borderWidth: StyleSheet.hairlineWidth, padding: 12 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   list: { flex: 1, minHeight: 0 },
