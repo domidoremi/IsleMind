@@ -12,9 +12,10 @@ export interface CompressionSummary {
   messageKey: string
   messageParams?: Record<string, string | number | undefined>
   mode: 'local' | 'remote' | 'application'
-  ratio: number
-  savedTokens: number
-  metadata: PackedCompressionMetadata | null
+  remoteMode?: 'auto' | 'required'
+  ratio?: number
+  savedTokens?: number
+  metadata: Partial<PackedCompressionMetadata> | null
   reasonKey?: string
 }
 
@@ -27,7 +28,7 @@ export function findLatestCompressionSummary(group?: ConversationAnswerGroup<Mes
 
 export function renderCompressionMessage(summary: CompressionSummary, t: TFunction): string {
   const params = summary.messageParams
-  if (!params) return ''
+  if (!params) return t(summary.messageKey)
   const resolved = Object.fromEntries(Object.entries(params).map(([key, value]) => {
     if (typeof value === 'string' && value.startsWith('chat.')) return [key, t(value)]
     return [key, value]
@@ -36,88 +37,96 @@ export function renderCompressionMessage(summary: CompressionSummary, t: TFuncti
 }
 
 function findCompressionSummaryFromMessage(message: Message): CompressionSummary | null {
-  const traces = collectMessageTraces(message).filter((trace) => trace.type === 'system' && trace.status === 'done' && trace.metadata)
-  const compressionTrace = traces.find((trace) => trace.metadata?.compressionTriggered === true)
-  const compactTrace = traces.find((trace) => typeof trace.metadata?.compactMode === 'string' && trace.metadata.compactMode !== 'off')
-  const metadata = (compressionTrace?.metadata ?? compactTrace?.metadata) as Record<string, unknown> | undefined
-  if (!metadata) return null
-  const remote = metadata.compactMode === 'remote'
+  const traces = collectMessageTraces(message).filter(({ type, status, metadata }) => type === 'system' && status === 'done'
+    && (metadata?.compressionTriggered === true || typeof metadata?.compactMode === 'string'))
+  const metadata = traces.at(-1)?.metadata
+  if (!metadata || (metadata.compressionTriggered !== true && metadata.compactMode !== 'local'
+    && metadata.compactMode !== 'application' && metadata.compactMode !== 'remote')) return null
+  if (metadata.compactMode === 'remote') {
+    // The policy trace may also contain the local plan's savings and budget pressure.
+    // Neither is evidence of an actual reduction by the provider.
+    const remoteMode = metadata.remoteCompactMode === 'auto' || metadata.remoteCompactMode === 'required' ? metadata.remoteCompactMode : undefined
+    const ratio = nonNegative(metadata.remoteCompactRatio) ?? nonNegative(metadata.compressionRatio)
+    const reasonKey = ratio === undefined ? 'chatRunner.trace.compactRemoteEligible' : 'chat.compressionReasonRemote'
+    const messageParams = ratio !== undefined && remoteMode ? {
+      mode: remoteMode === 'required' ? 'chat.compressionModeRequired' : 'chat.compressionModeAuto',
+      ratio: Math.round(ratio * 100), reason: reasonKey,
+    } : undefined
+    return {
+      messageId: message.id, mode: 'remote', remoteMode, ratio, reasonKey,
+      titleKey: 'chat.compressionBannerRemoteTitle',
+      messageKey: messageParams ? 'chat.compressionBannerRemoteMessage' : reasonKey,
+      messageParams,
+      metadata: { compressionRatio: ratio },
+    }
+  }
+  const policy = metadata.compressionTriggered === true ? traces.at(-2)?.metadata : undefined
+  const strategy = normalizeCompressionStrategy(metadata.compressionStrategy ?? metadata.localCompressionStrategy ?? metadata.strategy)
   const application =
     metadata.compactMode === 'application'
     || metadata.applicationSummaryApplied === true
-    || metadata.strategy === 'application-model-summary'
-    || metadata.compressionStrategy === 'application-model-summary'
+    || strategy === 'application-model-summary'
   const applicationFallback = metadata.applicationSummaryFailed === true || Boolean(metadata.applicationSummaryFailure)
-  const ratio = finiteNumber(metadata.compressionRatio) ?? finiteNumber(metadata.remoteCompactRatio) ?? finiteNumber(metadata.pressureRatio) ?? 0
-  const savedTokens = finiteNumber(metadata.compressionEstimatedSavedTokens) ?? finiteNumber(metadata.localEstimatedSavedTokens) ?? finiteNumber(metadata.estimatedSavedTokens) ?? finiteNumber(metadata.compressionSourceTokens) ?? 0
-  const sourceCount = finiteNumber(metadata.summarySourceMessageCount) ?? finiteNumber(metadata.localSourceMessageCount) ?? finiteNumber(metadata.olderMessageCount) ?? 0
-  const keptCount = finiteNumber(metadata.summaryKeptMessageCount) ?? finiteNumber(metadata.localKeptMessageCount) ?? finiteNumber(metadata.recentMessageCount) ?? 0
-  const strategy = normalizeCompressionStrategy(metadata.compressionStrategy ?? metadata.localCompressionStrategy ?? metadata.strategy)
+    || (!application && policy?.compactMode === 'local' && policy.applicationSummaryFailed === true)
+  const sourceTokens = nonNegative(metadata.compressionSourceTokens) ?? nonNegative(metadata.localSourceTokens)
+  const compressedTokens = nonNegative(metadata.compressionCompressedTokens) ?? nonNegative(metadata.localCompressedTokens)
+  const ratio = nonNegative(metadata.compressionRatio) ?? nonNegative(metadata.localCompressionRatio)
+    ?? (sourceTokens && compressedTokens !== undefined ? nonNegative(compressedTokens / sourceTokens) : undefined)
+  const savedTokens = nonNegative(metadata.compressionEstimatedSavedTokens) ?? nonNegative(metadata.localEstimatedSavedTokens)
+    ?? nonNegative(metadata.estimatedSavedTokens)
+    ?? (sourceTokens !== undefined && compressedTokens !== undefined ? Math.max(0, sourceTokens - compressedTokens) : undefined)
+  const packedSource = nonNegative(metadata.summarySourceMessageCount) ?? nonNegative(metadata.localSourceMessageCount)
+  const keptCount = nonNegative(metadata.summaryKeptMessageCount) ?? nonNegative(metadata.localKeptMessageCount) ?? nonNegative(metadata.recentMessageCount)
+  // Older model traces sometimes counted the entire transcript as the packed source.
+  // Only reinterpret it when the matching summary explicitly reports that split.
+  const older = application && policy?.compactMode === 'application' ? nonNegative(policy.olderMessageCount) : undefined
+  const sourceCount = older !== undefined && keptCount !== undefined && policy?.recentMessageCount === keptCount
+    && packedSource === older + keptCount ? older : packedSource ?? nonNegative(metadata.olderMessageCount)
+  const total = sourceCount !== undefined && keptCount !== undefined ? keptCount + sourceCount : undefined
   const reasonKey = compressionReasonKey(metadata.reason, { application, applicationFallback })
-  const titleKey = remote
-    ? 'chat.compressionBannerRemoteTitle'
-    : application && !applicationFallback
-      ? 'chat.compressionBannerApplicationTitle'
-      : strategy === 'single-message-truncation'
-        ? 'chat.compressionBannerSingleTitle'
-        : 'chat.compressionBannerLocalTitle'
-  const messageKey = remote
-    ? 'chat.compressionBannerRemoteMessage'
-    : application && !applicationFallback
-      ? 'chat.compressionBannerApplicationMessage'
-      : strategy === 'single-message-truncation'
-        ? 'chat.compressionBannerSingleMessage'
-        : 'chat.compressionBannerLocalMessage'
-  let messageParams: Record<string, string | number>
-  if (remote) {
-    messageParams = {
-      mode: stringValue(metadata.remoteCompactMode) === 'required' ? 'chat.compressionModeRequired' : 'chat.compressionModeAuto',
-      ratio: Math.max(0, Math.round(ratio * 100)),
-      reason: reasonKey ?? 'chat.compressionReasonRemote',
-    }
-  } else if (strategy === 'single-message-truncation') {
-    messageParams = {
-      ratio: Math.max(0, Math.round(ratio * 100)),
-      reason: reasonKey ?? 'chat.compressionReasonSingleMessage',
-    }
+  const titleKey = application && !applicationFallback
+    ? 'chat.compressionBannerApplicationTitle'
+    : strategy === 'single-message-truncation'
+      ? 'chat.compressionBannerSingleTitle'
+      : 'chat.compressionBannerLocalTitle'
+  let messageKey: string
+  let messageParams: CompressionSummary['messageParams']
+  if (strategy === 'single-message-truncation') {
+    const reason = reasonKey ?? 'chat.compressionReasonSingleMessage'
+    messageKey = ratio === undefined ? reason : 'chat.compressionBannerSingleMessage'
+    if (ratio !== undefined) messageParams = { ratio: Math.round(ratio * 100), reason }
   } else {
-    messageParams = {
-      kept: keptCount,
-      total: Math.max(keptCount + sourceCount, 1),
-      reason: reasonKey
-        ?? (application && !applicationFallback
-          ? 'chat.compressionReasonApplicationSummary'
-          : applicationFallback
-            ? 'chat.compressionReasonApplicationSummaryFallback'
-            : 'chat.compressionReasonLocalSummary'),
-    }
+    const reason = reasonKey ?? 'chat.compressionReasonLocalSummary'
+    messageKey = !total ? reason
+      : application && !applicationFallback ? 'chat.compressionBannerApplicationMessage' : 'chat.compressionBannerLocalMessage'
+    messageParams = { kept: keptCount, total, reason }
   }
   return {
     messageId: message.id,
     titleKey,
     messageKey,
     messageParams,
-    mode: remote ? 'remote' : application && !applicationFallback ? 'application' : 'local',
+    mode: application && !applicationFallback ? 'application' : 'local',
     ratio,
     savedTokens,
     reasonKey,
     metadata: {
-      schemaVersion: 2,
+      schemaVersion: metadata.compressionSchemaVersion === 2 || metadata.localCompressionSchemaVersion === 2 ? 2 : undefined,
       strategy,
       triggerReason: normalizeCompressionTriggerReason(metadata.compressionTriggerReason ?? metadata.localCompressionTriggerReason),
       sourceMessageCount: sourceCount,
       keptMessageCount: keptCount,
       sourceRoleCounts: normalizeCompressionRoleCounts(metadata.summarySourceRoleCounts ?? metadata.localSourceRoleCounts),
       keptRoleCounts: normalizeCompressionRoleCounts(metadata.summaryKeptRoleCounts ?? metadata.localKeptRoleCounts),
-      sourceTokens: finiteNumber(metadata.compressionSourceTokens) ?? finiteNumber(metadata.localSourceTokens) ?? 0,
-      compressedTokens: finiteNumber(metadata.compressionCompressedTokens) ?? finiteNumber(metadata.localCompressedTokens) ?? 0,
+      sourceTokens,
+      compressedTokens,
       estimatedSavedTokens: savedTokens,
       compressionRatio: ratio,
-      summaryTokenBudget: finiteNumber(metadata.summaryTokenBudget) ?? finiteNumber(metadata.localSummaryTokenBudget) ?? 0,
-      summaryTokens: finiteNumber(metadata.summaryTokens) ?? finiteNumber(metadata.localSummaryTokens) ?? 0,
-      summarySectionCount: finiteNumber(metadata.summarySectionCount) ?? finiteNumber(metadata.localSummarySectionCount) ?? 0,
-      summaryItemCount: finiteNumber(metadata.summaryItemCount) ?? finiteNumber(metadata.localSummaryItemCount) ?? 0,
-      summarySections: Array.isArray(metadata.summarySections) ? metadata.summarySections as PackedCompressionMetadata['summarySections'] : [],
+      summaryTokenBudget: nonNegative(metadata.summaryTokenBudget) ?? nonNegative(metadata.localSummaryTokenBudget),
+      summaryTokens: nonNegative(metadata.summaryTokens) ?? nonNegative(metadata.localSummaryTokens),
+      summarySectionCount: nonNegative(metadata.summarySectionCount) ?? nonNegative(metadata.localSummarySectionCount),
+      summaryItemCount: nonNegative(metadata.summaryItemCount) ?? nonNegative(metadata.localSummaryItemCount),
+      summarySections: Array.isArray(metadata.summarySections) ? metadata.summarySections.filter(isSummarySection) : undefined,
     },
   }
 }
@@ -148,31 +157,29 @@ function compressionReasonKey(
   }
 }
 
-function normalizeCompressionRoleCounts(value: unknown): PackedCompressionMetadata['sourceRoleCounts'] {
-  const counts = value as Partial<PackedCompressionMetadata['sourceRoleCounts']> | undefined
-  return {
-    user: finiteNumber(counts?.user) ?? 0,
-    assistant: finiteNumber(counts?.assistant) ?? 0,
-  }
+function isSummarySection(value: unknown): value is PackedCompressionMetadata['summarySections'][number] {
+  return Boolean(value && typeof value === 'object' && 'id' in value && typeof value.id === 'string'
+    && ['constraints', 'decisions', 'failures', 'actions', 'references', 'recent'].includes(value.id)
+    && 'title' in value && typeof value.title === 'string' && 'itemCount' in value && nonNegative(value.itemCount) !== undefined)
 }
 
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+function normalizeCompressionRoleCounts(value: unknown): PackedCompressionMetadata['sourceRoleCounts'] | undefined {
+  if (!value || typeof value !== 'object' || !('user' in value) || !('assistant' in value)) return undefined
+  const user = nonNegative(value.user)
+  const assistant = nonNegative(value.assistant)
+  return user !== undefined && assistant !== undefined ? { user, assistant } : undefined
 }
 
-function stringValue(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value : undefined
+function nonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
-function normalizeCompressionTriggerReason(value: unknown): PackedCompressionMetadata['triggerReason'] {
-  if (value === 'single_message_budget_exceeded') return 'single_message_budget_exceeded'
-  if (value === 'disabled_or_unneeded') return 'disabled_or_unneeded'
-  return 'message_budget_exceeded'
+function normalizeCompressionTriggerReason(value: unknown): PackedCompressionMetadata['triggerReason'] | undefined {
+  if (value === 'single_message_budget_exceeded' || value === 'disabled_or_unneeded' || value === 'message_budget_exceeded') return value
+  return undefined
 }
 
-function normalizeCompressionStrategy(value: unknown): PackedCompressionMetadata['strategy'] {
-  if (value === 'none') return 'none'
-  if (value === 'single-message-truncation') return 'single-message-truncation'
-  if (value === 'application-model-summary') return 'application-model-summary'
-  return 'structured-v2'
+function normalizeCompressionStrategy(value: unknown): PackedCompressionMetadata['strategy'] | undefined {
+  if (value === 'none' || value === 'structured-v2' || value === 'single-message-truncation' || value === 'application-model-summary') return value
+  return undefined
 }

@@ -1,6 +1,8 @@
 import { conversationAnswerGroups } from '@/modules/conversations'
+import { createInstance, type TFunction } from 'i18next'
+import en from '@/i18n/resources/en.json'
 import type { Conversation, Message } from '@/types/chatContracts'
-import { findLatestCompressionSummary } from './compressionSummary'
+import { findLatestCompressionSummary, renderCompressionMessage } from './compressionSummary'
 
 function message(id: string, fields: Partial<Message> = {}): Message {
   return { id, role: 'assistant', content: '', timestamp: 1, status: 'done', ...fields }
@@ -14,6 +16,91 @@ function compressed(id: string, strategy = 'application-model-summary', fields: 
 function summary(messages: Message[], answerVersionSelections?: Conversation['answerVersionSelections']) {
   return findLatestCompressionSummary(conversationAnswerGroups({ messages, answerVersionSelections }).at(-1))
 }
+
+function fromTraces(...records: Record<string, unknown>[]) {
+  const result = summary([message('answer', { reasoning: records.map((metadata, index) => ({
+    id: String(index), type: 'system', title: 'Context', status: 'done', startedAt: index, metadata,
+  })) })])
+  if (!result) throw new Error('Expected a completed compression trace')
+  return result
+}
+
+let t: TFunction
+beforeAll(async () => { t = await createInstance().init({ lng: 'en', resources: { en: { translation: en } } }) })
+
+it('reports remote eligibility without converting budget pressure into a compression result', () => {
+  const result = fromTraces({ compactMode: 'remote', remoteCompactMode: 'required', nativeServerCompact: true,
+    reason: 'native_openai_responses', pressureRatio: 1.2, inputTokens: 12000, estimatedSavedTokens: 300,
+    localSourceTokens: 450, localCompressedTokens: 150, localCompressionRatio: 0.333 })
+  expect(renderCompressionMessage(result, t)).toBe(en.chatRunner.trace.compactRemoteEligible)
+  expect(result.ratio).toBeUndefined()
+  expect(result.savedTokens).toBeUndefined()
+  expect(result.metadata?.strategy).toBeUndefined()
+  expect(result.metadata?.triggerReason).toBeUndefined()
+  expect(result.metadata?.estimatedSavedTokens).toBeUndefined()
+  expect(result.metadata?.sourceTokens).toBeUndefined()
+})
+
+it('preserves an explicit remote measurement without assuming a missing policy mode', () => {
+  const remote = { compactMode: 'remote', remoteCompactRatio: 0.3 }
+  expect(fromTraces(remote).ratio).toBe(0.3)
+  expect(renderCompressionMessage(fromTraces(remote), t)).not.toContain(en.chat.compressionModeAuto)
+  expect(renderCompressionMessage(fromTraces({ ...remote, remoteCompactMode: 'required' }), t)).toContain('30%')
+})
+
+it('ignores unknown strategies, incomplete role counts and invalid summary sections', () => {
+  const section = { id: 'constraints', title: 'Constraints', itemCount: 1 }
+  const result = fromTraces({ compressionTriggered: true, compressionStrategy: 'unknown', summarySourceRoleCounts: { user: 1 },
+    summaryKeptRoleCounts: { user: 0, assistant: 2 }, summarySections: [null, section, { ...section, id: 'unknown' }, { ...section, itemCount: -1 }] })
+  expect(result.metadata?.strategy).toBeUndefined()
+  expect(result.metadata?.sourceRoleCounts).toBeUndefined()
+  expect(result.metadata?.keptRoleCounts).toEqual({ user: 0, assistant: 2 })
+  expect(result.metadata?.summarySections).toEqual([section])
+})
+
+it.each([
+  { compressionTriggered: true, compressionStrategy: 'application-model-summary', summarySourceMessageCount: 4, summaryKeptMessageCount: 6 },
+  { compactMode: 'application', olderMessageCount: 4, recentMessageCount: 6 },
+  { compressionTriggered: true, compressionStrategy: 'structured-v2', summarySourceMessageCount: 4, summaryKeptMessageCount: 6 },
+])('counts kept messages once for %j', metadata => {
+  expect(renderCompressionMessage(fromTraces(metadata), t)).toContain('6/10')
+})
+
+it('uses the matching model-summary split for a legacy pack that counted the entire transcript', () => {
+  const split = { compactMode: 'application', olderMessageCount: 4, recentMessageCount: 6 }
+  const pack = { compressionTriggered: true, compressionStrategy: 'application-model-summary', summarySourceMessageCount: 10, summaryKeptMessageCount: 6 }
+  expect(renderCompressionMessage(fromTraces(split, pack), t)).toContain('6/10')
+  expect(renderCompressionMessage(fromTraces(pack), t)).toContain('6/16')
+})
+
+it('does not reuse earlier local savings for a later remote decision in the same reply', () => {
+  const result = fromTraces({ compressionTriggered: true, compressionEstimatedSavedTokens: 300 },
+    { compactMode: 'remote', pressureRatio: 1.2 })
+  expect(result.mode).toBe('remote')
+  expect(result.savedTokens).toBeUndefined()
+})
+
+it('distinguishes missing measurements from a measured zero and derives savings only from both token counts', () => {
+  const partial = { compressionTriggered: true, compressionStrategy: 'single-message-truncation', compressionSourceTokens: 1000 }
+  expect(fromTraces(partial).savedTokens).toBeUndefined()
+  const unknown = fromTraces({ ...partial, compressionRatio: NaN, compressionEstimatedSavedTokens: -1 })
+  expect(unknown.savedTokens).toBeUndefined()
+  expect(unknown.ratio).toBeUndefined()
+  expect(renderCompressionMessage(unknown, t)).toBe(en.chat.compressionReasonSingleMessage)
+  expect(fromTraces({ ...partial, compressionCompressedTokens: 250 })).toMatchObject({ ratio: 0.25, savedTokens: 750 })
+  expect(fromTraces({ ...partial, compressionCompressedTokens: 1000 })).toMatchObject({ ratio: 1, savedTokens: 0 })
+  expect(fromTraces({ compactMode: 'local', localCompressionRatio: 0.3, localEstimatedSavedTokens: 140 }))
+    .toMatchObject({ ratio: 0.3, savedTokens: 140 })
+})
+
+it('keeps the model-summary fallback explanation with the local packing measurements', () => {
+  const result = fromTraces(
+    { compactMode: 'local', applicationSummaryFailed: true, fallbackLocal: true },
+    { compressionTriggered: true, compressionStrategy: 'structured-v2', summarySourceMessageCount: 4, summaryKeptMessageCount: 6 },
+  )
+  expect(renderCompressionMessage(result, t)).toContain(en.chat.compressionReasonApplicationSummaryFallback)
+  expect(renderCompressionMessage(result, t)).toContain('6/10')
+})
 
 it('uses only the selected completed answer, even after producing a different compressed version', () => {
   const messages = [message('question', { role: 'user' }), message('answer'), compressed('alternate', undefined, { answerVersionOf: 'answer' })]

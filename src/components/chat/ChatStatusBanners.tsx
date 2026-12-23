@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { AnimatedNavigationIcon, type NavigationGlyph } from '@/components/navigation/AnimatedNavigationIcon'
 import { useNavigationTrigger } from '@/components/navigation/AnimatedNavigationTrigger'
 import { AppIcon } from '@/components/ui/AppIcon'
-import { IslePressable } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
@@ -299,18 +299,35 @@ export function CompressionBanner({
   compact?: boolean
 }) {
   const { colors, canonicalThemeId } = useAppTheme()
-  if (canonicalThemeId !== 'minimal') return <CanonicalCompressionBanner compression={compression} onOpenDetails={onOpenDetails} compact={compact} family={canonicalThemeId} />
-  if (colors.ui.family === 'monet') return <MonetCompressionBanner compression={compression} onOpenDetails={onOpenDetails} compact={compact} />
-  if (colors.ui.family === 'material') return <MaterialCompressionBanner compression={compression} onOpenDetails={onOpenDetails} compact={compact} />
-  return <MinimalCompressionBanner compression={compression} onOpenDetails={onOpenDetails} compact={compact} />
+  const { t } = useTranslation()
+  const props: CompressionBannerViewProps = {
+    remote: compression.mode === 'remote',
+    title: t(compression.titleKey),
+    message: renderCompressionMessage(compression, t),
+    ratio: compression.ratio === undefined ? undefined : t('chat.compressionRatio', { ratio: Math.round(compression.ratio * 100) }),
+    savings: compression.savedTokens === undefined ? undefined : t('chat.compressionSavedTokens', { count: Math.round(compression.savedTokens) }),
+    compact,
+    onOpenDetails,
+  }
+  if (canonicalThemeId !== 'minimal') return <CanonicalCompressionBanner {...props} family={canonicalThemeId} />
+  if (colors.ui.family === 'monet') return <MonetCompressionBanner {...props} />
+  if (colors.ui.family === 'material') return <MaterialCompressionBanner {...props} />
+  return <MinimalCompressionBanner {...props} />
 }
 
-function MinimalCompressionBanner({ compression, onOpenDetails, compact }: { compression: CompressionSummary; onOpenDetails: () => void; compact: boolean }) {
+interface CompressionBannerViewProps {
+  remote: boolean
+  title: string
+  message: string
+  ratio?: string
+  savings?: string
+  compact: boolean
+  onOpenDetails: () => void
+}
+
+function MinimalCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
   const { colors, isLiquidGlass } = useAppTheme()
-  const { t } = useTranslation()
-  const tone = compression.mode === 'remote' ? colors.ui.tone.success : colors.ui.tone.warning
-  const ratio = Math.round(compression.ratio * 100)
-  const savedTokens = Math.max(0, Math.round(compression.savedTokens))
+  const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   return (
     <View
       testID="chat-compression-experience-minimal"
@@ -320,10 +337,10 @@ function MinimalCompressionBanner({ compression, onOpenDetails, compact }: { com
         haptic
         onPress={onOpenDetails}
         accessibilityRole="button"
-        accessibilityLabel={t(compression.titleKey)}
-        accessibilityHint={renderCompressionMessage(compression, t)}
+        accessibilityLabel={title}
+        accessibilityHint={message}
         style={{
-          minHeight: compact ? 34 : 42,
+          minHeight: ISLE_MIN_TOUCH_TARGET,
           borderRadius: colors.ui.radius.card,
           paddingHorizontal: compact ? 10 : 12,
           paddingVertical: compact ? 7 : 8,
@@ -336,35 +353,32 @@ function MinimalCompressionBanner({ compression, onOpenDetails, compact }: { com
         }}
       >
         <View style={{ width: compact ? 20 : 24, height: compact ? 20 : 24, borderRadius: colors.ui.radius.controlSmall, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}>
-          <AppIcon name={compression.mode === 'remote' ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={compact ? 11 : 13} />
+          <AppIcon name={remote ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={compact ? 11 : 13} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text numberOfLines={1} style={{ color: colors.text, fontSize: compact ? 10 : 12.5, lineHeight: compact ? 12 : 15, fontWeight: '800', includeFontPadding: false }}>
-            {t(compression.titleKey)}
+            {title}
           </Text>
           <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: compact ? 8.5 : 10.5, lineHeight: compact ? 10 : 13, fontWeight: '700', includeFontPadding: false }}>
-            {renderCompressionMessage(compression, t)}
+            {message}
           </Text>
         </View>
-        <View style={{ alignItems: 'flex-end', minWidth: compact ? 52 : 66 }}>
-          <Text numberOfLines={1} style={{ color: tone.foreground, fontSize: compact ? 9 : 11, lineHeight: compact ? 10 : 13, fontWeight: '800', includeFontPadding: false }}>
-            {t('chat.compressionRatio', { ratio })}
-          </Text>
-          <Text numberOfLines={1} style={{ color: colors.textTertiary, fontSize: compact ? 8 : 9.5, lineHeight: compact ? 9 : 11, fontWeight: '700', includeFontPadding: false }}>
-            {t('chat.compressionSavedTokens', { count: savedTokens })}
-          </Text>
-        </View>
+        {ratio || savings ? <View style={{ alignItems: 'flex-end', minWidth: compact ? 52 : 66 }}>
+          {ratio ? <Text numberOfLines={1} style={{ color: tone.foreground, fontSize: compact ? 9 : 11, lineHeight: compact ? 10 : 13, fontWeight: '800', includeFontPadding: false }}>
+            {ratio}
+          </Text> : null}
+          {savings ? <Text numberOfLines={1} style={{ color: colors.textTertiary, fontSize: compact ? 8 : 9.5, lineHeight: compact ? 9 : 11, fontWeight: '700', includeFontPadding: false }}>
+            {savings}
+          </Text> : null}
+        </View> : null}
       </IslePressable>
     </View>
   )
 }
 
-function MonetCompressionBanner({ compression, onOpenDetails, compact }: { compression: CompressionSummary; onOpenDetails: () => void; compact: boolean }) {
+function MonetCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
   const { colors } = useAppTheme()
-  const { t } = useTranslation()
-  const tone = compression.mode === 'remote' ? colors.ui.tone.success : colors.ui.tone.warning
-  const ratio = Math.round(compression.ratio * 100)
-  const savedTokens = Math.max(0, Math.round(compression.savedTokens))
+  const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   return (
     <View
       testID="chat-compression-experience-monet"
@@ -374,8 +388,8 @@ function MonetCompressionBanner({ compression, onOpenDetails, compact }: { compr
         haptic
         onPress={onOpenDetails}
         accessibilityRole="button"
-        accessibilityLabel={t(compression.titleKey)}
-        accessibilityHint={renderCompressionMessage(compression, t)}
+        accessibilityLabel={title}
+        accessibilityHint={message}
         style={{
           minHeight: compact ? 52 : 60,
           flexDirection: 'row',
@@ -390,24 +404,21 @@ function MonetCompressionBanner({ compression, onOpenDetails, compact }: { compr
           <View style={{ width: 11, height: 11, marginTop: 4, borderRadius: 6, borderWidth: 3, borderColor: tone.foreground, backgroundColor: colors.ui.semantic.surface.base }} />
         </View>
         <View style={{ flex: 1, minWidth: 0, paddingHorizontal: 9, paddingVertical: 8 }}>
-          <Text numberOfLines={1} style={{ color: colors.text, fontSize: compact ? 10.5 : 12, lineHeight: compact ? 13 : 15, fontWeight: '900' }}>{t(compression.titleKey)}</Text>
-          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: compact ? 8.5 : 10, lineHeight: compact ? 11 : 13, fontWeight: '700' }}>{renderCompressionMessage(compression, t)}</Text>
+          <Text numberOfLines={1} style={{ color: colors.text, fontSize: compact ? 10.5 : 12, lineHeight: compact ? 13 : 15, fontWeight: '900' }}>{title}</Text>
+          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: compact ? 8.5 : 10, lineHeight: compact ? 11 : 13, fontWeight: '700' }}>{message}</Text>
         </View>
-        <View style={{ minWidth: 67, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}>
-          <Text style={{ color: tone.foreground, fontSize: 10, lineHeight: 12, fontWeight: '900' }}>{t('chat.compressionRatio', { ratio })}</Text>
-          <Text style={{ marginTop: 2, color: tone.foreground, fontSize: 8.5, lineHeight: 10, fontWeight: '700' }}>{t('chat.compressionSavedTokens', { count: savedTokens })}</Text>
-        </View>
+        {ratio || savings ? <View style={{ minWidth: 67, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}>
+          {ratio ? <Text style={{ color: tone.foreground, fontSize: 10, lineHeight: 12, fontWeight: '900' }}>{ratio}</Text> : null}
+          {savings ? <Text style={{ marginTop: 2, color: tone.foreground, fontSize: 8.5, lineHeight: 10, fontWeight: '700' }}>{savings}</Text> : null}
+        </View> : null}
       </IslePressable>
     </View>
   )
 }
 
-function MaterialCompressionBanner({ compression, onOpenDetails, compact }: { compression: CompressionSummary; onOpenDetails: () => void; compact: boolean }) {
+function MaterialCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
   const { colors } = useAppTheme()
-  const { t } = useTranslation()
-  const tone = compression.mode === 'remote' ? colors.ui.tone.success : colors.ui.tone.warning
-  const ratio = Math.round(compression.ratio * 100)
-  const savedTokens = Math.max(0, Math.round(compression.savedTokens))
+  const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   return (
     <View
       testID="chat-compression-experience-material"
@@ -417,8 +428,8 @@ function MaterialCompressionBanner({ compression, onOpenDetails, compact }: { co
         haptic
         onPress={onOpenDetails}
         accessibilityRole="button"
-        accessibilityLabel={t(compression.titleKey)}
-        accessibilityHint={renderCompressionMessage(compression, t)}
+        accessibilityLabel={title}
+        accessibilityHint={message}
         style={{
           minHeight: compact ? 48 : 56,
           paddingHorizontal: 11,
@@ -432,38 +443,35 @@ function MaterialCompressionBanner({ compression, onOpenDetails, compact }: { co
         }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-          <AppIcon name={compression.mode === 'remote' ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={12} />
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.text, fontSize: compact ? 10 : 11.5, lineHeight: compact ? 13 : 15, fontWeight: '800' }}>{t(compression.titleKey)}</Text>
-          <Text style={{ color: tone.foreground, fontSize: 9, lineHeight: 12, fontWeight: '900' }}>{t('chat.compressionRatio', { ratio })}</Text>
+          <AppIcon name={remote ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={12} />
+          <Text numberOfLines={1} style={{ flex: 1, color: colors.text, fontSize: compact ? 10 : 11.5, lineHeight: compact ? 13 : 15, fontWeight: '800' }}>{title}</Text>
+          {ratio ? <Text style={{ color: tone.foreground, fontSize: 9, lineHeight: 12, fontWeight: '900' }}>{ratio}</Text> : null}
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 3 }}>
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.textSecondary, fontSize: compact ? 8.5 : 10, lineHeight: compact ? 11 : 13, fontWeight: '700' }}>{renderCompressionMessage(compression, t)}</Text>
-          <Text style={{ color: colors.textTertiary, fontSize: 8.5, lineHeight: 11, fontWeight: '700' }}>{t('chat.compressionSavedTokens', { count: savedTokens })}</Text>
+          <Text numberOfLines={1} style={{ flex: 1, color: colors.textSecondary, fontSize: compact ? 8.5 : 10, lineHeight: compact ? 11 : 13, fontWeight: '700' }}>{message}</Text>
+          {savings ? <Text style={{ color: colors.textTertiary, fontSize: 8.5, lineHeight: 11, fontWeight: '700' }}>{savings}</Text> : null}
         </View>
       </IslePressable>
     </View>
   )
 }
 
-function CanonicalCompressionBanner({ compression, onOpenDetails, compact, family }: { compression: CompressionSummary; onOpenDetails: () => void; compact: boolean; family: Exclude<CanonicalThemeId, 'minimal'> }) {
+function CanonicalCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact, family }: CompressionBannerViewProps & { family: Exclude<CanonicalThemeId, 'minimal'> }) {
   const { colors, design } = useAppTheme()
-  const { t } = useTranslation()
-  const tone = compression.mode === 'remote' ? colors.ui.tone.success : colors.ui.tone.warning
-  const ratio = Math.round(compression.ratio * 100)
-  const savedTokens = Math.max(0, Math.round(compression.savedTokens))
+  const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   const glass = family === 'liquid-glass'
   return (
     <View testID={`chat-compression-experience-${family}`} style={{ alignSelf: 'stretch', paddingHorizontal: glass ? 8 : 0 }}>
-      <IslePressable haptic onPress={onOpenDetails} accessibilityRole="button" accessibilityLabel={t(compression.titleKey)} accessibilityHint={renderCompressionMessage(compression, t)} style={{ minHeight: compact ? 48 : 60, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: glass ? design.semantic.radius.extraLarge : family === 'material' ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : family === 'material' ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: 1, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
-        <View style={{ width: 32, height: 32, borderRadius: family === 'material' ? design.semantic.radius.medium : design.semantic.radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}><AppIcon name={compression.mode === 'remote' ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={15} /></View>
+      <IslePressable haptic onPress={onOpenDetails} accessibilityRole="button" accessibilityLabel={title} accessibilityHint={message} style={{ minHeight: compact ? 48 : 60, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: glass ? design.semantic.radius.extraLarge : family === 'material' ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : family === 'material' ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: 1, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
+        <View style={{ width: 32, height: 32, borderRadius: family === 'material' ? design.semantic.radius.medium : design.semantic.radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}><AppIcon name={remote ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={15} /></View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: colors.text, fontSize: design.semantic.typography.label.fontSize, lineHeight: design.semantic.typography.label.lineHeight, fontWeight: '700' }}>{t(compression.titleKey)}</Text>
-          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: design.semantic.typography.caption.fontSize, lineHeight: design.semantic.typography.caption.lineHeight }}>{renderCompressionMessage(compression, t)}</Text>
+          <Text numberOfLines={1} style={{ color: colors.text, fontSize: design.semantic.typography.label.fontSize, lineHeight: design.semantic.typography.label.lineHeight, fontWeight: '700' }}>{title}</Text>
+          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: design.semantic.typography.caption.fontSize, lineHeight: design.semantic.typography.caption.lineHeight }}>{message}</Text>
         </View>
-        <View style={{ minWidth: 58, alignItems: 'flex-end' }}>
-          <Text style={{ color: tone.foreground, fontSize: design.semantic.typography.label.fontSize, fontWeight: '800' }}>{t('chat.compressionRatio', { ratio })}</Text>
-          <Text style={{ color: colors.textTertiary, fontSize: design.semantic.typography.caption.fontSize }}>{t('chat.compressionSavedTokens', { count: savedTokens })}</Text>
-        </View>
+        {ratio || savings ? <View style={{ minWidth: 58, alignItems: 'flex-end' }}>
+          {ratio ? <Text style={{ color: tone.foreground, fontSize: design.semantic.typography.label.fontSize, fontWeight: '800' }}>{ratio}</Text> : null}
+          {savings ? <Text style={{ color: colors.textTertiary, fontSize: design.semantic.typography.caption.fontSize }}>{savings}</Text> : null}
+        </View> : null}
       </IslePressable>
     </View>
   )
