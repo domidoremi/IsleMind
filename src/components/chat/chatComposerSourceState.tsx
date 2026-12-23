@@ -6,6 +6,7 @@ import type { useIsleDialog } from '@/components/ui/isle'
 import { isSkillSelectableWithWorkflowSkillState } from '@/bootstrap/workflowSkills'
 import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
+import { filterConversationMemories } from '@/modules/knowledge'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, matchesSkillDefinition, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
 import { parseSkillVariableDraft, skillVariableFields } from '@/presentation/features/conversations/skillVariableDraft'
 import type { Attachment, CommandReference, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
@@ -27,13 +28,14 @@ async function listComposerKnowledgeDocuments(signal?: AbortSignal) {
   return (await knowledgeRepository.listDocuments({ signal })).map(({ schema: _schema, ...document }) => document)
 }
 
-async function listComposerMemories(signal?: AbortSignal): Promise<MemoryItem[]> {
+async function listComposerMemories(signal?: AbortSignal): Promise<ComposerSourceSnapshot['memories']> {
   return (await knowledgeRepository.listMemories({ statuses: ['active', 'pending'], signal }))
     .map(({ schema: _schema, ...memory }) => memory)
 }
 
 interface ComposerSourceSettings {
   commandPaletteEnabled?: boolean
+  memoryEnabled?: boolean
   modelDisplayAliases?: SettingsModelDisplayAlias[]
   skillsEnabled?: boolean
 }
@@ -72,7 +74,7 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
   } = options
   const [skills, setSkills] = useState<SkillDefinition[]>([])
   const [knowledgeDocuments, setKnowledgeDocuments] = useState<Awaited<ReturnType<typeof listComposerKnowledgeDocuments>>>([])
-  const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([])
+  const [memories, setMemories] = useState<ComposerSourceSnapshot['memories']>([])
   const [sourceLoadRevision, setSourceLoadRevision] = useState(0)
   const sourceLoadPromiseRef = useRef<Promise<ComposerSourceSnapshot> | null>(null)
   const pendingSourceSkillsRevisionRef = useRef<number | null>(null)
@@ -91,7 +93,7 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
     setDisplayedRevision(sourceRevision)
     setSkills([])
     setKnowledgeDocuments([])
-    setMemoryItems([])
+    setMemories([])
   }
 
   useLayoutEffect(() => {
@@ -269,18 +271,23 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
     ]
   )
 
+  const memoryItems = useMemo(() => filterConversationMemories(memories, runtimeConversation?.id), [memories, runtimeConversation?.id])
+  const referenceMemories = useMemo(() => settings.memoryEnabled === true
+    ? memoryItems.filter(item => item.status === 'active')
+    : [], [memoryItems, settings.memoryEnabled])
+
   const availableReferences = useMemo(
     () => !active ? [] : buildComposerReferences({
       providers,
       skills: selectableSkills,
       knowledgeDocuments,
-      memoryItems,
+      memoryItems: referenceMemories,
       settings: modelAccessSettings,
       modelDisplayAliases: settings.modelDisplayAliases,
       providerFallbackName: t('providerSettings.customProvider'),
       hasRules: modelAccessHasRules || hasProviderModelAccessRules(modelAccessSettings),
     }),
-    [active, knowledgeDocuments, memoryItems, modelAccessHasRules, modelAccessSettings, providers, selectableSkills, settings.modelDisplayAliases, t]
+    [active, knowledgeDocuments, referenceMemories, modelAccessHasRules, modelAccessSettings, providers, selectableSkills, settings.modelDisplayAliases, t]
   )
   const composerReferences = useMemo(
     () => orderComposerReferences(availableReferences, runtimeConversation?.commandRefs),
@@ -307,7 +314,7 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       if (sourceLoadPromiseRef.current === loadPromise) sourceLoadPromiseRef.current = null
       if (skillsCommitRevisionRef.current === skillsRevisionAtLoadStart) setSkills(skills)
       setKnowledgeDocuments(documents)
-      setMemoryItems(memories)
+      setMemories(memories)
     }).catch(() => {
       if (!cancelled && sourceLoadPromiseRef.current === loadPromise) sourceLoadPromiseRef.current = null
     })

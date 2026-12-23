@@ -31,7 +31,7 @@ jest.mock('@/utils/providerModels', () => ({ resolveProviderModelAlias: (_provid
 jest.mock('@/modules/providers', () => jest.requireActual('@/modules/providers/providerConfigurationMutation'))
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
-  LOCAL_USER_MEMORY_SCOPE_ID: 'local-user',
+  ...jest.requireActual('@/modules/knowledge/domain/memoryScope'),
   buildCompressedContextPrompt: () => '',
   buildFlareContextPrompt: () => '',
   buildKnowledgeScope: (sources: unknown) => ({ sources }),

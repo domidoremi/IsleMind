@@ -3,19 +3,20 @@ import {
   getConversationStoreRestoreRevision,
   isConversationStoreRevisionCurrent,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import type { KnowledgeMemoryScope } from '@/modules/knowledge'
 import type { KnowledgeDocument, MemoryItem } from '@/types/contextContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 
 export interface ComposerSourceSnapshot {
   skills: SkillDefinition[]
   documents: KnowledgeDocument[]
-  memories: MemoryItem[]
+  memories: (MemoryItem & { scope: KnowledgeMemoryScope })[]
 }
 
 export interface ComposerSourceLoaders {
   loadSkills: () => Promise<SkillDefinition[]>
   loadDocuments: (signal?: AbortSignal) => Promise<KnowledgeDocument[]>
-  loadMemories: (signal?: AbortSignal) => Promise<MemoryItem[]>
+  loadMemories: (signal?: AbortSignal) => Promise<ComposerSourceSnapshot['memories']>
 }
 
 export const COMPOSER_SOURCE_CACHE_TTL_MS = 15_000

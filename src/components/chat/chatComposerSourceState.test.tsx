@@ -28,7 +28,7 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 
 function options(): Parameters<typeof useChatComposerSourceState>[0] {
   return {
-    active: true, runtimeConversation: null, providers: [], settings: {},
+    active: true, runtimeConversation: null, providers: [], settings: { memoryEnabled: true },
     setup: { setupConversation: { ...conversation, id: '__setup__' }, applySetupSkill: jest.fn(() => true) },
     modelAccessHasRules: false, modelAccessSettings: {}, t: ((key: string) => key) as TFunction,
     applyQuickStartDraft: jest.fn(), onOpenKnowledge: jest.fn(), onOpenModelPicker: jest.fn(),
@@ -61,7 +61,7 @@ beforeEach(() => {
   invalidateComposerSourceCache()
   jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([{
     schema: 'islemind.knowledge-memory-record.v1', id: 'memo', content: 'Remember', status: 'active',
-    scope: { kind: 'user', id: 'local' }, sourceMessageIds: [], sourceKind: 'manual',
+    scope: { kind: 'user', id: 'local-user' }, sourceMessageIds: [], sourceKind: 'manual',
     sensitivity: 'normal', createdAt: 1, updatedAt: 1,
   }])
   jest.mocked(createBaseSkill).mockReturnValue(skill)
@@ -122,6 +122,52 @@ it('keeps each available source kind visible in the eight @ suggestions and the 
   expect(view.result.current.composerReferences.map(item => item.id).sort()).toEqual(['doc', 'memo', ...skills.map(item => item.id)])
 })
 
+it('scopes cached memories and recent @ references to the current chat without rereading storage', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const record = {
+    schema: 'islemind.knowledge-memory-record.v1', status: 'active', content: 'Private note',
+    sourceMessageIds: [], sourceKind: 'manual', sensitivity: 'normal', createdAt: 1, updatedAt: 1,
+  } as const
+  jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([
+    { ...record, id: 'other', scope: { kind: 'conversation', id: 'other-chat' }, conversationId: conversation.id },
+    { ...record, id: 'another-user', scope: { kind: 'user', id: 'other' } },
+    { ...record, id: 'shared', scope: { kind: 'user', id: 'local-user' }, conversationId: 'other-chat' },
+    { ...record, id: 'here', scope: { kind: 'conversation', id: conversation.id } },
+    { ...record, id: 'review', scope: { kind: 'conversation', id: conversation.id }, status: 'pending' },
+  ])
+  const props = options()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const references = () => view.result.current.composerReferences.map(item => item.id)
+  const counted = () => view.result.current.memoryItems.map(item => item.id)
+  expect(references()).toEqual(['shared'])
+  expect(counted()).toEqual(['shared'])
+  const commandRefs = ['other', 'review', 'here'].map(id => ({ id, type: 'memory' as const }))
+  const chat = { ...props, runtimeConversation: { ...conversation, commandRefs } }
+  await view.rerender(chat)
+  expect(references()).toEqual(['here', 'shared'])
+  expect(counted()).toEqual(['shared', 'here', 'review'])
+  await view.rerender({ ...chat, runtimeConversation: { ...chat.runtimeConversation, id: 'other-chat' } })
+  expect(references()).toEqual(['other', 'shared'])
+  expect(counted()).toEqual(['other', 'shared'])
+  await view.rerender(props)
+  expect(references()).toEqual(['shared'])
+  expect(knowledgeRepository.listMemories).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the review count but hides memory suggestions when memory is off or unset', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  jest.mocked(listSkills).mockReset().mockResolvedValue([skill])
+  const props = options()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  for (const settings of [{ memoryEnabled: false }, {}]) {
+    await view.rerender({ ...props, settings })
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id])
+    expect(view.result.current.memoryItems).toHaveLength(1)
+  }
+  await view.rerender(props)
+  expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
+})
+
 it('uses only live @ labels and permissions, scoped by conversation and reference kind', async () => {
   jest.mocked(listSkills).mockReset().mockResolvedValue([{ ...skill, id: 'memo' }])
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
@@ -136,7 +182,7 @@ it('uses only live @ labels and permissions, scoped by conversation and referenc
   const selected = { ...props, runtimeConversation: { ...conversation, commandRefs } }
   await view.rerender(selected)
   expect(labels()).toEqual(['Remember', skill.name])
-  await view.rerender({ ...selected, settings: { skillsEnabled: false } })
+  await view.rerender({ ...selected, settings: { ...props.settings, skillsEnabled: false } })
   expect(labels()).toEqual(['Remember'])
   await view.rerender({ ...props, runtimeConversation: { ...conversation, id: 'other' } })
   expect(labels()).toEqual([skill.name, 'Remember'])
@@ -203,7 +249,7 @@ it.each(['accepted', 'unavailable', 'cancelled', 'switched'] as const)('checks t
 
 it('hides skill creation, commands and references while skills are off, keeping other sources available', async () => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
-  const props = { ...options(), runtimeConversation: conversation, settings: { skillsEnabled: false } }
+  const props = { ...options(), runtimeConversation: conversation, settings: { skillsEnabled: false, memoryEnabled: true } }
   const view = await renderHook(useChatComposerSourceState, { initialProps: props })
   const commandIds = () => view.result.current.composerCommands.map(command => command.id)
   const referenceIds = () => view.result.current.composerReferences.map(item => item.id)
@@ -212,7 +258,7 @@ it('hides skill creation, commands and references while skills are off, keeping 
     await act(async () => { await view.result.current.refreshSkills() })
     expect(commandIds()).toEqual(['model-picker', 'knowledge-import'])
     expect(referenceIds()).toEqual(['memo'])
-    await view.rerender({ ...props, settings: { skillsEnabled: true } })
+    await view.rerender({ ...props, settings: { ...props.settings, skillsEnabled: true } })
     expect(commandIds()).toContain(`skill-${skill.id}`)
     expect(referenceIds()).toEqual([skill.id, 'memo'])
     const apply = view.result.current.composerCommands.find(command => command.id === `skill-${skill.id}`)

@@ -9,7 +9,7 @@ import {
   buildKnowledgeScope,
   buildExactKnowledgeScope,
   resolveKnowledgeScopeReferences,
-  LOCAL_USER_MEMORY_SCOPE_ID,
+  conversationMemoryScopes,
   type KnowledgeMemoryScope,
   runAgenticRag,
 } from '@/modules/knowledge'
@@ -74,10 +74,8 @@ function captureConversationKnowledgeContext(
   options: ConversationKnowledgeContextOptions,
 ) {
   const state = useSettingsStore.getState()
-  const memoryScopes: KnowledgeMemoryScope[] = [{ kind: 'conversation', id: conversation.id }]
-  if (!options.conversationMemoryOnly) memoryScopes.unshift({ kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID })
   return {
-    memoryScopes,
+    memoryScopes: conversationMemoryScopes(conversation.id, options.conversationMemoryOnly),
     recordRagEvaluation: options.recordRagEvaluation !== false,
     conversation: snapshotProviderConfiguration(conversation),
     draftMessage: snapshotProviderConfiguration(draftMessage),

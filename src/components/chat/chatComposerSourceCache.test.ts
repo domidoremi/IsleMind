@@ -102,7 +102,7 @@ describe('chat composer source cache', () => {
     const complete: ComposerSourceSnapshot = {
       skills: [createSkill('skill-1')],
       documents: [{ id: 'doc-1', title: 'Notes', mimeType: 'text/plain', size: 10, chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1 }],
-      memories: [{ id: 'memory-1', content: 'remember', status: 'active', createdAt: 1, updatedAt: 1 }],
+      memories: [{ id: 'memory-1', content: 'remember', status: 'active', scope: { kind: 'user', id: 'local-user' }, createdAt: 1, updatedAt: 1 }],
     }
     const skills = jest.fn(async () => complete.skills)
     const documents = jest.fn(async () => complete.documents)
