@@ -167,17 +167,55 @@ it('passes the captured provider catalog and original signal to default credenti
   }))
 })
 
-it('keeps an admitted disabled knowledge setting even if live settings enable it during initialization', async () => {
-  const gate = deferred<[]>()
-  mockListDocuments.mockReturnValueOnce(gate.promise)
+it.each(['chat', 'local job'] as const)('skips repository and queue access for disabled retrieval in a %s', async path => {
   mockSettings.knowledgeEnabled = false; mockSettings.memoryEnabled = false
-  const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message())
+  const retrieve = path === 'chat' ? retrieveConversationKnowledgeContext : retrieveConversationKnowledgeContextInLocalJob
+  const pending = retrieve(conversation(), message())
   mockSettings.knowledgeEnabled = true; mockSettings.memoryEnabled = true
-  gate.resolve([])
-  await pending
+  await expect(pending).resolves.toEqual({ sources: [], prompt: '' })
+  expect(mockRunLocal).not.toHaveBeenCalled()
+  expect(mockListMemories).not.toHaveBeenCalled()
+  expect(mockListDocuments).not.toHaveBeenCalled()
   expect(mockRag).not.toHaveBeenCalled()
   expect(mockSearchMemories).not.toHaveBeenCalled()
   expect(mockHydrate).not.toHaveBeenCalled()
+})
+
+it('keeps knowledge retrieval independent of disabled memory storage', async () => {
+  mockSettings.memoryEnabled = false
+  mockListMemories.mockRejectedValueOnce(new Error('Unused memory storage unavailable'))
+  const signal = new AbortController().signal
+  await retrieveConversationKnowledgeContext(conversation(), message(), signal, { provider: null })
+  expect(mockListMemories).not.toHaveBeenCalled()
+  expect(mockSearchMemories).not.toHaveBeenCalled()
+  expect(mockListDocuments).toHaveBeenCalledWith({ signal })
+  expect(mockSearchKnowledge).toHaveBeenCalledTimes(1)
+})
+
+it.each(['off', 'none', 'empty selection'] as const)('keeps memory search independent of document storage with knowledge %s', async mode => {
+  const chat = conversation()
+  if (mode === 'off') mockSettings.ragMode = 'off'
+  else {
+    chat.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: mode === 'none' ? 'none' : 'selected' }
+    if (mode === 'empty selection') chat.knowledgeSources = []
+  }
+  mockListDocuments.mockRejectedValueOnce(new Error('Unused document storage unavailable'))
+  mockSearchMemories.mockResolvedValueOnce([{ id: 'memory', status: 'active', content: 'Compact output', sourceKind: 'manual' }])
+  const signal = new AbortController().signal
+  const result = await retrieveConversationKnowledgeContext(chat, message(), signal)
+  expect(result.sources).toMatchObject([{ id: 'memory', type: 'memory' }])
+  expect(mockListMemories).toHaveBeenCalledWith({ signal })
+  expect(mockListDocuments).not.toHaveBeenCalled()
+  expect(mockSearchKnowledge).not.toHaveBeenCalled()
+  expect(mockHydrate).not.toHaveBeenCalled()
+})
+
+it('still stops before search if an enabled repository fails to initialize', async () => {
+  mockListDocuments.mockRejectedValueOnce(new Error('Document storage unavailable'))
+  await expect(retrieveConversationKnowledgeContext(conversation(), message())).resolves.toEqual({ sources: [], prompt: '' })
+  expect(mockSearchMemories).not.toHaveBeenCalled()
+  expect(mockHydrate).not.toHaveBeenCalled()
+  expect(mockRag).not.toHaveBeenCalled()
 })
 
 it('rejects pre-cancelled retrieval before local queue or repository admission', async () => {
@@ -257,9 +295,20 @@ it.each(['main', 'flare'] as const)('keeps explicit knowledge-none closed in the
     schema: 'islemind.conversation-resource-scope.v1' as const, knowledge: 'none' as const } }
   if (path === 'main') await retrieveConversationKnowledgeContext(selected, message())
   else await retrieveConversationFlareContext({ conversation: selected, query: 'Query', followupQuery: 'Followup' })
+  expect(mockListDocuments).not.toHaveBeenCalled()
   expect(mockSearchKnowledge).not.toHaveBeenCalled()
   expect(mockHydrate).not.toHaveBeenCalled()
   expect(mockRag).not.toHaveBeenCalled()
+})
+
+it('skips the catalog for an empty FLARE selection', async () => {
+  const chat = conversation()
+  chat.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+  chat.knowledgeSources = []
+  const result = await retrieveConversationFlareContext({ conversation: chat, query: 'Query', followupQuery: 'Followup' })
+  expect(result).toEqual({ sources: [], prompt: '', trace: [] })
+  expect(mockListDocuments).not.toHaveBeenCalled()
+  expect(mockRunLocal).not.toHaveBeenCalled()
 })
 
 it.each(['main', 'flare'] as const)('rejects cancellation during exact metadata resolution before admitting the %s search', async path => {

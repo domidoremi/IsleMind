@@ -68,20 +68,29 @@ export interface ConversationKnowledgeContextOptions {
   recordRagEvaluation?: boolean
 }
 
+function canRetrieveDocuments(settings: Settings, conversation: Conversation): boolean {
+  if (!settings.knowledgeEnabled || settings.ragMode === 'off') return false
+  return conversation.resourceScopeOverride?.knowledge !== 'selected' || Boolean(conversation.knowledgeSources?.length)
+}
+
 function captureConversationKnowledgeContext(
   conversation: Conversation,
   draftMessage: Message,
   options: ConversationKnowledgeContextOptions,
 ) {
   const state = useSettingsStore.getState()
+  const settings = resolveConversationSceneSettings(options.settings ?? state.settings, conversation)
+  const retrieveDocuments = canRetrieveDocuments(settings, conversation)
+  if (!retrieveDocuments && !settings.memoryEnabled) return undefined
   return {
+    retrieveDocuments,
     memoryScopes: conversationMemoryScopes(conversation.id, options.conversationMemoryOnly),
     recordRagEvaluation: options.recordRagEvaluation !== false,
     conversation: snapshotProviderConfiguration(conversation),
     draftMessage: snapshotProviderConfiguration(draftMessage),
-    settings: snapshotProviderConfiguration(resolveConversationSceneSettings(options.settings ?? state.settings, conversation)),
-    provider: snapshotProviderConfiguration(options.provider),
-    providers: snapshotProviderConfiguration(state.providers),
+    settings: snapshotProviderConfiguration(settings),
+    provider: retrieveDocuments ? snapshotProviderConfiguration(options.provider) : undefined,
+    providers: retrieveDocuments && options.provider === undefined ? snapshotProviderConfiguration(state.providers) : [],
   }
 }
 
@@ -98,6 +107,7 @@ export async function retrieveConversationKnowledgeContext(
 ): Promise<RetrievedConversationKnowledgeContext> {
   throwIfCancelled(signal)
   const captured = captureConversationKnowledgeContext(conversation, draftMessage, options)
+  if (!captured) return { sources: [], prompt: '' }
   return executionResources.runLocal(signal ?? new AbortController().signal,
     () => retrieveCapturedConversationKnowledgeContext(captured, signal))
 }
@@ -112,19 +122,21 @@ export async function retrieveConversationKnowledgeContextInLocalJob(
   options: ConversationKnowledgeContextOptions = {},
 ): Promise<RetrievedConversationKnowledgeContext> {
   throwIfCancelled(signal)
-  return retrieveCapturedConversationKnowledgeContext(captureConversationKnowledgeContext(conversation, draftMessage, options), signal)
+  const captured = captureConversationKnowledgeContext(conversation, draftMessage, options)
+  if (!captured) return { sources: [], prompt: '' }
+  return retrieveCapturedConversationKnowledgeContext(captured, signal)
 }
 
 async function retrieveCapturedConversationKnowledgeContext(
-  captured: ReturnType<typeof captureConversationKnowledgeContext>,
+  captured: NonNullable<ReturnType<typeof captureConversationKnowledgeContext>>,
   signal?: AbortSignal,
 ): Promise<RetrievedConversationKnowledgeContext> {
-  const { conversation, draftMessage, settings } = captured
+  const { conversation, draftMessage, settings, retrieveDocuments } = captured
   throwIfCancelled(signal)
   try {
     await Promise.all([
-      knowledgeRepository.listMemories({ signal }),
-      knowledgeRepository.listDocuments({ signal }),
+      settings.memoryEnabled ? knowledgeRepository.listMemories({ signal }) : undefined,
+      retrieveDocuments ? knowledgeRepository.listDocuments({ signal }) : undefined,
     ])
     throwIfCancelled(signal)
   } catch (error) {
@@ -161,13 +173,10 @@ async function retrieveCapturedConversationKnowledgeContext(
   }
   throwIfCancelled(signal)
 
-  const selectedKnowledge = settings.knowledgeEnabled && settings.ragMode !== 'off' && conversation.resourceScopeOverride?.knowledge === 'selected'
+  const selectedKnowledge = retrieveDocuments && conversation.resourceScopeOverride?.knowledge === 'selected'
     ? resolveKnowledgeScopeReferences(conversation.knowledgeSources ?? [], await knowledgeRepository.listDocuments({ signal })).ids : undefined
   throwIfCancelled(signal)
-  const knowledgeScope = selectedKnowledge
-    ? buildExactKnowledgeScope(selectedKnowledge)
-    : buildKnowledgeScope(conversation.knowledgeSources ?? conversation.skillSnapshot?.knowledgeSources)
-  if (!settings.knowledgeEnabled || settings.ragMode === 'off' || selectedKnowledge?.length === 0) {
+  if (!retrieveDocuments || selectedKnowledge?.length === 0) {
     const sources = memorySources.slice(0, MAX_CONTEXT_ITEMS)
     return {
       sources,
@@ -175,6 +184,9 @@ async function retrieveCapturedConversationKnowledgeContext(
     }
   }
 
+  const knowledgeScope = selectedKnowledge
+    ? buildExactKnowledgeScope(selectedKnowledge)
+    : buildKnowledgeScope(conversation.knowledgeSources ?? conversation.skillSnapshot?.knowledgeSources)
   const provider = snapshotProviderConfiguration(captured.provider !== undefined ? captured.provider
     : conversation.providerId ? await useSettingsStore.getState().hydrateProviderKey(conversation.providerId, {
       signal, providers: captured.providers, settings,
@@ -261,18 +273,16 @@ export async function retrieveConversationFlareContext(input: {
   signal?: AbortSignal
   settings?: Settings
 }): Promise<RetrievedConversationFlareContext> {
-  const settings = snapshotProviderConfiguration(resolveConversationSceneSettings(input.settings ?? useSettingsStore.getState().settings, input.conversation))
+  throwIfCancelled(input.signal)
+  const scene = resolveConversationSceneSettings(input.settings ?? useSettingsStore.getState().settings, input.conversation)
+  if (!canRetrieveDocuments(scene, input.conversation)) return { sources: [], prompt: '', trace: [] }
+  const settings = snapshotProviderConfiguration(scene)
   input = {
     ...input,
     conversation: snapshotProviderConfiguration(input.conversation),
     excludeChunkIds: input.excludeChunkIds ? [...input.excludeChunkIds] : undefined,
     settings,
   }
-  throwIfCancelled(input.signal)
-  if (!settings.knowledgeEnabled || settings.ragMode === 'off') {
-    return { sources: [], prompt: '', trace: [] }
-  }
-
   const startedAt = Date.now()
   const query = input.followupQuery || input.query
   const limit = input.limit ?? 4
