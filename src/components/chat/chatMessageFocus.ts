@@ -15,15 +15,22 @@ export interface ChatMessageFocusTarget extends ChatMessageScrollTarget {
   index: number
 }
 
+/** A running retry is in its owner's history but still has its own visible row. */
+export function findChatMessageRowIndex(messageId: string, messages: readonly Message[],
+  groupsBySelectedId?: ConversationDisplay<Message>['groupsBySelectedId'],
+) {
+  const index = messages.findIndex(item => item.id === messageId)
+  if (index >= 0 || !groupsBySelectedId?.size) return index
+  return messages.findIndex(item => groupsBySelectedId.get(item.id)?.messages.some(version => version.id === messageId))
+}
+
 /** A link reveals an exact retained row without selecting a provider-context version. */
 export function resolveChatMessageFocus(
   conversation: Conversation, messageId: string, display = projectConversationDisplay(conversation),
 ): ChatMessageFocusTarget | undefined {
   const message = conversation.messages.find(item => item.id === messageId)
   if (!message) return undefined
-  // A running retry is also in its owner's history, but has its own visible row.
-  let index = display.messages.indexOf(message)
-  if (index < 0) index = display.messages.findIndex(item => display.groupsBySelectedId.get(item.id)?.messages.includes(message))
+  const index = findChatMessageRowIndex(messageId, display.messages, display.groupsBySelectedId)
   if (index < 0) return undefined
   return { key: JSON.stringify([conversation.id, messageId]), message, rowId: display.messages[index].id, index }
 }

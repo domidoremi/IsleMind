@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { FlashListRef, ViewToken } from '@shopify/flash-list'
 
 import type { Message } from '@/types/chatContracts'
+import type { ConversationDisplay } from '@/modules/conversations'
 import type { ChatMessageScrollTarget } from './chatMessageFocus'
 import { useChatMessageFocusScroll } from './useChatMessageFocusScroll'
 import { useChatReadingPosition } from './useChatReadingPosition'
@@ -51,6 +52,7 @@ export function useChatMessageListScrollController({
   messageListBottomPadding,
   messageListTopInset,
   messages,
+  groupsBySelectedId,
   allMessages = messages,
   onCloseOverlays,
   pagerGesturePersistentlyLocked,
@@ -70,6 +72,7 @@ export function useChatMessageListScrollController({
   messageListBottomPadding: number
   messageListTopInset: number
   messages: Message[]
+  groupsBySelectedId?: ConversationDisplay<Message>['groupsBySelectedId']
   allMessages?: readonly Message[]
   onCloseOverlays: () => void
   pagerGesturePersistentlyLocked: boolean
@@ -389,8 +392,8 @@ export function useChatMessageListScrollController({
     restoreChrome()
     assistantNavigationProgrammaticLockUntil.current = globalThis.performance.now() + CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS
   }, [clearPendingMessageScrolls, setActiveActionMessageId, resetChromeScrollAccumulator, restoreChrome])
-  const readingPosition = useChatReadingPosition({ active, conversationId, focusKey: focusTarget?.key,
-    messages, listRef, autoStickToBottom, onBegin: beginMessageFocus })
+  const readingPosition = useChatReadingPosition({ active, conversationId, focusKey: focusTarget?.key, focusIndex: focusTarget?.index,
+    messages, groupsBySelectedId, topInset: messageListTopInset, listRef, autoStickToBottom, onBegin: beginMessageFocus })
   const recordReadingPosition = useCallback(() => readingPosition.record(lastScrollOffset.current), [readingPosition.record, lastScrollOffset])
   const messageFocusScroll = useChatMessageFocusScroll({ target: focusTarget, active, listRef, autoStickToBottom,
     isListLoaded, topInset: messageListTopInset, onBegin: beginMessageFocus, onSettled: recordReadingPosition })

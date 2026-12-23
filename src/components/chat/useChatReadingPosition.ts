@@ -1,22 +1,28 @@
 import { useCallback, useLayoutEffect, useRef, type MutableRefObject, type RefObject } from 'react'
 import type { FlashListRef } from '@shopify/flash-list'
+import type { ConversationDisplay } from '@/modules/conversations'
 import type { Message } from '@/types/chatContracts'
+import { findChatMessageRowIndex } from './chatMessageFocus'
 
-type ReadingAnchor = { id: string; within: number }
+type ReadingAnchor = { id: string; index: number; linked: boolean; within: number }
 
 /** Retained routes may be measured while hidden. Keep the last visible message,
  * not those hidden measurements, as the reader's return location. */
-export function useChatReadingPosition({ active, conversationId, focusKey, messages, listRef, autoStickToBottom, onBegin }: {
+export function useChatReadingPosition({ active, conversationId, focusKey, focusIndex, messages, groupsBySelectedId,
+  topInset = 0, listRef, autoStickToBottom, onBegin }: {
   active: boolean
   conversationId: string
   focusKey?: string
+  focusIndex?: number | null
   messages: Message[]
+  groupsBySelectedId?: ConversationDisplay<Message>['groupsBySelectedId']
+  topInset?: number
   listRef: RefObject<FlashListRef<Message> | null>
   autoStickToBottom: MutableRefObject<boolean>
   onBegin: () => void
 }) {
-  const latest = useRef({ active, messages, onBegin })
-  latest.current = { active, messages, onBegin }
+  const latest = useRef({ active, messages, groupsBySelectedId, focusIndex, topInset, onBegin })
+  latest.current = { active, messages, groupsBySelectedId, focusIndex, topInset, onBegin }
   const previous = useRef({ active, conversationId, focusKey })
   const anchor = useRef<ReadingAnchor | undefined>(undefined)
   const request = useRef<{ anchor: ReadingAnchor; attempts: number; offset?: number; stable: number } | undefined>(undefined)
@@ -36,7 +42,8 @@ export function useChatReadingPosition({ active, conversationId, focusKey, messa
     const message = latest.current.messages[index]
     const layout = index >= 0 ? list.getLayout(index) : undefined
     if (!message || !layout || layout.height <= 0) return
-    anchor.current = { id: message.id, within: scrollY - layout.y - list.getFirstItemOffset() }
+    anchor.current = { id: message.id, index, linked: index === latest.current.focusIndex,
+      within: scrollY - layout.y - list.getFirstItemOffset() }
   }, [autoStickToBottom, listRef])
 
   const attempt = useCallback(() => {
@@ -44,11 +51,17 @@ export function useChatReadingPosition({ active, conversationId, focusKey, messa
     const list = listRef.current
     if (!current || !latest.current.active) return
     current.attempts += 1
-    const index = latest.current.messages.findIndex(message => message.id === current.anchor.id)
+    const { messages, groupsBySelectedId, focusIndex, topInset } = latest.current
+    const saved = current.anchor
+    // The same link still displays its original text even if its selected host row changed.
+    const index = saved.linked && focusIndex != null ? focusIndex
+      : messages[saved.index]?.id === saved.id ? saved.index : findChatMessageRowIndex(saved.id, messages, groupsBySelectedId)
     if (index < 0) { cancel(); return }
     const layout = list?.getLayout(index)
     if (list && layout && layout.height > 0) {
-      const within = Math.min(current.anchor.within, Math.max(0, layout.height - 1))
+      // A different version has no corresponding paragraph. Reveal its start below the header.
+      const within = saved.linked || messages[index].id === saved.id
+        ? Math.min(saved.within, Math.max(0, layout.height - 1)) : -Math.max(8, topInset)
       const offset = Math.max(0, layout.y + list.getFirstItemOffset() + within)
       current.stable = current.offset !== undefined && Math.abs(offset - current.offset) < 1 ? current.stable + 1 : 0
       current.offset = offset

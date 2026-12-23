@@ -10,7 +10,8 @@ import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSy
 import type { Conversation, Message } from '@/types/chatContracts'
 import * as serviceTranslations from '@/i18n/service'
 import * as visibleText from '@/services/chatInternalOutputGuard'
-import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
+import { appendConversationAnswerAttempt, projectConversationDisplay, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
+import { resolveChatMessageFocus } from './chatMessageFocus'
 import { useChatMessageListScrollController } from './chatMessageListScrollState'
 import { AUTO_SCROLL_DELAY_MS, CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS } from './chatWorkspaceConstants'
 
@@ -291,6 +292,61 @@ it('restores the retained reading anchor after a covered chat is remeasured', as
   expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 1_080, animated: false, skipFirstItemOffset: true })
   expect(scroll).toHaveBeenCalledTimes(oldBottomCalls)
 })
+
+it.each(['replaced', 'linked', 'running', 'deleted'] as const)(
+  'restores only the retained reading row when a retry completes behind another page (%s)', async mode => {
+    const { props, scroll, scrollToOffset } = fixture()
+    const question: Message = { id: 'question', role: 'user', content: 'Question', timestamp: 0, status: 'done' }
+    const original: Message = { id: 'original', role: 'assistant', content: 'Original', timestamp: 1, status: 'done' }
+    const retry: Message = { ...original, id: 'retry', content: 'Revised', timestamp: 2, status: 'streaming' }
+    let conversation: Conversation = { id: props.conversationId, title: 'Reading', providerId: null, model: null,
+      systemPrompt: '', temperature: 0.7, maxTokens: 100, createdAt: 0, updatedAt: 0, messages: [question, original] }
+    conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, retry, original.id) }
+    const input = () => {
+      const display = projectConversationDisplay(conversation)
+      return { ...props, messages: display.messages, groupsBySelectedId: display.groupsBySelectedId,
+        allMessages: conversation.messages, focusTarget: mode === 'linked' ? resolveChatMessageFocus(conversation, original.id, display) : undefined }
+    }
+    const row = mode === 'running' ? 2 : 1
+    let rowHeight = 900
+    props.listRef.current!.getFirstVisibleIndex = () => row
+    props.listRef.current!.getLayout = index => ({ x: 0, y: index * rowHeight, width: 360, height: rowHeight })
+    const { result, rerender } = await renderHook(useChatMessageListScrollController, { initialProps: input() })
+    await act(() => {
+      result.current.handleListLayout(listLayout)
+      result.current.handleListContentSizeChange(360, 3_000)
+      result.current.handleListLoad()
+    })
+    await advance()
+    await act(() => {
+      result.current.handleListScrollBeginDrag()
+      result.current.handleListScroll(scrollEvent(row * rowHeight + 80 + 140, 3_000))
+      result.current.handleListScrollEndDrag()
+    })
+    await rerender({ ...input(), active: false })
+    scroll.mockClear()
+    scrollToOffset.mockClear()
+    rowHeight = 1_200
+    conversation = { ...conversation, messages: conversation.messages.map(item => item.id === retry.id ? { ...item, status: 'done' } : item) }
+    if (mode === 'deleted') {
+      conversation = { ...conversation, ...retainConversationMessages(conversation, conversation.messages.filter(item => item.id !== original.id)) }
+    }
+    const restored = input()
+    expect(restored.messages.map(message => message.id)).toEqual([question.id, retry.id])
+    await rerender({ ...restored, active: false })
+    await advance()
+    expect(scrollToOffset).not.toHaveBeenCalled()
+    await rerender(restored)
+    await advance()
+    // A new answer starts below the header. Keep the exact 140px only for the same text.
+    if (mode === 'deleted') expect(scrollToOffset).not.toHaveBeenCalled()
+    else expect(scrollToOffset).toHaveBeenLastCalledWith({
+      offset: mode === 'replaced' ? 1_200 : 1_420, animated: false, skipFirstItemOffset: true,
+    })
+    expect(scroll).not.toHaveBeenCalled()
+    expect(conversation.answerVersionSelections).toBeUndefined()
+  },
+)
 
 it.each(['reading position', 'linked message', 'older reply'] as const)(
   'keeps following a sent message when a pending %s is measured late', async pending => {
