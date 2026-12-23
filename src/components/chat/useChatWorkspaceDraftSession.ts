@@ -29,7 +29,7 @@ let sequence = 0
 let resetEpoch = 0
 // A local file or a message displaced by newer typing can outlive the route
 // without a durable copy until its user turn commits.
-const awaitingCommit = new Set<{ conversationId: string }>()
+const awaitingCommit = new Set<{ conversationId: string; epoch: string; queued?: PendingStreamingMessage }>()
 let releaseUpdateBlocker: (() => void) | undefined
 let warningWindow: Window | undefined
 function preventUnload(event: BeforeUnloadEvent) {
@@ -51,11 +51,18 @@ function syncDraftProtection() {
     warningWindow.addEventListener('beforeunload', preventUnload)
   }
 }
-function holdForCommit(conversationId: string) {
-  const claim = { conversationId }
+function holdForCommit(conversationId: string, epoch: string, queued?: PendingStreamingMessage) {
+  if (epoch !== epochFor(conversationId)) return () => {}
+  const claim = { conversationId, epoch, queued }
   awaitingCommit.add(claim)
   syncDraftProtection()
   return () => { if (awaitingCommit.delete(claim)) syncDraftProtection() }
+}
+function hasClaim(conversationId: string, epoch: string, matches: (queued?: PendingStreamingMessage) => boolean) {
+  for (const claim of awaitingCommit) {
+    if (claim.conversationId === conversationId && claim.epoch === epoch && matches(claim.queued)) return true
+  }
+  return false
 }
 function notify() {
   syncDraftProtection()
@@ -76,9 +83,12 @@ export function discardChatWorkspaceDraftSession(conversationId: string) {
   pendingStreamingMessage?.releaseDraft?.()
   notify()
 }
-function write(key: string, value: WorkspaceDraftSession) {
+function storeSession(key: string, value: WorkspaceDraftSession) {
   if (!value.intentDraft && !value.pendingStreamingMessage && !value.drafts.length) sessions.delete(key)
   else sessions.set(key, value)
+}
+function write(key: string, value: WorkspaceDraftSession) {
+  storeSession(key, value)
   notify()
 }
 function appendDraft(drafts: WorkspaceDraftSession['drafts'], content: string, attachments: Attachment[], restoreIfEmpty: boolean) {
@@ -99,16 +109,21 @@ subscribeConversationRecordRemoval(event => {
   for (const key of retired.keys()) if (key !== '__setup__' && !retainedIds.has(key)) discardChatWorkspaceDraftSession(key)
 })
 subscribeConversationEditorInvalidation(ids => {
+  let changed = false
   for (const id of ids) {
-    if (id === '__setup__') continue
+    if (id === '__setup__' || !retired.has(id)) continue
     const { intentDraft, pendingStreamingMessage: pending, drafts } = read(id)
-    if (!intentDraft && !pending) continue
+    // Idle editors can still own callbacks, including one that would enqueue a new automatic send.
     retired.set(id, (retired.get(id) ?? 0) + 1)
-    // A replacement can keep the same ID. Recover the unsent draft without retaining the old automatic send.
-    write(id, { ...empty, drafts: pending && !pending.releaseDraft ? appendDraft(drafts, pending.content, pending.attachments, true) : drafts })
+    changed = true
+    // Handoffs from the old transcript must yield to text and attachments in the restored editor.
+    const retained = drafts.map(draft => draft.restoreIfEmpty ? draft : { ...draft, restoreIfEmpty: true })
+    storeSession(id, { ...empty, drafts: pending && !pending.releaseDraft
+      ? appendDraft(retained, pending.content, pending.attachments, true) : retained })
     intentDraft?.settle(false)
     pending?.releaseDraft?.()
   }
+  if (changed) notify()
 })
 
 export const ChatWorkspaceDraftContext = createContext<ReturnType<typeof useChatWorkspaceDraftSession> | null>(null)
@@ -118,7 +133,7 @@ export function useChatWorkspaceDraftSession(conversationId: string) {
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
 
   const actions = useMemo(() => ({
-    holdDirectSubmission: () => holdForCommit(conversationId),
+    holdDirectSubmission: () => holdForCommit(conversationId, epoch),
     setIntentDraft(next: SetStateAction<IntentDraft | null>) {
       if (epoch !== epochFor(conversationId)) {
         if (next && typeof next !== 'function') next.settle(false)
@@ -139,12 +154,18 @@ export function useChatWorkspaceDraftSession(conversationId: string) {
         throw new Error('streaming_draft_already_pending')
       }
       write(conversationId, { ...current, pendingStreamingMessage: value && {
-        ...value, isCurrent: () => epoch === epochFor(conversationId),
-        holdForCommit: !value.releaseDraft ? () => holdForCommit(conversationId) : undefined,
+        ...value, isCurrent: () => epoch === epochFor(conversationId)
+          || hasClaim(conversationId, epoch, queued => queued === value),
+        holdForCommit: !value.releaseDraft ? () => holdForCommit(conversationId, epoch, value) : undefined,
       } })
     },
     applyQuickStartDraft(content: string, attachments: Attachment[] = [], restoreIfEmpty = false) {
-      if (epoch !== epochFor(conversationId) || (!content.trim() && !attachments.length)) return
+      if (!content.trim() && !attachments.length) return
+      // A failed, already dispatched turn may have no other copy. Only allow recovery until its claim settles.
+      if (epoch !== epochFor(conversationId)) {
+        if (!restoreIfEmpty || !hasClaim(conversationId, epoch, queued =>
+          !queued || (queued.content === content && queued.attachments === attachments))) return
+      }
       const current = read(conversationId)
       write(conversationId, { ...current, drafts: appendDraft(current.drafts, content, attachments, restoreIfEmpty) })
     },

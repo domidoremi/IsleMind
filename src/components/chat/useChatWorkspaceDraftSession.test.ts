@@ -10,6 +10,7 @@ import {
 import type { ConversationStorePersistencePort } from '@/modules/conversations'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import { discardChatWorkspaceDraftSession, useChatWorkspaceDraftSession } from './useChatWorkspaceDraftSession'
+import { resolveComposerInitialDraft } from './composerDraftState'
 import { applyStreamingIntentDraft, cancelPendingStreamingMessage, sendActiveChatMessage, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
 
 const conversation: Conversation = { id: 'original', title: 'Original', providerId: 'fixture', model: 'fixture',
@@ -207,6 +208,105 @@ it('restores a late send failure to the original chat after the workspace switch
   const original = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
   expect(original.result.current.quickStartDraft).toEqual(expect.objectContaining({ content: draft().content,
     attachments: [attachment], restoreIfEmpty: true }))
+})
+
+it('keeps an unconsumed handoff behind restored text and ignores the old editor consuming it', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  await act(() => owner.result.current.applyQuickStartDraft('Skill prompt'))
+  const previous = owner.result.current
+  const key = previous.quickStartDraft?.key
+  if (!key) throw new Error('Expected the prompt to be waiting')
+  await act(() => notifyConversationEditorInvalidation(new Set([conversation.id])))
+  const next = owner.result.current.quickStartDraft
+  if (!next) throw new Error('Missing prompt after restore')
+  expect(resolveComposerInitialDraft({ initialDraft: next.content, initialDraftKey: next.key,
+    restoreInitialDraftIfEmpty: !!next.restoreIfEmpty, currentContent: 'Restored work', currentAttachmentCount: 0,
+  }).kind).toBe('preserve-current')
+  await act(() => { previous.consumeQuickStartDraft(key); previous.applyQuickStartDraft('Late prompt') })
+  expect(owner.result.current.drafts).toEqual([{ key, content: 'Skill prompt', attachments: [], restoreIfEmpty: true }])
+  await act(() => owner.result.current.consumeQuickStartDraft(key))
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+})
+
+it('retires an idle editor before it can queue an old turn in a restored chat with the same ID', async () => {
+  const sendMessage = jest.fn(async () => undefined)
+  const owner = await renderHook(() => {
+    const session = useChatWorkspaceDraftSession(conversation.id)
+    usePendingStreamingMessageDispatch({ ...session, active: true, conversation, isStreaming: false,
+      onApplyStarter: session.applyQuickStartDraft, sendMessage })
+    return session
+  })
+  const previous = owner.result.current
+  const request = draft()
+  await act(async () => withConversationStoreRestore(async () => {
+    notifyConversationEditorInvalidation(new Set([conversation.id]))
+    previous.setPendingStreamingMessage(queued())
+  }))
+  expect(sendMessage).not.toHaveBeenCalled()
+  await act(() => previous.setIntentDraft(request))
+  expect(request.settle.mock.calls).toEqual([[false]])
+  expect(owner.result.current.intentDraft).toBeNull()
+  const release = previous.holdDirectSubmission()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  release()
+  await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), content: 'Current' }))
+  expect(sendMessage).toHaveBeenCalledTimes(1)
+  expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ content: 'Current' }))
+})
+
+it('converts a waiting local queue to a draft once and preserves unrelated workspaces', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const other = await renderHook(useChatWorkspaceDraftSession, { initialProps: 'other' })
+  const setup = await renderHook(useChatWorkspaceDraftSession, { initialProps: '__setup__' })
+  const otherStart = other.result.current.applyQuickStartDraft
+  const setupStart = setup.result.current.applyQuickStartDraft
+  await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), attachments: [photo] }))
+  const pending = owner.result.current.pendingStreamingMessage
+  const invalidate = () => notifyConversationEditorInvalidation(new Set([conversation.id, '__setup__']))
+  await act(() => { invalidate(); invalidate(); otherStart('Other'); setupStart('Setup') })
+  expect(pending?.isCurrent?.()).toBe(false)
+  expect(owner.result.current.pendingStreamingMessage).toBeNull()
+  expect(owner.result.current.drafts).toMatchObject([{ content: queued().content, attachments: [photo], restoreIfEmpty: true }])
+  expect(other.result.current.quickStartDraft).toMatchObject({ content: 'Other', restoreIfEmpty: false })
+  expect(setup.result.current.quickStartDraft).toMatchObject({ content: 'Setup', restoreIfEmpty: false })
+})
+
+it('allows a direct send displaced by new typing to return only as a waiting draft until its claim settles', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const previous = owner.result.current
+  const release = previous.holdDirectSubmission()
+  await act(() => {
+    notifyConversationEditorInvalidation(new Set([conversation.id]))
+    previous.applyQuickStartDraft('Old starter')
+    previous.applyQuickStartDraft('Unsent', [photo], true)
+    release()
+    previous.applyQuickStartDraft('Too late', [], true)
+  })
+  expect(owner.result.current.drafts).toMatchObject([{ content: 'Unsent', attachments: [photo], restoreIfEmpty: true }])
+})
+
+it('returns a claimed local photo once after replacement without reviving the old queue or clearing newer input', async () => {
+  const send = deferred<void>()
+  const sendMessage = jest.fn(() => send.promise)
+  const owner = await renderHook(() => {
+    const session = useChatWorkspaceDraftSession(conversation.id)
+    usePendingStreamingMessageDispatch({ ...session, active: true, conversation, isStreaming: false,
+      onApplyStarter: session.applyQuickStartDraft, sendMessage })
+    return session
+  })
+  const previous = owner.result.current
+  await act(() => previous.setPendingStreamingMessage({ ...queued(), content: '', attachments: [photo] }))
+  expect(sendMessage).toHaveBeenCalledTimes(1)
+  await act(async () => withConversationStoreRestore(async () => notifyConversationEditorInvalidation(new Set([conversation.id]))))
+  await act(() => previous.applyQuickStartDraft('Not the photo', [], true))
+  await act(() => owner.result.current.applyQuickStartDraft('Fresh prompt'))
+  await act(async () => { send.reject(new Error('Interrupted')); await send.promise.catch(() => {}) })
+  await act(() => previous.applyQuickStartDraft('Late prompt', [], true))
+  expect(owner.result.current.drafts).toMatchObject([
+    { content: 'Fresh prompt' }, { content: '', attachments: [photo], restoreIfEmpty: true },
+  ])
+  expect(sendMessage).toHaveBeenCalledTimes(1)
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
 })
 
 it('lets a restored conversation send while the old queued document read is still settling', async () => {
