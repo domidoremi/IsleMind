@@ -30,6 +30,20 @@ function legacyWorkArtifactTrace(): ProcessTrace {
 }
 
 describe('trace presentation privacy', () => {
+  it('keeps valid zero compression measurements visible in trace metadata', () => {
+    const trace: ProcessTrace = {
+      id: 'compression-zero', type: 'system', title: 'Context compression', status: 'done',
+      metadata: {
+        compressionStrategy: 'structured-v2', compressionEstimatedSavedTokens: 0, compressionRatio: 0,
+        summarySourceMessageCount: 0, summaryKeptMessageCount: 0,
+      },
+    }
+    const summary = metadataSummaryForTrace(trace)
+    expect(summary).toContain(st('trace.meta.contextCompressionSavings', { value: '0' }))
+    expect(summary).toContain(st('trace.meta.contextCompressionRatio', { value: 0 }))
+    expect(summary).toContain(st('trace.meta.contextCompressionCoverage', { source: 0, kept: 0 }))
+  })
+
   it.each(['done', 'error'] as const)('shows only structured legacy work-artifact facts in detail and clipboard (%s)', status => {
     const trace = { ...legacyWorkArtifactTrace(), status }
     const original = JSON.stringify(trace)

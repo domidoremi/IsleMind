@@ -417,12 +417,12 @@ function contextCompressionMetaSummary(metadata: Record<string, unknown>): strin
   const strategy = typeof metadata.compressionStrategy === 'string' && metadata.compressionStrategy.trim() && metadata.compressionStrategy !== 'none'
     ? st('trace.meta.contextCompressionStrategy', { value: safeTraceMetadataText(metadata.compressionStrategy, 40) })
     : ''
-  const savedTokens = finitePositiveNumber(metadata.compressionEstimatedSavedTokens)
-  const savings = savedTokens
+  const savedTokens = finiteNonNegativeNumber(metadata.compressionEstimatedSavedTokens)
+  const savings = savedTokens !== undefined
     ? st('trace.meta.contextCompressionSavings', { value: formatNumber(Math.round(savedTokens)) })
     : ''
-  const ratio = finitePositiveNumber(metadata.compressionRatio)
-  const ratioSummary = ratio
+  const ratio = finiteNonNegativeNumber(metadata.compressionRatio)
+  const ratioSummary = ratio !== undefined
     ? st('trace.meta.contextCompressionRatio', { value: Math.round(ratio * 100) })
     : ''
   const schemaVersion = finitePositiveNumber(metadata.compressionSchemaVersion)
