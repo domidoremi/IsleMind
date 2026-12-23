@@ -310,6 +310,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const listAccessibilityValue = Platform.OS !== 'web' && listSummaryDisplayLabel ? { text: listSummaryDisplayLabel } : undefined
   const searchInputAccessibilityValue = searchActive ? listAccessibilityValue : undefined
   const historyBrowsePending = historyLoadingMore || (!hasLoadedHistoryPage && !historyPageFailed)
+  const historyKnownEmpty = !chatLoading && !historyBrowsePending && !historyPageFailed && !historyHasMore && conversations.length === 0
   const listPending = searchActive ? searchPending : historyBrowsePending
   const listAccessibilityState = listPending ? { busy: true } : undefined
   const listFooter = searchActive && !searchPending && !searchIncomplete && filteredConversations.length >= LIST_END_FEEDBACK_MIN_COUNT
@@ -1084,7 +1085,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     />
   )
 
-  const historySearch = (
+  const historySearch = historyKnownEmpty && !hasRawSearchInput && !searchInputFocused ? null : (
     <View style={{ gap: 10 }}>
       <IsleSearchField
         inputRef={searchInputRef}

@@ -66,8 +66,8 @@ jest.mock('@/components/ui/isle', () => {
   )
   return {
     ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleButton: Button,
-    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, 'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
-      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing }} aria-busy={ariaBusy} />
+    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, onFocus, onBlur, 'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
+      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing, onFocus, onBlur }} aria-busy={ariaBusy} />
     ),
     IsleEmptyState: ({ title }: { title: string }) => <Text>{title}</Text>,
     useIsleDialog: () => ({ toast: mockToast }),
@@ -314,19 +314,38 @@ it('shows first-page loading and retry before reporting empty history', async ()
   useChatStore.setState({ conversations: [], currentId: null, hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false, isLoading: true })
   const screen = await render(<ConversationsScreenContent />)
   expect(screen.getByText('common.loading')).toBeVisible()
+  expect(screen.getByLabelText(searchLabel)).toBeVisible()
   expect(screen.getByTestId('history-list')).toHaveProp('accessibilityState', { busy: true })
   expect(screen.queryByText('conversation.emptyHistory')).toBeNull()
 
   await act(() => useChatStore.setState({ isLoading: false, historyPageFailed: true }))
   expect(screen.getByRole('alert')).toHaveTextContent('conversation.historyInitialReadFailed')
+  expect(screen.getByLabelText(searchLabel)).toBeVisible()
   expect(screen.queryByText('conversation.emptyHistory')).toBeNull()
   loadHistoryPage.mockResolvedValueOnce({ rows: [], hasMore: false })
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   expect(await screen.findByText('conversation.emptyHistory')).toBeVisible()
+  expect(screen.queryByLabelText(searchLabel)).toBeNull()
   expect(screen.getByTestId('history-list')).not.toHaveProp('accessibilityState', { busy: true })
   expect(screen.queryByRole('alert')).toBeNull()
   expect(loadHistoryPage.mock.calls).toEqual([[{ limit: expect.any(Number) }]])
   expect(persistence.loadRecord).not.toHaveBeenCalled()
+})
+
+it('hides search only once history is exhausted and the user has left a blank field', async () => {
+  useChatStore.setState({ conversations: [], currentId: null })
+  const screen = await render(<ConversationsScreenContent />)
+  await fireEvent(screen.getByLabelText(searchLabel), 'focus')
+  await act(() => useChatStore.setState({ historyHasMore: false, historyCursor: null }))
+  const input = screen.getByLabelText(searchLabel)
+  await fireEvent.changeText(input, '  ')
+  await fireEvent(input, 'blur')
+  expect(screen.getByLabelText(searchLabel)).toHaveProp('value', '  ')
+  await fireEvent.changeText(input, '')
+  expect(screen.queryByLabelText(searchLabel)).toBeNull()
+  await act(() => useChatStore.setState({ conversations: browsing }))
+  expect(screen.getByLabelText(searchLabel)).toBeVisible()
+  expect(mockLoadHistorySearchPage).not.toHaveBeenCalled()
 })
 
 it('keeps visible rows and retries the same older history page', async () => {
