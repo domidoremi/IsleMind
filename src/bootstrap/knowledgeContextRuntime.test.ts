@@ -106,6 +106,35 @@ it('captures default settings and conversation provenance before a queued local 
   expect(mockLogEvaluation).toHaveBeenCalledWith(expect.objectContaining({ query: 'Reviewed question\nReviewed title' }))
 })
 
+it.each(['main', 'local job', 'flare'] as const)('does not traverse conversation history or draft attachments for %s retrieval', async path => {
+  const chat = conversation(), draft = message()
+  const history = jest.fn(() => [message()])
+  const attachments = jest.fn(() => [])
+  Object.defineProperty(chat, 'messages', { enumerable: true, get: history })
+  Object.defineProperty(draft, 'attachments', { enumerable: true, get: attachments })
+  if (path === 'flare') await retrieveConversationFlareContext({ conversation: chat, query: draft.content, followupQuery: 'Followup' })
+  else {
+    const retrieve = path === 'main' ? retrieveConversationKnowledgeContext : retrieveConversationKnowledgeContextInLocalJob
+    await retrieve(chat, draft, undefined, { provider: null })
+  }
+  expect(mockSearchKnowledge).toHaveBeenCalledTimes(1)
+  expect(history).not.toHaveBeenCalled()
+  expect(attachments).not.toHaveBeenCalled()
+})
+
+it.each(['main', 'flare'] as const)('detaches legacy skill document choices before the %s queue waits', async path => {
+  const chat = conversation(), gate = deferred<void>()
+  chat.knowledgeSources = undefined
+  chat.skillSnapshot = { skillIds: ['skill'], names: ['Skill'], systemPrompt: '', variables: {}, knowledgeSources: ['skill-source'] }
+  mockRunLocal.mockImplementationOnce(async (_signal, work) => { await gate.promise; return work() })
+  const pending = path === 'main' ? retrieveConversationKnowledgeContext(chat, message())
+    : retrieveConversationFlareContext({ conversation: chat, query: 'Query', followupQuery: 'Followup' })
+  chat.skillSnapshot.knowledgeSources?.splice(0, 1, 'other')
+  gate.resolve()
+  await pending
+  expect(mockSearchKnowledge.mock.calls[0][0].knowledgeScope).toEqual({ sources: ['skill-source'] })
+})
+
 it('returns the retrieved sources without logging when evaluation history was disabled before queueing', async () => {
   const gate = deferred<void>()
   mockRunLocal.mockImplementationOnce(async (_signal, work) => { await gate.promise; return work() })
@@ -290,6 +319,53 @@ it.each(['main', 'flare'] as const)('resolves selected knowledge to exact docume
   expect(mockSearchKnowledge.mock.calls[0][0].knowledgeScope).toEqual({ ids: new Set(['document-exact']), terms: [] })
 })
 
+it.each([true, false])('resolves exact document IDs with one catalog read (memory enabled: %s)', async memoryEnabled => {
+  mockSettings.memoryEnabled = memoryEnabled
+  const selected = conversation()
+  selected.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+  mockListDocuments.mockResolvedValue([{ id: 'reviewed-document', title: 'Reviewed document' }])
+  await retrieveConversationKnowledgeContext(selected, message(), undefined, { provider: null })
+  expect(mockListDocuments).toHaveBeenCalledTimes(1)
+  expect(mockSearchKnowledge.mock.calls[0][0].knowledgeScope).toEqual({ ids: new Set(['reviewed-document']), terms: [] })
+})
+
+it('does not resolve a reviewed legacy title to a different document after memory search', async () => {
+  const selected = conversation()
+  selected.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+  selected.knowledgeSources = ['Legacy title']
+  mockListDocuments.mockResolvedValueOnce([{ id: 'original', title: 'Legacy title' }])
+  mockSearchMemories.mockImplementationOnce(async () => {
+    mockListDocuments.mockResolvedValueOnce([{ id: 'replacement', title: 'Legacy title' }])
+    return []
+  })
+  await expect(retrieveConversationKnowledgeContext(selected, message())).resolves.toEqual({ sources: [], prompt: '' })
+  expect(mockListDocuments).toHaveBeenCalledTimes(2)
+  expect(mockSearchKnowledge).not.toHaveBeenCalled()
+  expect(mockHydrate).not.toHaveBeenCalled()
+})
+
+it('preserves directly selected IDs if another title becomes ambiguous during memory search', async () => {
+  const chat = conversation()
+  chat.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+  chat.knowledgeSources = ['first', 'Legacy title']
+  const initial = [{ id: 'first', title: 'First' }, { id: 'second', title: 'Legacy title' }]
+  mockListDocuments.mockResolvedValueOnce(initial).mockResolvedValueOnce([...initial, { id: 'third', title: 'Legacy title' }])
+  await retrieveConversationKnowledgeContext(chat, message())
+  expect(mockSearchKnowledge.mock.calls[0][0].knowledgeScope).toEqual({ ids: new Set(['first']), terms: [] })
+})
+
+it('rejects cancellation during the second legacy title lookup before credential hydration', async () => {
+  const chat = conversation(), controller = new AbortController()
+  chat.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+  chat.knowledgeSources = ['Legacy title']
+  const catalog = [{ id: 'document', title: 'Legacy title' }]
+  mockListDocuments.mockResolvedValueOnce(catalog).mockImplementationOnce(async () => { controller.abort(); return catalog })
+  await expect(retrieveConversationKnowledgeContext(chat, message(), controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(mockListDocuments).toHaveBeenLastCalledWith({ signal: controller.signal })
+  expect(mockSearchKnowledge).not.toHaveBeenCalled()
+  expect(mockHydrate).not.toHaveBeenCalled()
+})
+
 it.each(['main', 'flare'] as const)('keeps explicit knowledge-none closed in the %s path without credential admission', async path => {
   const selected = { ...conversation(), resourceScopeOverride: {
     schema: 'islemind.conversation-resource-scope.v1' as const, knowledge: 'none' as const } }
@@ -315,7 +391,6 @@ it.each(['main', 'flare'] as const)('rejects cancellation during exact metadata 
   const selected = { ...conversation(), resourceScopeOverride: {
     schema: 'islemind.conversation-resource-scope.v1' as const, knowledge: 'selected' as const } }
   const gate = deferred<{ id: string; title: string }[]>(), controller = new AbortController()
-  if (path === 'main') mockListDocuments.mockResolvedValueOnce([])
   mockListDocuments.mockImplementationOnce(async () => { controller.abort(); return gate.promise })
   const pending = path === 'main'
     ? retrieveConversationKnowledgeContext(selected, message(), controller.signal)

@@ -68,9 +68,14 @@ export interface ConversationKnowledgeContextOptions {
   recordRagEvaluation?: boolean
 }
 
-function canRetrieveDocuments(settings: Settings, conversation: Conversation): boolean {
-  if (!settings.knowledgeEnabled || settings.ragMode === 'off') return false
-  return conversation.resourceScopeOverride?.knowledge !== 'selected' || Boolean(conversation.knowledgeSources?.length)
+function captureDocumentSelection(settings: Settings, conversation: Conversation) {
+  if (!settings.knowledgeEnabled || settings.ragMode === 'off') return undefined
+  if (conversation.resourceScopeOverride?.knowledge === 'selected') {
+    const values = conversation.knowledgeSources
+    return values?.length ? { exact: true as const, values: [...values] } : undefined
+  }
+  const values = conversation.knowledgeSources ?? conversation.skillSnapshot?.knowledgeSources
+  return { exact: false as const, values: values?.slice() }
 }
 
 function captureConversationKnowledgeContext(
@@ -80,17 +85,19 @@ function captureConversationKnowledgeContext(
 ) {
   const state = useSettingsStore.getState()
   const settings = resolveConversationSceneSettings(options.settings ?? state.settings, conversation)
-  const retrieveDocuments = canRetrieveDocuments(settings, conversation)
-  if (!retrieveDocuments && !settings.memoryEnabled) return undefined
+  const documents = captureDocumentSelection(settings, conversation)
+  if (!documents && !settings.memoryEnabled) return undefined
+  // Capture the retrieval inputs only. Neither message history nor attachments are search inputs.
+  const { title, systemPrompt, providerId, model, maxTokens } = conversation
   return {
-    retrieveDocuments,
+    documents,
     memoryScopes: conversationMemoryScopes(conversation.id, options.conversationMemoryOnly),
     recordRagEvaluation: options.recordRagEvaluation !== false,
-    conversation: snapshotProviderConfiguration(conversation),
-    draftMessage: snapshotProviderConfiguration(draftMessage),
+    conversation: { title, systemPrompt, providerId, model, maxTokens },
+    content: draftMessage.content,
     settings: snapshotProviderConfiguration(settings),
-    provider: retrieveDocuments ? snapshotProviderConfiguration(options.provider) : undefined,
-    providers: retrieveDocuments && options.provider === undefined ? snapshotProviderConfiguration(state.providers) : [],
+    provider: documents ? snapshotProviderConfiguration(options.provider) : undefined,
+    providers: documents && options.provider === undefined ? snapshotProviderConfiguration(state.providers) : [],
   }
 }
 
@@ -131,14 +138,16 @@ async function retrieveCapturedConversationKnowledgeContext(
   captured: NonNullable<ReturnType<typeof captureConversationKnowledgeContext>>,
   signal?: AbortSignal,
 ): Promise<RetrievedConversationKnowledgeContext> {
-  const { conversation, draftMessage, settings, retrieveDocuments } = captured
+  const { conversation, content, settings, documents } = captured
   throwIfCancelled(signal)
+  let selectedKnowledge: string[] | undefined
   try {
-    await Promise.all([
+    const [, catalog] = await Promise.all([
       settings.memoryEnabled ? knowledgeRepository.listMemories({ signal }) : undefined,
-      retrieveDocuments ? knowledgeRepository.listDocuments({ signal }) : undefined,
+      documents ? knowledgeRepository.listDocuments({ signal }) : [],
     ])
     throwIfCancelled(signal)
+    if (documents?.exact) selectedKnowledge = resolveKnowledgeScopeReferences(documents.values, catalog).ids
   } catch (error) {
     rethrowCancellation(error, signal)
     await logContextOperationBestEffort({
@@ -154,7 +163,7 @@ async function retrieveCapturedConversationKnowledgeContext(
   // Retrieval intent is user/conversation-local. Never ship the private
   // system prompt to an embedding or search adapter: it is instructions, not
   // evidence about what the user is asking.
-  const query = [draftMessage.content, conversation.title]
+  const query = [content, conversation.title]
     .filter(Boolean)
     .join('\n')
   let memorySources: RetrievalSource[]
@@ -173,10 +182,14 @@ async function retrieveCapturedConversationKnowledgeContext(
   }
   throwIfCancelled(signal)
 
-  const selectedKnowledge = retrieveDocuments && conversation.resourceScopeOverride?.knowledge === 'selected'
-    ? resolveKnowledgeScopeReferences(conversation.knowledgeSources ?? [], await knowledgeRepository.listDocuments({ signal })).ids : undefined
-  throwIfCancelled(signal)
-  if (!retrieveDocuments || selectedKnowledge?.length === 0) {
+  // A legacy title can change owners during memory search. Revalidation may only narrow the original IDs.
+  if (settings.memoryEnabled && documents?.exact && selectedKnowledge?.some(id => !documents.values.includes(id))) {
+    const catalog = await knowledgeRepository.listDocuments({ signal })
+    throwIfCancelled(signal)
+    const current = resolveKnowledgeScopeReferences(documents.values, catalog).ids
+    selectedKnowledge = selectedKnowledge.filter(id => current.includes(id))
+  }
+  if (!documents || selectedKnowledge?.length === 0) {
     const sources = memorySources.slice(0, MAX_CONTEXT_ITEMS)
     return {
       sources,
@@ -186,7 +199,7 @@ async function retrieveCapturedConversationKnowledgeContext(
 
   const knowledgeScope = selectedKnowledge
     ? buildExactKnowledgeScope(selectedKnowledge)
-    : buildKnowledgeScope(conversation.knowledgeSources ?? conversation.skillSnapshot?.knowledgeSources)
+    : buildKnowledgeScope(documents.values)
   const provider = snapshotProviderConfiguration(captured.provider !== undefined ? captured.provider
     : conversation.providerId ? await useSettingsStore.getState().hydrateProviderKey(conversation.providerId, {
       signal, providers: captured.providers, settings,
@@ -275,27 +288,23 @@ export async function retrieveConversationFlareContext(input: {
 }): Promise<RetrievedConversationFlareContext> {
   throwIfCancelled(input.signal)
   const scene = resolveConversationSceneSettings(input.settings ?? useSettingsStore.getState().settings, input.conversation)
-  if (!canRetrieveDocuments(scene, input.conversation)) return { sources: [], prompt: '', trace: [] }
+  const documents = captureDocumentSelection(scene, input.conversation)
+  if (!documents) return { sources: [], prompt: '', trace: [] }
   const settings = snapshotProviderConfiguration(scene)
-  input = {
-    ...input,
-    conversation: snapshotProviderConfiguration(input.conversation),
-    excludeChunkIds: input.excludeChunkIds ? [...input.excludeChunkIds] : undefined,
-    settings,
-  }
+  const { query: originalQuery, followupQuery, limit = 4, signal } = input
+  const excluded = new Set(input.excludeChunkIds)
   const startedAt = Date.now()
-  const query = input.followupQuery || input.query
-  const limit = input.limit ?? 4
-  const selectedKnowledge = input.conversation.resourceScopeOverride?.knowledge === 'selected'
-    ? resolveKnowledgeScopeReferences(input.conversation.knowledgeSources ?? [], await knowledgeRepository.listDocuments({ signal: input.signal })).ids : undefined
-  throwIfCancelled(input.signal)
+  const query = followupQuery || originalQuery
+  const selectedKnowledge = documents.exact
+    ? resolveKnowledgeScopeReferences(documents.values, await knowledgeRepository.listDocuments({ signal })).ids : undefined
+  throwIfCancelled(signal)
   if (selectedKnowledge?.length === 0) return { sources: [], prompt: '', trace: [] }
   const knowledgeScope = selectedKnowledge
     ? buildExactKnowledgeScope(selectedKnowledge)
-    : buildKnowledgeScope(input.conversation.knowledgeSources ?? input.conversation.skillSnapshot?.knowledgeSources)
+    : buildKnowledgeScope(documents.values)
 
   try {
-    const hits = await executionResources.runLocal(input.signal ?? new AbortController().signal, () => searchKnowledgeWithFallback({
+    const hits = await executionResources.runLocal(signal ?? new AbortController().signal, () => searchKnowledgeWithFallback({
       query,
       limit,
       // Supplemental retrieval is not a separate model-attempt authorization.
@@ -305,11 +314,10 @@ export async function retrieveConversationFlareContext(input: {
       localEmbeddingModelId: settings.localEmbeddingModelId,
       localEmbeddingModelSource: settings.localEmbeddingModelSource,
       knowledgeScope,
-      signal: input.signal,
+      signal,
     }))
-    throwIfCancelled(input.signal)
+    throwIfCancelled(signal)
 
-    const excluded = new Set(input.excludeChunkIds ?? [])
     const merged = dedupeSources([...hits])
       .filter((source) => !source.chunkId || !excluded.has(source.chunkId))
       .slice(0, limit)
@@ -327,12 +335,12 @@ export async function retrieveConversationFlareContext(input: {
         : 'No supplemental evidence found.',
       metadata: {
         sourceCount: merged.length,
-        followupQuery: input.followupQuery,
+        followupQuery,
       },
     }
     return {
       sources: merged,
-      prompt: buildFlareContextPrompt(input.query, merged),
+      prompt: buildFlareContextPrompt(originalQuery, merged),
       trace: [trace],
       quality: {
         sourceCount: merged.length,
@@ -351,7 +359,7 @@ export async function retrieveConversationFlareContext(input: {
       },
     }
   } catch (error) {
-    rethrowCancellation(error, input.signal)
+    rethrowCancellation(error, signal)
     throw error
   }
 }
