@@ -13,12 +13,14 @@ export function ProgramErrorBanner({
   message,
   topOffset,
   compact,
+  onHeightChange,
   onDismiss,
 }: {
   title: string
   message: string
   topOffset: number
   compact: boolean
+  onHeightChange?: (height: number) => void
   onDismiss: () => void
 }) {
   const { colors, isLiquidGlass, canonicalThemeId, design } = useAppTheme()
@@ -35,8 +37,7 @@ export function ProgramErrorBanner({
     <View pointerEvents="box-none" style={{ position: 'absolute', top: topOffset, left: 0, right: 0, zIndex: 46, paddingHorizontal: compact ? 12 : 16 }}>
       <View
         testID={`theme-error-state-${canonicalThemeId}`}
-        accessibilityRole="alert"
-        accessibilityLabel={`${title}. ${message}`}
+        onLayout={event => onHeightChange?.(Math.ceil(event.nativeEvent.layout.height))}
         style={{
           minHeight: compact ? 48 : 54,
           position: 'relative',
@@ -66,7 +67,13 @@ export function ProgramErrorBanner({
         <View style={{ width: minimal ? 20 : material ? 34 : 28, height: minimal ? 28 : material ? 34 : 28, borderRadius: minimal ? 0 : material ? 10 : 14, alignItems: 'center', justifyContent: 'center', backgroundColor: minimal ? 'transparent' : tone.background, borderWidth: minimal ? 0 : StyleSheet.hairlineWidth, borderColor: tone.border }}>
           <AppIcon name="warning" color={tone.foreground} size={16} strokeWidth={appIconStroke.strong} />
         </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
+        <View
+          accessible
+          accessibilityRole="alert"
+          accessibilityLiveRegion="assertive"
+          accessibilityLabel={`${title}. ${message}`}
+          style={{ flex: 1, minWidth: 0 }}
+        >
           <Text numberOfLines={1} style={{ color: tone.foreground, fontSize: 12.5, lineHeight: 16, fontWeight: '800', includeFontPadding: false }}>{title}</Text>
           <Text numberOfLines={2} style={{ color: colors.text, fontSize: 12, lineHeight: 16, marginTop: 2, includeFontPadding: false }}>{message}</Text>
         </View>

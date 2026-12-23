@@ -42,7 +42,9 @@ export function useChatActiveWorkspaceLayoutState({
 }: ChatActiveWorkspaceLayoutStateOptions) {
   const [providerHealthHeight, setProviderHealthHeight] = useState(0)
   const [taskCardHeight, setTaskCardHeight] = useState(0)
-  const providerHealthTopOffset = Math.max(
+  const [noticeHeight, setNoticeHeight] = useState(0)
+  // FloatingChrome reports its full height, including both top insets.
+  const chromeAwareTopOffset = Math.max(
     resolveFloatingNoticeTopOffset({
       visualTopInset,
       topChromeInset,
@@ -59,11 +61,13 @@ export function useChatActiveWorkspaceLayoutState({
     chromeHeight,
   })
   const healthClearance = providerHealth?.code && providerHealthHeight > 0
-    ? providerHealthTopOffset + providerHealthHeight + FLOATING_NOTICE_TOP_GAP : 0
-  const chromeAwareTopOffset = visualTopInset + topChromeInset + chromeHeight + FLOATING_NOTICE_TOP_GAP
-  const taskCardTopOffset = Math.max(providerHealthTopOffset, chromeAwareTopOffset, healthClearance)
-  const statusClearance = taskCardHeight > 0
+    ? chromeAwareTopOffset + providerHealthHeight + FLOATING_NOTICE_TOP_GAP : 0
+  const taskCardTopOffset = Math.max(chromeAwareTopOffset, healthClearance)
+  const taskClearance = taskCardHeight > 0
     ? taskCardTopOffset + taskCardHeight + FLOATING_NOTICE_TOP_GAP : healthClearance
+  // A program error or compression summary replaces the entire warning/task stack.
+  const statusClearance = noticeHeight > 0
+    ? chromeAwareTopOffset + noticeHeight + FLOATING_NOTICE_TOP_GAP : taskClearance
   const messageListLayout = {
     ...baseMessageListLayout,
     topInset: Math.max(baseMessageListLayout.topInset, statusClearance),
@@ -92,8 +96,9 @@ export function useChatActiveWorkspaceLayoutState({
     chromeAwareTopOffset,
     taskCardTopOffset,
     setTaskCardHeight,
-    providerHealthTopOffset,
+    providerHealthTopOffset: chromeAwareTopOffset,
     providerHealthClearance: healthClearance,
     setProviderHealthHeight,
+    setNoticeHeight,
   }
 }

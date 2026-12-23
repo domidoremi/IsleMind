@@ -34,6 +34,7 @@ export type ChatActiveStatusLayerProps = Pick<
   primaryConversationTaskMessage: ConversationTaskStatusState['primaryConversationTaskMessage']
   providerHealthTopOffset: number
   onProviderHealthHeight: (height: number) => void
+  onNoticeHeight: (height: number) => void
   confirmActionFromMessage: ChatActiveWorkspaceActions['confirmActionFromMessage']
   repairAgentEvidenceFromMessage: ChatActiveWorkspaceActions['repairAgentEvidenceFromMessage']
   safeStopMessage: ChatActiveWorkspaceActions['safeStopMessage']
@@ -57,6 +58,7 @@ export function ChatActiveStatusLayer({
   primaryConversationTaskMessage,
   providerHealthTopOffset,
   onProviderHealthHeight,
+  onNoticeHeight,
   confirmActionFromMessage,
   repairAgentEvidenceFromMessage,
   safeStopMessage,
@@ -85,9 +87,13 @@ export function ChatActiveStatusLayer({
     if (!showTaskCard) onTaskCardHeight(0)
   }, [showTaskCard, onTaskCardHeight])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!providerHealth?.code || programError) onProviderHealthHeight(0)
   }, [providerHealth?.code, programError, onProviderHealthHeight])
+
+  useLayoutEffect(() => {
+    if (!programError && !showCompressionBanner) onNoticeHeight(0)
+  }, [programError, showCompressionBanner, onNoticeHeight])
 
   useEffect(() => {
     if (conversationError && isProjectedError) {
@@ -151,6 +157,7 @@ export function ChatActiveStatusLayer({
           message={programError}
           topOffset={providerHealthTopOffset}
           compact={compactViewport}
+          onHeightChange={onNoticeHeight}
           onDismiss={dismissProgramError}
         />
       ) : null}
@@ -172,6 +179,8 @@ export function ChatActiveStatusLayer({
 
       {showCompressionBanner && latestCompression ? (
         <View
+          testID="chat-compression-banner"
+          onLayout={event => onNoticeHeight(Math.ceil(event.nativeEvent.layout.height))}
           pointerEvents="box-none"
           style={{
             position: 'absolute',

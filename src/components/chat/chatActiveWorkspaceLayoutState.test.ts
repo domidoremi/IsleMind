@@ -46,8 +46,8 @@ it('moves the same task and reading boundary together as a warning appears and c
   const props = { ...input, visualTopInset: 24, topChromeInset: 10 }
   const { result, rerender } = await renderHook((value: Parameters<typeof useChatActiveWorkspaceLayoutState>[0]) => useChatActiveWorkspaceLayoutState(value), { initialProps: props })
   await act(() => result.current.setTaskCardHeight(62))
-  expect(result.current.taskCardTopOffset).toBe(106)
-  expect(result.current.messageListTopInset).toBe(176)
+  expect(result.current.taskCardTopOffset).toBe(86)
+  expect(result.current.messageListTopInset).toBe(156)
   await rerender({ ...props, providerHealth: { code: 'provider_missing' } as ConversationHealth })
   await act(() => result.current.setProviderHealthHeight(84))
   expect(result.current.providerHealthTopOffset).toBe(86)
@@ -55,7 +55,29 @@ it('moves the same task and reading boundary together as a warning appears and c
   expect(result.current.messageListTopInset).toBe(248)
   expect(result.current.messageListClipTop).toBe(248)
   await rerender(props)
-  expect(result.current.messageListClipTop).toBe(176)
+  expect(result.current.messageListClipTop).toBe(156)
+})
+
+it('reserves a single measured error or compression notice below the full header including safe insets', async () => {
+  const props = { ...input, visualTopInset: 24, topChromeInset: 10, chromeHeight: 98 }
+  const { result, rerender } = await renderHook((value: typeof props) => useChatActiveWorkspaceLayoutState(value), { initialProps: props })
+  const original = result.current.messageListLayout
+  expect(result.current.chromeAwareTopOffset).toBe(106)
+  expect(result.current.providerHealthTopOffset).toBe(106)
+  expect(result.current.taskCardTopOffset).toBe(106)
+  await act(() => result.current.setNoticeHeight(73))
+  expect(result.current.messageListClipTop).toBe(187)
+  expect(result.current.messageListTopInset).toBe(187)
+  expect(result.current.conversationHeaderTopPadding).toBe(187)
+  expect(result.current.emptyConversationTopPadding).toBe(187)
+  await rerender({ ...props, activeWindowWidth: 960, chromeHeight: 118, chromeCollapsed: true })
+  expect(result.current.messageListClipTop).toBe(207)
+  await act(() => result.current.setNoticeHeight(48))
+  expect(result.current.messageListTopInset).toBe(182)
+  await act(() => result.current.setNoticeHeight(0))
+  await rerender(props)
+  expect(result.current.messageListLayout).toEqual(original)
+  expect(result.current.messageListClipTop).toBe(98)
 })
 
 it('clips content below visible chrome and keeps the status-bar boundary when chrome collapses', async () => {

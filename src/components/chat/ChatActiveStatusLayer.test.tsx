@@ -8,7 +8,11 @@ import { ProgramErrorBanner } from './ProgramErrorBanner'
 import { cancelConversationTask, type ConversationTaskCancellationOutcome } from './conversationTaskState'
 
 let mockTheme = 'minimal'
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key === 'chat.taskCardCancel' ? 'Cancel task' : key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => {
+  if (key === 'chat.taskCardCancel') return 'Cancel task'
+  if (key === 'chat.programErrorDismissAccessibilityLabel') return 'Dismiss'
+  return key
+} }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const colors = require('@/theme/colors').getColors('light', mockTheme)
   return { colors, design: colors.design, canonicalThemeId: mockTheme, isLiquidGlass: mockTheme === 'liquid-glass' }
@@ -28,12 +32,7 @@ jest.mock('@/store/chatStore', () => ({
   })),
 }))
 jest.mock('./ChatStatusBanners', () => ({ CompressionBanner: () => null, ConversationHealthBanner: () => null }))
-jest.mock('./ProgramErrorBanner', () => {
-  const { Pressable: MockPressable, Text, View } = require('react-native')
-  return { ProgramErrorBanner: jest.fn(({ message, onDismiss }: { message: string; onDismiss: () => void }) => (
-    <View accessibilityRole="alert"><Text>{message}</Text><MockPressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismiss} /></View>
-  )) }
-})
+jest.mock('./ProgramErrorBanner', () => ({ ProgramErrorBanner: jest.fn(jest.requireActual('./ProgramErrorBanner').ProgramErrorBanner) }))
 jest.mock('./conversationTaskState', () => ({ cancelConversationTask: jest.fn() }))
 
 const failure = 'Local fixture returned HTTP 503'
@@ -43,7 +42,7 @@ const task = { id: 'task', conversationId: conversation.id } as NonNullable<Chat
 const props: ChatActiveStatusLayerProps = {
   conversation, providerHealth: null, latestCompression: null, compactViewport: true,
   chromeAwareTopOffset: 8, providerHealthTopOffset: 0, taskCardTopOffset: 8,
-  onProviderHealthHeight: jest.fn(), onTaskCardHeight: jest.fn(),
+  onProviderHealthHeight: jest.fn(), onTaskCardHeight: jest.fn(), onNoticeHeight: jest.fn(),
   activeConversationTaskCount: 0, primaryConversationTask: undefined, primaryConversationTaskMessage: undefined,
   goSettings: jest.fn(), markChromeActive: jest.fn(), setShowOptions: jest.fn(), setComposerPanel: jest.fn(),
   confirmActionFromMessage: jest.fn(), repairAgentEvidenceFromMessage: jest.fn(), safeStopMessage: jest.fn(),
@@ -98,9 +97,33 @@ it('releases the task space while a program error replaces the card and measures
   await act(() => useChatStore.getState().setError('Network unavailable'))
   expect(view.queryByTestId('chat-task-status-card')).toBeNull()
   expect(props.onTaskCardHeight).toHaveBeenLastCalledWith(0)
+  expect(view.getByRole('alert', { name: 'chat.programErrorTitle. Network unavailable' })).toBeTruthy()
+  await fireEvent(view.getByTestId('theme-error-state-minimal'), 'layout', { nativeEvent: { layout: { height: 72.5 } } })
+  expect(props.onNoticeHeight).toHaveBeenLastCalledWith(73)
   await fireEvent.press(view.getByRole('button', { name: 'Dismiss' }))
+  expect(props.onNoticeHeight).toHaveBeenLastCalledWith(0)
   await fireEvent(view.getByTestId('chat-task-status-card'), 'layout', { nativeEvent: { layout: { height: 94 } } })
   expect(props.onTaskCardHeight).toHaveBeenLastCalledWith(94)
+})
+
+it('uses the visible notice height as a compression summary gives way to an error or connection warning', async () => {
+  const latestCompression = { metadata: {} } as NonNullable<ChatActiveStatusLayerProps['latestCompression']>
+  const screen = await render(<ChatActiveStatusLayer {...props} latestCompression={latestCompression} />)
+  const measureSummary = (height: number) => fireEvent(screen.getByTestId('chat-compression-banner'), 'layout', { nativeEvent: { layout: { height } } })
+  await measureSummary(47.4)
+  expect(props.onNoticeHeight).toHaveBeenLastCalledWith(48)
+  await act(() => useChatStore.getState().setError('Storage offline'))
+  expect(screen.queryByTestId('chat-compression-banner')).toBeNull()
+  await fireEvent(screen.getByTestId('theme-error-state-minimal'), 'layout', { nativeEvent: { layout: { height: 82 } } })
+  expect(props.onNoticeHeight).toHaveBeenLastCalledWith(82)
+  await fireEvent.press(screen.getByRole('button', { name: 'Dismiss' }))
+  await measureSummary(60)
+  expect(props.onNoticeHeight).toHaveBeenLastCalledWith(60)
+  const health = { code: 'provider_missing' } as NonNullable<ChatActiveStatusLayerProps['providerHealth']>
+  await screen.rerender(<ChatActiveStatusLayer {...props} latestCompression={latestCompression} providerHealth={health} />)
+  expect(screen.queryByTestId('chat-compression-banner')).toBeNull()
+  expect(props.onNoticeHeight).toHaveBeenLastCalledWith(0)
+  expect(screen.getByTestId('chat-provider-health-banner')).toBeTruthy()
 })
 
 it.each(['error', 'cancelled'] as const)('does not resurrect a projected %s when retry removes its message', async status => {
