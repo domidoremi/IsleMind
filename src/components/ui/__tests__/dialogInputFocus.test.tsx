@@ -114,6 +114,59 @@ it.each(themes)('%s keeps the focused registered input when the user cancels', a
   } finally { await screen.unmount() }
 })
 
+it.each([
+  ...themes.map(theme => ({ theme, action: 'correct' })),
+  { theme: 'minimal' as const, action: 'abort' },
+  { theme: 'minimal' as const, action: 'cancel' },
+])('$theme keeps an invalid form at the head of the dialog queue until $action', async ({ theme, action }) => {
+  mockTheme = theme
+  const control = field(), { screen, api } = await fixture(control)
+  const controller = new AbortController()
+  const validate = jest.fn().mockReturnValue('Enter a number'), onConfirm = jest.fn()
+  let outcome: Promise<boolean> | undefined
+  try {
+    await act(() => {
+      outcome = api.confirm({ title: 'Variables', signal: controller.signal, validate, onConfirm, confirmLabel: 'Apply', cancelLabel: 'Leave' })
+      api.notice({ title: 'Next dialog' })
+    })
+    await fireEvent.press(screen.getByText('Apply'))
+    expect(validate).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert', { name: 'Enter a number' })).toBeTruthy()
+    expect(state.currentlyFocusedInput()).toBe(control)
+    expect(screen.queryByText('Next dialog')).toBeNull()
+    if (action === 'abort') await act(() => controller.abort())
+    else if (action === 'cancel') await fireEvent.press(screen.getByText('Leave'))
+    else {
+      validate.mockReturnValue(undefined)
+      await fireEvent.press(screen.getByText('Apply'))
+    }
+    expect(screen.getByText('Next dialog')).toBeTruthy()
+    expect(screen.queryByText('Enter a number')).toBeNull()
+    expect(await outcome).toBe(action === 'correct')
+    expect(validate).toHaveBeenCalledTimes(action === 'correct' ? 2 : 1)
+    expect(onConfirm).toHaveBeenCalledTimes(action === 'correct' ? 1 : 0)
+  } finally { await screen.unmount() }
+})
+
+it('does not confirm the next dialog or dismiss input when validation retires this prompt', async () => {
+  const control = field(), { screen, api } = await fixture(control)
+  const controller = new AbortController(), onConfirm = jest.fn()
+  let outcome: Promise<boolean> | undefined
+  try {
+    await act(() => {
+      outcome = api.confirm({ title: 'Variables', signal: controller.signal, onConfirm, confirmLabel: 'Apply',
+        validate: () => { controller.abort(); return undefined } })
+      api.notice({ title: 'Next dialog' })
+    })
+    await fireEvent.press(screen.getByText('Apply'))
+    expect(screen.getByText('Next dialog')).toBeTruthy()
+    expect(await outcome).toBe(false)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(state.currentlyFocusedInput()).toBe(control)
+  } finally { await screen.unmount() }
+})
+
 it('preserves native input focus when a confirmation is aborted', async () => {
   const control = field(), { screen, api, leave } = await fixture(control)
   const controller = new AbortController()

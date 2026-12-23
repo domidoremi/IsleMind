@@ -1,4 +1,4 @@
-import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ScenePlan, type ScenePlanConfiguration } from '@/core'
+import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, isSkillVariableName, SKILL_VARIABLE_LIMIT, type ScenePlan, type ScenePlanConfiguration } from '@/core'
 import { normalizeConversationContextPolicy } from '@/modules/conversations'
 
 export const SCENE_PLAN_LIMIT = 50
@@ -27,10 +27,10 @@ export function normalizeScenePlanConfiguration(value: unknown): ScenePlanConfig
     next[field] = [...list]
   }
   if (value.skillVariables !== undefined) {
-    if (!record(value.skillVariables) || Object.keys(value.skillVariables).length > 64) return undefined
+    if (!record(value.skillVariables) || Object.keys(value.skillVariables).length > SKILL_VARIABLE_LIMIT) return undefined
     const variables: Record<string, string | number | boolean> = {}
     for (const [key, item] of Object.entries(value.skillVariables)) {
-      if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(key) || ['__proto__', 'prototype', 'constructor'].includes(key)
+      if (!isSkillVariableName(key)
         || !(typeof item === 'boolean' || typeof item === 'number' && Number.isFinite(item)
           || typeof item === 'string' && item.length <= 1000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(item))) return undefined
       variables[key] = item

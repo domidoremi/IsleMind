@@ -1,4 +1,6 @@
-import { act, renderHook } from '@testing-library/react-native'
+import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
+import { Pressable } from 'react-native'
+import { IsleDialogProvider, useIsleDialog } from '@/components/ui/isle/Dialog'
 import type { TFunction } from 'i18next'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
@@ -13,7 +15,15 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
 jest.mock('@/presentation/features/conversations/conversationSkillCommand', () => ({
   applySkillStack: jest.fn(), createBaseSkill: jest.fn(), extractSkillVariables: jest.fn(), listSkills: jest.fn(), upsertSkill: jest.fn(),
 }))
-jest.mock('./SkillVariableDialogBody', () => ({ SkillVariableDialogBody: () => null }))
+jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
+  const colors = require('@/theme/colors').getColors('light', 'minimal')
+  return { colors, design: colors.design, canonicalThemeId: 'minimal', isDark: false }
+} }))
+jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 
 function options(): Parameters<typeof useChatComposerSourceState>[0] {
   return {
@@ -27,6 +37,12 @@ function options(): Parameters<typeof useChatComposerSourceState>[0] {
       hasPendingDialogs: jest.fn(), subscribeDialogs: jest.fn(),
     },
   }
+}
+
+function deferSkillConfirmation(dialog: ReturnType<typeof options>['dialog']) {
+  const confirm = Promise.withResolvers<boolean>()
+  jest.mocked(dialog.confirm).mockImplementationOnce(async ({ validate }) => (await confirm.promise) && validate?.() === undefined)
+  return confirm
 }
 
 const skill: SkillDefinition = {
@@ -126,8 +142,7 @@ it.each(['accepted', 'unavailable', 'cancelled', 'switched'] as const)('checks t
   setup.setupConversation = { ...setup.setupConversation, providerId: 'p', model: 'old' }
   jest.mocked(setup.applySetupSkill).mockReturnValue(state !== 'unavailable')
   props.providers = [{ id: 'p', type: 'openai', name: 'P', apiKey: '', models: ['old', 'new'], enabled: state !== 'unavailable', modelCatalogKnown: true }]
-  const confirm = Promise.withResolvers<boolean>()
-  jest.mocked(props.dialog.confirm).mockReturnValueOnce(confirm.promise)
+  const confirm = deferSkillConfirmation(props.dialog)
   const snapshot = { skillIds: [skill.id], names: [skill.name], systemPrompt: skill.systemPrompt, variables: {}, model: 'new', firstUserMessage: 'Draft' }
   const conversationUpdates = { skillSnapshot: snapshot, systemPrompt: skill.systemPrompt, model: 'new' }
   jest.mocked(applySkillStack).mockReturnValue({ snapshot, conversationUpdates })
@@ -267,9 +282,8 @@ it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted', 'disable
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const template = { ...skill, firstUserMessage: 'Start here', variables: [{ name: 'subject', type: 'text' as const }] }
   jest.mocked(listSkills).mockReset().mockResolvedValue([template])
-  const confirm = Promise.withResolvers<boolean>()
   const props = { ...options(), runtimeConversation: conversation }
-  jest.mocked(props.dialog.confirm).mockReturnValueOnce(confirm.promise)
+  const confirm = deferSkillConfirmation(props.dialog)
   const view = await renderHook(useChatComposerSourceState, { initialProps: props })
   try {
     const command = view.result.current.composerCommands.find(item => item.id === `skill-${skill.id}`)
@@ -294,13 +308,78 @@ it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted', 'disable
   } finally { if (state !== 'unmounted') await view.unmount() }
 })
 
+it.each([
+  [{ name: 'style', type: 'choice' as const, options: [] }],
+  [{ name: 'topic', type: 'text' as const }, { name: 'topic', type: 'number' as const }],
+  [{ name: 'invalid name', type: 'text' as const }],
+  Array.from({ length: 65 }, (_, i) => ({ name: 'item' + i, type: 'text' as const })),
+].map(variables => ({ variables })))('rejects an unusable skill declaration before opening or applying it ($#)', async ({ variables }) => {
+  jest.mocked(listSkills).mockReset().mockResolvedValue([{ ...skill, variables }])
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const props = { ...options(), runtimeConversation: conversation }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  await act(async () => { view.result.current.composerCommands.find(item => item.id === 'skill-added')?.run?.() })
+  expect(props.dialog.toast).toHaveBeenCalledWith({ title: 'scenes.issues.skill-variable', tone: 'amber' })
+  expect(props.dialog.confirm).not.toHaveBeenCalled()
+  expect(applySkillStack).not.toHaveBeenCalled()
+  expect(props.updateConversation).not.toHaveBeenCalled()
+  expect(props.applyQuickStartDraft).not.toHaveBeenCalled()
+})
+
+it('keeps the skill form open for corrections and applies typed values only once', async () => {
+  const template: SkillDefinition = { ...skill, firstUserMessage: 'Draft', variables: [
+    { name: 'count', label: 'Pages', type: 'number', defaultValue: 0, required: true },
+    { name: 'publish', label: 'Share', type: 'boolean', defaultValue: false, required: true },
+    { name: 'notify', label: 'Notify', type: 'boolean', defaultValue: true },
+    { name: 'tone', label: 'Style', type: 'choice', options: ['brief', 'formal'], required: true },
+    { name: 'subject', type: 'text', required: true },
+  ] }
+  jest.mocked(listSkills).mockReset().mockResolvedValue([template])
+  jest.mocked(extractSkillVariables).mockReturnValue(['count', 'notify', 'publish', 'tone', 'subject', 'optional'])
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const props = { ...options(), runtimeConversation: conversation }
+  function Chat() {
+    const dialog = useIsleDialog()
+    const { composerCommands } = useChatComposerSourceState({ ...props, dialog })
+    const command = composerCommands.find(item => item.id === 'skill-added')
+    return command ? <Pressable testID="apply-skill" onPress={() => command.run?.()} /> : null
+  }
+  const screen = await render(<IsleDialogProvider><Chat /></IsleDialogProvider>)
+  await fireEvent.press(await screen.findByTestId('apply-skill'))
+  const confirm = () => fireEvent.press(screen.getByText('common.confirm'))
+  await confirm()
+  expect(applySkillStack).not.toHaveBeenCalled()
+  expect(props.applyQuickStartDraft).not.toHaveBeenCalled()
+  expect(screen.getByRole('alert', { name: /scenes.required/ })).toBeTruthy()
+  const count = screen.getByDisplayValue('0')
+  await fireEvent.changeText(count, '2x')
+  expect(screen.queryByRole('alert', { name: /scenes.required/ })).toBeNull()
+  await fireEvent.changeText(screen.getByPlaceholderText('optional'), '   ')
+  await fireEvent.changeText(screen.getByPlaceholderText('subject'), '  Topic  ')
+  await fireEvent.press(screen.getByLabelText(/^Notify/))
+  await fireEvent.press(screen.getByLabelText('common.none'))
+  await fireEvent.press(screen.getByLabelText(/^Style/))
+  await fireEvent.press(screen.getByText('formal'))
+  await confirm()
+  expect(screen.getByText('desktopAgent.questionNumberInvalid')).toBeTruthy()
+  expect(screen.getByDisplayValue('  Topic  ')).toBeTruthy()
+  expect(props.updateConversation).not.toHaveBeenCalled()
+  await fireEvent.changeText(count, '-2.5')
+  await confirm()
+  expect(applySkillStack).toHaveBeenCalledTimes(1)
+  expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ variables: {
+    count: -2.5, notify: '', publish: false, tone: 'formal', subject: '  Topic  ', optional: '   ',
+  } }))
+  expect(props.updateConversation).toHaveBeenCalledTimes(1)
+  expect(props.applyQuickStartDraft).toHaveBeenCalledWith('Draft')
+})
+
 it('keeps the draft when the chat rejects a skill after variable confirmation', async () => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const template = { ...skill, firstUserMessage: 'Start here', variables: [{ name: 'subject', type: 'text' as const }] }
   jest.mocked(listSkills).mockReset().mockResolvedValue([template])
-  const confirm = Promise.withResolvers<boolean>()
   const props = { ...options(), runtimeConversation: conversation }
-  jest.mocked(props.dialog.confirm).mockReturnValueOnce(confirm.promise)
+  const confirm = deferSkillConfirmation(props.dialog)
   const view = await renderHook(useChatComposerSourceState, { initialProps: props })
   try {
     view.result.current.composerCommands.find(item => item.id === `skill-${skill.id}`)?.run?.()

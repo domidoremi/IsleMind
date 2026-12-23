@@ -2,6 +2,14 @@ import type { ToolDeclarationMode } from './toolDeclarations'
 import type { ConversationContextPolicyOverride } from './conversationContextPolicy'
 import type { ModelRouteTarget, ModelRoutingPlan } from './modelRoutingPlan'
 
+export const SKILL_VARIABLE_LIMIT = 64
+
+/** Variable keys must round-trip from a chat template to a saved scene. */
+export function isSkillVariableName(name: unknown): name is string {
+  return typeof name === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(name) &&
+    !['__proto__', 'prototype', 'constructor'].includes(name)
+}
+
 /** Portable configuration and exact references; no credentials or execution authority. */
 export interface ScenePlanConfiguration {
   model?: { target: ModelRouteTarget; routingPlan?: ModelRoutingPlan }

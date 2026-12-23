@@ -43,6 +43,7 @@ const DIALOG_ACTION_LAYOUT: ViewStyle = {
 
 interface DialogState extends ConfirmOptions {
   id: number
+  validationFeedback?: ReactNode
   kind: 'confirm' | 'notice'
   resolve?: (value: boolean) => void
   actionLabel?: string
@@ -104,6 +105,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
         ? { opacity: 0, translateY: 14, scale: 0.96 }
         : { opacity: 0, translateY: 18, scale: 0.94 }
   const [dialogQueue, setDialogQueue] = useState<DialogState[]>([])
+  const [validation, setValidation] = useState<{ id: number; message: string }>()
   const [toastQueue, setToastQueue] = useState(EMPTY_APP_TOAST_QUEUE)
   const toastQueueRef = useRef(toastQueue)
   const [banners, setBanners] = useState<BannerState[]>([])
@@ -114,7 +116,14 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
   const dialogQueueRef = useRef(dialogQueue)
   const dialogListenersRef = useRef(new Set<() => void>())
   const dialogSettlementsRef = useRef(createAppConfirmSettlementRegistry())
-  const dialog = dialogQueue[0] ?? null
+  const head = dialogQueue[0]
+  const dialog = head && validation?.id === head.id ? {
+    ...head,
+    renderBody: head.renderBody && (() => head.renderBody?.(() => setValidation(current => current === validation ? undefined : current))),
+    // Keep errors beside the actions, even when the offending field is off screen.
+    validationFeedback: <Text accessibilityRole="alert" accessibilityLiveRegion="polite" numberOfLines={3}
+      style={{ color: colors.error, paddingHorizontal: 16, paddingVertical: 6 }}>{validation.message}</Text>,
+  } : head
   const islandDialog = canonicalThemeId === 'animal-island-ui' ? dialog : null
   const activeToast = toastQueue.active
 
@@ -137,6 +146,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
   }
 
   const publishDialogs = useCallback((next: DialogState[]) => {
+    if (dialogQueueRef.current[0]?.id !== next[0]?.id) setValidation(undefined)
     dialogQueueRef.current = next
     setDialogQueue(next)
     for (const listener of [...dialogListenersRef.current]) listener()
@@ -146,6 +156,9 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
     const active = dialogQueueRef.current[0]
     if (active?.id !== id) return
     if (value && active.kind === 'confirm' && !active.signal?.aborted) {
+      const message = active.validate?.()
+      if (dialogQueueRef.current[0] !== active) return
+      if (message !== undefined) { setValidation({ id, message }); return }
       if (Platform.OS !== 'web') Keyboard.dismiss()
       active.onConfirm?.()
     }
@@ -260,6 +273,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
     {islandDialog.metrics?.map((metric, index) => <DialogMetricRow key={index} metric={metric} />)}
   </View> : null
   const islandActions = islandDialog ? <View testID="dialog-actions" style={{ width: '100%', flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+    {islandDialog.validationFeedback ? <View style={{ width: '100%' }}>{islandDialog.validationFeedback}</View> : null}
     {islandDialog.kind === 'confirm' ? <IsleButton label={islandDialog.cancelLabel ?? t('common.cancel')} multiline
       onPress={() => closeRenderedDialog(false)} style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1 }} /> : null}
     <IsleButton label={islandDialog.kind === 'confirm' ? islandDialog.confirmLabel ?? t('common.confirm') : islandDialog.actionLabel ?? t('dialog.ok')}
@@ -619,6 +633,7 @@ function MinimalDialogSurface({ dialog, onClose }: { dialog: DialogState; onClos
           </View>
         ) : null}
       </DialogScrollableContent>
+      {dialog.validationFeedback}
       <View testID="dialog-actions" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, padding: 16 }}>
         {dialog.kind === 'confirm' ? (
           <IsleButton
@@ -679,6 +694,7 @@ function MonetDialogSurface({ dialog, onClose }: { dialog: DialogState; onClose:
           ) : null}
           {dialog.renderBody ? <View style={{ marginTop: 13 }}>{dialog.renderBody()}</View> : null}
       </DialogScrollableContent>
+      {dialog.validationFeedback}
       <View testID="dialog-actions" style={{ padding: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 9, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.material.stroke, backgroundColor: material.chrome }}>
         {dialog.kind === 'confirm' ? (
           <IsleButton label={dialog.cancelLabel ?? t('common.cancel')} multiline onPress={() => onClose(false)} style={{ ...DIALOG_ACTION_LAYOUT, flexGrow: 0.82, borderRadius: 18 }} />
@@ -729,6 +745,7 @@ function MaterialDialogSurface({ dialog, onClose }: { dialog: DialogState; onClo
         ) : null}
         {dialog.renderBody ? <View style={{ marginTop: 16 }}>{dialog.renderBody()}</View> : null}
       </DialogScrollableContent>
+      {dialog.validationFeedback}
       <View testID="dialog-actions" style={{ paddingHorizontal: 24, paddingBottom: 20, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, backgroundColor: surface }}>
         {dialog.kind === 'confirm' ? (
           <IsleButton
@@ -787,6 +804,7 @@ function LiquidGlassDialogSurface({ dialog, onClose }: { dialog: DialogState; on
             </View>
           ) : null}
         </DialogScrollableContent>
+        {dialog.validationFeedback}
         <View testID="dialog-actions" style={{ padding: 12, flexDirection: 'row', flexWrap: 'wrap', gap: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.ui.semantic.chrome.border }}>
           {dialog.kind === 'confirm' ? <IsleButton label={dialog.cancelLabel ?? t('common.cancel')} multiline onPress={() => onClose(false)} style={{ ...DIALOG_ACTION_LAYOUT, borderRadius: 22 }} /> : null}
           <IsleButton label={dialog.kind === 'confirm' ? dialog.confirmLabel ?? t('common.confirm') : dialog.actionLabel ?? t('dialog.ok')} multiline tone={dialogActionTone(dialog)} onPress={() => onClose(true)} style={{ ...DIALOG_ACTION_LAYOUT, borderRadius: 22 }} />

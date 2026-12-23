@@ -7,6 +7,7 @@ import { isSkillSelectableWithWorkflowSkillState } from '@/bootstrap/workflowSki
 import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
+import { parseSkillVariableDraft, skillVariableFields } from '@/presentation/features/conversations/skillVariableDraft'
 import type { Attachment, CommandReference, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
 import type { MemoryItem } from '@/types/contextContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -117,28 +118,41 @@ export function useChatComposerSourceState({
   const selectableSkills = useMemo(() => skillsEnabled ? skills.filter(isSkillSelectableWithWorkflowSkillState) : [], [skills, skillsEnabled])
 
   const collectSkillVariableValues = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal): Promise<Record<string, string | number | boolean> | null> => {
+    const fields = skillVariableFields(nextSkills, extractSkillVariables)
+    if (!fields) {
+      dialog.toast({ title: t('scenes.issues.skill-variable', { label: nextSkills.map(skill => skill.name).join(' + ') }), tone: 'amber' })
+      return null
+    }
     const defaults = collectSkillVariableDefaults(nextSkills)
-    const variableNames = Array.from(new Set(nextSkills.flatMap((skill) => extractSkillVariables(skill)))).sort()
-    if (!variableNames.length) return defaults
-    const valuesRef = { current: Object.fromEntries(variableNames.map((name) => [name, String(defaults[name] ?? '')])) as Record<string, string> }
+    if (!fields.length) return defaults
+    const drafts = Object.fromEntries(fields.map(({ name }) => [name, Object.hasOwn(defaults, name) ? String(defaults[name]) : '']))
+    let accepted: Record<string, string | number | boolean> | null = null
     const confirmed = await dialog.confirm({
       signal,
       title: t('skills.fillVariables'),
       message: t('skills.fillVariablesMessage'),
       confirmLabel: t('common.confirm'),
       cancelLabel: t('common.cancel'),
-      renderBody: () => (
-        <SkillVariableDialogBody
-          variableNames={variableNames}
-          initialValues={valuesRef.current}
-          onChange={(values) => {
-            valuesRef.current = values
-          }}
-        />
-      ),
+      validate: () => {
+        const values = { ...defaults }
+        for (const field of fields) {
+          const text = drafts[field.name]
+          const value = parseSkillVariableDraft(field, text)
+          if (value === undefined) {
+            const label = field.label?.trim() || field.name
+            if (!text.trim()) return [label, t('scenes.required')].join(' · ')
+            return field.type === 'number' ? t('desktopAgent.questionNumberInvalid', { field: label })
+              : t('scenes.issues.skill-variable', { label })
+          }
+          values[field.name] = value
+        }
+        accepted = values
+        return undefined
+      },
+      renderBody: clearValidation => <SkillVariableDialogBody fields={fields} initialValues={drafts}
+        onChange={(name, value) => { drafts[name] = value; clearValidation?.() }} />,
     })
-    if (!confirmed) return null
-    return { ...defaults, ...valuesRef.current }
+    return confirmed ? accepted : null
   }, [dialog, t])
 
   const applySkillToActiveConversation = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal) => {

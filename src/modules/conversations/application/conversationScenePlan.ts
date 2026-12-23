@@ -1,5 +1,5 @@
 import type { ScenePlan, ScenePlanConfiguration, ToolDeclarationMode } from '@/core'
-import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, snapshotPlainData } from '@/core'
+import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, isSkillVariableName, SKILL_VARIABLE_LIMIT, snapshotPlainData } from '@/core'
 import type { Conversation } from '@/types/chatContracts'
 import type { SkillDefinition, SkillVariable } from '@/types/skillContracts'
 import type { SkillApplyResult } from './conversationSkillPolicy'
@@ -161,7 +161,7 @@ export function resolveSceneSkillVariables(
   const seen = new Map<string, SkillVariable>()
   for (const skill of skills) for (const name of extract(skill)) {
     const variable: SkillVariable = skill.variables?.find(item => item.name === name) ?? { name, type: 'text', required: true }
-    if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(name) || ['__proto__', 'prototype', 'constructor'].includes(name) || seen.size >= 64 && !seen.has(name)) {
+    if (!isSkillVariableName(name) || seen.size >= SKILL_VARIABLE_LIMIT && !seen.has(name)) {
       issues.push({ skillId: skill.id, name, kind: 'invalid' }); continue
     }
     const previous = seen.get(variable.name)
@@ -176,7 +176,7 @@ export function resolveSceneSkillVariables(
     }
     const valid = variable.type === 'number' ? typeof value === 'number' && Number.isFinite(value)
       : variable.type === 'boolean' ? typeof value === 'boolean'
-        : typeof value === 'string' && value.length <= 1000 && (variable.type !== 'choice' || !!variable.options?.includes(value))
+        : typeof value === 'string' && value.length <= 1000 && (variable.type !== 'choice' || Array.isArray(variable.options) && variable.options.includes(value))
     if (!valid) issues.push({ skillId: skill.id, name: variable.name, kind: 'invalid' })
     else variables[variable.name] = value
   }

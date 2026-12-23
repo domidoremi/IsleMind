@@ -9,6 +9,8 @@ export interface ConfirmOptions {
   title: string
   /** Cancels this pending confirmation only; used by request-scoped consent. */
   signal?: AbortSignal
+  /** Return a localized error to keep the form open, or undefined to accept. */
+  validate?: () => string | undefined
   /** Synchronous consent receipt; runs before the confirmation promise settles. */
   onConfirm?: () => void
   message?: string
@@ -17,7 +19,7 @@ export interface ConfirmOptions {
   tone?: DialogTone
   chips?: IsleDialogChip[]
   metrics?: IsleDialogMetric[]
-  renderBody?: () => ReactNode
+  renderBody?: (clearValidation?: () => void) => ReactNode
 }
 export interface NoticeOptions {
   title: string

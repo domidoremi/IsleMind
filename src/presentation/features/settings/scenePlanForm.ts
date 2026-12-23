@@ -1,5 +1,6 @@
 import { snapshotPlainData, type ScenePlan } from '@/core'
 import { normalizeScenePlan } from '@/modules/settings'
+import { parseSkillVariableDraft } from '@/presentation/features/conversations/skillVariableDraft'
 import type { ScenePlanCatalog } from './scenePlanWorkspacePort'
 
 export interface ScenePlanForm {
@@ -49,14 +50,11 @@ export function scenePlanFromForm(form: ScenePlanForm, catalog: ScenePlanCatalog
       const definition = definitions.get(name)
       if (selectionKnown && !definition) continue
       const original = configuration.skillVariables?.[name]
-      const type = definition?.type ?? (typeof original === 'number' ? 'number' : typeof original === 'boolean' ? 'boolean' : 'text')
-      if (type === 'number') {
-        if (!Number.isFinite(Number(text))) return undefined
-        variables[name] = Number(text)
-      } else if (type === 'boolean') {
-        if (text !== 'true' && text !== 'false') return undefined
-        variables[name] = text === 'true'
-      } else variables[name] = text
+      const value = parseSkillVariableDraft(definition ?? {
+        type: typeof original === 'number' ? 'number' : typeof original === 'boolean' ? 'boolean' : 'text',
+      }, text)
+      if (value === undefined) return undefined
+      variables[name] = value
     }
     if (Object.keys(variables).length) configuration.skillVariables = variables
     else delete configuration.skillVariables

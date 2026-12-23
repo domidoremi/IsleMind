@@ -33,6 +33,16 @@ test('converts typed variable input only on save and rejects invalid numeric or 
   expect(form.variableDrafts.count).toBe('2x')
 })
 
+test('rejects a removed choice without rewriting the draft and accepts a replacement', () => {
+  const form = scenePlanToForm({ ...plan, configuration: { skillIds: ['s'] } }, 0.8)
+  const choices: ScenePlanCatalog = { ...catalog, skillVariables: { s: [{ name: 'tone', type: 'choice', options: ['plain', 'short'] }] } }
+  form.variableDrafts = { tone: 'old' }
+  expect(scenePlanFromForm(form, choices)).toBeUndefined()
+  expect(form.variableDrafts.tone).toBe('old')
+  form.variableDrafts.tone = 'short'
+  expect(scenePlanFromForm(form, choices)?.configuration.skillVariables).toEqual({ tone: 'short' })
+})
+
 test('saves only variables still declared after a skill is removed without clearing its unsaved draft', () => {
   const skills: ScenePlanCatalog = { ...catalog, skillVariables: { ...catalog.skillVariables, removed: [
     { name: 'topic', type: 'text' }, { name: 'audience', type: 'text' },
