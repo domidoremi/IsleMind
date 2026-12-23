@@ -155,7 +155,7 @@ jest.mock('@/components/ui/isle', () => {
   return {
     ISLE_MIN_TOUCH_TARGET: 44, IslePressable: (props: any) => {
       if (['contextPanel.saveSearchConfig', 'common.saved'].includes(props.accessibilityLabel)) mockSearchPresses.save = props.onPress
-      if (['contextPanel.localModel.download', 'contextPanel.localModel.enable', 'common.delete'].includes(props.accessibilityLabel)) {
+      if (['contextPanel.localModel.download', 'contextPanel.localModel.enable', 'common.delete'].some(key => props.accessibilityLabel?.startsWith(`${key} · `))) {
         mockModelPresses[props.accessibilityLabel] = props.onPress
       }
       if (['contextPanel.importPastedText', 'contextPanel.cancelKnowledgeImport', 'contextPanel.knowledgeRecoveryRebuild', 'contextPanel.clearRagCache'].includes(props.accessibilityLabel)) {
@@ -546,7 +546,7 @@ it.each(CANONICAL_THEME_IDS)('names the actual %s local-model download progress 
   const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
   try {
     await waitFor(() => expect(screen.getByText(model.model.name)).toBeTruthy())
-    await fireEvent.press(screen.getByLabelText('contextPanel.localModel.download'))
+    await fireEvent.press(screen.getByLabelText(localModelAction('download', model.model.name)))
     expect(mockModelDownload).toHaveBeenCalledTimes(1)
     const progress: LocalEmbeddingDownloadProgress = {
       modelId: model.model.id, modelName: model.model.name, filePath: 'model.onnx',
@@ -593,7 +593,33 @@ function deferredModel<T>() {
   return { promise, resolve, reject }
 }
 
-const localModelAction = (kind: 'download' | 'enable' | 'delete') => kind === 'delete' ? 'common.delete' : `contextPanel.localModel.${kind}`
+const localModelAction = (kind: 'download' | 'enable' | 'delete', name = 'Model owned-model') =>
+  `${kind === 'delete' ? 'common.delete' : `contextPanel.localModel.${kind}`} · ${name}`
+
+it.each(['download', 'enable', 'delete'] as const)('identifies the model for each %s action and acts on the named row', async kind => {
+  const source = kind === 'download' ? 'none' : 'downloaded'
+  const first = localModelFixture(source, 'first')
+  const second = localModelFixture(source, 'second')
+  mockLocalModels.mockResolvedValue([first, second])
+  const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
+  try {
+    await screen.findByText(second.model.name)
+    expect(screen.getByLabelText(localModelAction(kind, first.model.name))).toBeEnabled()
+    const button = screen.getByLabelText(localModelAction(kind, second.model.name))
+    expect(within(button).getByText(kind === 'delete' ? 'common.delete' : `contextPanel.localModel.${kind}`)).toBeTruthy()
+    await fireEvent.press(button)
+    if (kind === 'enable') {
+      expect(mockSettings.localEmbeddingModelId).toBe(second.model.id)
+    } else {
+      const effect = kind === 'download' ? mockModelDownload : mockModelDelete
+      expect(effect).toHaveBeenCalledTimes(1)
+      expect(effect.mock.calls[0][0]).toBe(second.model.id)
+    }
+  } finally {
+    await screen.unmount()
+  }
+})
+
 async function localModelScreen(kind: 'download' | 'enable' | 'delete' = 'download') {
   const view = localModelFixture(kind === 'download' ? 'none' : kind === 'enable' ? 'bundled' : 'downloaded')
   mockLocalModels.mockResolvedValue([view])
@@ -611,6 +637,8 @@ it.each(['download', 'delete'] as const)('owns the %s confirmation before duplic
     expect(mockConfirm).toHaveBeenCalledTimes(1)
     expect(mockSelfTest).not.toHaveBeenCalled()
     expect(screen.getByLabelText(localModelAction(kind))).toBeDisabled()
+    expect(screen.queryByText('contextPanel.localModel.downloading')).toBeNull()
+    expect(screen.getByLabelText(localModelAction(kind)).props.accessibilityState.busy).toBe(false)
     await act(async () => mockRemove({ data: { action: { type: 'GO_BACK' } } }))
     expect(mockDispatch).not.toHaveBeenCalled()
     expect(mockConfirm).toHaveBeenCalledTimes(1)
@@ -718,6 +746,9 @@ it.each(['download', 'enable', 'delete'] as const)('keeps %s busy through prefer
     expect(mockNotice).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
     expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
     expect(screen.getByLabelText(localModelAction(kind))).toBeDisabled()
+    expect(screen.getByLabelText(localModelAction(kind)).props.accessibilityState.busy).toBe(true)
+    expect(screen.queryByText('contextPanel.localModel.downloading')).toBeNull()
+    if (kind === 'delete') expect(screen.getByLabelText(localModelAction('enable')).props.accessibilityState.busy).toBe(false)
     await act(async () => { saved.resolve(); await saved.promise })
     expect(mockLocalModels).toHaveBeenCalledTimes(2)
     expect(mockNotice).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
@@ -768,8 +799,10 @@ it('cancels a model download without admitting replacement work before settlemen
   try {
     await act(async () => { action() })
     const options = mockModelDownload.mock.calls[0][1] as LocalEmbeddingDownloadOptions
+    expect(screen.getByText('contextPanel.localModel.downloading')).toBeTruthy()
     await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.localModel.cancelDownload' }))
     expect(options.signal?.aborted).toBe(true)
+    expect(screen.queryByText('contextPanel.localModel.downloading')).toBeNull()
     expect(screen.getByRole('button', { name: 'contextPanel.localModel.cancellingDownload' })).toBeDisabled()
     await act(async () => { action(); mockDiagnosticsProps.onRunSelfTest() })
     expect(mockModelDownload).toHaveBeenCalledTimes(1)
@@ -778,6 +811,7 @@ it('cancels a model download without admitting replacement work before settlemen
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockNotice).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
     expect(screen.getByText('contextPanel.localModel.downloadCancelled')).toBeTruthy()
+    expect(screen.getByLabelText(localModelAction('download')).props.accessibilityState.busy).toBe(false)
   } finally {
     await act(async () => { install.resolve(); await install.promise })
     await screen.unmount()
@@ -858,7 +892,7 @@ it('waits for the later current preference save instead of finishing after only 
     })
     expect(mockFlush).toHaveBeenCalledTimes(2)
     expect(mockNotice).not.toHaveBeenCalled()
-    expect(screen.getByLabelText('contextPanel.localModel.download')).toBeDisabled()
+    expect(screen.getByLabelText(localModelAction('download'))).toBeDisabled()
     expect(mockLocalModels).toHaveBeenCalledTimes(1)
     await act(async () => { later.resolve(); await later.promise })
     expect(mockSettings.localEmbeddingModelId).toBe('later-choice')
@@ -974,7 +1008,7 @@ it('ignores a previous cancelled download progress callback while a replacement 
     const retainedCancel = mockModelPresses['contextPanel.localModel.cancelDownload']
     await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.localModel.cancelDownload' }))
     await act(async () => { first.resolve(); await first.promise })
-    await act(async () => { mockModelPresses['contextPanel.localModel.download']() })
+    await act(async () => { mockModelPresses[localModelAction('download')]() })
     const current = mockModelDownload.mock.calls[1][1] as LocalEmbeddingDownloadOptions
     await act(async () => {
       retainedCancel()
@@ -1035,7 +1069,7 @@ it('reads authoritative model status and holds the lock through a rejected delet
   try {
     await act(async () => { action() })
     expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy()
-    expect(screen.queryByLabelText('common.delete')).toBeNull()
+    expect(screen.queryByLabelText(localModelAction('delete'))).toBeNull()
     expect(screen.queryByText(view.model.name)).toBeNull()
     expect(mockDiagnosticsProps.selfTestBlocked).toBe(true)
     await act(async () => { action(); mockDiagnosticsProps.onRunSelfTest() })
@@ -1190,7 +1224,7 @@ it('keeps the retry save closed after a superseded model readback until explicit
     expect(mockFlush).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('button', { name: 'common.retry' })).toBeTruthy()
     await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
-    await act(async () => { mockModelPresses['contextPanel.localModel.download']() })
+    await act(async () => { mockModelPresses[localModelAction('download')]() })
     expect(mockModelDownload).toHaveBeenCalledTimes(2)
   } finally {
     await act(async () => { ownRead.resolve([view]); await ownRead.promise })
@@ -1306,7 +1340,7 @@ it('awaits actual queued writes for a newer selection before download readback a
     })
     expect(mockNotice).not.toHaveBeenCalled()
     expect(mockLocalModels).toHaveBeenCalledTimes(1)
-    expect(screen.getByLabelText('contextPanel.localModel.download')).toBeDisabled()
+    expect(screen.getByLabelText(localModelAction('download'))).toBeDisabled()
     await act(async () => { later.resolve(); await storage.command.flushPersistedSettings() })
     expect(await storage.persistence.settings.load()).toEqual(expect.objectContaining({
       localEmbeddingModelId: 'later-queued-model', localEmbeddingModelSource: 'bundled', embeddingMode: 'provider',

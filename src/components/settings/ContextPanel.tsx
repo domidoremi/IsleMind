@@ -351,7 +351,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     retire()
     return retire
   }, []))
-  const [modelBusyId, setModelBusyId] = useState<string | null>(null)
+  const [busyModelAction, setBusyModelAction] = useState<{ modelId: string; kind: LocalModelOperationKind } | null>(null)
   const [modelDownloadCanCancel, setModelDownloadCanCancel] = useState(false)
   const [cancellingModelDownload, setCancellingModelDownload] = useState(false)
   const [modelDownloadCancelled, setModelDownloadCancelled] = useState(false)
@@ -1371,7 +1371,6 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       const abort = () => controller.abort()
       signal.addEventListener('abort', abort, { once: true })
       modelOperationRef.current = operation
-      setModelBusyId(operation.modelId)
       setDownloadProgress(null)
       setModelDownloadCanCancel(false)
       setCancellingModelDownload(false)
@@ -1392,6 +1391,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
           requireLocalModelConsent(reviewedView, target, consent)
         }
         operation.phase = 'running'
+        setBusyModelAction({ modelId: operation.modelId, kind })
         if (kind === 'download') {
           effectStarted = true
           setModelDownloadCanCancel(true)
@@ -1469,7 +1469,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
           if (controller.signal.aborted && !signal.aborted && effectStarted && kind === 'download') setModelDownloadCancelled(true)
           if (modelOperationRef.current === operation) modelOperationRef.current = null
           if (!signal.aborted) {
-            setModelBusyId(null)
+            setBusyModelAction(null)
             setModelDownloadCanCancel(false)
             setCancellingModelDownload(false)
             setDownloadProgress(null)
@@ -1686,7 +1686,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     <View style={{ paddingBottom: showKnowledge ? 12 : 0 }}>
       {activeContextSection !== 'tools' ? <>
       {assetBusy ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>{t('common.loading')}</Text> : null}
-      {modelBusyId && modelDownloadCanCancel ? <IsleButton label={t(cancellingModelDownload ? 'contextPanel.localModel.cancellingDownload' : 'contextPanel.localModel.cancelDownload')} onPress={cancelLocalModelDownload} disabled={cancellingModelDownload} /> : null}
+      {busyModelAction?.kind === 'download' && modelDownloadCanCancel ? <IsleButton label={t(cancellingModelDownload ? 'contextPanel.localModel.cancellingDownload' : 'contextPanel.localModel.cancelDownload')} onPress={cancelLocalModelDownload} disabled={cancellingModelDownload} /> : null}
       {modelDownloadCancelled ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>{t('contextPanel.localModel.downloadCancelled')}</Text> : null}
       {modelSelectionSaveRequired ? <View style={{ gap: 8 }}>
         <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{t('contextPanel.localModel.selectionSaveFailed')}</Text>
@@ -1897,7 +1897,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
                     >
                       <LocalModelRow
                         view={view}
-                        busy={modelBusyId === view.model.id}
+                        busyAction={busyModelAction?.modelId === view.model.id ? busyModelAction.kind : undefined}
+                        downloading={busyModelAction?.modelId === view.model.id && modelDownloadCanCancel && !cancellingModelDownload}
                         blocked={assetsBlocked || modelCatalogState !== 'ready'}
                         progress={downloadProgress?.modelId === view.model.id ? downloadProgress : undefined}
                         onDownload={() => void downloadModel(view)}
@@ -2303,9 +2304,10 @@ function ContextDisclosureRow({ title, detail, icon, open, onPress }: { title: s
   )
 }
 
-function LocalModelRow({ view, busy, blocked, progress, onDownload, onDetails, onEnable, onDelete }: {
+function LocalModelRow({ view, busyAction, downloading, blocked, progress, onDownload, onDetails, onEnable, onDelete }: {
   view: LocalEmbeddingModelView
-  busy: boolean
+  busyAction?: LocalModelOperationKind
+  downloading: boolean
   blocked: boolean
   progress?: LocalEmbeddingDownloadProgress
   onDownload: () => void
@@ -2387,9 +2389,9 @@ function LocalModelRow({ view, busy, blocked, progress, onDownload, onDetails, o
       ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
         {canDownload ? (
-          <IslePressable haptic disabled={blocked} accessibilityLabel={t('contextPanel.localModel.download')} accessibilityState={busy ? { busy: true } : undefined} onPress={onDownload} style={{ ...localModelActionStyle, ...primaryActionSurface(colors), flexDirection: 'row', gap: 6, opacity: blocked ? 0.65 : 1 }}>
+          <IslePressable haptic disabled={blocked} accessibilityLabel={`${t('contextPanel.localModel.download')} · ${view.model.name}`} accessibilityState={{ busy: busyAction === 'download' }} onPress={onDownload} style={{ ...localModelActionStyle, ...primaryActionSurface(colors), flexDirection: 'row', gap: 6, opacity: blocked ? 0.65 : 1 }}>
             <AppIcon name="download" color={colors.ui.control.primaryForeground} size={13} />
-            <Text style={{ color: colors.ui.control.primaryForeground, fontSize: 14, fontWeight: '800' }}>{busy && progress ? `${progress.percent}%` : busy ? t('contextPanel.localModel.downloading') : t('contextPanel.localModel.download')}</Text>
+            <Text style={{ color: colors.ui.control.primaryForeground, fontSize: 14, fontWeight: '800' }}>{downloading && progress ? `${progress.percent}%` : downloading ? t('contextPanel.localModel.downloading') : t('contextPanel.localModel.download')}</Text>
           </IslePressable>
         ) : null}
         {!downloadable ? (
@@ -2398,12 +2400,12 @@ function LocalModelRow({ view, busy, blocked, progress, onDownload, onDetails, o
           </IslePressable>
         ) : null}
         {canEnable && !view.active ? (
-          <IslePressable haptic disabled={blocked} accessibilityLabel={t('contextPanel.localModel.enable')} accessibilityState={busy ? { busy: true } : undefined} onPress={onEnable} style={{ ...localModelActionStyle, ...rowActionSurface(colors), opacity: blocked ? 0.65 : 1 }}>
+          <IslePressable haptic disabled={blocked} accessibilityLabel={`${t('contextPanel.localModel.enable')} · ${view.model.name}`} accessibilityState={{ busy: busyAction === 'enable' }} onPress={onEnable} style={{ ...localModelActionStyle, ...rowActionSurface(colors), opacity: blocked ? 0.65 : 1 }}>
             <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '800' }}>{t('contextPanel.localModel.enable')}</Text>
           </IslePressable>
         ) : null}
         {view.downloaded ? (
-          <IslePressable haptic disabled={blocked} accessibilityLabel={t('common.delete')} accessibilityState={busy ? { busy: true } : undefined} onPress={onDelete} style={{ ...localModelActionStyle, ...rowActionSurface(colors), opacity: blocked ? 0.65 : 1 }}>
+          <IslePressable haptic disabled={blocked} accessibilityLabel={`${t('common.delete')} · ${view.model.name}`} accessibilityState={{ busy: busyAction === 'delete' }} onPress={onDelete} style={{ ...localModelActionStyle, ...rowActionSurface(colors), opacity: blocked ? 0.65 : 1 }}>
             <Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, fontWeight: '800' }}>{t('common.delete')}</Text>
           </IslePressable>
         ) : null}
