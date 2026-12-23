@@ -113,6 +113,10 @@ export function McpSettingsContent() {
   const requestCloseDraft = useSettingsDraft(readDirty(), saving, discardDraft, draft, () => liveDraft.current, readDirty)
   const remotePresets = useMemo(() => listMcpRemotePresets(), [])
   const userServers = useMemo(() => servers.filter((server) => server.id !== 'islemind-builtins'), [servers])
+  const hasRemoteServers = userServers.length > 0
+  useEffect(() => {
+    if (!hasRemoteServers) setQuery('')
+  }, [hasRemoteServers])
   const installedPresetIds = useMemo(() => new Set(remotePresets.flatMap((preset) => (
     userServers.some((server) => normalizeMcpServerUrl(server) === preset.url) ? [preset.id] : []
   ))), [remotePresets, userServers])
@@ -398,6 +402,10 @@ export function McpSettingsContent() {
     finally { operationLock.current = false; if (!signal?.aborted) setPendingServerId(null) }
   }
 
+  const summary = !loaded ? t('common.loading') : !hasRemoteServers ? t('settingsUx.noRemoteTools') : t('settingsSubsystem.remoteSummary', {
+    enabled: userServers.filter(server => server.enabled).length,
+    disabled: userServers.filter(server => !server.enabled).length,
+  })
   return <View style={{ gap: 12 }}>
     {operationError ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground }}>{t(operationError)}</Text> : null}
     {operationError === 'settingsWorkspace.conflict' ? <IsleButton label={t('settingsWorkspace.reload')} disabled={saving || pendingServerId !== null} onPress={() => void reloadConfiguration()} /> : null}
@@ -405,10 +413,10 @@ export function McpSettingsContent() {
     {!enabled ? <Text style={{ color: colors.ui.tone.warning.foreground }}>{t('settingsSubsystem.paused')}</Text> : null}
     {!activeTask && !selectedServer ? <IsleToggle title={t('settings.mcp')} active={enabled} onPress={() => updateSettings({ mcpEnabled: !enabled })} /> : null}
     {!activeTask && !selectedServer ? <>
-      {!loadFailed ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{!loaded ? t('common.loading') : t('settingsSubsystem.remoteSummary', { enabled: userServers.filter(server => server.enabled).length, disabled: userServers.filter(server => !server.enabled).length })}</Text> : null}
+      {!loadFailed ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{summary}</Text> : null}
       <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.connectionScope')}</Text>
-      <IsleField label={t('capabilityExperience.searchServers')} inputProps={{ testID: 'mcp-search', value: query, onChangeText: setQuery, autoCorrect: false }} />
-      <View style={{ marginTop: 20, gap: 8 }}>
+      {hasRemoteServers ? <IsleField label={t('capabilityExperience.searchServers')} inputProps={{ testID: 'mcp-search', value: query, onChangeText: setQuery, autoCorrect: false }} /> : null}
+      {hasRemoteServers ? <View style={{ marginTop: 20, gap: 8 }}>
       <Text accessibilityRole="header" style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>{t('settingsUx.configuredTools')}</Text>
       {visibleServers.map(server => <IslePressable key={server.id} testID={`mcp-connection-${server.id}`} accessibilityRole="button" accessibilityLabel={server.name} onPress={() => { resetScroll?.(false); setSelectedServerId(server.id) }}
         style={{ minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 0.5, borderBottomColor: colors.ui.section.divider }}>
@@ -418,9 +426,8 @@ export function McpSettingsContent() {
           <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{t('settingsSubsystem.approvedTools', { count: server.tools.filter(tool => tool.enabled && server.approvedToolNames.includes(tool.name)).length, total: server.tools.length })}</Text></View>
         <AppIcon name="back-next" color={colors.textSecondary} size={18} />
       </IslePressable>)}
-      {loaded && !userServers.length ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{t('settingsUx.noRemoteTools')}</Text> : null}
-      {loaded && userServers.length > 0 && !visibleServers.length ? <Text style={{ color: colors.textSecondary }}>{t('capabilityExperience.noResults')}</Text> : null}
-    </View>
+      {loaded && !visibleServers.length ? <Text style={{ color: colors.textSecondary }}>{t('capabilityExperience.noResults')}</Text> : null}
+      </View> : null}
     </> : null}
     {selectedServer ? <SettingsTaskWorkspace value={selectedServer.id} onTaskChange={id => setSelectedServerId(id ?? null)} tasks={[{
       id: selectedServer.id, title: selectedServer.name, description: t('mcp.showDetails'), icon: 'mcp-network', content:
@@ -441,6 +448,7 @@ export function McpSettingsContent() {
                     {remotePresets.map((preset) => {
                       const installed = installedPresetIds.has(preset.id)
                       const installing = installingPresetId === preset.id
+                      const actionLabel = t(installed ? 'mcp.presetInstalledState' : installing ? 'mcp.presetInstalling' : 'mcp.installPreset')
                       return (
                         <SettingsCapabilityCard
                           key={preset.id}
@@ -449,7 +457,8 @@ export function McpSettingsContent() {
                           metadata={<IsleChip active={installed}>{t(installed ? 'mcp.presetInstalledState' : 'mcp.presetAvailable')}</IsleChip>}
                           children={
                             <IsleButton
-                              label={t(installed ? 'mcp.presetInstalledState' : installing ? 'mcp.presetInstalling' : 'mcp.installPreset')}
+                              label={actionLabel}
+                              accessibilityLabel={`${actionLabel} · ${preset.name}`}
                               compact
                               disabled={installed || saving || pendingServerId !== null || installingPresetId !== null}
                               icon={foreground => <AppIcon name={installed ? 'check' : 'add'} color={foreground} size={14} />}
