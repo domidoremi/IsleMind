@@ -699,7 +699,7 @@ it.each(['mcp.name', 'mcp.url'])('reviews the first live MCP draft in %s before 
   await screen.unmount()
 })
 
-it('replaces a corrected URL warning with the current save failure and then its successful retry', async () => {
+it('shows only the current URL or save error in the form and queues only the successful retry', async () => {
   let feedback = EMPTY_APP_TOAST_QUEUE
   let id = 0
   mockToast.mockImplementation((options: AppFeedbackOptions) => {
@@ -707,24 +707,50 @@ it('replaces a corrected URL warning with the current save failure and then its 
   })
   const screen = await render(<McpSettingsContent />)
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
-  expect(feedback.active?.title).toBe('mcp.urlRequired')
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+  expect(feedback).toEqual(EMPTY_APP_TOAST_QUEUE)
   expect(mockUpsert).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'My server')
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
   await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://example.invalid/mcp')
+  expect(screen.queryByRole('alert')).toBeNull()
   mockUpsert.mockRejectedValueOnce(new Error('write failed'))
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
-  expect(feedback.active?.title).toBe('settingsWorkspace.saveFailed')
-  expect(feedback.pending).toEqual([])
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+  expect(feedback).toEqual(EMPTY_APP_TOAST_QUEUE)
   expect(screen.getByLabelText('mcp.url').props.value).toBe('https://example.invalid/mcp')
   await fireEvent.changeText(screen.getByLabelText('mcp.url'), '')
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
-  expect(feedback.active?.title).toBe('mcp.urlRequired')
-  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+  expect(screen.queryByText('settingsWorkspace.saveFailed')).toBeNull()
+  expect(feedback).toEqual(EMPTY_APP_TOAST_QUEUE)
   expect(mockUpsert).toHaveBeenCalledTimes(1)
   await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://example.invalid/mcp')
   mockUpsert.mockImplementationOnce(async value => value)
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
   expect(feedback.active?.title).toBe('mcp.added')
   expect(feedback.pending).toEqual([])
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it.each([false, true])('limits URL warnings to the current form visit (editing: %s)', async editing => {
+  const { screen } = await renderLiveMcpDraft(editing)
+  if (editing) await fireEvent.changeText(screen.getByLabelText('mcp.url'), '')
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+  if (editing) {
+    await fireEvent.press(screen.getByLabelText('settingsWorkspace.cancel'))
+    expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+    mockConfirm.mockResolvedValueOnce(true)
+  }
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  expect(screen.queryByText('mcp.urlRequired')).toBeNull()
+  if (editing) await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+  else await fireEvent.press(screen.getByTestId('settings-task-mcp-add'))
+  expect(screen.getByLabelText('mcp.url')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockUpsert).not.toHaveBeenCalled()
 })
 
 function deferred<T>() {

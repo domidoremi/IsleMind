@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
 import { Platform, Pressable, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type PressableProps, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native'
 import { AppFontContext, Text, TextInput } from '@/components/ui/AppText'
 import { resolveAppInputThemeProps } from '@/components/ui/appInputTheme'
@@ -349,6 +349,7 @@ function measureWebInputContentHeight(input: unknown) {
 
 export function IsleInput({
   label,
+  inputRef: externalInputRef,
   prefix,
   suffix,
   allowClear = false,
@@ -372,6 +373,7 @@ export function IsleInput({
   ...props
 }: TextInputProps & {
   label?: string
+  inputRef?: Ref<TextInput | null>
   prefix?: ReactNode
   suffix?: ReactNode
   allowClear?: boolean
@@ -418,6 +420,7 @@ export function IsleInput({
   const fieldExpression = design ? resolveThemeComponentExpression(design.family, 'textField') : null
   const fieldTokens = design?.component.field
   const fieldFamily = design?.family ?? 'minimal'
+  useImperativeHandle<TextInput | null, TextInput | null>(externalInputRef, () => inputRef.current, [fieldFamily])
   const nativeMaterial = fieldFamily === 'animal-island-ui'
   const borderColor = status === 'error'
     ? palette.ui.tone.danger.border
