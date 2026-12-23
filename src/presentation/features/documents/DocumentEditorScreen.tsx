@@ -64,7 +64,7 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
     </View> : undefined}>
     <View style={{ flex: 1, minHeight: 0 }}>
       {!loading && draft ? <View style={[styles.commandBar, { paddingHorizontal: layout.gutter, maxWidth: contextWide ? layout.maxWidth : 840 }]}>
-        <DocumentEditorToolbar preview={preview} onPreviewChange={editor.changePreview}
+        <DocumentEditorToolbar preview={preview} onPreviewChange={editor.changePreview} undoRevision={editor.undoRevision}
           copyPhase={editor.copyFeedback.phase} copyDisabled={!draft.body.length} onCopy={() => void editor.copyText()} />
       </View> : null}
       <View ref={keyboardViewport.frameRef} testID="document-scroll-viewport" collapsable={false}

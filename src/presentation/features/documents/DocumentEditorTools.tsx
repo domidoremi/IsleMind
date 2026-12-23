@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react'
+import { useRef, type KeyboardEvent } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
@@ -7,21 +7,24 @@ import { AppIcon } from '@/components/ui/AppIcon'
 import { IsleButton, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useThemeMotion } from '@/hooks/useThemeMotion'
+import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
 import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import type { ActionFeedbackPhase } from '@/hooks/useActionFeedback'
 
-export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, copyDisabled = false }: {
+export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, copyDisabled = false, undoRevision }: {
   preview: boolean
   onPreviewChange: (preview: boolean, focusBody?: boolean) => void
   copyPhase: ActionFeedbackPhase
   onCopy: () => void
   copyDisabled?: boolean
+  undoRevision?: { run: () => boolean; disabled: boolean }
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const { width, fontScale } = useWindowDimensions()
   const stacked = width / fontScale < 300
   const web = Platform.OS === 'web'
+  const tabs = useRef<View>(null)
   const keyboard = web ? {
     onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
@@ -40,7 +43,7 @@ export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onC
     },
   } : {}
   return <View testID="document-editor-toolbar" style={[styles.toolbar, stacked && styles.stackedToolbar]}>
-    <View {...keyboard} testID="document-mode-tabs" accessibilityRole="tablist" style={[styles.tabs, stacked && styles.stackedTabs]}>
+    <View {...keyboard} ref={web ? tabs : undefined} testID="document-mode-tabs" accessibilityRole="tablist" style={[styles.tabs, stacked && styles.stackedTabs]}>
       {[false, true].map(isPreview => <WorkspaceChoice key={String(isPreview)}
         testID={isPreview ? 'document-mode-preview' : 'document-mode-edit'}
         accessibilityLabel={t(isPreview ? 'documents.preview' : 'documents.edit')}
@@ -48,10 +51,21 @@ export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onC
         tabIndex={web ? (preview === isPreview ? 0 : -1) : undefined}
         onPress={() => onPreviewChange(isPreview)} style={styles.tab} />)}
     </View>
-    <IsleButton compact label={t('documents.copyText')} testID="document-copy"
-      icon={foreground => <AppIcon name="copy" size={16} color={foreground} />}
-      feedbackPhase={copyPhase} feedbackLabel={t('common.copied')}
-      disabled={copyDisabled || copyPhase === 'pending'} onPress={onCopy} style={styles.copy} />
+    <View style={styles.actions}>
+      {undoRevision ? <IsleButton compact multiline label={`${t('chat.composerUndo')} · ${t('taskWorkspace.revision')}`} testID="document-undo-revision"
+        icon={foreground => <AppIcon name="undo" size={16} color={foreground} />}
+        disabled={undoRevision.disabled} onPress={event => {
+          const trigger = focusedWebPressTarget(event)
+          if (!undoRevision.run() || !trigger) return
+          // Undo removes itself. Return focus to the current mode without opening the keyboard.
+          const list = tabs.current as unknown as HTMLElement | null
+          list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+        }} style={styles.action} /> : null}
+      <IsleButton compact multiline={!!undoRevision} label={t('documents.copyText')} testID="document-copy"
+        icon={foreground => <AppIcon name="copy" size={16} color={foreground} />}
+        feedbackPhase={copyPhase} feedbackLabel={t('common.copied')}
+        disabled={copyDisabled || copyPhase === 'pending'} onPress={onCopy} style={styles.action} />
+    </View>
   </View>
 }
 
@@ -92,7 +106,8 @@ const styles = StyleSheet.create({
   tabs: { minWidth: 0, flexGrow: 1, flexBasis: 220, flexDirection: 'row', gap: 4 },
   stackedTabs: { width: '100%', flexBasis: 'auto', flexGrow: 0 },
   tab: { flex: 1, minWidth: 0 },
-  copy: { alignSelf: 'flex-end' },
+  actions: { flexDirection: 'row', alignSelf: 'flex-end', maxWidth: '100%', gap: 8 },
+  action: { minWidth: 44, minHeight: 44 },
   saveStatus: { minWidth: 0, minHeight: 22 },
   measurement: { opacity: 0 },
   contextToggle: { minWidth: 0, minHeight: 48, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: StyleSheet.hairlineWidth },

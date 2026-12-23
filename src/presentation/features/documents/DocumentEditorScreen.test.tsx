@@ -1935,6 +1935,121 @@ it('shows whitespace insertions and deletions, and resets the comparison for eac
   } finally { await view.unmount() }
 })
 
+it('undoes an accepted revision with its sources and recovers the previous unsaved draft on reopen', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const previous = { acceptedAt: 30, title: 'Report', body: 'Earlier proposal', sources: [{ ...f.source, text: 'Earlier evidence' }] }
+  f.durable().reviewContext = previous
+  const manual = 'Unpublished 📝\nHuman edits.  \n'
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    await fireEvent.changeText(view.getByTestId('document-body'), manual)
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    expect(view.queryByTestId('document-undo-revision')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.acceptWithSources' }))
+    expect(view.getByTestId('document-review-source-0').props.children).toBe(f.source.text)
+    expect((await recovery.read()).content?.draft.body).toBe('Proposed body')
+    await fireEvent.press(view.getByRole('button', { name: 'chat.composerUndo · taskWorkspace.revision' }))
+    expect(view.queryByTestId('document-undo-revision')).toBeNull()
+    expect(view.getByTestId('document-body')).toHaveProp('value', manual)
+    expect(view.getByTestId('document-review-source-0').props.children).toBe('Earlier evidence')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+    expect((await recovery.read()).content?.draft).toMatchObject({ body: manual, reviewContext: previous, origin: f.durable().origin })
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.port.readSource).toHaveBeenCalledTimes(1)
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+  const reopened = await render(element())
+  try {
+    expect(reopened.getByTestId('document-body')).toHaveProp('value', manual)
+    expect(reopened.queryByTestId('document-undo-revision')).toBeNull()
+  } finally { await reopened.unmount() }
+})
+
+it('undoes only the latest accepted revision and rejects stale commands before React renders a new edit', async () => {
+  const f = fixture()
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  const accept = async (body: string) => {
+    const { draft, saved, acceptRevision } = view.result.current
+    if (!draft) throw new Error('Missing draft')
+    await act(async () => { expect(await acceptRevision({ draft, saved }, body)).toBe(true) })
+  }
+  try {
+    await accept('First')
+    const first = view.result.current.undoRevision
+    expect(first).toBeDefined()
+    await accept('Second')
+    const second = view.result.current.undoRevision
+    await act(() => { expect(first?.run()).toBe(false) })
+    expect(view.result.current.draft?.body).toBe('Second')
+    mockEditorFocused = false
+    await act(() => { expect(second?.run()).toBe(false) })
+    mockEditorFocused = true
+    await act(() => { expect(second?.run()).toBe(true) })
+    expect(view.result.current.draft?.body).toBe('First')
+    expect(view.result.current.undoRevision).toBeUndefined()
+    await accept('Third')
+    const third = view.result.current.undoRevision
+    await act(() => {
+      view.result.current.editDraft({ body: 'New human edit' })
+      expect(third?.run()).toBe(false)
+    })
+    expect(view.result.current.draft?.body).toBe('New human edit')
+    expect(view.result.current.undoRevision).toBeUndefined()
+  } finally { await view.unmount() }
+})
+
+it('keeps undo through repeated input and a failed Save, but blocks it during a write', async () => {
+  const f = fixture(), pending = deferred<SavedDocument>()
+  f.save.mockReturnValueOnce(pending.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.accept' }))
+    const undo = retainedPress(view.getByTestId('document-undo-revision'))
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Proposed body')
+    await fireEvent.press(view.getByTestId('document-save-action'))
+    expect(view.getByTestId('document-undo-revision')).toBeDisabled()
+    await act(undo)
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+    await act(async () => pending.reject(new Error('Synthetic write failure')))
+    expect(view.getByText('documents.saveFailed')).toBeTruthy()
+    await fireEvent.press(view.getByTestId('document-undo-revision'))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+    expect(view.queryByText('documents.saveFailed')).toBeNull()
+  } finally { await view.unmount() }
+})
+
+it('returns to the clean baseline on undo and never revives an accepted edit after Save', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const accept = async () => {
+      await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+      await fireEvent.press(view.getByRole('button', { name: 'documents.revision.accept' }))
+    }
+    await accept()
+    await fireEvent.press(view.getByTestId('document-undo-revision'))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    expect(view.getByTestId('document-save-action')).toBeDisabled()
+    expect((await recovery.read()).content).toBeNull()
+    await accept()
+    const undo = retainedPress(view.getByTestId('document-undo-revision'))
+    await fireEvent.press(view.getByTestId('document-save-action'))
+    expect(view.queryByTestId('document-undo-revision')).toBeNull()
+    await act(undo)
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+    expect(f.save).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
 it('requires explicit generation, review, acceptance and then a separate revision-fenced Save; immutable origin stays cancelled', async () => {
   const f = fixture()
   const originalOrigin = f.durable().origin

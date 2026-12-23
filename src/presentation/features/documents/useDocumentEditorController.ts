@@ -28,6 +28,8 @@ type RecoveryError = 'recoveryLoadFailed' | 'recoverySaveFailed' | 'recoveryConf
 class RecoveryWriteError extends Error {}
 type EditorContent = {
   draft: DocumentDraft | null
+  /** One in-memory undo point; recovery stores only the current draft. */
+  beforeRevision?: DocumentDraft
   saved: SavedDocument | null
   initialDraft: DocumentDraft | null
   loading: boolean
@@ -109,7 +111,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     setState(next)
   }, [resetCopyFeedback])
   // Hide the former document immediately, except when adopting our own create/copy result.
-  const { draft, saved, initialDraft, loading, error, recoveryError, operation } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
+  const { draft, saved, initialDraft, loading, error, recoveryError, operation, beforeRevision } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
   const busy = operation !== null
   const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const sessionRef = useRef<EditorSession | null>(null)
@@ -169,8 +171,10 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const previous = latestState.current
     if (isCurrent(session) && previous.scope === session.scope) {
       const next = { ...previous, ...patch }
+      const changed = next.draft !== previous.draft || next.saved !== previous.saved
+      if (changed) next.beforeRevision = patch.beforeRevision
       publishState(next)
-      if (!next.loading && (previous.loading || next.draft !== previous.draft || next.saved !== previous.saved)) requestRecovery(session, next)
+      if (!next.loading && (previous.loading || changed)) requestRecovery(session, next)
     }
   }
 
@@ -510,7 +514,9 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   function editDraft(patch: Partial<Pick<DocumentDraft, 'title' | 'body'>>) {
     const session = currentSession()
     const { draft, operation } = latestState.current
-    if (session && !operation && draft) update(session, { draft: { ...draft, ...patch } })
+    if (!session || operation || !draft) return
+    const next = { ...draft, ...patch }
+    if (next.title !== draft.title || next.body !== draft.body) update(session, { draft: next })
   }
   function retryRead() {
     const session = currentSession()
@@ -623,11 +629,23 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       }
       // Acceptance edits only the unsaved draft. The independent Save operation
       // still compares durable revisions and preserves the immutable origin.
-      update(session, { draft: { ...base.draft, body, reviewContext } })
+      if (body !== base.draft.body || reviewContext !== base.draft.reviewContext) {
+        update(session, { draft: { ...base.draft, body, reviewContext }, beforeRevision: base.draft })
+      }
       if (sources) dispatchView({ type: 'open-panel', panel: 'sources', sourceTab: 'review' })
       return true
     } catch { update(session, { error: 'loadFailed' }); return false }
     finally { finish(session) }
+  }
+
+  function undoRevision() {
+    const session = currentSession()
+    if (!session || !beforeRevision || !navigation.isFocused() || session.confirmation || latestState.current.operation
+      || !matchesSnapshot(session, draft, saved)) return false
+    // A fresh identity prevents old actions captured before acceptance from becoming valid again.
+    const { error } = latestState.current
+    update(session, { draft: { ...beforeRevision }, error: error === 'saveFailed' ? null : error })
+    return true
   }
 
   async function removeReview() {
@@ -643,6 +661,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
     save, reload, remove, copyText, acceptRevision, removeReview, returnFromEditor, retryRead,
+    undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
     retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session, latestState.current, true) },
   }
 }
