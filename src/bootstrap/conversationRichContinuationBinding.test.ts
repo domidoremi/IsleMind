@@ -118,6 +118,7 @@ async function richFixture(
   const findMessage = (conversationId: string, messageId: string) => chatConversations.find(item => item.id === conversationId)
     ?.messages.find(item => item.id === messageId)
   const chatState = { conversations: chatConversations, upsertMessageTrace: jest.fn(), setError: jest.fn(),
+    commitStreamingTraceSnapshot: jest.fn(),
     flushStreamingMessage: jest.fn(async () => undefined),
     transitionMessageLifecycle(conversationId: string, messageId: string, stage: ResponseLifecycleStage,
       { at, ...options }: { at?: number; summary?: string; traceId?: string } = {}) {
@@ -131,6 +132,7 @@ async function richFixture(
   }
   const streamingState = { activeStreams: new Map(), upsertTrace: jest.fn(), clearStreaming: jest.fn(),
     flushStreamingMessage: jest.fn(async () => undefined), resetContent: jest.fn(), setStreaming: jest.fn(), appendContent: jest.fn() }
+  const isCurrent = jest.fn(() => true)
   jest.doMock('@/store/chatStore', () => ({ useChatStore: { getState: () => chatState } }))
   jest.doMock('@/store/chatStreamingStore', () => ({ useChatStreamingStore: { getState: () => streamingState } }))
   if (options.applicationSummary) jest.dontMock('@/presentation/features/conversations/plainChatProjection')
@@ -209,7 +211,7 @@ async function richFixture(
               arguments: call.arguments as import('@/core').JsonRecord,
             }, input.onStreamEvent)
           }
-          void input.complete(result, { requestController: input.requestController, flush: jest.fn() })
+          void input.complete(result, { requestController: input.requestController, flush: jest.fn(), isCurrent })
             .catch(input.completionFailed)
         }, input.completionFailed).catch(error => { startErrors.push(error); throw error })
       return { kind: 'started' as const, handle }
@@ -282,7 +284,7 @@ async function richFixture(
   }
   return { bridge, input, contextBarrier, contextInputs, runtime, persistence, runId, targets, providerRequests,
     operation, failure, projected, finalizations, finalize, finish, execution, catalog, confirmFallback, emitProviderEvent,
-    startErrors, persistenceErrors, chatConversations, chatState }
+    startErrors, persistenceErrors, chatConversations, chatState, streamingState, isCurrent }
 }
 
 it('cancels a Rich run when the message finalizer skips its reply', async () => {
@@ -346,7 +348,10 @@ async function setupApplicationSummaryRich(source: 'primary' | 'group' = 'primar
   Object.assign(f.input, { messages: plan.messages, sourceMessages, requestMessageId: sourceMessages.at(-1)!.id,
     requestText: latest, contextPrompt: plan.contextPrompt, contextReceipt,
     applicationSummaryBaseContext: plan.remoteCompactProbe.contextPrompt })
-  return { f, sourceMessages, archive, baseMarker, provider, model, systemPrompt, plan }
+  const response: Message = { id: 'response', role: 'assistant', content: '', timestamp: 1, status: 'streaming' }
+  const conversation = { ...f.input.runtimeConversation, messages: [...sourceMessages, response] } as Conversation
+  f.chatConversations.push(conversation)
+  return { f, sourceMessages, archive, baseMarker, provider, model, systemPrompt, plan, conversation, response }
 }
 
 function summaryFixtureCompletion(content: string, prompt_tokens: number, completion_tokens: number) {
@@ -358,12 +363,9 @@ it.each(['unchanged', 'original group', 'group key rotated', 'policy changed', '
   'restores only the prepared summary main request from SQLite (%s)', async configuration => {
     const group = configuration === 'original group' || configuration === 'group key rotated'
     const rejected = configuration !== 'unchanged' && configuration !== 'original group'
-    const { f, sourceMessages, provider } = await setupApplicationSummaryRich(group ? 'group' : 'primary')
+    const { f, conversation, response, provider } = await setupApplicationSummaryRich(group ? 'group' : 'primary')
     const modules = require('@/modules/assistant-runtime') as typeof import('@/modules/assistant-runtime')
     const { sha256Hex } = require('@/core') as typeof import('@/core')
-    const response: Message = { id: 'response', role: 'assistant', content: '', timestamp: 1, status: 'streaming' }
-    const conversation = { ...f.input.runtimeConversation, messages: [...sourceMessages, response] } as Conversation
-    f.chatConversations.push(conversation)
     const streams = require('@/services/chatStreamLifecycle') as typeof import('@/services/chatStreamLifecycle')
     streams.setActiveStream(conversation.id, { controller: f.input.requestController, messageId: response.id })
     f.input.runtimeConversation.generationParameterOverrides = { maxTokens: true, temperature: false }
@@ -377,6 +379,8 @@ it.each(['unchanged', 'original group', 'group key rotated', 'policy changed', '
     const outcome = await f.finish().finally(unsubscribe)
     expect((await pause)?.ok).toBe(true)
     expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
+    expect(f.chatState.upsertMessageTrace).not.toHaveBeenCalled()
+    expect(f.streamingState.upsertTrace).not.toHaveBeenCalled()
 
     const persistence = modules.createSqliteAssistantRunPersistence(fixture.provider)
     const paused = (await persistence.get(f.runId))!
@@ -493,6 +497,8 @@ it.each(['committed', 'rejected', 'policy-revoked', 'policy-revoked-after-admiss
     f.contextBarrier.resolve()
     const outcome = await f.finish().finally(unsubscribe)
     const calls = fixture.effects.streamWire.mock.calls
+    expect(f.streamingState.upsertTrace).not.toHaveBeenCalled()
+    expect(f.chatState.upsertMessageTrace).toHaveBeenCalledTimes(checkpoint === 'committed' ? 1 : 0)
     expect(calls.map(([url]) => url)).toEqual(Array(checkpoint === 'committed' ? 2 : 1)
       .fill('https://example.invalid/v1/chat/completions'))
     expect(fixture.effects.fallbackWire).not.toHaveBeenCalled()
@@ -551,6 +557,19 @@ it.each(['committed', 'rejected', 'policy-revoked', 'policy-revoked-after-admiss
         contextPolicy: { strategy: 'application-model-summary' },
       } })
     const snapshot = mainStart.snapshot!
+    if (!('contextReceipt' in snapshot) || !snapshot.contextReceipt) throw new Error('Expected a saved context receipt')
+    const compression = snapshot.contextReceipt.compression
+    const { st } = require('@/i18n/service') as typeof import('@/i18n/service')
+    expect(f.chatState.upsertMessageTrace).toHaveBeenCalledWith('conversation', 'response', {
+      id: `context-summary:${f.runId}`, type: 'system', status: 'done', completedAt: expect.any(Number),
+      title: st('chatRunner.trace.contextPackTitle'), content: st('chatRunner.trace.compactApplicationSummaryApplied'),
+      metadata: {
+        compressionTriggered: true, compressionStrategy: 'application-model-summary',
+        summarySourceMessageCount: 3, summaryKeptMessageCount: 6,
+        compressionSourceTokens: compression.sourceTokens, compressionCompressedTokens: compression.compressedTokens,
+        compressionEstimatedSavedTokens: compression.estimatedSavedTokens, compressionRatio: compression.compressionRatio,
+      },
+    })
     if (snapshot.request.schema !== 'islemind.chat-request.v1') throw new Error('Expected an exact Rich request snapshot')
     expect(mainStart.run?.lifecycleCheckpoint).toMatchObject({ phase: 'provider', stepIndex: 0,
       request: snapshot.request, requestHash: snapshot.requestHash, capabilityRevision: snapshot.capabilityRevision })
@@ -578,6 +597,62 @@ it.each(['committed', 'rejected', 'policy-revoked', 'policy-revoked-after-admiss
   },
 )
 
+it('flushes the applied summary after the local plan without changing the reply lifecycle', async () => {
+  const { f, response } = await setupApplicationSummaryRich()
+  const { useChatStreamingStore } = jest.requireActual<typeof import('@/store/chatStreamingStore')>('@/store/chatStreamingStore')
+  const streaming = useChatStreamingStore.getState()
+  streaming.setStreaming('conversation', 'response')
+  streaming.upsertTrace('conversation', 'response', { id: 'local', type: 'system', status: 'done', title: 'Local plan',
+    metadata: { compressionTriggered: true, compressionStrategy: 'structured-v2' } })
+  f.streamingState.activeStreams = useChatStreamingStore.getState().activeStreams
+  f.streamingState.upsertTrace.mockImplementation(streaming.upsertTrace)
+  f.finalize.mockImplementationOnce(async result => {
+    await streaming.flushStreamingMessage('conversation', 'response', f.isCurrent)
+    return { kind: 'completed', output: result.text }
+  })
+  fixture.effects.streamWire.mockResolvedValueOnce(summaryFixtureCompletion('Keep the baseline.', 31, 7))
+    .mockResolvedValueOnce(summaryFixtureCompletion('Answer', 19, 4))
+  f.contextBarrier.resolve()
+  expect((await f.finish()).result).toMatchObject({ ok: true })
+  expect(f.chatState.upsertMessageTrace).not.toHaveBeenCalled()
+  expect(f.chatState.commitStreamingTraceSnapshot).toHaveBeenCalledWith('conversation', 'response', expect.objectContaining({
+    retrievalTrace: [expect.objectContaining({ id: 'local' }), expect.objectContaining({
+      type: 'system', status: 'done', metadata: expect.objectContaining({ compressionStrategy: 'application-model-summary' }),
+    })],
+  }))
+  expect(response.responseLifecycle).toBeUndefined()
+})
+
+it.each(['replaced', 'restored', 'terminal', 'wrong role', 'policy changed'] as const)(
+  'keeps an obsolete summary out of the streaming reply (%s)', async state => {
+    const { f, response } = await setupApplicationSummaryRich()
+    f.streamingState.activeStreams.set('conversation:response', true)
+    fixture.effects.streamWire.mockResolvedValueOnce(summaryFixtureCompletion('Keep the baseline.', 31, 7))
+      .mockImplementationOnce(async () => {
+        if (state === 'replaced') f.isCurrent.mockReturnValue(false)
+        if (state === 'terminal') response.status = 'done'
+        if (state === 'wrong role') response.role = 'user'
+        if (state === 'restored') {
+          const { withConversationStoreRestore } = require('@/presentation/features/conversations/conversationStorePersistenceCommand') as
+            typeof import('@/presentation/features/conversations/conversationStorePersistenceCommand')
+          await withConversationStoreRestore(async () => undefined)
+        }
+        if (state === 'policy changed') {
+          fixture.useSettingsStore.setState(store => ({ settings: { ...store.settings, modelContextCompressionEnabled: false } }))
+        }
+        return summaryFixtureCompletion('Answer', 19, 4)
+      })
+    f.contextBarrier.resolve()
+    const outcome = await f.finish()
+    expect(outcome.result).toMatchObject({ ok: true })
+    expect(await f.persistence.getRequestSnapshot(f.runId)).toMatchObject({
+      contextReceipt: { compression: { strategy: 'application-model-summary' } },
+    })
+    expect(f.chatState.upsertMessageTrace).not.toHaveBeenCalled()
+    expect(f.streamingState.upsertTrace).not.toHaveBeenCalled()
+  },
+)
+
 it('uses the only remaining request for the local fallback under the real SQLite budget', async () => {
   const { f, plan, provider } = await setupApplicationSummaryRich()
   const { loadAssistantRunUsageAttempts } = require('./usageStatisticsRuntime') as typeof import('./usageStatisticsRuntime')
@@ -592,6 +667,8 @@ it('uses the only remaining request for the local fallback under the real SQLite
   f.contextBarrier.resolve()
   const outcome = await f.finish().finally(unsubscribe)
   expect(limitRows).toBe(1)
+  expect(f.chatState.upsertMessageTrace).not.toHaveBeenCalled()
+  expect(f.streamingState.upsertTrace).not.toHaveBeenCalled()
   expect(outcome.result).toMatchObject({ ok: true, value: { result: { outputText: 'Local fallback answer' } } })
   expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
   const body = JSON.parse(String(fixture.effects.streamWire.mock.calls[0][1].body))
@@ -622,6 +699,8 @@ it('discards an in-flight summary after Stop and releases the unsent main reserv
   late.resolve(summaryFixtureCompletion('Late summary text', 31, 7))
   const outcome = await pending
   expect(wireSignal.aborted).toBe(true)
+  expect(f.chatState.upsertMessageTrace).not.toHaveBeenCalled()
+  expect(f.streamingState.upsertTrace).not.toHaveBeenCalled()
   expect(outcome.dispatched).toMatchObject({ kind: 'terminal', outcome: { kind: 'cancelled' } })
   expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
   expect(f.providerRequests).toEqual([])

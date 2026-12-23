@@ -11,6 +11,7 @@ import {
   type ChatToolCallProviderMetadata,
   type ChatRequest,
   type GenerationParameterSources,
+  type ProcessTrace,
   type Result,
   type StreamEvent,
 } from '@/core'
@@ -345,22 +346,29 @@ export function createConversationAssistantDurableExecutionRuntime(
         const canProjectOperation = () => isConversationStoreRevisionCurrent(revision)
           && !signal.aborted && !input.requestController.signal.aborted && !workController.signal.aborted
           && (ownsReply?.() ?? true)
-        const unsubscribeOperations = input.modelOperationSession ? assistantRuntime.subscribe((event) => {
-          if (event.run.id !== run.id || !event.journalEntry || !canProjectOperation()) return
-          const trace = projectOperationActivity(event.journalEntry)
-          if (!trace) return
+        const upsertReplyTrace = (trace: ProcessTrace) => {
           const streaming = useChatStreamingStore.getState()
           if (streaming.activeStreams.get(`${input.conversationId}:${input.assistantMessageId}`) === true) {
             streaming.upsertTrace(input.conversationId, input.assistantMessageId, trace)
           } else {
             useChatStore.getState().upsertMessageTrace(input.conversationId, input.assistantMessageId, trace)
           }
+        }
+        const unsubscribeOperations = input.modelOperationSession ? assistantRuntime.subscribe((event) => {
+          if (event.run.id !== run.id || !event.journalEntry || !canProjectOperation()) return
+          const trace = projectOperationActivity(event.journalEntry)
+          if (!trace) return
+          upsertReplyTrace(trace)
           useChatStore.getState().transitionMessageLifecycle(input.conversationId, input.assistantMessageId,
             trace.status === 'running' || trace.status === 'pending' ? 'tool_calling' : 'tool_result',
             { at: event.journalEntry.occurredAt, traceId: trace.id })
         }) : undefined
 
         try {
+          let savedSummary: {
+            compression: AssistantContextPlanReceipt['compression']
+            isSelectionPolicyCurrent: () => boolean
+          } | undefined
           if (applicationSummary) {
             if (!checkpointFirstProviderDispatch || !recordProviderExecutionTarget) {
               throw new Error('The summary run cannot checkpoint and admit its main provider request.')
@@ -374,6 +382,10 @@ export function createConversationAssistantDurableExecutionRuntime(
             }
             await checkpointFirstProviderDispatch({ request: canonicalRequest, contextReceipt: selected.receipt,
               ...(selected.summaryRecovery ? { summaryRecovery: selected.summaryRecovery } : {}) })
+            if (selected.payload) savedSummary = {
+              compression: selected.receipt.compression,
+              isSelectionPolicyCurrent: selected.payload.isSelectionPolicyCurrent,
+            }
           }
           const previousTargetObserver = preparedDispatch.request.onExecutionTarget
           const attributedDispatch = { ...preparedDispatch, request: {
@@ -408,9 +420,11 @@ export function createConversationAssistantDurableExecutionRuntime(
               onStreamEvent: queueStreamEvent,
               buildStreamLifecycle(lifecycleInput) {
                 const lifecycle = input.buildStreamLifecycle(lifecycleInput)
-                const canProjectReplyText = () => canProjectOperation() && useChatStore.getState().conversations
-                  .find(item => item.id === input.conversationId)?.messages
-                  .find(item => item.id === input.assistantMessageId)?.status === 'streaming'
+                const currentStreamingReply = () => canProjectOperation()
+                  ? useChatStore.getState().conversations.find(item => item.id === input.conversationId)?.messages
+                    .find(item => item.id === input.assistantMessageId && item.status === 'streaming')
+                  : undefined
+                const canProjectReplyText = () => !!currentStreamingReply()
                 const resetReplyText = () => useChatStreamingStore.getState().resetContent(
                   input.conversationId, input.assistantMessageId,
                 )
@@ -438,6 +452,12 @@ export function createConversationAssistantDurableExecutionRuntime(
                         return
                       }
                       let [result, completionContext] = args
+                      // A checkpoint can still be paused or revoked before dispatch. Project only
+                      // once the reply arrives, before finalization flushes the streaming traces.
+                      if (savedSummary && completionContext.isCurrent() && currentStreamingReply()?.role === 'assistant'
+                        && savedSummary.isSelectionPolicyCurrent()) {
+                        upsertReplyTrace(applicationSummaryTrace(run.id, savedSummary.compression))
+                      }
                       if (
                         input.modelOperationSession
                         && continueProviderTurns
@@ -644,6 +664,19 @@ export function createConversationAssistantDurableExecutionRuntime(
       providerDispatchOutcome: durableOutcome.value,
     }
   },
+  }
+}
+
+function applicationSummaryTrace(runId: AssistantRunId, compression: AssistantContextPlanReceipt['compression']): ProcessTrace {
+  return {
+    id: `context-summary:${runId}`, type: 'system', status: 'done', completedAt: systemClock.now(),
+    title: st('chatRunner.trace.contextPackTitle'), content: st('chatRunner.trace.compactApplicationSummaryApplied'),
+    metadata: {
+      compressionTriggered: compression.triggered, compressionStrategy: compression.strategy,
+      summarySourceMessageCount: compression.sourceMessageCount, summaryKeptMessageCount: compression.keptMessageCount,
+      compressionSourceTokens: compression.sourceTokens, compressionCompressedTokens: compression.compressedTokens,
+      compressionEstimatedSavedTokens: compression.estimatedSavedTokens, compressionRatio: compression.compressionRatio,
+    },
   }
 }
 
