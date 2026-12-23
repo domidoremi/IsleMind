@@ -2,6 +2,7 @@ import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { flushPersistedSettings, resetPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { usePreferenceUndo } from './usePreferenceUndo'
+import { useWebDialogReturnFocus } from './useWebDialogReturnFocus'
 import { SettingsSection, useSettingsTarget, useSettingsUndoAction } from './SettingsSection'
 import { SETTINGS_DESTINATIONS } from '@/presentation/features/settings/settingsRegistry'
 import { SettingsPageShell } from './SettingsPageShell'
@@ -516,36 +517,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
 
   const { busy: dataBusy, failed: dataFailed, run: runDataOperation } = useSettingsOperation(panel)
   const [dataAction, setDataAction] = useState<DataAction>()
-  const dataActionFocus = useRef<{ target: HTMLElement; lifetime: AbortSignal } | undefined>(undefined)
+  const rememberDataFocus = useWebDialogReturnFocus(dataBusy, dialog)
   const [importCancellation, setImportCancellation] = useState<{ lifetime: AbortSignal; phase: 'selecting' | 'waiting'; cancel: () => void }>()
   const cancelImport = dataBusy && importCancellation && !importCancellation.lifetime.aborted ? importCancellation : undefined
   const waitingToRestore = cancelImport?.phase === 'waiting'
   useLayoutEffect(() => { if (!dataBusy) setImportCancellation(undefined) }, [dataBusy])
   useSettingsDraft(false, dataBusy, () => undefined)
-  useEffect(() => {
-    const pending = dataActionFocus.current
-    if (dataBusy || !pending) return
-    let frame: number | undefined
-    const restoreAfterDialogs = () => {
-      if (dataActionFocus.current !== pending || dialog.hasPendingDialogs() || frame !== undefined) return
-      frame = requestAnimationFrame(() => {
-        frame = undefined
-        if (dataActionFocus.current !== pending || dialog.hasPendingDialogs()) return
-        dataActionFocus.current = undefined
-        const { target, lifetime } = pending
-        if (lifetime.aborted || !target.isConnected) return
-        const { activeElement, body } = target.ownerDocument
-        if (!activeElement || activeElement === body) target.focus()
-      })
-    }
-    // A dialog can open while its trigger is disabled and outlive the operation.
-    const unsubscribe = dialog.subscribeDialogs(restoreAfterDialogs)
-    restoreAfterDialogs()
-    return () => {
-      unsubscribe()
-      if (frame !== undefined) cancelAnimationFrame(frame)
-    }
-  }, [dataBusy, dialog])
 
   async function exportJson(signal: AbortSignal, options: PortableDataExportOptions = {}) {
     if (signal.aborted) return
@@ -627,10 +604,9 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   function startDataAction(event: GestureResponderEvent, source: DataAction) {
-    const target = focusedWebPressTarget(event)
     void runDataOperation(lifetime => {
       setDataAction(source)
-      dataActionFocus.current = target ? { target, lifetime } : undefined
+      rememberDataFocus(event, lifetime)
       const actions = { export: exportJson, import: importJson, 'selected-export': exportSelectedJson, 'private-export': exportPrivateTavernJson }
       return actions[source](lifetime)
     })

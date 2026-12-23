@@ -51,6 +51,11 @@ const mockRagEvaluation = jest.fn()
 const mockCacheClear = jest.fn()
 let mockDiagnosticsProps: any
 const mockConfirm = jest.fn()
+const mockDialog = {
+  toast: mockToast, confirm: mockConfirm, notice: mockNotice,
+  hasPendingDialogs: () => false,
+  subscribeDialogs: (_listener: () => void): (() => void) => () => undefined,
+}
 const mockDocuments = jest.fn(async (): Promise<KnowledgeDocument[]> => [])
 const mockMemoryUpdate = jest.fn()
 const mockMemoryDelete = jest.fn()
@@ -170,7 +175,7 @@ jest.mock('@/components/ui/isle', () => {
       if (['contextPanel.cancelKnowledgeRebuild', 'contextPanel.cancelSelfTest', 'contextPanel.cancelRagEvaluation'].includes(label)) mockImportPresses[label] = props.onPress
       return <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></MockPressable>
     },
-    useIsleDialog: () => ({ toast: mockToast, confirm: mockConfirm, notice: mockNotice }),
+    useIsleDialog: () => mockDialog,
   }
 })
 
@@ -3845,6 +3850,75 @@ describe('local model focus lifetime', () => {
     mockFocused = focused
     await screen.rerender(<IsleThemeProvider><Page /></IsleThemeProvider>)
   }
+
+  it.each([
+    ['download', 'lost'], ['delete', 'lost'], ['download', 'moved'],
+    ['download', 'removed'], ['download', 'blurred'],
+  ] as const)('returns Web %s focus after cancellation only if still appropriate: %s', async (kind, state) => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const body = {}
+    const ownerDocument = { body, activeElement: body }
+    const target = { ownerDocument, isConnected: true, focus: jest.fn() }
+    const confirmation = deferredModel<boolean>()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const { screen, action } = await localModelScreen(kind)
+    try {
+      const button = () => screen.getByLabelText(localModelAction(kind))
+      ownerDocument.activeElement = target
+      await fireEvent(button(), 'press', { currentTarget: ownerDocument, target })
+      expect(button()).toBeDisabled()
+      await act(async () => { action() }) // A blocked second press must not discard the original trigger.
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      ownerDocument.activeElement = state === 'moved' ? {} : body
+      if (state === 'removed') target.isConnected = false
+      if (state === 'blurred') {
+        await focus(screen, false)
+        await focus(screen, true)
+      }
+      expect(target.focus).not.toHaveBeenCalled()
+      await act(async () => { confirmation.resolve(false); await confirmation.promise })
+      expect(button()).toBeEnabled()
+      await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+      expect(target.focus).toHaveBeenCalledTimes(state === 'lost' ? 1 : 0)
+      expect(mockModelDownload).not.toHaveBeenCalled()
+      expect(mockModelDelete).not.toHaveBeenCalled()
+    } finally {
+      await screen.unmount()
+      platform.restore()
+    }
+  })
+
+  it('stops waiting for queued Web dialogs when the model page loses focus', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const pending = jest.spyOn(mockDialog, 'hasPendingDialogs').mockReturnValue(true)
+    const unsubscribe = jest.fn()
+    const subscribe = jest.spyOn(mockDialog, 'subscribeDialogs').mockReturnValue(unsubscribe)
+    const confirmation = deferredModel<boolean>()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const { screen } = await localModelScreen()
+    const body = {}
+    const ownerDocument = { body, activeElement: body }
+    const target = { ownerDocument, isConnected: true, focus: jest.fn() }
+    try {
+      ownerDocument.activeElement = target
+      await fireEvent(screen.getByLabelText(localModelAction('download')), 'press', { currentTarget: target })
+      ownerDocument.activeElement = body
+      await act(async () => { confirmation.resolve(false); await confirmation.promise })
+      expect(subscribe).toHaveBeenCalledTimes(1)
+      expect(unsubscribe).not.toHaveBeenCalled()
+      await focus(screen, false)
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+      pending.mockReturnValue(false)
+      await focus(screen, true)
+      await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+      expect(target.focus).not.toHaveBeenCalled()
+    } finally {
+      await screen.unmount()
+      subscribe.mockRestore()
+      pending.mockRestore()
+      platform.restore()
+    }
+  })
 
   function observeReset(fixture: ReturnType<typeof modelRecoveryOwner>) {
     const reset = jest.fn<void, Parameters<LocalModelStateRecoveryReview['reset']>>()

@@ -1,12 +1,13 @@
 import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
 import { SettingsSection, useSettingsTarget } from './SettingsSection'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
+import { useWebDialogReturnFocus } from './useWebDialogReturnFocus'
 import { SettingsHelpButton } from './SettingsHelp'
 import { SavedSettingsField, useSettingsFieldSession } from './SettingsFieldSession'
 import { ToolDeclarationSettings } from './ToolDeclarationSettings'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useFocusEffect } from 'expo-router'
-import { Platform, StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { ContextAssetCard as ItemRow, ContextAssetList as ContextList } from './ContextAssetCard'
@@ -294,6 +295,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     modelCatalogRead.current = undefined
   }, [])
   const [assetBusy, setAssetBusy] = useState(false)
+  const rememberModelFocus = useWebDialogReturnFocus(assetBusy, dialog)
   const [assetError, setAssetError] = useState<'failed' | 'conflict' | 'readback' | null>(null)
   const assetFeedbackKey = useId()
   const assetFeedbackPending = useRef(false)
@@ -1351,8 +1353,9 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     }, true)
   }
 
-  async function runLocalModelOperation(kind: LocalModelOperationKind, view: LocalEmbeddingModelView) {
+  async function runLocalModelOperation(kind: LocalModelOperationKind, view: LocalEmbeddingModelView, event: GestureResponderEvent) {
     await mutateAssets(async signal => {
+      rememberModelFocus(event, signal)
       const reviewedView = snapshotProviderConfiguration(view)
       const reviewedSettings = snapshotProviderConfiguration(useSettingsStore.getState().settings)
       observeLocalModelSettings(useSettingsStore.getState().settings)
@@ -1517,14 +1520,6 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     }
   }
 
-  function enableLocalModel(view: LocalEmbeddingModelView) {
-    return runLocalModelOperation('enable', view)
-  }
-
-  function downloadModel(view: LocalEmbeddingModelView) {
-    return runLocalModelOperation('download', view)
-  }
-
   function showLocalModelDetails(view: LocalEmbeddingModelView) {
     dialog.notice({
       title: t('contextPanel.localModel.statusPlaceholder'),
@@ -1535,10 +1530,6 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       }),
       tone: 'amber',
     })
-  }
-
-  function deleteModel(view: LocalEmbeddingModelView) {
-    return runLocalModelOperation('delete', view)
   }
 
   async function rebuildIndex() {
@@ -1901,10 +1892,10 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
                         downloading={busyModelAction?.modelId === view.model.id && modelDownloadCanCancel && !cancellingModelDownload}
                         blocked={assetsBlocked || modelCatalogState !== 'ready'}
                         progress={downloadProgress?.modelId === view.model.id ? downloadProgress : undefined}
-                        onDownload={() => void downloadModel(view)}
+                        onDownload={event => void runLocalModelOperation('download', view, event)}
                         onDetails={() => showLocalModelDetails(view)}
-                        onEnable={() => void enableLocalModel(view)}
-                        onDelete={() => void deleteModel(view)}
+                        onEnable={event => void runLocalModelOperation('enable', view, event)}
+                        onDelete={event => void runLocalModelOperation('delete', view, event)}
                       />
                     </MotiView>
                   ))}
@@ -2310,10 +2301,10 @@ function LocalModelRow({ view, busyAction, downloading, blocked, progress, onDow
   downloading: boolean
   blocked: boolean
   progress?: LocalEmbeddingDownloadProgress
-  onDownload: () => void
+  onDownload: (event: GestureResponderEvent) => void
   onDetails: () => void
-  onEnable: () => void
-  onDelete: () => void
+  onEnable: (event: GestureResponderEvent) => void
+  onDelete: (event: GestureResponderEvent) => void
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
