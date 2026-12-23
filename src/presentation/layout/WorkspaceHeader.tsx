@@ -1,6 +1,6 @@
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import type { ReactNode, Ref } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { GlassSurface } from '@/components/ui/isle/GlassSurface'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -22,8 +22,8 @@ export function WorkspaceHeader({ title, subtitle, contextLabel, leading, traili
   const { width, fontScale } = useWorkspaceViewport()
   const semantic = colors.design!.semantic
   const glass = canonicalThemeId === 'liquid-glass'
-  // Give the title a readable line before fitting trailing controls. Flex wrap
-  // moves actions together when their actual translated width no longer fits.
+  // On web let an unbroken word reserve its intrinsic width before the
+  // trailing actions wrap. Yoga needs an explicit minimum instead.
   const titleWidth = Math.min(100 * fontScale, width * 0.45)
   return <GlassSurface colors={colors} enabled={glass && scrolled} variant="chrome" shadow="none" testID={testID}
     style={[styles.header, {
@@ -33,7 +33,7 @@ export function WorkspaceHeader({ title, subtitle, contextLabel, leading, traili
       borderBottomWidth: StyleSheet.hairlineWidth,
     }]}>
     {leading ? <View style={styles.leading}>{leading}</View> : null}
-    <View style={[styles.copy, { flexBasis: titleWidth, minWidth: titleWidth }]}>
+    <View style={[styles.copy, { flexBasis: titleWidth, minWidth: Platform.OS === 'web' ? 'auto' : titleWidth }]}>
       {contextLabel ? <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{contextLabel}</Text> : null}
       <View ref={titleRef} accessible accessibilityRole="header" tabIndex={-1}>
           <Text style={[compact ? semantic.typography.title : semantic.typography.headline, styles.title, { color: colors.text }]}>{title}</Text>
@@ -51,7 +51,7 @@ export function WorkspaceHeader({ title, subtitle, contextLabel, leading, traili
 const styles = StyleSheet.create({
   header: { width: '100%', minWidth: 0, minHeight: 52, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 },
   leading: { minHeight: 44, flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  copy: { flex: 1, minWidth: 0, gap: 3 },
+  copy: { flex: 1, maxWidth: '100%', gap: 3 },
   title: { includeFontPadding: false },
   trailing: { minWidth: 0, maxWidth: '100%', marginLeft: 'auto', flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 4 },
 })

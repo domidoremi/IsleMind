@@ -253,6 +253,21 @@ async function main() {
       page.on('pageerror', error => errors.push(error.message.slice(0, 250)))
       await checkGuideKeyboard(page)
       checks.push(`${stage}: heading focus survives scroll; Back, Forward and Close preserve the unsaved editor`)
+      if (viewport.width === 390) {
+        stage = 'standalone guide title at 320px'
+        await page.setViewportSize({ width: 320, height: 640 })
+        const guide = await measureFirstScreen(page, baseUrl, '/help/personalization', { language: 'en' })
+        assert.equal(guide.failure, undefined)
+        // The standalone guide also has a navigation button beside Close.
+        const title = page.getByTestId('guide-frame').getByRole('heading', { level: 1 }).first()
+        assert.equal(await title.innerText(), 'Personalization')
+        assert.equal(await title.evaluate(node => {
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size
+        }), 1, 'header actions wrap before the title breaks mid-word')
+        checks.push(stage)
+      }
       await guideContext.close()
     }
     assert.equal(errors.length, 0, JSON.stringify(errors))
