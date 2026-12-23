@@ -1093,6 +1093,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
+        blurOnSubmit={Platform.OS !== 'web'}
         onSubmitEditing={openFirstSearchResult}
         onFocus={handleSearchFocus}
         onBlur={handleSearchBlur}
@@ -1157,7 +1158,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     accessibilityValue: listAccessibilityValue,
     keyExtractor: (item) => item.id,
     keyboardShouldPersistTaps: 'handled',
-    keyboardDismissMode: 'on-drag',
+    // RN Web also dismisses on programmatic scrolls when resetting or restoring the list.
+    keyboardDismissMode: Platform.OS === 'web' ? 'none' : 'on-drag',
     automaticallyAdjustKeyboardInsets: true,
     onTouchStart: handleListTouchStart,
     onTouchEnd: handleListTouchEnd,

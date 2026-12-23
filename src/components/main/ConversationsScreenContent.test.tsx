@@ -66,8 +66,8 @@ jest.mock('@/components/ui/isle', () => {
   )
   return {
     ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleButton: Button,
-    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, 'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
-      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing }} aria-busy={ariaBusy} />
+    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, 'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
+      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit }} aria-busy={ariaBusy} />
     ),
     IsleEmptyState: ({ title }: { title: string }) => <Text>{title}</Text>,
     useIsleDialog: () => ({ toast: mockToast }),
@@ -75,7 +75,7 @@ jest.mock('@/components/ui/isle', () => {
 })
 type RowData = React.ComponentProps<typeof import('@/components/conversations/ConversationRow').ConversationRow>['conversation']
 type MockListProps = Pick<ViewProps, 'accessibilityRole' | 'accessibilityLabel' | 'accessibilityState' | 'accessibilityValue' | 'aria-busy'> &
-  Pick<FlatListProps<RowData>, 'onScrollBeginDrag' | 'onScrollEndDrag' | 'onMomentumScrollBegin' | 'onMomentumScrollEnd'> & {
+  Pick<FlatListProps<RowData>, 'keyboardDismissMode' | 'onScrollBeginDrag' | 'onScrollEndDrag' | 'onMomentumScrollBegin' | 'onMomentumScrollEnd'> & {
   data: RowData[]; renderItem: (args: { item: RowData; index: number }) => React.ReactNode
   ListEmptyComponent?: React.ReactNode; onEndReached?: () => void
   CellRendererComponent?: FlatListProps<RowData>['CellRendererComponent']
@@ -92,7 +92,7 @@ function mockHistoryList({ data, renderItem, ListEmptyComponent, CellRendererCom
   const start = window?.start ?? 0
   const visible = window ? data.slice(start, start + window.size) : data
   return <View {...{ accessibilityRole, accessibilityLabel, accessibilityState, accessibilityValue, onEndReached, onViewableItemsChanged, data, keyExtractor: props.keyExtractor }}
-    {...{ onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd }}
+    {...{ keyboardDismissMode: props.keyboardDismissMode, onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd }}
     {...(window ? { onScroll: window.onScroll } : {})} testID={testID} aria-busy={ariaBusy} aria-describedby={describedBy}>
     {data.length ? visible.map((item, offset) => {
       const index = start + offset
@@ -415,6 +415,35 @@ it.each([
   }
 })
 
+it.each(['ios', 'android'] as const)('keeps drag-to-dismiss for the %s history keyboard', async os => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    expect(screen.getByTestId('history-list')).toHaveProp('keyboardDismissMode', 'on-drag')
+    expect(screen.getByLabelText(searchLabel).props.blurOnSubmit).not.toBe(false)
+  } finally {
+    platform.restore()
+  }
+})
+
+it('keeps the Web query editable after submitting a completed search with no matches', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([]))
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Missing')
+    expect(await screen.findByText('conversation.noSearchResults')).toBeVisible()
+    await fireEvent(input, 'submitEditing')
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'conversation.noSearchResults' }))
+    expect(router.push).not.toHaveBeenCalled()
+    expect(input).toHaveDisplayValue('Missing')
+    expect(input).toHaveProp('blurOnSubmit', false)
+  } finally {
+    platform.restore()
+  }
+})
+
 it('retains Web browse history while the ordered search list reports busy and ready states', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   const finalPage = deferredPage()
@@ -423,6 +452,7 @@ it('retains Web browse history while the ordered search list reports busy and re
     const screen = await render(<ConversationsScreenContent />)
     const input = screen.getByLabelText(searchLabel)
     const browseList = screen.getByTestId('history-list')
+    expect(browseList).toHaveProp('keyboardDismissMode', 'none')
     expect(screen.queryByTestId('web-history-search-list')).toBeNull()
 
     await fireEvent.changeText(input, 'Archived')
@@ -430,6 +460,7 @@ it('retains Web browse history while the ordered search list reports busy and re
     expect(screen.getByTestId('history-list', { includeHiddenElements: true })).toBe(browseList)
     expect(browseList).not.toBeVisible()
     const pendingList = screen.getByTestId('web-history-search-list')
+    expect(pendingList).toHaveProp('keyboardDismissMode', 'none')
     expect(pendingList).toHaveProp('accessibilityRole', 'list')
     expect(pendingList).toHaveProp('aria-busy', true)
     const previewItems = pendingList.queryAll(node => node.props.role === 'listitem', { matchDeepestOnly: true })
