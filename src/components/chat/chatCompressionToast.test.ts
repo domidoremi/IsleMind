@@ -53,3 +53,12 @@ it('still announces changed compression statistics for the current reply', async
   await view.rerender({ summary: compression('first', 300) })
   expect(dialog.toast).toHaveBeenCalledTimes(2)
 })
+
+it('re-announces a current reply when its ratio or explanation changes', async () => {
+  const dialog = { toast: jest.fn() }
+  const initial = compression('first')
+  const view = await renderHook(({ summary }: { summary: ReturnType<typeof compression> }) => useChatCompressionToast({ active: true,
+    conversationId: 'chat', compression: summary, dialog, t }), { initialProps: { summary: initial } })
+  await view.rerender({ summary: { ...initial, ratio: 0.25, reasonKey: 'chat.compressionReasonRemote' } })
+  expect(dialog.toast).toHaveBeenCalledTimes(2)
+})

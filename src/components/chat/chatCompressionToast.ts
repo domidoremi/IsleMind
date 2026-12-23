@@ -25,8 +25,14 @@ export function useChatCompressionToast({
   useEffect(() => {
     if (!active) return
     if (!compression?.metadata) return
-    const signature = JSON.stringify([conversationId, compression.messageId, compression.mode, compression.metadata.strategy,
-      compression.metadata.sourceMessageCount, compression.metadata.keptMessageCount, compression.savedTokens])
+    // A single reply may receive a more authoritative receipt after its first
+    // projection. Include every user-visible compression discriminator so a
+    // changed ratio, policy mode, or fallback explanation is not swallowed by
+    // the first toast for that message.
+    const signature = JSON.stringify([conversationId, compression.messageId, compression.mode, compression.remoteMode,
+      compression.titleKey, compression.messageKey, compression.messageParams, compression.reasonKey,
+      compression.metadata.strategy, compression.metadata.sourceMessageCount, compression.metadata.keptMessageCount,
+      compression.metadata.compressionRatio, compression.ratio, compression.savedTokens])
     if (lastCompressionToastSignature.current === signature) return
     lastCompressionToastSignature.current = signature
     dialog.toast({
