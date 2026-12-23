@@ -138,6 +138,10 @@ function equalSkillValues(left: unknown, right: unknown): boolean {
     Object.prototype.hasOwnProperty.call(b, key) && equalSkillValues(a[key], b[key]))
 }
 
+export function matchesSkillDefinition(current: SkillDefinition | undefined, expected: Readonly<SkillDefinition>): boolean {
+  return !!current && equalSkillValues(current, expected)
+}
+
 export function createConversationSkillPolicy(
   dependencies: ConversationSkillPolicyDependencies,
 ): ConversationSkillPolicy {
@@ -537,7 +541,7 @@ export function createConversationSkillRepository(input: {
     signal?: AbortSignal,
   ): void {
     if (signal?.aborted) throw Object.assign(new Error('Skill operation cancelled'), { name: 'AbortError' })
-    if (expected === null ? !!current : expected !== undefined && (!current || !equalSkillValues(current, expected))) {
+    if (expected === null ? !!current : expected !== undefined && !matchesSkillDefinition(current, expected)) {
       throw new ConversationSkillConflictError()
     }
   }

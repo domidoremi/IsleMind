@@ -13,6 +13,7 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: { listDocuments: jest.fn(), listMemories: jest.fn() },
 }))
 jest.mock('@/presentation/features/conversations/conversationSkillCommand', () => ({
+  ...jest.requireActual('@/presentation/features/conversations/conversationSkillCommand'),
   applySkillStack: jest.fn(), createBaseSkill: jest.fn(), extractSkillVariables: jest.fn(), listSkills: jest.fn(), upsertSkill: jest.fn(),
 }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
@@ -462,6 +463,70 @@ it.each([
     if (accepted) expect(props.applyQuickStartDraft).toHaveBeenCalledWith(boundSkill.firstUserMessage)
     expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: accepted ? 'skills.applied' : 'skills.applyFailed' }))
   } finally { await view.unmount() }
+})
+
+it.each(['chat', 'setup', 'blocked'] as const)('resolves a partial skill binding against the current route at confirmation (%s)', async state => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const template = { ...skill, model: 'writer', variables: [{ name: 'subject', type: 'text' as const }] }
+  jest.mocked(listSkills).mockReset().mockResolvedValue([template])
+  const snapshot = { skillIds: [skill.id], names: [skill.name], variables: {}, systemPrompt: skill.systemPrompt,
+    model: 'writer', firstUserMessage: 'Draft' }
+  const updates = { skillSnapshot: snapshot, systemPrompt: skill.systemPrompt, model: 'writer' }
+  jest.mocked(applySkillStack).mockReturnValueOnce({ snapshot, conversationUpdates: updates })
+  const props = options()
+  const confirm = deferSkillConfirmation(props.dialog)
+  const target = (providerId: string) => ({ ...conversation, providerId, model: 'reader' })
+  const forProvider = (id: string) => ({
+    ...props,
+    runtimeConversation: state === 'setup' ? null : target(id),
+    setup: state === 'setup' ? { setupConversation: target(id), applySetupSkill: jest.fn(() => true) } : undefined,
+    providers: [{ id, name: id, type: 'openai' as const, apiKey: '', enabled: true, models: ['reader', 'writer'], modelCatalogKnown: true }],
+    modelAccessSettings: state === 'blocked' && id === 'current' ? { modelBlocklist: ['writer'] } : {},
+  })
+  const original = forProvider('old')
+  const current = forProvider('current')
+  jest.mocked(props.switchConversationModel).mockReturnValue(true)
+  const view = await renderHook(useChatComposerSourceState, { initialProps: original })
+  view.result.current.composerCommands.find(item => item.id === 'skill-added')?.run?.()
+  await view.rerender(current)
+  await act(async () => { confirm.resolve(true) })
+  expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ conversation: target('current'), providers: current.providers }))
+  if (state === 'chat') {
+    expect(props.switchConversationModel).toHaveBeenCalledWith(conversation.id, 'current', 'writer', {
+      rememberPreference: false, skillUpdates: updates,
+    })
+  } else expect(props.switchConversationModel).not.toHaveBeenCalled()
+  if (state === 'setup') {
+    expect(original.setup?.applySetupSkill).not.toHaveBeenCalled()
+    expect(current.setup?.applySetupSkill).toHaveBeenCalledWith(updates)
+  }
+  expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(state === 'blocked' ? 0 : 1)
+})
+
+it.each(['same', 'edited', 'disabled', 'removed'] as const)('checks the selected skill after a refresh while filling variables (%s)', async state => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const template = { ...skill, tags: ['agent-workflow', 'approval:user-visible'], firstUserMessage: 'Draft',
+    variables: [{ name: 'subject', type: 'text' as const }] }
+  const refreshed = { ...template, variables: [{ type: 'text' as const, name: 'subject' }] }
+  if (state === 'edited') refreshed.systemPrompt = 'Updated without a timestamp change'
+  if (state === 'disabled') refreshed.tags = [...template.tags, 'workflow-status:disabled']
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce([template]).mockResolvedValue(state === 'removed' ? [] : [refreshed])
+  const props = { ...options(), runtimeConversation: conversation }
+  const confirm = deferSkillConfirmation(props.dialog)
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const command = view.result.current.composerCommands.find(item => item.id === 'skill-added')
+  command?.run?.()
+  await act(async () => { await view.result.current.refreshSkills() })
+  await act(async () => { confirm.resolve(true) })
+  const applied = state === 'same' ? 1 : 0
+  expect(applySkillStack).toHaveBeenCalledTimes(applied)
+  expect(props.updateConversation).toHaveBeenCalledTimes(applied)
+  expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(applied)
+  if (!applied) {
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'amber' }))
+    command?.run?.()
+    expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
+  }
 })
 
 it.each(['earlier', 'later'] as const)('keeps the latest skill refresh when the %s read finishes first', async first => {

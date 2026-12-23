@@ -6,7 +6,7 @@ import type { useIsleDialog } from '@/components/ui/isle'
 import { isSkillSelectableWithWorkflowSkillState } from '@/bootstrap/workflowSkills'
 import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
-import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
+import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, matchesSkillDefinition, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
 import { parseSkillVariableDraft, skillVariableFields } from '@/presentation/features/conversations/skillVariableDraft'
 import type { Attachment, CommandReference, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
 import type { MemoryItem } from '@/types/contextContracts'
@@ -65,22 +65,11 @@ export interface ChatComposerSourceState {
   refreshSkills: () => Promise<void>
 }
 
-export function useChatComposerSourceState({
-  active: pageActive,
-  applyQuickStartDraft,
-  dialog,
-  modelAccessHasRules,
-  modelAccessSettings,
-  onOpenKnowledge,
-  onOpenModelPicker,
-  providers,
-  runtimeConversation,
-  setup,
-  settings,
-  switchConversationModel,
-  t,
-  updateConversation,
-}: ChatComposerSourceStateOptions): ChatComposerSourceState {
+export function useChatComposerSourceState(options: ChatComposerSourceStateOptions): ChatComposerSourceState {
+  const {
+    active: pageActive, dialog, modelAccessHasRules, modelAccessSettings, onOpenKnowledge, onOpenModelPicker,
+    providers, runtimeConversation, settings, t,
+  } = options
   const [skills, setSkills] = useState<SkillDefinition[]>([])
   const [knowledgeDocuments, setKnowledgeDocuments] = useState<Awaited<ReturnType<typeof listComposerKnowledgeDocuments>>>([])
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([])
@@ -116,6 +105,9 @@ export function useChatComposerSourceState({
   }, [pageActive, sourceRevision])
 
   const selectableSkills = useMemo(() => skillsEnabled ? skills.filter(isSkillSelectableWithWorkflowSkillState) : [], [skills, skillsEnabled])
+  // A form can outlive a model change or a skill refresh within the same chat.
+  const skillTarget = useRef({ options, selectableSkills })
+  useLayoutEffect(() => { skillTarget.current = { options, selectableSkills } }, [options, selectableSkills])
 
   const collectSkillVariableValues = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal): Promise<Record<string, string | number | boolean> | null> => {
     const fields = skillVariableFields(nextSkills, extractSkillVariables)
@@ -155,23 +147,35 @@ export function useChatComposerSourceState({
     return confirmed ? accepted : null
   }, [dialog, t])
 
-  const applySkillToActiveConversation = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal) => {
-    if (signal.aborted || !nextSkills.length || (!runtimeConversation && !setup)) return
-    const variableValues = await collectSkillVariableValues(nextSkills, signal)
-    if (signal.aborted || !variableValues) return
-    const targetConversation = runtimeConversation ?? setup?.setupConversation
-    if (!targetConversation) return
-    const result = applySkillStack({ conversation: targetConversation, providers, skills: nextSkills, variables: variableValues })
+  const applySkillToActiveConversation = useCallback(async (skill: SkillDefinition, signal: AbortSignal, source: 'command' | 'created') => {
+    function currentTarget() {
+      if (signal.aborted) return
+      const { options, selectableSkills } = skillTarget.current
+      const targetConversation = options.runtimeConversation ?? options.setup?.setupConversation
+      if (!targetConversation) return
+      // A newly saved default is applied before its list update has rendered.
+      if (source === 'command' && !matchesSkillDefinition(selectableSkills.find(item => item.id === skill.id), skill)) {
+        dialog.toast({ title: t('scenes.issues.skill-missing', { label: skill.name }), tone: 'amber' })
+        return
+      }
+      return { options, targetConversation }
+    }
+    if (!currentTarget()) return
+    const variableValues = await collectSkillVariableValues([skill], signal)
+    if (!variableValues) return
+    const target = currentTarget()
+    if (!target) return
+    const { targetConversation } = target
+    const {
+      runtimeConversation, setup, providers, modelAccessSettings, switchConversationModel, updateConversation, applyQuickStartDraft,
+    } = target.options
+    const result = applySkillStack({ conversation: targetConversation, providers, skills: [skill], variables: variableValues })
     if (!runtimeConversation) {
       if (!setup?.applySetupSkill(result.conversationUpdates)) {
         dialog.toast({ title: t('skills.applyFailed'), tone: 'amber' })
         return
       }
-      if (result.snapshot.firstUserMessage?.trim()) applyQuickStartDraft(result.snapshot.firstUserMessage)
-      dialog.toast({ title: t('skills.applied'), message: result.snapshot.names.join(' + '), tone: 'mint' })
-      return
-    }
-    if (result.snapshot.providerId || result.snapshot.model) {
+    } else if (result.snapshot.providerId || result.snapshot.model) {
       const providerId = result.snapshot.providerId ?? targetConversation.providerId
       const model = result.snapshot.model ?? targetConversation.model
       const provider = providerId ? providers.find((item) => item.id === providerId) : undefined
@@ -188,18 +192,7 @@ export function useChatComposerSourceState({
     }
     if (result.snapshot.firstUserMessage?.trim()) applyQuickStartDraft(result.snapshot.firstUserMessage)
     dialog.toast({ title: t('skills.applied'), message: result.snapshot.names.join(' + '), tone: 'mint' })
-  }, [
-    applyQuickStartDraft,
-    collectSkillVariableValues,
-    dialog,
-    modelAccessSettings,
-    providers,
-    runtimeConversation,
-    setup,
-    switchConversationModel,
-    t,
-    updateConversation,
-  ])
+  }, [collectSkillVariableValues, dialog, t])
 
   const createDefaultSkill = useCallback(async () => {
     const { signal } = lifetime.controller
@@ -233,7 +226,7 @@ export function useChatComposerSourceState({
       setSourceLoadRevision((revision) => revision + 1)
     }
     // The saved skill is shared. Only the originating chat may apply it.
-    await applySkillToActiveConversation([skill], signal)
+    await applySkillToActiveConversation(skill, signal, 'created')
   }, [applySkillToActiveConversation, dialog, lifetime, t])
 
   const refreshSkills = useCallback(async () => {
@@ -259,7 +252,7 @@ export function useChatComposerSourceState({
       t,
       onOpenKnowledge,
       onOpenModelPicker,
-      onApplySkill: (skill) => void applySkillToActiveConversation([skill], lifetime.controller.signal),
+      onApplySkill: (skill) => void applySkillToActiveConversation(skill, lifetime.controller.signal, 'command'),
       onCreateDefaultSkill: skillsEnabled ? () => void createDefaultSkill() : undefined,
     }) : [],
     [

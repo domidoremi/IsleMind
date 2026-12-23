@@ -4,6 +4,8 @@ import type {
 } from '@/modules/conversations'
 import type { ConversationSkillMutationOptions, SkillDefinition } from '@/types/skillContracts'
 
+export { matchesSkillDefinition } from '@/modules/conversations'
+
 export const CONVERSATION_SKILL_RUNTIME_UNINITIALIZED_ERROR =
   'conversation_skill_runtime_uninitialized'
 export const CONVERSATION_SKILL_RUNTIME_ALREADY_BOUND_ERROR =
