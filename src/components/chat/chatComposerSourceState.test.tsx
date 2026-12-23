@@ -356,6 +356,30 @@ it('uses only live @ labels and permissions, scoped by conversation and referenc
   expect(labels()).toEqual([skill.name, 'Remember'])
 })
 
+it('distinguishes @ model choices from same-named connections without changing the inserted labels', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const model = 'shared-model'
+  const connection = { name: 'Work', type: 'openai' as const, apiKey: '', models: [model], enabled: true, modelCatalogKnown: true }
+  const providers = [
+    { ...connection, id: 'west-1', baseUrl: 'https://west.example.test/manual/v1' },
+    { ...connection, id: 'west-2', baseUrl: 'https://west.example.test/backup/v1' },
+    { ...connection, id: 'east', baseUrl: 'https://east.example.test/manual/v1' },
+  ]
+  const props = options()
+  props.providers = providers
+  props.settings.modelDisplayAliases = providers.map(({ id }) => ({ providerId: id, modelId: model, displayName: 'Assistant' }))
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const models = () => view.result.current.composerReferences.filter(item => item.type === 'model')
+    .map(({ label, value, metadata }) => [label, value, metadata?.providerName])
+  const westBackup = ['Assistant', model, 'Work · west.example.test · 2']
+  const east = ['Assistant', model, 'Work · east.example.test']
+  try {
+    expect(models()).toEqual([['Assistant', model, 'Work · west.example.test · 1'], westBackup, east])
+    await view.rerender({ ...props, modelAccessSettings: { providerBlocklist: ['west-1'] } })
+    expect(models()).toEqual([westBackup, east])
+  } finally { await view.unmount() }
+})
+
 it.each(['existing', 'create'] as const)('applies a skill to the unsent setup draft without a store update (%s)', async action => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const template = { ...skill, firstUserMessage: 'Start here' }

@@ -16,7 +16,7 @@ import {
   type ModelAccessSettings,
 } from './chatModelSelection'
 import { resolveChatModelDisplayName } from './chatIdentityPresentation'
-import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
+import { resolveProviderConnectionLabel, resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 
 const COMPOSER_REFERENCE_MODEL_LIMIT = 12
 const COMPOSER_REFERENCE_MEMORY_LIMIT = 20
@@ -82,15 +82,16 @@ export function buildComposerReferences({
     value: provider.baseUrl ?? provider.id,
     metadata: { enabled: provider.enabled },
   }))
-  const modelRefs = cleanedProviders.flatMap((provider) =>
-    getPolicyAllowedProviderModels(provider, settings, { limit: COMPOSER_REFERENCE_MODEL_LIMIT }).map((model) => ({
+  const modelRefs = cleanedProviders.flatMap((provider) => {
+    const providerName = resolveProviderConnectionLabel(provider, providers, providerFallbackName)
+    return getPolicyAllowedProviderModels(provider, settings, { limit: COMPOSER_REFERENCE_MODEL_LIMIT }).map((model) => ({
       id: `${provider.id}:${model}`,
       type: 'model' as const,
       label: resolveChatModelDisplayName(provider, model, modelDisplayAliases),
       value: model,
-      metadata: { providerId: provider.id, providerName: resolveProviderDisplayName(provider, providerFallbackName) },
+      metadata: { providerId: provider.id, providerName },
     }))
-  )
+  })
   const skillRefs = skills.map((skill) => ({
     id: skill.id,
     type: 'skill' as const,
