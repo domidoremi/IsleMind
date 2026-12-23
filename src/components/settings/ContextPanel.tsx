@@ -55,7 +55,7 @@ import { normalizeSettingsToolDeclarationMode } from '@/modules/settings'
 import { SEARCH_DIAGNOSTIC_QUERY, SEARCH_PROVIDER_OPTIONS, legacySearchModeForProvider, resolveSearchProvider } from '@/modules/integrations'
 import { SEARCH_PROVIDER_CREDENTIAL_FIELDS, searchProviderCredentialPresentation, searchProviderLabel } from '@/presentation/features/settings/searchProviderPresentation'
 import { filterAndSortKnowledgeDocuments, filterAndSortMemories, hasKnowledgeAssetFilters, hasMemoryAssetFilters, knowledgeAssetEmptyMessage, memoryAssetEmptyMessage, type KnowledgeSortMode, type KnowledgeStatusFocus, type MemorySortMode, type MemoryStatusFocus } from '@/services/contextAssetFilters'
-import { capabilityLabel, formatKnowledgeMeta } from '@/services/contextAssetFormatters'
+import { capabilityLabel, formatKnowledgeKilobytes, formatKnowledgeMeta } from '@/services/contextAssetFormatters'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IsleField, IslePressable, IsleProgress, IsleToggle, useIsleDialog } from '@/components/ui/isle'
 import { switchKeyboardProps as toggleKeyboardProps } from '@/components/ui/isle/switchKeyboard'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
@@ -2190,7 +2190,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
             onOpen={onOpenKnowledge ? () => onOpenKnowledge(document.id) : undefined}
             title={document.title}
             statusLabel={t(document.status === 'ready' ? document.chunkCount > 0 ? 'contextPanel.knowledgeStatusReady' : 'contextPanel.knowledgeStatusEmpty' : document.status === 'extracting' ? 'contextPanel.knowledgeStatusIndexing' : 'contextPanel.knowledgeStatusFailed')}
-            description={t('contextPanel.chunkDescription', { count: document.chunkCount, kb: Math.round(document.size / 1024) })}
+            description={t('contextPanel.chunkDescription', { count: document.chunkCount, kb: formatKnowledgeKilobytes(document.size) })}
             meta={formatKnowledgeMeta(document, t, i18n.language)}
             deleteName={document.title}
             onDelete={() => mutateAssets(async signal => {
