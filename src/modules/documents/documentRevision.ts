@@ -1,5 +1,8 @@
 import type { Conversation, Message } from '@/types/chatContracts'
-import { buildKnowledgeScope, filterKnowledgeSources, LOCAL_USER_MEMORY_SCOPE_ID, type KnowledgeLocalSource, type KnowledgeLocalSourceReader } from '@/modules/knowledge'
+import {
+  buildKnowledgeScope, filterConversationMemories, filterKnowledgeSources, isSelfTestDocument, resolveKnowledgeScopeReferences,
+  type KnowledgeLocalSource, type KnowledgeLocalSourceReader, type KnowledgeScopedSource,
+} from '@/modules/knowledge'
 import { DOCUMENT_REVIEW_SOURCE_LIMIT, parseDocumentDraft, type DocumentCitation, type DocumentDraft, type DocumentOrigin, type DocumentRevisionSource } from './document'
 
 export const DOCUMENT_REVISION_INPUT_LIMIT = 24_000
@@ -40,41 +43,62 @@ export function createDocumentRevisionService(dependencies: {
   getConversation(id: string): Conversation | undefined
   ensureConversation(id: string, signal: AbortSignal): Promise<void>
   readMessageText?(message: Message): string
+  listDocuments(options: { signal: AbortSignal }): Promise<readonly { id: string; title: string }[]>
   readLocalSource: KnowledgeLocalSourceReader['readLocalSource']
   listTargets: DocumentRevisionPort['listTargets']
   generate(input: { target: DocumentRevisionTarget; systemPrompt: string; userPrompt: string; signal: AbortSignal }): Promise<string>
 }): DocumentRevisionPort {
-  async function readSource(origin: DocumentOrigin, citationId: string, signal: AbortSignal): Promise<DocumentRevisionSource> {
+  async function reviewSource(origin: DocumentOrigin, citationId: string, signal: AbortSignal) {
     checkAbort(signal)
     await dependencies.ensureConversation(origin.conversationId, signal)
     checkAbort(signal)
     const resolve = () => revisionCitation(origin, citationId, dependencies.getConversation(origin.conversationId), dependencies.readMessageText)
-    const citation = resolve()
+    let current = resolve()
+    const { citation, conversation } = current
     const reference = citation.type === 'knowledge' && citation.documentId
       ? { type: 'knowledge' as const, documentId: citation.documentId }
       : citation.type === 'memory'
         ? { type: 'memory' as const, memoryId: citation.id, conversationId: origin.conversationId }
         : undefined
     if (!reference) throw new DocumentRevisionError('sourceUnavailable')
+    let resolvedTitle: string | undefined
+    if (reference.type === 'knowledge') {
+      // Only older scenes can select by title. An ID takes precedence over a coincidental title.
+      if (conversation.resourceScopeOverride?.knowledge === 'selected' && !conversation.knowledgeSources?.includes(reference.documentId)
+        && conversation.knowledgeSources?.includes(citation.title)) {
+        const title = citation.title
+        const catalog = await dependencies.listDocuments({ signal })
+        checkAbort(signal)
+        if (!resolveKnowledgeScopeReferences([title], catalog).ids.includes(reference.documentId)) throw new DocumentRevisionError('sourceUnavailable')
+        resolvedTitle = title
+        current = resolve()
+      }
+      if (!documentAllowed(current.citation, current.conversation, resolvedTitle)) throw new DocumentRevisionError('sourceUnavailable')
+    }
     const source = await dependencies.readLocalSource(reference, { signal })
     checkAbort(signal)
-    // Hydration, source reads and source replacement can yield. Recheck current
-    // membership/scope, rather than turning a captured citation into authority.
-    const currentCitation = resolve()
-    const conversation = dependencies.getConversation(origin.conversationId)!
-    if (!source || !sourceAllowed(source, currentCitation, conversation)) throw new DocumentRevisionError('sourceUnavailable')
-    return source.type === 'knowledge'
+    if (!source) throw new DocumentRevisionError('sourceUnavailable')
+    const assertCurrent = () => {
+      const live = resolve()
+      if (!sourceAllowed(source, live.citation, live.conversation, resolvedTitle)) throw new DocumentRevisionError('sourceUnavailable')
+      return live.citation
+    }
+    const currentCitation = assertCurrent()
+    const reviewed: DocumentRevisionSource = source.type === 'knowledge'
       ? {
           citationId, type: 'knowledge', documentId: source.document.id, title: source.document.title,
           updatedAt: source.document.updatedAt,
           text: source.chunks.map((chunk, index) => `[Section ${index + 1}: ${chunk.id}]\n${chunk.content}`).join('\n\n'),
         }
       : { citationId, type: 'memory', title: currentCitation.title, updatedAt: source.memory.updatedAt, text: source.memory.content }
+    return { reviewed, assertCurrent }
   }
 
   return {
     listTargets: dependencies.listTargets,
-    readSource,
+    async readSource(origin, citationId, signal) {
+      return (await reviewSource(origin, citationId, signal)).reviewed
+    },
     async propose(request, signal) {
       checkAbort(signal)
       // Detach input before the first await. Selection is of reviewed bytes,
@@ -92,21 +116,17 @@ export function createDocumentRevisionService(dependencies: {
       assertTarget()
       const prompt = buildDocumentRevisionPrompt(draft, instruction, sources)
       if (prompt.systemPrompt.length + prompt.userPrompt.length > DOCUMENT_REVISION_INPUT_LIMIT) throw new DocumentRevisionError('inputTooLong')
+      const sourceChecks: (() => void)[] = []
       for (const selected of sources) {
         if (!draft.origin) throw new DocumentRevisionError('sourceUnavailable')
-        const current = await readSource(draft.origin, selected.citationId, signal)
-        if (!sameSource(current, selected)) throw new DocumentRevisionError('sourceChanged')
+        const { reviewed, assertCurrent } = await reviewSource(draft.origin, selected.citationId, signal)
+        if (!sameSource(reviewed, selected)) throw new DocumentRevisionError('sourceChanged')
+        sourceChecks.push(assertCurrent)
       }
       checkAbort(signal)
       assertTarget()
       // Source authority may have changed during another selected source's read.
-      for (const selected of sources) {
-        const conversation = dependencies.getConversation(draft.origin!.conversationId)
-        revisionCitation(draft.origin!, selected.citationId, conversation, dependencies.readMessageText)
-        if (selected.type === 'knowledge' && !filterKnowledgeSources([selected], buildKnowledgeScope(conversation!.knowledgeSources ?? conversation!.skillSnapshot?.knowledgeSources)).length) {
-          throw new DocumentRevisionError('sourceUnavailable')
-        }
-      }
+      for (const check of sourceChecks) check()
       const body = await dependencies.generate({ target, ...prompt, signal })
       checkAbort(signal)
       if (!body.trim() || body.length > DOCUMENT_REVISION_INPUT_LIMIT) throw new DocumentRevisionError('generationFailed')
@@ -131,7 +151,7 @@ export function buildDocumentRevisionPrompt(draft: DocumentDraft, instruction: s
   }
 }
 
-function revisionCitation(origin: DocumentOrigin, citationId: string, conversation?: Conversation, readMessageText?: (message: Message) => string): DocumentCitation {
+function revisionCitation(origin: DocumentOrigin, citationId: string, conversation?: Conversation, readMessageText?: (message: Message) => string) {
   const message = conversation?.messages.find((item) => item.id === origin.messageId)
   const captured = origin.citations.filter((item) => item.id === citationId)
   const current = message?.citations?.filter((item) => item.id === citationId) ?? []
@@ -143,24 +163,32 @@ function revisionCitation(origin: DocumentOrigin, citationId: string, conversati
     || captured.length !== 1 || current.length !== 1 || !sameCitation(captured[0], current[0])) {
     throw new DocumentRevisionError('sourceUnavailable')
   }
-  const citation = current[0]
-  if (citation.type === 'web' || (citation.type === 'knowledge' && !filterKnowledgeSources([citation], buildKnowledgeScope(conversation.knowledgeSources ?? conversation.skillSnapshot?.knowledgeSources)).length)) {
-    throw new DocumentRevisionError('sourceUnavailable')
-  }
-  return citation
+  return { citation: current[0], conversation }
 }
 
-function sourceAllowed(source: KnowledgeLocalSource, citation: DocumentCitation, conversation: Conversation): boolean {
+function documentAllowed(source: KnowledgeScopedSource, conversation: Conversation, resolvedTitle?: string): boolean {
+  const mode = conversation.resourceScopeOverride?.knowledge
+  if (!source.documentId || isSelfTestDocument(source.documentId) || mode === 'none') return false
+  if (mode === 'selected') {
+    const selection = conversation.knowledgeSources ?? []
+    return selection.includes(source.documentId) || (resolvedTitle !== undefined && resolvedTitle === source.title && selection.includes(resolvedTitle))
+  }
+  return filterKnowledgeSources([source], buildKnowledgeScope(conversation.knowledgeSources ?? conversation.skillSnapshot?.knowledgeSources)).length > 0
+}
+
+function sourceAllowed(source: KnowledgeLocalSource, citation: DocumentCitation, conversation: Conversation, resolvedTitle?: string): boolean {
   if (source.type !== citation.type) return false
   if (source.type === 'knowledge') {
     return source.document.id === citation.documentId && source.document.status === 'ready'
       && source.chunks.length > 0 && source.chunks.every((chunk) => chunk.documentId === source.document.id)
-      && filterKnowledgeSources([{ documentId: source.document.id, title: source.document.title }], buildKnowledgeScope(conversation.knowledgeSources ?? conversation.skillSnapshot?.knowledgeSources)).length > 0
+      && documentAllowed(citation, conversation, resolvedTitle)
+      && documentAllowed({ documentId: source.document.id, title: source.document.title }, conversation, resolvedTitle)
   }
   const memory = source.memory
+  const now = Date.now()
   return memory.id === citation.id && memory.status === 'active' && memory.sensitivity === 'normal'
-    && (memory.validFrom === undefined || memory.validFrom <= Date.now()) && (memory.validUntil === undefined || memory.validUntil > Date.now())
-    && ((memory.scope.kind === 'user' && memory.scope.id === LOCAL_USER_MEMORY_SCOPE_ID) || (memory.scope.kind === 'conversation' && memory.scope.id === conversation.id))
+    && (memory.validFrom === undefined || memory.validFrom <= now) && (memory.validUntil === undefined || memory.validUntil > now)
+    && filterConversationMemories([memory], conversation.id).length > 0
 }
 
 function sameCitation(a: DocumentCitation, b: DocumentCitation): boolean {

@@ -22,11 +22,13 @@ function fixture() {
   }
   let waitRead: (() => Promise<void>) | undefined
   let waitGenerate: (() => Promise<string>) | undefined
+  let catalog = [{ id: 'source', title: 'Decision source' }]
   const reads: unknown[] = []
   const requests: { target: DocumentRevisionTarget; userPrompt: string; systemPrompt: string; signal: AbortSignal }[] = []
   const service = createDocumentRevisionService({
     getConversation: () => current,
     ensureConversation: async () => undefined,
+    listDocuments: async () => catalog,
     readLocalSource: async (reference) => { reads.push(reference); await waitRead?.(); return source },
     listTargets: () => targets,
     generate: async (input) => { requests.push(input); return waitGenerate ? waitGenerate() : 'Approval is pending. Use the supervised on-site option.' },
@@ -34,6 +36,7 @@ function fixture() {
   return { service, conversation, draft, target, reads, requests,
     source: () => source,
     setSource: (value: typeof source) => { source = value },
+    setCatalog: (value: typeof catalog) => { catalog = value },
     setConversation: (value: typeof current) => { current = value },
     setTargets: (value: typeof targets) => { targets = value },
     waitRead: (value: typeof waitRead) => { waitRead = value },
@@ -112,6 +115,43 @@ describe('explicit source-backed document revisions (host)', () => {
     const source = f.source()!
     if (source.type === 'knowledge') source.document.title = 'Unrelated private title'
     await expect(f.service.readSource(f.draft.origin!, 'citation', signal())).rejects.toMatchObject({ code: 'sourceUnavailable' })
+  })
+
+  it.each<['none' | 'selected', string[]]>([
+    ['none', ['source']], ['selected', []], ['selected', ['Decision']], ['selected', ['SOURCE']],
+  ])('keeps a %s scene with %j closed before reading a retained document', async (knowledge, values) => {
+    const f = fixture()
+    const chosen = await f.service.readSource(f.draft.origin!, 'citation', signal())
+    f.conversation.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge }
+    f.conversation.knowledgeSources = values
+    await expect(f.service.readSource(f.draft.origin!, 'citation', signal())).rejects.toMatchObject({ code: 'sourceUnavailable' })
+    await expect(f.service.propose({ draft: f.draft, instruction: 'Revise', sources: [chosen], target: f.target }, signal())).rejects.toMatchObject({ code: 'sourceUnavailable' })
+    expect(f.reads).toHaveLength(1)
+    expect(f.requests).toHaveLength(0)
+  })
+
+  it('accepts a unique exact title but not a duplicate or another document ID with the same name', async () => {
+    const f = fixture()
+    f.conversation.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+    f.conversation.knowledgeSources = ['Decision source']
+    const chosen = await f.service.readSource(f.draft.origin!, 'citation', signal())
+    expect(chosen.documentId).toBe('source')
+    for (const other of [{ id: 'duplicate', title: chosen.title }, { id: chosen.title, title: 'Other' }]) {
+      f.setCatalog([{ id: 'source', title: chosen.title }, other])
+      await expect(f.service.propose({ draft: f.draft, instruction: 'Revise', sources: [chosen], target: f.target }, signal())).rejects.toMatchObject({ code: 'sourceUnavailable' })
+    }
+    expect(f.reads).toHaveLength(1)
+    expect(f.requests).toHaveLength(0)
+    f.conversation.knowledgeSources = ['source']
+    await expect(f.service.readSource(f.draft.origin!, 'citation', signal())).resolves.toEqual(chosen)
+  })
+
+  it('rechecks an exact selection after a delayed source read instead of matching the old title', async () => {
+    const f = fixture()
+    f.conversation.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+    f.waitRead(async () => { f.conversation.knowledgeSources = ['Decision'] })
+    await expect(f.service.readSource(f.draft.origin!, 'citation', signal())).rejects.toMatchObject({ code: 'sourceUnavailable' })
+    expect(f.reads).toHaveLength(1)
   })
 
   it('refuses missing, incomplete or internally mismatched saved sources', async () => {

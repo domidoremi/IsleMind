@@ -14,16 +14,17 @@ const mockState = {
 const mockChat = { conversations: [] as Conversation[], ensureLoaded: jest.fn() }
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => mockState } }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => mockChat } }))
-jest.mock('./knowledgeRepository', () => ({ knowledgeRepository: { readLocalSource: jest.fn() } }))
+jest.mock('./knowledgeRepository', () => ({ knowledgeRepository: { readLocalSource: jest.fn(), listDocuments: jest.fn() } }))
 jest.mock('./providerModelDeploymentFeedback', () => ({ captureProviderModelDeploymentFeedbackScope: () => () => undefined }))
 jest.mock('./providerRuntime', () => ({ streamProviderChat: jest.fn() }))
 const { streamProviderChat } = jest.requireMock('./providerRuntime')
-const { readLocalSource } = jest.requireMock('./knowledgeRepository').knowledgeRepository
+const { readLocalSource, listDocuments } = jest.requireMock('./knowledgeRepository').knowledgeRepository
 
 beforeEach(() => {
   mockChat.conversations = []
   mockChat.ensureLoaded.mockReset()
   readLocalSource.mockReset()
+  listDocuments.mockReset()
   mockState.providers = [{ id: 'local', type: 'openai-compatible', name: 'Local test model', enabled: true,
     apiKey: '', baseUrl: 'http://127.0.0.1:18085/v1', models: ['revision-model'], manualModels: ['revision-model'],
     modelConfigs: [{ id: 'revision-model', name: 'Revision model', provider: 'openai-compatible', contextWindow: 32768, maxTokens: 32768,
@@ -105,6 +106,46 @@ it('still resolves an older document that retained the exact raw answer', async 
   expect(draft.origin?.originalText).toBe(raw)
   expect(message.content).toBe(raw)
   expect(streamProviderChat).not.toHaveBeenCalled()
+})
+
+it('only resolves the document catalog for a selected legacy title and rechecks the scene after resolution', async () => {
+  const { conversation, draft, source, signal } = retainedSourceFixture('Retained answer')
+  conversation.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+  const chosen = await documentRevision.readSource(draft.origin!, 'source-citation', signal)
+  expect(listDocuments).not.toHaveBeenCalled()
+  conversation.knowledgeSources = [source.document.title]
+  listDocuments.mockImplementationOnce(async () => {
+    conversation.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'none' }
+    return [source.document]
+  })
+  await expect(documentRevision.propose({ ...request(), draft, sources: [chosen] }, signal)).rejects.toMatchObject({ code: 'sourceUnavailable' })
+  expect(listDocuments).toHaveBeenCalledWith({ signal })
+  expect(readLocalSource).toHaveBeenCalledTimes(1)
+  expect(mockState.hydrateProviderKey).not.toHaveBeenCalled()
+  expect(streamProviderChat).not.toHaveBeenCalled()
+})
+
+it('stops before model preparation if a memory expires while reviewing a second source', async () => {
+  const { conversation, message, draft, source, signal } = retainedSourceFixture('Retained answer')
+  const citation = { id: 'memory', type: 'memory' as const, title: 'Preference' }
+  message.citations = [...(message.citations ?? []), citation]
+  draft.origin!.citations.push({ ...citation })
+  const memory = { type: 'memory', memory: { id: 'memory', status: 'active', sensitivity: 'normal', updatedAt: 2,
+    scope: { kind: 'conversation', id: conversation.id }, content: 'Keep it short.', validFrom: 9, validUntil: 10 } }
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(9)
+  try {
+    readLocalSource.mockResolvedValueOnce(memory)
+    const first = await documentRevision.readSource(draft.origin!, citation.id, signal)
+    const second = await documentRevision.readSource(draft.origin!, 'source-citation', signal)
+    readLocalSource.mockResolvedValueOnce(memory).mockImplementationOnce(async () => {
+      clock.mockReturnValue(10)
+      return source
+    })
+    await expect(documentRevision.propose({ ...request(), draft, sources: [first, second] }, signal)).rejects.toMatchObject({ code: 'sourceUnavailable' })
+    expect(readLocalSource).toHaveBeenCalledTimes(4)
+    expect(mockState.hydrateProviderKey).not.toHaveBeenCalled()
+    expect(streamProviderChat).not.toHaveBeenCalled()
+  } finally { clock.mockRestore() }
 })
 
 it('rechecks the visible answer after reading a retained source', async () => {

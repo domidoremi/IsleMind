@@ -40,6 +40,7 @@ export const documentRevision = createDocumentRevisionService({
     await useChatStore.getState().ensureLoaded(id, signal)
   },
   readMessageText: readVisibleChatMessageText,
+  listDocuments: options => knowledgeRepository.listDocuments(options),
   readLocalSource: (reference, options) => knowledgeRepository.readLocalSource(reference, options),
   listTargets,
   async generate({ target, systemPrompt, userPrompt, signal }) {
