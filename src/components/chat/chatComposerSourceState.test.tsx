@@ -73,6 +73,36 @@ beforeEach(() => {
   }))
 })
 
+it('offers every selectable skill to slash search and applies the matching late entry', async () => {
+  const earlier = Array.from({ length: 9 }, (_, i) => ({ ...skill, id: 'earlier-' + i }))
+  const target = { ...skill, name: 'Storyboard', description: 'Outline a scene', firstUserMessage: 'Start a scene' }
+  const approved = ['agent-workflow', 'approval:user-visible']
+  jest.mocked(listSkills).mockReset().mockResolvedValue([
+    { ...skill, id: 'disabled', tags: [...approved, 'workflow-status:disabled'] },
+    ...earlier,
+    { ...skill, id: 'pending', tags: [...approved, 'workflow-import:review-required'] },
+    target,
+  ])
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const props = {
+    ...options(), runtimeConversation: conversation,
+    t: ((key: string, params?: { name?: string }) => params?.name ?? key) as TFunction,
+  }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const commands = view.result.current.composerCommands
+  expect(commands.map(item => item.id)).toEqual([
+    'model-picker', 'knowledge-import', ...earlier.map(item => 'skill-' + item.id), 'skill-' + target.id,
+  ])
+  const match = commands.find(item => item.label === target.name)
+  expect(match?.description).toBe(target.description)
+  await act(async () => { match?.run?.() })
+  expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ skills: [target] }))
+  expect(props.applyQuickStartDraft).toHaveBeenCalledWith(target.firstUserMessage)
+  await view.rerender({ ...props, settings: { commandPaletteEnabled: false } })
+  expect(view.result.current.composerCommands).toEqual([])
+  expect(view.result.current.composerReferences.map(item => item.id)).toContain(target.id)
+})
+
 it('keeps each available source kind visible in the eight @ suggestions and the rest searchable', async () => {
   const skills = Array.from({ length: 10 }, (_, i) => ({ ...skill, id: 'skill-' + i }))
   jest.mocked(listSkills).mockReset().mockResolvedValue(skills)

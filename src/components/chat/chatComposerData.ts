@@ -36,7 +36,7 @@ export function buildComposerCommands({
   onApplySkill: (skill: SkillDefinition) => void
   onCreateDefaultSkill?: () => void
 }): ComposerCommand[] {
-  const skillCommands = skills.slice(0, 8).map((skill) => ({
+  const skillCommands = skills.map((skill) => ({
     id: `skill-${skill.id}`,
     label: t('skills.switchSkill', { name: skill.name }),
     description: skill.description || skill.tags.join(', ') || t('skills.applyDescription'),
