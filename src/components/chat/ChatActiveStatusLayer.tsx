@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 
@@ -10,6 +10,8 @@ import { useChatStore } from '@/store/chatStore'
 import { CompressionBanner, ConversationHealthBanner } from './ChatStatusBanners'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
+import { renderCompressionDetails, type CompressionSummary } from './compressionSummary'
+import { useChatMessageLifetime } from './useChatMessageLifetime'
 import { ProgramErrorBanner } from './ProgramErrorBanner'
 import { ConversationTaskStatusCard } from './ConversationTaskStatusCard'
 import { cancelConversationTask, type ConversationTaskStatusState } from './conversationTaskState'
@@ -26,6 +28,7 @@ export type ChatActiveStatusLayerProps = Pick<
   | 'setShowOptions'
   | 'setComposerPanel'
 > & {
+  dialog: Pick<ChatActiveWorkspaceProps['dialog'], 'notice' | 'hasPendingDialogs'>
   activeConversationTaskCount: number
   chromeAwareTopOffset: number
   taskCardTopOffset: number
@@ -42,6 +45,7 @@ export type ChatActiveStatusLayerProps = Pick<
 
 export function ChatActiveStatusLayer({
   active = true,
+  dialog,
   conversation: activeConversation,
   providerHealth,
   latestCompression,
@@ -77,6 +81,10 @@ export function ChatActiveStatusLayer({
   const [programError, setProgramError] = useState<string | null>(incomingProgramError)
   const showTaskCard = Boolean(primaryConversationTask && !programError)
   const showCompressionBanner = Boolean(latestCompression?.metadata) && !programError && !primaryConversationTask && !providerHealth?.code
+  const compressionDetails = useMemo(
+    () => showCompressionBanner && latestCompression ? renderCompressionDetails(latestCompression, t) : '',
+    [showCompressionBanner, latestCompression, t],
+  )
 
   useLayoutEffect(() => {
     setCancelling(false)
@@ -193,10 +201,15 @@ export function ChatActiveStatusLayer({
           }}
         >
           <View style={{ width: '100%', maxWidth: 520, alignSelf: 'center' }}>
-            <CompressionBanner
+            <ActiveCompressionBanner
+              key={JSON.stringify([latestCompression.messageId, latestCompression.titleKey, compressionDetails])}
+              active={active}
+              conversationId={activeConversation.id}
+              dialog={dialog}
+              markChromeActive={markChromeActive}
               compression={latestCompression}
-              onOpenDetails={markChromeActive}
-              compact={compactViewport}
+              details={compressionDetails}
+              compactViewport={compactViewport}
             />
           </View>
         </View>
@@ -233,6 +246,27 @@ export function ChatActiveStatusLayer({
       ) : null}
     </>
   )
+}
+
+// A receipt can change during generation. Keep its notice through ordinary token updates,
+// but retire it together with the visible banner on a version change or restore.
+function ActiveCompressionBanner({ active, conversationId, dialog, markChromeActive, compression, details, compactViewport }:
+  Pick<ChatActiveStatusLayerProps, 'dialog' | 'markChromeActive' | 'compactViewport'> & {
+    active: boolean
+    conversationId: string
+    compression: CompressionSummary
+    details: string
+  }) {
+  const { t } = useTranslation()
+  const selected = useChatStore(state => state.currentId === conversationId)
+  const lifetime = useChatMessageLifetime(active && selected, conversationId)
+  function openDetails() {
+    const { signal } = lifetime.controller
+    if (signal.aborted || useChatStore.getState().currentId !== conversationId || dialog.hasPendingDialogs()) return
+    markChromeActive()
+    dialog.notice({ title: t(compression.titleKey), message: details, signal })
+  }
+  return <CompressionBanner compression={compression} onOpenDetails={openDetails} compact={compactViewport} />
 }
 
 function isConversationErrorProjected(

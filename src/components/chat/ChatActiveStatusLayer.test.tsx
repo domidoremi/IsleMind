@@ -4,6 +4,7 @@ import { withConversationStoreRestore } from '@/presentation/features/conversati
 import { useChatStore } from '@/store/chatStore'
 import type { Conversation, Message } from '@/types/chatContracts'
 import { ChatActiveStatusLayer, type ChatActiveStatusLayerProps } from './ChatActiveStatusLayer'
+import { CompressionBanner } from './ChatStatusBanners'
 import { ProgramErrorBanner } from './ProgramErrorBanner'
 import { cancelConversationTask, type ConversationTaskCancellationOutcome } from './conversationTaskState'
 
@@ -31,7 +32,11 @@ jest.mock('@/store/chatStore', () => ({
     setError: jest.fn((error: string | null) => set({ error })),
   })),
 }))
-jest.mock('./ChatStatusBanners', () => ({ CompressionBanner: () => null, ConversationHealthBanner: () => null }))
+jest.mock('@/components/navigation/AnimatedNavigationIcon', () => ({ AnimatedNavigationIcon: () => null }))
+jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({ useNavigationTrigger: jest.fn() }))
+jest.mock('./ChatStatusBanners', () => ({
+  CompressionBanner: jest.fn(jest.requireActual('./ChatStatusBanners').CompressionBanner), ConversationHealthBanner: () => null,
+}))
 jest.mock('./ProgramErrorBanner', () => ({ ProgramErrorBanner: jest.fn(jest.requireActual('./ProgramErrorBanner').ProgramErrorBanner) }))
 jest.mock('./conversationTaskState', () => ({ cancelConversationTask: jest.fn() }))
 
@@ -39,8 +44,13 @@ const failure = 'Local fixture returned HTTP 503'
 const message: Message = { id: 'answer', role: 'assistant', content: failure, status: 'error', timestamp: 1 }
 const conversation = { id: 'chat', messages: [message] } as Conversation
 const task = { id: 'task', conversationId: conversation.id } as NonNullable<ChatActiveStatusLayerProps['primaryConversationTask']>
+const compression: NonNullable<ChatActiveStatusLayerProps['latestCompression']> = {
+  messageId: 'first', mode: 'local', titleKey: 'chat.compressionBannerLocalTitle', messageKey: 'chat.compressionReasonLocalSummary',
+  metadata: { sourceTokens: 900, compressedTokens: 100 }, savedTokens: 800,
+}
+const dialog = { notice: jest.fn(), hasPendingDialogs: jest.fn(() => false) }
 const props: ChatActiveStatusLayerProps = {
-  conversation, providerHealth: null, latestCompression: null, compactViewport: true,
+  conversation, dialog, providerHealth: null, latestCompression: null, compactViewport: true,
   chromeAwareTopOffset: 8, providerHealthTopOffset: 0, taskCardTopOffset: 8,
   onProviderHealthHeight: jest.fn(), onTaskCardHeight: jest.fn(), onNoticeHeight: jest.fn(),
   activeConversationTaskCount: 0, primaryConversationTask: undefined, primaryConversationTaskMessage: undefined,
@@ -107,7 +117,7 @@ it('releases the task space while a program error replaces the card and measures
 })
 
 it('uses the visible notice height as a compression summary gives way to an error or connection warning', async () => {
-  const latestCompression = { metadata: {} } as NonNullable<ChatActiveStatusLayerProps['latestCompression']>
+  const latestCompression = compression
   const screen = await render(<ChatActiveStatusLayer {...props} latestCompression={latestCompression} />)
   const measureSummary = (height: number) => fireEvent(screen.getByTestId('chat-compression-banner'), 'layout', { nativeEvent: { layout: { height } } })
   await measureSummary(47.4)
@@ -125,6 +135,49 @@ it('uses the visible notice height as a compression summary gives way to an erro
   expect(props.onNoticeHeight).toHaveBeenLastCalledWith(0)
   expect(screen.getByTestId('chat-provider-health-banner')).toBeTruthy()
 })
+
+it('opens only the displayed answer details and ignores another press while a dialog is open', async () => {
+  const view = await render(<ChatActiveStatusLayer {...props} latestCompression={compression} />)
+  const button = () => view.getByRole('button', { name: compression.titleKey })
+  await fireEvent.press(button())
+  expect(dialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: compression.titleKey,
+    message: expect.stringContaining('chat.contextCapacity.estimatedOnly'), signal: expect.anything() }))
+  const first = dialog.notice.mock.calls[0][0]
+  await view.rerender(<ChatActiveStatusLayer {...props} latestCompression={{ ...compression, metadata: { ...compression.metadata } }} />)
+  expect(first.signal.aborted).toBe(false)
+  dialog.hasPendingDialogs.mockReturnValueOnce(true)
+  await fireEvent.press(button())
+  expect(dialog.notice).toHaveBeenCalledTimes(1)
+  await view.rerender(<ChatActiveStatusLayer {...props} latestCompression={{ messageId: 'next', mode: 'remote', metadata: {},
+    titleKey: 'chat.compressionBannerRemoteTitle', messageKey: 'chatRunner.trace.compactRemoteEligible' }} />)
+  expect(first.signal.aborted).toBe(true)
+  await fireEvent.press(view.getByRole('button', { name: 'chat.compressionBannerRemoteTitle' }))
+  expect(dialog.notice).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'chatRunner.trace.compactRemoteEligible' }))
+})
+
+it.each(['version', 'updated', 'task', 'covered', 'switched', 'restored', 'unmounted'] as const)(
+  'retires compression details and drops a delayed press when %s', async change => {
+    const current = { ...props, latestCompression: compression }
+    const view = await render(<ChatActiveStatusLayer {...current} />)
+    const open = jest.mocked(CompressionBanner).mock.calls[0][0].onOpenDetails
+    await act(() => open())
+    expect(dialog.notice).toHaveBeenCalledTimes(1)
+    const { signal } = dialog.notice.mock.calls[0][0]
+    if (change === 'version') await view.rerender(<ChatActiveStatusLayer {...current} latestCompression={{ ...compression, messageId: 'other' }} />)
+    if (change === 'updated') await view.rerender(<ChatActiveStatusLayer {...current} latestCompression={{ ...compression, messageKey: 'chat.compressionReasonApplicationSummaryFallback' }} />)
+    if (change === 'task') await view.rerender(<ChatActiveStatusLayer {...current} primaryConversationTask={task} />)
+    if (change === 'covered') {
+      await view.rerender(<ChatActiveStatusLayer {...current} active={false} />)
+      await view.rerender(<ChatActiveStatusLayer {...current} active />)
+    }
+    if (change === 'switched') await act(() => useChatStore.setState({ currentId: 'other' }))
+    if (change === 'restored') await act(async () => { await withConversationStoreRestore(async () => undefined) })
+    if (change === 'unmounted') await view.unmount()
+    expect(signal.aborted).toBe(true)
+    await act(() => open())
+    expect(dialog.notice).toHaveBeenCalledTimes(1)
+  },
+)
 
 it.each(['error', 'cancelled'] as const)('does not resurrect a projected %s when retry removes its message', async status => {
   useChatStore.setState({ error: failure })

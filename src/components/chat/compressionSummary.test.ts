@@ -2,7 +2,7 @@ import { conversationAnswerGroups } from '@/modules/conversations'
 import { createInstance, type TFunction } from 'i18next'
 import en from '@/i18n/resources/en.json'
 import type { Conversation, Message } from '@/types/chatContracts'
-import { findLatestCompressionSummary, renderCompressionMessage } from './compressionSummary'
+import { findLatestCompressionSummary, renderCompressionDetails, renderCompressionMessage } from './compressionSummary'
 
 function message(id: string, fields: Partial<Message> = {}): Message {
   return { id, role: 'assistant', content: '', timestamp: 1, status: 'done', ...fields }
@@ -100,6 +100,32 @@ it('keeps the model-summary fallback explanation with the local packing measurem
   )
   expect(renderCompressionMessage(result, t)).toContain(en.chat.compressionReasonApplicationSummaryFallback)
   expect(renderCompressionMessage(result, t)).toContain('6/10')
+})
+
+it('details use the stored measurements for this answer without echoing private trace content', () => {
+  const result = fromTraces({ compressionTriggered: true, compressionStrategy: 'application-model-summary',
+    summarySourceMessageCount: 3, summaryKeptMessageCount: 6, compressionSourceTokens: 1000, compressionCompressedTokens: 250,
+    summarySections: [{ id: 'constraints', title: 'private title', itemCount: 1 }], summary: 'private summary' })
+  const details = renderCompressionDetails(result, t)
+  expect(details).toContain('6/9')
+  expect(details).toContain('1000 tokens → 250 tokens')
+  expect(details).toContain('25%')
+  expect(details).toContain('saved 750 tokens')
+  expect(details).toContain(en.chat.contextCapacity.estimatedOnly)
+  expect(details).not.toMatch(/private|undefined|NaN/)
+})
+
+it('shows known details without inferring counts, remote usage, or an automatic mode', () => {
+  const remote = { compactMode: 'remote', pressureRatio: 1.25 }
+  expect(renderCompressionDetails(fromTraces(remote), t)).toBe(en.chatRunner.trace.compactRemoteEligible)
+  const required = renderCompressionDetails(fromTraces({ ...remote, remoteCompactMode: 'required' }), t)
+  expect(required).toContain(en.chat.compressionModeRequired)
+  expect(required).not.toMatch(/%|token|saved/i)
+  const partial = renderCompressionDetails(fromTraces({ compressionTriggered: true, summaryKeptMessageCount: 1,
+    compressionSourceTokens: 400, compressionEstimatedSavedTokens: 0 }), t)
+  expect(partial).toContain('1 message kept')
+  expect(partial).toContain('saved 0 tokens')
+  expect(partial).not.toMatch(/→|%|1\//)
 })
 
 it('uses only the selected completed answer, even after producing a different compressed version', () => {

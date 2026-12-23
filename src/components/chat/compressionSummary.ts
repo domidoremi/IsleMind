@@ -36,6 +36,32 @@ export function renderCompressionMessage(summary: CompressionSummary, t: TFuncti
   return t(summary.messageKey, resolved)
 }
 
+/** The displayed answer owns these figures; the newest conversation receipt can belong to another version. */
+export function renderCompressionDetails(summary: CompressionSummary, t: TFunction): string {
+  const { metadata, messageParams, ratio, remoteMode, savedTokens } = summary
+  const lines = [renderCompressionMessage(summary, t)]
+  if (remoteMode && !messageParams?.mode) {
+    lines.unshift(t(remoteMode === 'required' ? 'chat.compressionModeRequired' : 'chat.compressionModeAuto'))
+  }
+  if (metadata?.keptMessageCount !== undefined && !messageParams?.total) {
+    lines.push(t('chat.contextCapacity.compressionKept', { count: metadata.keptMessageCount }))
+  }
+  const measured = metadata?.sourceTokens !== undefined && metadata.compressedTokens !== undefined
+  if (measured) {
+    lines.push([metadata.sourceTokens, metadata.compressedTokens].map(count => t('chat.contextCapacity.tokens', { count })).join(' → '))
+  }
+  const statistics: string[] = []
+  if (ratio !== undefined && messageParams?.ratio === undefined) {
+    statistics.push(t('trace.meta.contextCompressionRatio', { value: Math.round(ratio * 100) }))
+  }
+  if (savedTokens !== undefined) statistics.push(t('chat.contextCapacity.compressionSaved', { count: Math.round(savedTokens) }))
+  if (statistics.length) lines.push(statistics.join(' · '))
+  if (summary.mode !== 'remote' && (measured || ratio !== undefined || savedTokens !== undefined)) {
+    lines.push(t('chat.contextCapacity.estimatedOnly'))
+  }
+  return lines.join('\n')
+}
+
 function findCompressionSummaryFromMessage(message: Message): CompressionSummary | null {
   const traces = collectMessageTraces(message).filter(({ type, status, metadata }) => type === 'system' && status === 'done'
     && (metadata?.compressionTriggered === true || typeof metadata?.compactMode === 'string'))

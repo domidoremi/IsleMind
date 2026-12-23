@@ -7,7 +7,7 @@ import zhCN from '@/i18n/resources/zh-CN.json'
 import { conversationAnswerGroups } from '@/modules/conversations'
 import type { Message } from '@/types/chatContracts'
 import { CompressionBanner } from './ChatStatusBanners'
-import { findLatestCompressionSummary } from './compressionSummary'
+import { findLatestCompressionSummary, renderCompressionDetails } from './compressionSummary'
 
 let mockTheme = 'minimal'
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
@@ -39,6 +39,7 @@ it.each([
   await i18n.changeLanguage(language)
   const view = await render(banner({ compactMode: 'remote', pressureRatio: 1.2, nativeServerCompact: true }))
   if (theme === 'minimal') expect(view.getByRole('button')).toHaveStyle({ minHeight: 44 })
+  expect(view.getByRole('button').props.accessibilityHint).toContain(i18n.t('contextPanel.selfTest.tapForDetails'))
   expect(view.getByText(i18n.t('chatRunner.trace.compactRemoteEligible'))).toBeOnTheScreen()
   expect(view.queryByText(/%/)).toBeNull()
   expect(view.queryByText(i18n.t('chat.compressionSavedTokens', { count: 0 }))).toBeNull()
@@ -50,4 +51,16 @@ it.each([
   await view.rerender(banner({ compressionTriggered: true, compressionEstimatedSavedTokens: 0 }))
   expect(view.queryByText(/%|0\/1/)).toBeNull()
   expect(view.getByText(i18n.t('chat.compressionSavedTokens', { count: 0 }))).toBeOnTheScreen()
+})
+
+it.each(['en', 'ja', 'zh-CN'])('localizes the measurement and estimate in the detail text (%s)', async language => {
+  await i18n.changeLanguage(language)
+  const text = renderCompressionDetails({
+    messageId: 'test', mode: 'local', titleKey: 'chat.compressionBannerLocalTitle', messageKey: 'chat.compressionReasonLocalSummary',
+    ratio: 0.25, savedTokens: 750, metadata: { sourceTokens: 1000, compressedTokens: 250, keptMessageCount: 1 },
+  }, i18n.t)
+  expect(text).toContain(i18n.t('chat.contextCapacity.estimatedOnly'))
+  expect(text).toContain(i18n.t('chat.contextCapacity.compressionKept', { count: 1 }))
+  expect(text).toContain(i18n.t('chat.contextCapacity.compressionSaved', { count: 750 }))
+  expect(text).not.toMatch(/chat\.|trace\.|{{|undefined/)
 })

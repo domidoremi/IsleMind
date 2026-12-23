@@ -300,10 +300,12 @@ export function CompressionBanner({
 }) {
   const { colors, canonicalThemeId } = useAppTheme()
   const { t } = useTranslation()
+  const message = renderCompressionMessage(compression, t)
   const props: CompressionBannerViewProps = {
     remote: compression.mode === 'remote',
     title: t(compression.titleKey),
-    message: renderCompressionMessage(compression, t),
+    message,
+    hint: [message, t('contextPanel.selfTest.tapForDetails')].join(' · '),
     ratio: compression.ratio === undefined ? undefined : t('chat.compressionRatio', { ratio: Math.round(compression.ratio * 100) }),
     savings: compression.savedTokens === undefined ? undefined : t('chat.compressionSavedTokens', { count: Math.round(compression.savedTokens) }),
     compact,
@@ -319,13 +321,14 @@ interface CompressionBannerViewProps {
   remote: boolean
   title: string
   message: string
+  hint: string
   ratio?: string
   savings?: string
   compact: boolean
   onOpenDetails: () => void
 }
 
-function MinimalCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
+function MinimalCompressionBanner({ remote, title, message, hint, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
   const { colors, isLiquidGlass } = useAppTheme()
   const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   return (
@@ -338,7 +341,7 @@ function MinimalCompressionBanner({ remote, title, message, ratio, savings, onOp
         onPress={onOpenDetails}
         accessibilityRole="button"
         accessibilityLabel={title}
-        accessibilityHint={message}
+        accessibilityHint={hint}
         style={{
           minHeight: ISLE_MIN_TOUCH_TARGET,
           borderRadius: colors.ui.radius.card,
@@ -371,12 +374,13 @@ function MinimalCompressionBanner({ remote, title, message, ratio, savings, onOp
             {savings}
           </Text> : null}
         </View> : null}
+        <AppIcon name="back-next" color={colors.textTertiary} size={14} />
       </IslePressable>
     </View>
   )
 }
 
-function MonetCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
+function MonetCompressionBanner({ remote, title, message, hint, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
   const { colors } = useAppTheme()
   const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   return (
@@ -389,7 +393,7 @@ function MonetCompressionBanner({ remote, title, message, ratio, savings, onOpen
         onPress={onOpenDetails}
         accessibilityRole="button"
         accessibilityLabel={title}
-        accessibilityHint={message}
+        accessibilityHint={hint}
         style={{
           minHeight: compact ? 52 : 60,
           flexDirection: 'row',
@@ -411,12 +415,15 @@ function MonetCompressionBanner({ remote, title, message, ratio, savings, onOpen
           {ratio ? <Text style={{ color: tone.foreground, fontSize: 10, lineHeight: 12, fontWeight: '900' }}>{ratio}</Text> : null}
           {savings ? <Text style={{ marginTop: 2, color: tone.foreground, fontSize: 8.5, lineHeight: 10, fontWeight: '700' }}>{savings}</Text> : null}
         </View> : null}
+        <View style={{ justifyContent: 'center', paddingHorizontal: 6 }}>
+          <AppIcon name="back-next" color={colors.textTertiary} size={14} />
+        </View>
       </IslePressable>
     </View>
   )
 }
 
-function MaterialCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
+function MaterialCompressionBanner({ remote, title, message, hint, ratio, savings, onOpenDetails, compact }: CompressionBannerViewProps) {
   const { colors } = useAppTheme()
   const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   return (
@@ -429,7 +436,7 @@ function MaterialCompressionBanner({ remote, title, message, ratio, savings, onO
         onPress={onOpenDetails}
         accessibilityRole="button"
         accessibilityLabel={title}
-        accessibilityHint={message}
+        accessibilityHint={hint}
         style={{
           minHeight: compact ? 48 : 56,
           paddingHorizontal: 11,
@@ -446,6 +453,7 @@ function MaterialCompressionBanner({ remote, title, message, ratio, savings, onO
           <AppIcon name={remote ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={12} />
           <Text numberOfLines={1} style={{ flex: 1, color: colors.text, fontSize: compact ? 10 : 11.5, lineHeight: compact ? 13 : 15, fontWeight: '800' }}>{title}</Text>
           {ratio ? <Text style={{ color: tone.foreground, fontSize: 9, lineHeight: 12, fontWeight: '900' }}>{ratio}</Text> : null}
+          <AppIcon name="back-next" color={colors.textTertiary} size={14} />
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 3 }}>
           <Text numberOfLines={1} style={{ flex: 1, color: colors.textSecondary, fontSize: compact ? 8.5 : 10, lineHeight: compact ? 11 : 13, fontWeight: '700' }}>{message}</Text>
@@ -456,13 +464,13 @@ function MaterialCompressionBanner({ remote, title, message, ratio, savings, onO
   )
 }
 
-function CanonicalCompressionBanner({ remote, title, message, ratio, savings, onOpenDetails, compact, family }: CompressionBannerViewProps & { family: Exclude<CanonicalThemeId, 'minimal'> }) {
+function CanonicalCompressionBanner({ remote, title, message, hint, ratio, savings, onOpenDetails, compact, family }: CompressionBannerViewProps & { family: Exclude<CanonicalThemeId, 'minimal'> }) {
   const { colors, design } = useAppTheme()
   const tone = remote ? colors.ui.tone.success : colors.ui.tone.warning
   const glass = family === 'liquid-glass'
   return (
     <View testID={`chat-compression-experience-${family}`} style={{ alignSelf: 'stretch', paddingHorizontal: glass ? 8 : 0 }}>
-      <IslePressable haptic onPress={onOpenDetails} accessibilityRole="button" accessibilityLabel={title} accessibilityHint={message} style={{ minHeight: compact ? 48 : 60, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: glass ? design.semantic.radius.extraLarge : family === 'material' ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : family === 'material' ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: 1, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
+      <IslePressable haptic onPress={onOpenDetails} accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint} style={{ minHeight: compact ? 48 : 60, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: glass ? design.semantic.radius.extraLarge : family === 'material' ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : family === 'material' ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: 1, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
         <View style={{ width: 32, height: 32, borderRadius: family === 'material' ? design.semantic.radius.medium : design.semantic.radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}><AppIcon name={remote ? 'skills-sparkles' : 'memory-brain'} color={tone.foreground} size={15} /></View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text numberOfLines={1} style={{ color: colors.text, fontSize: design.semantic.typography.label.fontSize, lineHeight: design.semantic.typography.label.lineHeight, fontWeight: '700' }}>{title}</Text>
@@ -472,6 +480,7 @@ function CanonicalCompressionBanner({ remote, title, message, ratio, savings, on
           {ratio ? <Text style={{ color: tone.foreground, fontSize: design.semantic.typography.label.fontSize, fontWeight: '800' }}>{ratio}</Text> : null}
           {savings ? <Text style={{ color: colors.textTertiary, fontSize: design.semantic.typography.caption.fontSize }}>{savings}</Text> : null}
         </View> : null}
+        <AppIcon name="back-next" color={colors.textTertiary} size={14} />
       </IslePressable>
     </View>
   )

@@ -3,6 +3,7 @@ import type { ChatActiveWorkspaceViewProps } from './chatActiveWorkspaceLayerPro
 
 export function buildChatActiveStatusLayerProps({
   active,
+  dialog,
   conversation: activeConversation,
   providerHealth,
   latestCompression,
@@ -30,6 +31,7 @@ export function buildChatActiveStatusLayerProps({
 }: ChatActiveWorkspaceViewProps): ChatActiveStatusLayerProps {
   return {
     active,
+    dialog,
     conversation: activeConversation,
     providerHealth,
     latestCompression,
