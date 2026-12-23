@@ -125,13 +125,19 @@ it('only resolves the document catalog for a selected legacy title and rechecks 
   expect(streamProviderChat).not.toHaveBeenCalled()
 })
 
-it('stops before model preparation if a memory expires while reviewing a second source', async () => {
-  const { conversation, message, draft, source, signal } = retainedSourceFixture('Retained answer')
+function retainedMemoryFixture() {
+  const fixture = retainedSourceFixture('Retained answer')
+  const { conversation, message, draft } = fixture
   const citation = { id: 'memory', type: 'memory' as const, title: 'Preference' }
   message.citations = [...(message.citations ?? []), citation]
   draft.origin!.citations.push({ ...citation })
   const memory = { type: 'memory', memory: { id: 'memory', status: 'active', sensitivity: 'normal', updatedAt: 2,
     scope: { kind: 'conversation', id: conversation.id }, content: 'Keep it short.', validFrom: 9, validUntil: 10 } }
+  return { ...fixture, citation, memory }
+}
+
+it('stops before model preparation if a memory expires while reviewing a second source', async () => {
+  const { draft, source, signal, citation, memory } = retainedMemoryFixture()
   const clock = jest.spyOn(Date, 'now').mockReturnValue(9)
   try {
     readLocalSource.mockResolvedValueOnce(memory)
@@ -186,6 +192,42 @@ it('requires completion rather than accepting a partial chunk, a failure or a to
     })
     await expect(documentRevision.propose(request(), new AbortController().signal)).rejects.toMatchObject({ code: 'generationFailed' })
   }
+})
+
+it('rejects a source disabled during model preparation before starting the runtime', async () => {
+  const { conversation, draft, signal } = retainedSourceFixture('Retained answer')
+  const source = await documentRevision.readSource(draft.origin!, 'source-citation', signal)
+  mockState.hydrateProviderKey.mockImplementationOnce(async () => {
+    mockChat.conversations = [{ ...conversation, resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'none' } }]
+    return { ...mockState.providers[0], apiKey: 'synthetic-test-only' }
+  })
+  await expect(documentRevision.propose({ ...request(), draft, sources: [source] }, signal)).rejects.toMatchObject({ code: 'sourceUnavailable' })
+  expect(mockState.hydrateProviderKey).toHaveBeenCalledTimes(1)
+  expect(streamProviderChat).not.toHaveBeenCalled()
+})
+
+it.each([9, 10])('checks the reviewed memory validity window at dispatch time %i', async dispatchTime => {
+  const { draft, signal, citation, memory } = retainedMemoryFixture()
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(9)
+  try {
+    readLocalSource.mockResolvedValue(memory)
+    const source = await documentRevision.readSource(draft.origin!, citation.id, signal)
+    const dispatch = jest.fn()
+    streamProviderChat.mockImplementationOnce(async (sent: ProviderRuntimeChatRequest, _chunk: unknown, done: (value: unknown) => void) => {
+      clock.mockReturnValue(dispatchTime)
+      try { sent.readCurrentDeploymentLimits?.(sent.provider.id, sent.model) }
+      catch (error) { throw new ProviderExecutionTargetObserverError(error) }
+      dispatch()
+      done({ text: 'Proposed body' })
+      return { controller: new AbortController(), done: Promise.resolve() }
+    })
+    const result = documentRevision.propose({ ...request(), draft, sources: [source] }, signal)
+    if (dispatchTime === 9) await expect(result).resolves.toBe('Proposed body')
+    else await expect(result).rejects.toMatchObject({ code: 'sourceUnavailable' })
+    expect(streamProviderChat).toHaveBeenCalledTimes(1)
+    expect(dispatch).toHaveBeenCalledTimes(dispatchTime === 9 ? 1 : 0)
+    expect(readLocalSource).toHaveBeenCalledTimes(2)
+  } finally { clock.mockRestore() }
 })
 
 it('rechecks target changes during credential hydration without silently rerouting', async () => {

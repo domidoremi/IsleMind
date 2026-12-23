@@ -43,12 +43,12 @@ export const documentRevision = createDocumentRevisionService({
   listDocuments: options => knowledgeRepository.listDocuments(options),
   readLocalSource: (reference, options) => knowledgeRepository.readLocalSource(reference, options),
   listTargets,
-  async generate({ target, systemPrompt, userPrompt, signal }) {
+  async generate({ target, systemPrompt, userPrompt, signal, assertSourcesCurrent }) {
     const state = useSettingsStore.getState()
     const expected = snapshotProviderConfiguration(state.providers.find(item => item.id === target.providerId))
     if (!expected) throw new DocumentRevisionError('targetChanged')
     const checkConfiguration = captureProviderModelDeploymentFeedbackScope()
-    const readCurrentTarget = () => {
+    const checkRequest = () => {
       const { providers, settings } = useSettingsStore.getState()
       const current = providers.find(item => item.id === target.providerId)
       try {
@@ -58,6 +58,7 @@ export const documentRevision = createDocumentRevisionService({
       if (!current || !targetsFor([current], settings).some(item => sameDocumentRevisionTarget(item, target))) {
         throw new DocumentRevisionError('targetChanged')
       }
+      assertSourcesCurrent()
       return { current, settings }
     }
     const provider = await state.hydrateProviderKey(target.providerId, { signal, providers: [expected] }).catch(error => {
@@ -66,7 +67,7 @@ export const documentRevision = createDocumentRevisionService({
       throw error
     })
     if (signal.aborted) throw cancelled()
-    const { settings } = readCurrentTarget()
+    const { settings } = checkRequest()
     if (!provider || !targetsFor([provider], settings).some((item) => sameDocumentRevisionTarget(item, target))) throw new DocumentRevisionError('targetChanged')
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -84,7 +85,7 @@ export const documentRevision = createDocumentRevisionService({
         remoteCompactEligible: false, usageContext: { source: 'other' },
         settings: { ...settings, remoteCompactMode: 'off', modelContextCompressionEnabled: false, upstreamMaxRetries: 0 },
         readCurrentDeploymentLimits(providerId, model, credentialGroupId, upstreamProviderId) {
-          const { current } = readCurrentTarget()
+          const { current } = checkRequest()
           if (providerId !== target.providerId || model !== target.upstreamModel) throw new DocumentRevisionError('targetChanged')
           return readModelDeploymentObservation(current, model, credentialGroupId, upstreamProviderId)
         },

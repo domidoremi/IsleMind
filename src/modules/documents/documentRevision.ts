@@ -46,7 +46,11 @@ export function createDocumentRevisionService(dependencies: {
   listDocuments(options: { signal: AbortSignal }): Promise<readonly { id: string; title: string }[]>
   readLocalSource: KnowledgeLocalSourceReader['readLocalSource']
   listTargets: DocumentRevisionPort['listTargets']
-  generate(input: { target: DocumentRevisionTarget; systemPrompt: string; userPrompt: string; signal: AbortSignal }): Promise<string>
+  generate(input: {
+    target: DocumentRevisionTarget; systemPrompt: string; userPrompt: string; signal: AbortSignal
+    /** Recheck live conversation authority and expiry without replacing the reviewed bytes. */
+    assertSourcesCurrent(): void
+  }): Promise<string>
 }): DocumentRevisionPort {
   async function reviewSource(origin: DocumentOrigin, citationId: string, signal: AbortSignal) {
     checkAbort(signal)
@@ -125,9 +129,10 @@ export function createDocumentRevisionService(dependencies: {
       }
       checkAbort(signal)
       assertTarget()
-      // Source authority may have changed during another selected source's read.
-      for (const check of sourceChecks) check()
-      const body = await dependencies.generate({ target, ...prompt, signal })
+      // Another read, model preparation and dispatch can each yield to a scene change.
+      const assertSourcesCurrent = () => { for (const check of sourceChecks) check() }
+      assertSourcesCurrent()
+      const body = await dependencies.generate({ target, ...prompt, signal, assertSourcesCurrent })
       checkAbort(signal)
       if (!body.trim() || body.length > DOCUMENT_REVISION_INPUT_LIMIT) throw new DocumentRevisionError('generationFailed')
       return body
