@@ -33,15 +33,17 @@ jest.mock('@/components/settings/ContextPanel', () => {
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => {
   const { Pressable, Text, View } = require('react-native')
   const { useImperativeHandle } = require('react') as typeof import('react')
-  return { ThemeDetailFrame: ({ children, onBack, titleRef }: { children: ReactNode; onBack: () => void; titleRef?: Ref<View> }) => {
+  return { ThemeDetailFrame: ({ children, onBack, titleRef, actions }: { children: ReactNode; onBack: () => void; titleRef?: Ref<View>; actions?: ReactNode }) => {
     useImperativeHandle(mockFocusHost ? titleRef : undefined, () => mockFocusHost!.title)
-    return <View><Pressable accessibilityRole="button" onPress={onBack}><Text>Back</Text></Pressable>{children}</View>
+    return <View><Pressable accessibilityRole="button" onPress={onBack}><Text>Back</Text></Pressable>{actions}{children}</View>
   } }
 })
 jest.mock('@/components/ui/isle', () => {
-  const { Pressable, Text } = require('react-native')
+  const { Pressable, Text, TextInput } = require('react-native')
   const { useLayoutEffect } = require('react') as typeof import('react')
-  return { IsleChip: Text, IslePressable: Pressable, IsleButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) => {
+  return { IsleChip: Text, IslePressable: Pressable, IsleSearchField: TextInput,
+    IsleIconButton: ({ label, onPress }: { label: string; onPress: () => void }) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} />,
+    IsleButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) => {
     useLayoutEffect(() => mockFocusHost?.onRefreshUnmount, [])
     return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} disabled={disabled} />
   } }
@@ -72,6 +74,27 @@ it.each(mockRecords)('opens and reads the selected knowledge document $title', a
   for (const other of mockRecords) if (other.id !== id) expect(view.queryByText(other.body)).toBeNull()
 
   await fireEvent.press(view.getByRole('button', { name: 'Back' }))
+  expect(await view.findByRole('button', { name: title })).toBeVisible()
+})
+
+it('leaves local filtering before navigating back from a direct link', async () => {
+  const { id, body, title } = mockRecords[0]!
+  const view = await renderRouter({
+    _layout: () => <Slot />,
+    'settings/knowledge': KnowledgeSettingsScreen,
+    'settings/knowledge/[documentId]': KnowledgeDocumentRoute,
+  }, { initialUrl: '/settings/knowledge/' + encodeURIComponent(encodeURIComponent(id)) })
+  await fireEvent.press(await view.findByRole('button', { name: 'common.search' }))
+  const field = view.getByTestId('knowledge-section-search')
+  await fireEvent.changeText(field, 'percent')
+  await fireEvent.changeText(field, 'not present')
+  expect(await view.findByText('capabilityExperience.noResults')).toBeVisible()
+  const back = () => view.getByRole('button', { name: 'Back' })
+  await fireEvent.press(back())
+  expect(view.getByText(body)).toBeVisible()
+  expect(view.queryByTestId('knowledge-section-search')).toBeNull()
+  expect(mockRead).toHaveBeenCalledTimes(1)
+  await fireEvent.press(back())
   expect(await view.findByRole('button', { name: title })).toBeVisible()
 })
 

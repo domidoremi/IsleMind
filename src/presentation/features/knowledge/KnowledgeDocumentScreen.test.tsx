@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { useImperativeHandle, useLayoutEffect, useState, type Ref } from 'react'
-import { BackHandler, Platform, StyleSheet, type View, type ViewProps } from 'react-native'
+import { BackHandler, FlatList, Platform, StyleSheet, type View, type ViewProps } from 'react-native'
 import type { KnowledgeLocalSource, KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import { getColors } from '@/theme/colors'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
@@ -23,14 +23,18 @@ jest.mock('expo-router', () => ({
 }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme), canonicalThemeId: mockTheme }) }))
-jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, onBack, titleRef }: any) => {
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, onBack, titleRef, actions }: any) => {
   const { View, Pressable } = require('react-native')
   require('react').useImperativeHandle(titleRef, () => mockTitleTarget)
-  return <View><Pressable accessibilityLabel="back" onPress={onBack} />{children}</View>
+  return <View><Pressable accessibilityLabel="back" onPress={onBack} />{actions}{children}</View>
 } }))
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/components/ui/isle', () => {
-  const { Pressable, Text } = require('react-native')
-  return { IsleChip: Text, IslePressable: Pressable, IsleButton: ({ label, disabled, busy, ...props }: any) =>
+  const { Pressable, Text, TextInput } = require('react-native')
+  return { IsleChip: Text, IslePressable: Pressable,
+    IsleIconButton: ({ label, onPress }: any) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} />,
+    IsleSearchField: ({ inputRef, ...props }: any) => <TextInput ref={inputRef} {...props} />,
+    IsleButton: ({ label, disabled, busy, ...props }: any) =>
     <Pressable accessibilityLabel={label} disabled={disabled || busy} accessibilityState={{ busy }} {...props}><Text>{label}</Text></Pressable> }
 })
 
@@ -336,6 +340,111 @@ it.each([
   if (outcome === 'updated') expect(screen.getByText('Updated saved text a')).toBeVisible()
   expect(ownerDocument.activeElement).toBe({ body, details, outside, heading }[expected])
   expect(heading.focus.mock.calls).toEqual(expected === 'heading' ? [[{ preventScroll: true }]] : [])
+})
+
+it('finds sections by heading and text locally, preserving the full reader position through search and clear', async () => {
+  const data = document()
+  const original = { ...data, chunks: [data.chunks[0],
+    { ...data.chunks[0], id: 'second', headingPath: ['Work', 'Ｃａｆé'], ordinal: 1, content: 'Two lines,\nthree words' },
+    { ...data.chunks[0], id: 'third', ordinal: 2, content: 'Look up Cafe\u0301 here' }] }
+  const before = JSON.stringify(original)
+  const read: jest.MockedFunction<Read> = jest.fn().mockResolvedValue(original)
+  const move = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {})
+  const view = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  const list = () => view.getByTestId('knowledge-document-reader')
+  async function measure() {
+    await fireEvent(list(), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 400 } } })
+    await fireEvent(list(), 'contentSizeChange', 320, 2000)
+  }
+  try {
+    await view.findByText('Saved text a')
+    await measure()
+    await fireEvent.scroll(list(), { nativeEvent: { contentOffset: { x: 0, y: 610 }, contentSize: { width: 320, height: 2000 },
+      layoutMeasurement: { width: 320, height: 400 } } })
+    await fireEvent.press(view.getByRole('button', { name: 'common.search' }))
+    const input = view.getByTestId('knowledge-section-search')
+    await fireEvent.changeText(input, ' café ')
+    expect(await view.findByText('Ｃａｆé')).toBeVisible()
+    expect(view.getByText('Cafe\u0301')).toBeVisible()
+    expect(view.getByTestId('knowledge-section-third')).toHaveTextContent('source.savedSectionLook up Cafe\u0301 here')
+    expect(view.queryByText('Saved text a')).toBeNull()
+    expect(view.getByTestId('knowledge-section-count')).toHaveTextContent('2 / 3')
+    await fireEvent.changeText(input, 'lines, three')
+    expect(await view.findByTestId('knowledge-section-second')).toBeVisible()
+    expect(view.queryByTestId('knowledge-section-third')).toBeNull()
+    await fireEvent.changeText(input, 'absent')
+    expect(await view.findByText('capabilityExperience.noResults')).toBeVisible()
+    expect(view.getByTestId('knowledge-section-search')).toBe(input)
+    move.mockClear()
+    await fireEvent.changeText(input, '')
+    await measure()
+    expect(move).toHaveBeenLastCalledWith({ offset: 610, animated: false })
+    expect(view.getByText('Saved text a')).toBeVisible()
+    await fireEvent.press(view.getByLabelText('back'))
+    expect(view.queryByTestId('knowledge-section-search')).toBeNull()
+    expect(mockReplace).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(original)).toBe(before)
+  } finally { move.mockRestore(); await view.unmount() }
+})
+
+it('rechecks the query against refreshed text and drops it on another document, even with the same timestamp', async () => {
+  const data = document()
+  const updated = { ...data, chunks: [{ ...data.chunks[0], content: 'New text' }] }
+  const read: jest.MockedFunction<Read> = jest.fn().mockResolvedValueOnce(data).mockResolvedValueOnce(updated)
+    .mockResolvedValueOnce(document('b')).mockResolvedValueOnce({ ...data, chunks: [] })
+  const page = (id: string) => <KnowledgeDocumentScreen documentId={id} readLocalSource={read} />
+  const view = await render(page('a'))
+  await fireEvent.press(await view.findByRole('button', { name: 'common.search' }))
+  await fireEvent.changeText(view.getByTestId('knowledge-section-search'), 'saved')
+  expect(await view.findByTestId('knowledge-section-chunk-a')).toHaveTextContent('source.savedSectionSaved text a')
+  await fireEvent.press(view.getByLabelText('source.refreshSavedSource'))
+  expect(await view.findByText('capabilityExperience.noResults')).toBeVisible()
+  expect(view.getByTestId('knowledge-section-search').props.value).toBe('saved')
+  await view.rerender(page('b'))
+  expect(await view.findByText('Saved text b')).toBeVisible()
+  expect(view.queryByTestId('knowledge-section-search')).toBeNull()
+  await view.rerender(page('a'))
+  expect(await view.findByText('source.noSavedText')).toBeVisible()
+  expect(view.queryByRole('button', { name: 'common.search' })).toBeNull()
+  expect(read).toHaveBeenCalledTimes(4)
+})
+
+it('preserves Web input through scroll restoration and closes with Escape outside composition', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  mockTitleTarget = { focus: jest.fn() }
+  const read: Read = async () => document()
+  const view = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  await fireEvent.press(await view.findByRole('button', { name: 'common.search' }))
+  const input = view.getByTestId('knowledge-section-search')
+  const preventDefault = jest.fn()
+  await fireEvent(input, 'keyPress', { nativeEvent: { key: 'Escape', isComposing: true }, preventDefault })
+  expect(view.getByTestId('knowledge-section-search')).toBe(input)
+  expect(preventDefault).not.toHaveBeenCalled()
+  expect(view.getByTestId('knowledge-document-reader').props.keyboardDismissMode).toBe('none')
+  await fireEvent(input, 'keyPress', { nativeEvent: { key: 'Escape' }, preventDefault })
+  expect(preventDefault).toHaveBeenCalledTimes(1)
+  expect(view.queryByTestId('knowledge-section-search')).toBeNull()
+  expect(mockTitleTarget.focus).toHaveBeenCalledWith({ preventScroll: true })
+})
+
+it('keeps matches on refresh failure and drops both query and controls when the document disappears', async () => {
+  const read: jest.MockedFunction<Read> = jest.fn().mockResolvedValueOnce(document()).mockRejectedValueOnce(Error('offline'))
+    .mockResolvedValueOnce(undefined).mockResolvedValueOnce(document())
+  const view = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  await fireEvent.press(await view.findByRole('button', { name: 'common.search' }))
+  await fireEvent.changeText(view.getByTestId('knowledge-section-search'), 'saved')
+  const hit = await view.findByText('Saved')
+  const refresh = () => fireEvent.press(view.getByLabelText('source.refreshSavedSource'))
+  await refresh()
+  expect(await view.findByText('contextExperience.documentRefreshFailed')).toBeVisible()
+  expect(view.getByText('Saved')).toBe(hit)
+  await refresh()
+  expect(await view.findByText('contextExperience.documentMissing')).toBeVisible()
+  expect(view.queryByTestId('knowledge-section-search')).toBeNull()
+  await refresh()
+  expect(await view.findByText('Saved text a')).toBeVisible()
+  expect(view.queryByTestId('knowledge-section-search')).toBeNull()
 })
 
 it('rejects a mismatched reader result and makes no request for a missing route identity', async () => {
