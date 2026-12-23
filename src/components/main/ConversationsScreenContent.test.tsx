@@ -66,8 +66,9 @@ jest.mock('@/components/ui/isle', () => {
   )
   return {
     ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleButton: Button,
-    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, 'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
-      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit }} aria-busy={ariaBusy} />
+    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, onBlur, onKeyPress,
+      'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
+      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, onBlur, onKeyPress }} aria-busy={ariaBusy} />
     ),
     IsleEmptyState: ({ title }: { title: string }) => <Text>{title}</Text>,
     useIsleDialog: () => ({ toast: mockToast }),
@@ -793,6 +794,70 @@ it('does not report a final empty result when unreadable records may have matche
   expect(router.push).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalled()
   expectBrowsingUnchanged()
+})
+
+it.each([
+  { os: 'web', matches: true, open: false },
+  { os: 'web', matches: false, open: false },
+  { os: 'android', matches: true, open: true },
+  { os: 'ios', matches: true, open: true },
+] as const)('handles blur after a queued Enter on $os (matches: $matches)', async ({ os, matches, open }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const page = deferredPage()
+  mockLoadHistorySearchPage.mockReturnValueOnce(page.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Archived')
+    await waitFor(() => expect(searchCursors()).toEqual([undefined]))
+    await fireEvent(input, 'submitEditing')
+    await fireEvent(input, 'blur')
+    await act(async () => { page.resolve(searchPage(matches ? [target] : [])) })
+    if (matches) expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+    else expect(await screen.findByText('conversation.noSearchResults')).toBeVisible()
+    expect(router.push).toHaveBeenCalledTimes(open ? 1 : 0)
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(input).toHaveDisplayValue('Archived')
+    if (!open && matches) {
+      await fireEvent(input, 'submitEditing')
+      expect(router.push).toHaveBeenCalledTimes(1)
+    }
+    expect(searchCursors()).toEqual([undefined])
+  } finally {
+    platform.restore()
+  }
+})
+
+it('cancels a Web search and queued Enter with Escape outside IME composition', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const page = deferredPage()
+  mockLoadHistorySearchPage.mockReturnValueOnce(page.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Archived')
+    await waitFor(() => expect(searchCursors()).toEqual([undefined]))
+    const signal = mockLoadHistorySearchPage.mock.calls[0][0]?.signal
+    await fireEvent(input, 'submitEditing')
+    const preventDefault = jest.fn()
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      await fireEvent(input, 'keyPress', { nativeEvent: { key: 'Escape', ...composing }, preventDefault })
+      expect(input).toHaveDisplayValue('Archived')
+    }
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(signal?.aborted).toBe(false)
+    await fireEvent(input, 'keyPress', { nativeEvent: { key: 'Escape' }, preventDefault })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(input).toHaveDisplayValue('')
+    expect(signal?.aborted).toBe(true)
+    await act(async () => { page.resolve(searchPage([target])) })
+    expect(screen.getByTestId('history-list')).toBeVisible()
+    expect(screen.queryByTestId('web-history-search-list')).toBeNull()
+    expect(router.push).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+  } finally {
+    platform.restore()
+  }
 })
 
 it.each(['clearing search', 'leaving history'])('aborts the search on %s and resumes from a fresh cursor', async (action) => {

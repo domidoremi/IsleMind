@@ -837,6 +837,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [clearCurrentConversationVisibilityFrame, setCurrentConversationActionVisibility, setScrollTopActionVisibility])
 
   const handleSearchBlur = useCallback(() => {
+    // Native Search blurs on submit. On Web, leaving the input withdraws only the queued open.
+    if (Platform.OS === 'web') pendingSearchSubmitRef.current = null
     setSearchInputFocused(false)
     setScrollTopActionVisibility(!hasSearchInput && lastNonSearchScrollOffsetRef.current > SCROLL_TOP_ACTION_OFFSET)
     if (!hasSearchInput) syncCurrentConversationActionVisibility()
@@ -1095,6 +1097,12 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
         returnKeyType="search"
         blurOnSubmit={Platform.OS !== 'web'}
         onSubmitEditing={openFirstSearchResult}
+        onKeyPress={Platform.OS === 'web' && active && hasRawSearchInput ? event => {
+          const key = event.nativeEvent
+          if (key.key !== 'Escape' || ('isComposing' in key && key.isComposing) || ('keyCode' in key && key.keyCode === 229)) return
+          event.preventDefault()
+          clearSearch()
+        } : undefined}
         onFocus={handleSearchFocus}
         onBlur={handleSearchBlur}
         placeholder={t('conversation.searchConversations')}
