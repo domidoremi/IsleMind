@@ -1,25 +1,77 @@
-import { collectGraphemes } from 'unicode-segmenter/grapheme'
+import { isExtendedPictographic } from 'unicode-segmenter/emoji'
+import { collectGraphemes, splitGraphemes } from 'unicode-segmenter/grapheme'
 
 // Bound the alignment table even for a revision made entirely of short lines.
 const MAX_ALIGNMENT_CELLS = 256 * 1024
 const CONTEXT = 36
+const MAX_ALIGNED_TEXT = 24_000
+const PAGE_SIZE = 4096
 
 function lines(text: string) {
   return text.match(/[^\r\n]+(?:\r\n?|\n)?|\r\n?|\n/g) ?? []
 }
 
-function differingRange(left: readonly string[], right: readonly string[]) {
+function differingRange(left: readonly string[] | string, right: readonly string[] | string) {
+  const equal = typeof left === 'string' && typeof right === 'string'
+    ? (i: number, j: number) => left.charCodeAt(i) === right.charCodeAt(j)
+    : (i: number, j: number) => left[i] === right[j]
   let start = 0, endLeft = left.length, endRight = right.length
-  while (start < endLeft && left[start] === right[start]) start++
-  while (endLeft > start && endRight > start && left[endLeft - 1] === right[endRight - 1]) {
+  while (start < endLeft && equal(start, start)) start++
+  while (endLeft > start && endRight > start && equal(endLeft - 1, endRight - 1)) {
     endLeft--
     endRight--
   }
   return { start, endLeft, endRight }
 }
 
-/** Each page covers a changed block with one shared line on either side for orientation. */
+// Trim only at known grapheme breaks. Keep extra context or use the segmenter
+// where a joiner, combining mark, flag or other sequence could cross the cut.
+const simple = /[ -~ぁ-ゖァ-ヺ一-鿿]/
+function simpleBreak(text: string, index: number) {
+  if (text[index - 1] === '\n' || (simple.test(text[index - 1]) && simple.test(text[index]))) return true
+  if (!isExtendedPictographic(text.codePointAt(index) ?? 0)) return false
+  const previous = text.charCodeAt(index - 1)
+  const from = index - (previous >= 0xdc00 && previous <= 0xdfff ? 2 : 1)
+  return isExtendedPictographic(text.codePointAt(from) ?? 0)
+}
+
+function pages(text: string) {
+  const result: string[] = []
+  let from = 0
+  while (from + PAGE_SIZE < text.length) {
+    let end = from + PAGE_SIZE
+    while (end > from && !simpleBreak(text, end)) end--
+    if (end === from) {
+      for (const cluster of splitGraphemes(text.slice(from))) {
+        end += cluster.length
+        if (end >= from + PAGE_SIZE) break
+      }
+    }
+    result.push(text.slice(from, end))
+    from = end
+  }
+  if (from < text.length) result.push(text.slice(from))
+  return result
+}
+
+/** Captured answers can span a million characters. Never split a whole long document into lines or graphemes. */
 export function documentRevisionChanges(before: string, proposed: string) {
+  if (before === proposed) return []
+  if (Math.max(before.length, proposed.length) > MAX_ALIGNED_TEXT) {
+    const { start, endLeft } = differingRange(before, proposed)
+    let from = Math.max(0, start - CONTEXT * 2)
+    let tail = Math.max(0, before.length - endLeft - CONTEXT * 2)
+    while (from && !simpleBreak(before, from)) from--
+    while (tail && !simpleBreak(before, before.length - tail)) tail--
+    before = before.slice(from, before.length - tail)
+    proposed = proposed.slice(from, proposed.length - tail)
+    if (Math.max(before.length, proposed.length) > MAX_ALIGNED_TEXT) {
+      const left = pages(before), right = pages(proposed)
+      return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => ({
+        before: left[i] ?? '', proposed: right[i] ?? '',
+      })).filter(change => change.before !== change.proposed)
+    }
+  }
   const left = lines(before), right = lines(proposed)
   const { start, endLeft, endRight } = differingRange(left, right)
   const changes: { before: string; proposed: string }[] = []

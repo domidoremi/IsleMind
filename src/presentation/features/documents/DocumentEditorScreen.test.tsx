@@ -1866,6 +1866,74 @@ it.each(['edit', 'same-text route change', 'remount', 'retained navigation'] as 
   }
 })
 
+it('compares a captured answer and a retained review independently without fetching, sending or saving', async () => {
+  const f = fixture()
+  const originalText = 'Cost: 10\n---\nDay: Sunday'
+  const reviewed = 'Cost: 12\n---\nDay: Monday'
+  const body = 'Cost: 14\n---\nDay: Friday'
+  const reviewContext = { title: 'Report A', body: reviewed, acceptedAt: 10, sources: [f.source] }
+  const record = { ...f.durable(), title: 'Report B', body, origin: { ...f.durable().origin!, originalText }, reviewContext }
+  f.get.mockResolvedValueOnce(record)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const press = (id: string) => fireEvent.press(view.getByTestId(id))
+  const next = () => fireEvent.press(view.getByRole('button', { name: 'routing.next' }))
+  const change = () => ['before', 'proposed'].map(side => view.getByTestId('document-change-' + side).props.children)
+  try {
+    expect(view.queryByTestId('document-origin', { includeHiddenElements: true })).toBeNull()
+    await press('document-origin-toggle')
+    expect(view.queryByTestId('document-changes')).toBeNull()
+    await press('document-compare')
+    expect(view.getByText('1 / 2')).toBeVisible()
+    expect(change()).toEqual(['0', '4'])
+    expect(view.getByText('− documents.originTitle')).toBeVisible()
+    expect(view.getByText('+ documents.body')).toBeVisible()
+    await next()
+    expect(change()).toEqual(['Sun', 'Fri'])
+    await press('document-review-toggle')
+    expect(view.getByTestId('document-compare').props.accessibilityState.expanded).toBe(false)
+    await press('document-compare')
+    expect(view.getByText('1 / 3')).toBeVisible()
+    expect(change()).toEqual(['A', 'B'])
+    expect(view.getByText('+ documents.documentTitle')).toBeVisible()
+    await next()
+    expect(change()).toEqual(['2', '4'])
+    expect(view.getByText('− documents.review.title')).toBeVisible()
+    expect(view.getByTestId('document-review-body').props.children).toBe(reviewed)
+    expect(view.getByTestId('document-review-source-0').props.children).toBe(f.source.text)
+    await press('document-context-close')
+    await press('document-review-toggle')
+    expect(view.queryByTestId('document-changes')).toBeNull()
+    expect(view.getByTestId('document-body')).toHaveProp('value', body)
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('closes a snapshot comparison on edit, supports just a renamed title and hides the action for identical versions', async () => {
+  const f = fixture()
+  const { title, body } = f.durable()
+  f.get.mockResolvedValueOnce({ ...f.durable(), reviewContext: { title, body, acceptedAt: 10, sources: [f.source] } })
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await fireEvent.press(view.getByTestId('document-review-toggle'))
+    expect(view.queryByTestId('document-compare')).toBeNull()
+    const input = view.getByTestId('document-title')
+    await fireEvent.changeText(input, title + ' 2')
+    await fireEvent.press(view.getByTestId('document-compare'))
+    expect(view.getByTestId('document-change-proposed').props.children).toBe(' 2')
+    expect(view.queryByTestId('document-change-before')).toBeNull()
+    await fireEvent.changeText(input, title + ' 3')
+    expect(view.queryByTestId('document-changes')).toBeNull()
+    await fireEvent.changeText(input, title + ' 2')
+    expect(view.getByTestId('document-compare').props.accessibilityState.expanded).toBe(false)
+    await fireEvent.changeText(input, title)
+    expect(view.queryByTestId('document-compare')).toBeNull()
+    expect(view.getByText('documents.review.matches')).toBeVisible()
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('steps through local revision changes without rewriting, saving or resending either full text', async () => {
   const f = fixture()
   const before = '# 预算\r\n金额：100 元\r\n## 日期\r\n发货：周三\r\n保留的尾注'

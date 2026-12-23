@@ -8,6 +8,7 @@ import type { DocumentDraft } from '@/modules/documents'
 import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import type { DocumentSourceTab } from './documentEditorViewState'
 import { documentDateLabel } from './documentDatePresentation'
+import { DocumentRevisionComparison } from './DocumentRevisionComparison'
 
 export function DocumentSourceContext({ draft, tab, busy, onRemoveReview }: {
   draft: DocumentDraft
@@ -28,6 +29,8 @@ export function DocumentSourceContext({ draft, tab, busy, onRemoveReview }: {
     <Text selectable style={secondary}>{t('documents.review.notice')}</Text>
     <Text selectable style={secondary}>{t('documents.review.acceptedAt', { time: documentDateLabel(review.acceptedAt, i18n.language) })}</Text>
     <Text selectable style={secondary}>{t(draft.title === review.title && draft.body === review.body ? 'documents.review.matches' : 'documents.review.changed')}</Text>
+    <DocumentRevisionComparison source="review" before={review.body} proposed={draft.body}
+      titles={draft.title === review.title ? undefined : { before: review.title, proposed: draft.title }} />
     <Text selectable style={[typography.label, { color: colors.text }]}>{review.title}</Text>
     <Text selectable testID="document-review-body" style={body}>{review.body}</Text>
     {review.sources.map((source, index) => <View key={`${index}:${source.citationId}`} style={{ gap: 6 }}>
@@ -45,6 +48,7 @@ export function DocumentSourceContext({ draft, tab, busy, onRemoveReview }: {
     <Text selectable style={body}>{origin.conversationTitle} · {documentDateLabel(origin.messageTimestamp, i18n.language)}</Text>
     <Text selectable style={secondary}>{t(`documents.originStatus_${origin.messageStatus}`)}{origin.model ? ` · ${origin.model}` : ''}</Text>
     <Text selectable style={secondary}>{t(draft.body === origin.originalText ? 'documents.originUnchanged' : 'documents.originEdited')}</Text>
+    <DocumentRevisionComparison source="origin" before={origin.originalText} proposed={draft.body} />
     <IsleButton label={t('documents.openChat')} onPress={() => router.push({ pathname: '/chat/[id]', params: {
       id: encodeDynamicRouteParam(origin.conversationId), messageId: encodeURIComponent(origin.messageId), returnTo: 'documents',
     } })} />

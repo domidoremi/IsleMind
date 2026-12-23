@@ -70,9 +70,8 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
           <AppIcon name="close" size={18} color={colors.textSecondary} />
         </IslePressable>
       </View>
-      <View style={view.panel === 'sources' ? undefined : styles.hidden} accessibilityElementsHidden={view.panel !== 'sources'} importantForAccessibility={view.panel === 'sources' ? 'auto' : 'no-hide-descendants'}>
-        <DocumentSourceContext draft={draft} tab={view.sourceTab} busy={busy} onRemoveReview={onRemoveReview} />
-      </View>
+      {view.panel === 'sources' ? <DocumentSourceContext key={view.sourceTab} draft={draft} tab={view.sourceTab}
+        busy={busy} onRemoveReview={onRemoveReview} /> : null}
       <DocumentRevisionPanel key={routeKey} draft={draft} saved={saved} port={revision} disabled={busy}
         open={view.panel === 'revision'} embedded onAccept={onAccept}
         onInputFocus={onInputFocus} onInputBlur={onInputBlur} onInputLayout={onInputLayout} />

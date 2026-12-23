@@ -6,9 +6,11 @@ import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { DocumentContextToggle } from './DocumentEditorTools'
+import type { DocumentSourceTab } from './documentEditorViewState'
 import { describeRevisionChange, documentRevisionChanges } from './documentRevisionChanges'
 
 type Versions = { before: string; proposed: string }
+type Comparison = Versions & { source?: DocumentSourceTab; titles?: Versions }
 
 // Only the highlighted excerpt uses markers. The selectable originals stay exact.
 const whitespace: Record<string, string> = { ' ': '·', '\t': '⇥', '\r': '␍', '\n': '↵' }
@@ -16,26 +18,38 @@ function markWhitespace(text: string) {
   return text.trim() ? text : text.replace(/\s/g, char => whitespace[char] ?? 'U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'))
 }
 
-/** A local reading aid only. Both complete selectable texts remain below it. */
-export function DocumentRevisionComparison({ before, proposed }: Versions) {
+/** Never recompute a large comparison on each keystroke or reopen an old page on undo. */
+export function DocumentRevisionComparison(props: Comparison) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  if (before === proposed) return <Text>{t('chat.workspaceReviewUnitCount', { count: 0 })}</Text>
+  const [snapshot, setSnapshot] = useState<Comparison>()
+  const open = !!snapshot && snapshot.source === props.source && snapshot.before === props.before && snapshot.proposed === props.proposed
+    && snapshot.titles?.before === props.titles?.before && snapshot.titles?.proposed === props.titles?.proposed
+  if (snapshot && !open) setSnapshot(undefined)
+  if (props.before === props.proposed && !props.titles) {
+    return props.source ? null : <Text>{t('chat.workspaceReviewUnitCount', { count: 0 })}</Text>
+  }
   return <>
     <DocumentContextToggle testID="document-compare" label={t('skills.personalTemplates.compare.name')}
-      open={open} onPress={() => setOpen(value => !value)} />
-    {open ? <ChangeReader before={before} proposed={proposed} /> : null}
+      open={open} onPress={() => setSnapshot(current => current ? undefined : props)} />
+    {open ? <ChangeReader {...snapshot} /> : null}
   </>
 }
 
-function ChangeReader({ before, proposed }: Versions) {
+function ChangeReader({ before, proposed, source, titles }: Comparison) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
-  const changes = useMemo(() => documentRevisionChanges(before, proposed), [before, proposed])
+  const changes = useMemo(() => {
+    const body = documentRevisionChanges(before, proposed)
+    return titles ? [titles, ...body] : body
+  }, [before, proposed, titles])
   const [page, setPage] = useState(0)
   const reveal = useWebRevealFocus<Text>()
   const index = Math.min(page, changes.length - 1)
   const change = useMemo(() => describeRevisionChange(changes[index]), [changes, index])
+  const title = titles && index === 0
+  const previousLabel = source === 'origin' ? t('documents.originTitle') : source === 'review'
+    ? t('documents.review.title') + (title ? ' · ' + t('documents.documentTitle') : '') : t('documents.revision.before')
+  const nextLabel = source ? t(title ? 'documents.documentTitle' : 'documents.body') : t('documents.revision.proposed')
   function move(event: GestureResponderEvent, next: number) {
     // The pressed control becomes disabled at an edge. Keep keyboard focus in the pager.
     if (next === 0 || next === changes.length - 1) reveal.focusAfterKeyboardReveal(event, String(next))
@@ -54,7 +68,7 @@ function ChangeReader({ before, proposed }: Versions) {
       if (!text) return null
       return <View key={side} style={{ gap: 4 }}>
         <Text style={{ color: colors.textSecondary, fontWeight: '700' }}>
-          {side === 'before' ? '− ' : '+ '}{t(side === 'before' ? 'documents.revision.before' : 'documents.revision.proposed')}
+          {side === 'before' ? '− ' + previousLabel : '+ ' + nextLabel}
         </Text>
         <Text selectable style={{ color: colors.text }}>{change.prefix}<Text testID={'document-change-' + side}
           style={{ color: colors.ui.icon.accentForeground, backgroundColor: colors.ui.icon.accentBackground,
