@@ -1224,7 +1224,11 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       if (signal.aborted) return
       const text = await readRuntimeLogText()
       if (signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
-      if (await writeClipboardText(text || t('settings.runtimeLogEmpty')) !== true) throw new Error(t('chat.clipboardUnavailable'))
+      if (!text.trim()) {
+        dialog.toast({ title: t('settings.runtimeLogEmpty'), tone: 'amber' })
+        return
+      }
+      if (await writeClipboardText(text) !== true) throw new Error(t('chat.clipboardUnavailable'))
       if (!signal.aborted) dialog.toast({ title: t('settings.runtimeLogCopied'), tone: 'mint' })
     } catch (error) {
       if (!signal.aborted) dialog.toast({
@@ -1245,15 +1249,16 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       const logInfo = await getRuntimeLogInfo()
       if (signal.aborted) return
       if (!logInfo.exists || logInfo.size <= 0) {
-        await copyRuntimeLogTail(signal)
+        dialog.toast({ title: t('settings.runtimeLogEmpty'), tone: 'amber' })
         return
       }
-      if (await Sharing.isAvailableAsync()) {
-        if (signal.aborted) return
-        await Sharing.shareAsync(logInfo.path, { mimeType: 'application/json', dialogTitle: t('settings.runtimeLogShare') })
+      const available = await Sharing.isAvailableAsync()
+      if (signal.aborted) return
+      if (!available) {
+        dialog.toast({ title: t('settings.runtimeLogShareFailed'), tone: 'danger' })
         return
       }
-      await copyRuntimeLogTail(signal)
+      await Sharing.shareAsync(logInfo.path, { mimeType: 'application/json', dialogTitle: t('settings.runtimeLogShare') })
     } catch (error) {
       if (!signal.aborted) dialog.toast({
         title: t('settings.runtimeLogShareFailed'),

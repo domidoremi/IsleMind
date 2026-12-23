@@ -1516,6 +1516,54 @@ it.each(['success', 'false', 'reject'] as const)('confirms a runtime-log copy on
   if (outcome !== 'success') expect(mockDialog.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeLogCopied' }))
 })
 
+it.each(['', '  \n'])('does not copy an empty runtime log or its placeholder: %j', async text => {
+  mockRuntimeLogRead.mockResolvedValueOnce(text)
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  const copy = screen.getByRole('button', { name: 'settings.runtimeLogCopy' })
+  await fireEvent.press(copy)
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockDialog.toast.mock.calls).toEqual([[{ title: 'settings.runtimeLogEmpty', tone: 'amber' }]])
+  await fireEvent.press(copy)
+  expect(mockClipboardWrite).toHaveBeenCalledWith('runtime fixture')
+})
+
+it.each(['missing', 'empty', 'unavailable', 'rejected'] as const)('never copies a runtime log when sharing is %s', async reason => {
+  const empty = reason === 'missing' || reason === 'empty'
+  mockRuntimeLogInfo.mockResolvedValueOnce({ exists: reason !== 'missing', path: 'file:///runtime-fixture.json', size: empty ? 0 : 100 })
+  if (reason === 'rejected') {
+    mockRuntimeLogSharingAvailable.mockResolvedValueOnce(true)
+    mockRuntimeLogShare.mockRejectedValueOnce(new Error('share unavailable'))
+  }
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await openRuntimeLogDetails(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogShare' }))
+  expect(mockRuntimeLogRead).not.toHaveBeenCalled()
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(empty ? 0 : 1)
+  expect(mockRuntimeLogShare).toHaveBeenCalledTimes(reason === 'rejected' ? 1 : 0)
+  expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+    title: empty ? 'settings.runtimeLogEmpty' : 'settings.runtimeLogShareFailed', tone: empty ? 'amber' : 'danger',
+  }))
+  expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeEnabled()
+})
+
+it.each([false, true])('ignores a late runtime-log share capability after leaving: %s', async available => {
+  const sharing = deferred<boolean>()
+  mockRuntimeLogInfo.mockResolvedValueOnce({ exists: true, path: 'file:///runtime-fixture.json', size: 100 })
+  mockRuntimeLogSharingAvailable.mockReturnValueOnce(sharing.promise)
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await openRuntimeLogDetails(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogShare' }))
+  await waitFor(() => expect(mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(1))
+  await screen.unmount()
+  await act(() => sharing.resolve(available))
+  expect(mockRuntimeLogShare).not.toHaveBeenCalled()
+  expect(mockRuntimeLogRead).not.toHaveBeenCalled()
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockDialog.toast).not.toHaveBeenCalled()
+})
+
 it('retains a readable failure when runtime-log reading fails before clipboard access', async () => {
   mockRuntimeLogRead.mockRejectedValueOnce(new Error('log storage unavailable'))
   const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
@@ -1589,14 +1637,14 @@ it('silently ignores stale log-copy callbacks while an external Web writer owns 
   }
 })
 
-it.each(['log read', 'empty-file share fallback', 'unavailable-sharing fallback'] as const)(
-  'rechecks Web clipboard ownership after awaiting %s without queuing or failure feedback', async stage => {
+it.each(['log read', 'empty-file share', 'unavailable sharing'] as const)(
+  'keeps Web clipboard ownership independent of feedback after awaiting %s', async stage => {
     jest.replaceProperty(Platform, 'OS', 'web')
     const read = deferred<string>(), info = deferred<{ exists: boolean; path: string; size: number }>()
     const sharing = deferred<boolean>(), pending = deferred<boolean>()
     mockClipboardWrite.mockReturnValueOnce(pending.promise)
     if (stage === 'log read') mockRuntimeLogRead.mockReturnValueOnce(read.promise)
-    else if (stage === 'empty-file share fallback') mockRuntimeLogInfo.mockReturnValueOnce(info.promise)
+    else if (stage === 'empty-file share') mockRuntimeLogInfo.mockReturnValueOnce(info.promise)
     else {
       mockRuntimeLogInfo.mockResolvedValueOnce({ exists: true, path: 'file:///runtime-fixture.json', size: 100 })
       mockRuntimeLogSharingAvailable.mockReturnValueOnce(sharing.promise)
@@ -1610,7 +1658,7 @@ it.each(['log read', 'empty-file share fallback', 'unavailable-sharing fallback'
       } else {
         await openRuntimeLogDetails(screen)
         await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogShare' }))
-        await waitFor(() => expect(stage === 'empty-file share fallback' ? mockRuntimeLogInfo : mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(stage === 'empty-file share' ? mockRuntimeLogInfo : mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(1))
       }
       await act(() => { external = writeClipboardText('another source') })
       await act(async () => {
@@ -1623,13 +1671,16 @@ it.each(['log read', 'empty-file share fallback', 'unavailable-sharing fallback'
       expect(mockRuntimeLogRead).toHaveBeenCalledTimes(stage === 'log read' ? 1 : 0)
       expect(mockRuntimeLogShare).not.toHaveBeenCalled()
       expect(isWebClipboardWritePending()).toBe(true)
-      expect(mockDialog.toast).not.toHaveBeenCalled()
+      if (stage === 'log read') expect(mockDialog.toast).not.toHaveBeenCalled()
+      else expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+        title: stage === 'empty-file share' ? 'settings.runtimeLogEmpty' : 'settings.runtimeLogShareFailed',
+      }))
       expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeDisabled()
 
       await act(async () => { pending.resolve(true); await external })
       expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeEnabled()
       expect(mockClipboardWrite).toHaveBeenCalledTimes(1)
-      expect(mockDialog.toast).not.toHaveBeenCalled()
+      expect(mockDialog.toast).toHaveBeenCalledTimes(stage === 'log read' ? 0 : 1)
       await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
       await waitFor(() => expect(mockClipboardWrite).toHaveBeenCalledTimes(2))
       expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCopied', tone: 'mint' })
