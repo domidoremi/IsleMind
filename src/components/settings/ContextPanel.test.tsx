@@ -3,6 +3,7 @@ import { Platform } from 'react-native'
 import { ContextPanel } from './ContextPanel'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext } from './SettingsSection'
+import { WorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import type { KnowledgeDocument } from '@/types/contextContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { KnowledgeRepositoryConflictError, type KnowledgeDocumentRecord } from '@/modules/knowledge/contracts'
@@ -296,6 +297,38 @@ beforeEach(() => {
   mockRagEvaluation.mockReset().mockResolvedValue(ragRun)
   mockCacheClear.mockReset().mockResolvedValue(undefined)
   mockDiagnosticsProps = undefined
+})
+
+it('keeps retrieval profile labels readable and selection stable across viewport and font changes', async () => {
+  const page = (width: number, fontScale = 1) => (
+    <WorkspaceViewport value={{ width, height: 844, scale: 1, fontScale }}>
+      <SettingsEditBoundary>
+        <SettingsSectionContext.Provider value={{ target: 'rag-profile', register: () => undefined }}>
+          <ContextPanel providers={[]} section="context" />
+        </SettingsSectionContext.Provider>
+      </SettingsEditBoundary>
+    </WorkspaceViewport>
+  )
+  const screen = await render(page(412))
+  const profiles = () => screen.getAllByRole('button', { name: /^contextPanel[.]ragProfiles[.]/ })
+  const expectLayout = (flexBasis: `${number}%`, selected: string) => {
+    const cards = profiles()
+    expect(cards).toHaveLength(4)
+    for (const card of cards) expect(card).toHaveStyle({ flexBasis })
+    expect(cards.filter(card => card.props.accessibilityState.selected).map(card => card.props.accessibilityLabel))
+      .toEqual([`contextPanel.ragProfiles.${selected}`])
+  }
+  expectLayout('46%', 'balanced')
+  await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.ragProfiles.offline' }))
+  await screen.rerender(page(600))
+  expectLayout('22%', 'offline')
+  await screen.rerender(page(600, 1.5))
+  expectLayout('46%', 'offline')
+  await screen.rerender(page(390, 1.5))
+  expectLayout('100%', 'offline')
+  await screen.rerender(page(320))
+  expectLayout('46%', 'offline')
+  expect(mockUpdate.mock.calls).toEqual([[{ ragProfile: 'offline' }]])
 })
 
 it.each([

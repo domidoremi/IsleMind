@@ -222,7 +222,10 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   const lifetime = useSettingsLifetime()
   const motion = useMotionPreference(true)
   const { width, fontScale } = useWorkspaceViewport()
-  const compact = width / fontScale < 390
+  const scaledWidth = width / fontScale
+  const compact = scaledWidth < 390
+  const singleProfileColumn = scaledWidth < 320
+  const profileBasis = singleProfileColumn ? '100%' : scaledWidth < 600 ? '46%' : '22%'
   const settings = useSettingsStore((state) => state.settings)
   const updateSettings = useSettingsStore((state) => state.updateSettings)
   const getTavilyApiKey = useSettingsStore((state) => state.getTavilyApiKey)
@@ -1767,9 +1770,22 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800', marginTop: 10 }}>{t('contextPanel.ragProfile')}</Text>
         <SettingsSection id="rag-profile"><View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
           {(['fast', 'balanced', 'deep', 'offline'] as const).map((profile) => (
-            <IslePressable key={profile} haptic accessibilityLabel={t(`contextPanel.ragProfiles.${profile}`)} accessibilityState={{ selected: (settings.ragProfile ?? 'balanced') === profile }} onPress={() => updateSettings({ ragProfile: profile })} style={{ flexBasis: compact ? '46%' : '22%', flexGrow: 1, minHeight: 92, padding: 14, borderRadius: 14, gap: 12, borderWidth: 2, borderColor: (settings.ragProfile ?? 'balanced') === profile ? colors.primary : colors.ui.semantic.chrome.border, backgroundColor: colors.ui.semantic.surface.base }}>
+            <IslePressable
+              key={profile}
+              haptic
+              accessibilityRole="button"
+              accessibilityLabel={t(`contextPanel.ragProfiles.${profile}`)}
+              accessibilityState={{ selected: (settings.ragProfile ?? 'balanced') === profile }}
+              onPress={() => updateSettings({ ragProfile: profile })}
+              style={{
+                flexBasis: profileBasis, flexGrow: 1, padding: 14, borderRadius: 14, gap: 12, borderWidth: 2,
+                ...(singleProfileColumn ? { flexDirection: 'row', alignItems: 'center' } : { minHeight: 92 }),
+                borderColor: (settings.ragProfile ?? 'balanced') === profile ? colors.primary : colors.ui.semantic.chrome.border,
+                backgroundColor: colors.ui.semantic.surface.base,
+              }}
+            >
               <AppIcon name={({ fast: 'activity', balanced: 'layers', deep: 'search-check', offline: 'device' } as const)[profile]} color={colors.primary} size={26} />
-              <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>{t(`contextPanel.ragProfiles.${profile}`)}</Text>
+              <Text style={{ flexShrink: 1, color: colors.text, fontSize: 16, fontWeight: '700' }}>{t(`contextPanel.ragProfiles.${profile}`)}</Text>
             </IslePressable>
           ))}
         </View></SettingsSection>
