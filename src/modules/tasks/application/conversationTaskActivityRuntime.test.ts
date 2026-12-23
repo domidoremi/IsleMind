@@ -19,6 +19,73 @@ import { projectConversationTaskStatus } from './conversationTaskStatusProjectio
 
 beforeEach(() => clearConversationTaskActivitiesForTest())
 
+describe('observed activity expiry', () => {
+  const identity = { conversationId: 'chat', messageId: 'assistant' }
+  beforeEach(() => { jest.useFakeTimers({ now: 1000 }) })
+  afterEach(() => {
+    clearConversationTaskActivitiesForTest()
+    jest.useRealTimers()
+  })
+
+  test('shares a timer and releases it on pause, completion or last unsubscribe', () => {
+    const activity = startConversationTaskActivity(identity)
+    expect(jest.getTimerCount()).toBe(0)
+    const first = subscribeConversationTaskActivities(jest.fn())
+    const second = subscribeConversationTaskActivities(jest.fn())
+    expect(jest.getTimerCount()).toBe(1)
+    first()
+    expect(jest.getTimerCount()).toBe(1)
+    pauseConversationTaskActivityForMessage(identity.conversationId, identity.messageId)
+    expect(jest.getTimerCount()).toBe(0)
+    resumeConversationTaskActivityForMessage(identity.conversationId, identity.messageId)
+    expect(jest.getTimerCount()).toBe(1)
+    finishConversationTaskActivity(activity.id, 'done')
+    expect(jest.getTimerCount()).toBe(0)
+    startConversationTaskActivity(identity)
+    expect(jest.getTimerCount()).toBe(1)
+    second()
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  test('a replacement owner keeps overdue work alive even if the previous owner releases', () => {
+    startConversationTaskActivity(identity)
+    const onActivity = jest.fn()
+    subscribeConversationTaskActivities(onActivity)
+    const bind = (assistantRunId: string) => bindConversationTaskActivityCancellation({
+      ...identity, assistantRunId, requestCancellation: async () => 'cancelled',
+    })
+    const oldRelease = bind('old')
+    jest.advanceTimersByTime(CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1)
+    const release = bind('new')
+    oldRelease()
+    expect(jest.getTimerCount()).toBe(0)
+    expect(onActivity).not.toHaveBeenCalled()
+    release()
+    finishConversationTaskActivityForMessage(identity.conversationId, identity.messageId, 'done')
+    jest.advanceTimersByTime(1)
+    expect(onActivity).toHaveBeenCalledTimes(1)
+    expect(onActivity.mock.calls[0][0].activity.status).toBe('done')
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  test('settles simultaneous expirations before notifying readers and schedules the next deadline', () => {
+    startConversationTaskActivity(identity)
+    startConversationTaskActivity({ ...identity, messageId: 'second' })
+    jest.advanceTimersByTime(10)
+    startConversationTaskActivity({ ...identity, messageId: 'later' })
+    const observed: [string, number][] = []
+    subscribeConversationTaskActivities(({ activity }) => {
+      const remaining = listConversationTaskActivities().filter(isActiveConversationTaskActivity)
+      observed.push([activity.messageId, remaining.length])
+    })
+    jest.advanceTimersByTime(CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS + 1 - 10)
+    expect(observed).toEqual([['assistant', 1], ['second', 1]])
+    jest.advanceTimersByTime(10)
+    expect(observed).toEqual([['assistant', 1], ['second', 1], ['later', 0]])
+    expect(jest.getTimerCount()).toBe(0)
+  })
+})
+
 test('finishing an older activity preserves the current activity mapping for the same message', async () => {
   const identity = { conversationId: 'conversation-1', messageId: 'assistant-1' }
   const older = startConversationTaskActivity(identity, 1)

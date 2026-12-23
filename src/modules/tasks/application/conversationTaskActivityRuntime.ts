@@ -103,6 +103,7 @@ const cancellationBindings = new Map<string, ConversationTaskCancellationBinding
 // Keep the last owner token after release without retaining its authority.
 const cancellationOwners = new WeakMap<ConversationTaskActivityRecord, object>()
 const subscribers = new Set<ConversationTaskActivitySubscriber>()
+let staleTimer: ReturnType<typeof setTimeout> | undefined
 
 export function startConversationTaskActivity(
   input: ConversationTaskActivityStartInput,
@@ -129,7 +130,7 @@ export function startConversationTaskActivity(
   activities.set(activity.id, activity)
   bindMessageActivity(activity)
   pruneConversationTaskActivities()
-  publishConversationTaskActivityEvent('started', activity, now)
+  publishConversationTaskActivityEvents('started', [activity], now)
   return activity
 }
 
@@ -158,7 +159,7 @@ export function finishConversationTaskActivity(
   activities.set(id, next)
   unbindMessageActivity(next)
   pruneConversationTaskActivities()
-  publishConversationTaskActivityEvent('finished', next, now)
+  publishConversationTaskActivityEvents('finished', [next], now)
   return next
 }
 
@@ -191,7 +192,7 @@ export function pauseConversationTaskActivityForMessage(
   // Keep the message mapping for a later durable resume or terminal projection.
   // Paused observations are neither executing work nor terminal results.
   pruneConversationTaskActivities()
-  publishConversationTaskActivityEvent('paused', next, now)
+  publishConversationTaskActivityEvents('paused', [next], now)
   return next
 }
 
@@ -206,7 +207,7 @@ export function resumeConversationTaskActivityForMessage(
 
   const next: ConversationTaskActivityRecord = { ...current, status: 'running', updatedAt: now }
   activities.set(next.id, next)
-  publishConversationTaskActivityEvent('resumed', next, now)
+  publishConversationTaskActivityEvents('resumed', [next], now)
   return next
 }
 
@@ -222,8 +223,10 @@ export function subscribeConversationTaskActivities(
   subscriber: ConversationTaskActivitySubscriber,
 ): () => void {
   subscribers.add(subscriber)
+  if (subscribers.size === 1) scheduleStaleSweep()
   return () => {
     subscribers.delete(subscriber)
+    if (!subscribers.size) scheduleStaleSweep()
   }
 }
 
@@ -257,10 +260,12 @@ export function bindConversationTaskActivityCancellation(
   }
   cancellationBindings.set(activity.id, binding)
   cancellationOwners.set(activity, {})
+  scheduleStaleSweep()
 
   return () => {
     if (cancellationBindings.get(activity.id) === binding) {
       cancellationBindings.delete(activity.id)
+      scheduleStaleSweep()
     }
   }
 }
@@ -327,21 +332,42 @@ export async function cancelConversationTaskActivity(
   return cancellation.status === 'cancelled' ? 'durable-cancelled' : 'observational-cancelled'
 }
 
+// A live run owns its observation until completion or cancellation release.
+function staleBoundary(activity: ConversationTaskActivityRecord): number {
+  return isActiveConversationTaskActivity(activity) && !cancellationBindings.has(activity.id)
+    ? activity.updatedAt + CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS
+    : Infinity
+}
+
+// Only observed activity needs a wake-up. Other readers sweep on demand.
+function scheduleStaleSweep(): void {
+  if (staleTimer !== undefined) {
+    clearTimeout(staleTimer)
+    staleTimer = undefined
+  }
+  if (!subscribers.size) return
+
+  let boundary = Infinity
+  for (const activity of activities.values()) {
+    const candidate = staleBoundary(activity)
+    if (candidate < boundary) boundary = candidate
+  }
+  if (!Number.isFinite(boundary)) return
+  // Exactly at the boundary the activity is still valid.
+  const delay = Math.max(0, Math.floor(boundary) + 1 - Date.now())
+  staleTimer = setTimeout(() => {
+    staleTimer = undefined
+    if (!sweepStaleConversationTaskActivities()) scheduleStaleSweep()
+  }, Math.min(delay, 2_147_483_647))
+}
+
 export function sweepStaleConversationTaskActivities(
   now = Date.now(),
 ): number {
-  const staleBefore = now - CONVERSATION_TASK_ACTIVITY_ACTIVE_STALE_MS
-  let expired = 0
+  const expired: ConversationTaskActivityRecord[] = []
 
   for (const activity of activities.values()) {
-    if (
-      !isActiveConversationTaskActivity(activity)
-      || activity.updatedAt >= staleBefore
-      // A live run owns the activity until completion or cancellation release.
-      || cancellationBindings.has(activity.id)
-    ) {
-      continue
-    }
+    if (!(now > staleBoundary(activity))) continue
     const next: ConversationTaskActivityRecord = {
       ...activity,
       status: 'failed',
@@ -352,12 +378,15 @@ export function sweepStaleConversationTaskActivities(
     }
     activities.set(activity.id, next)
     unbindMessageActivity(next)
-    publishConversationTaskActivityEvent('finished', next, now)
-    expired += 1
+    expired.push(next)
   }
 
-  if (expired) pruneConversationTaskActivities()
-  return expired
+  // Subscribers read the list again. Settle the batch before notifying them.
+  if (expired.length) {
+    pruneConversationTaskActivities()
+    publishConversationTaskActivityEvents('finished', expired, now)
+  }
+  return expired.length
 }
 
 export function clearConversationTaskActivitiesForTest(): void {
@@ -365,6 +394,7 @@ export function clearConversationTaskActivitiesForTest(): void {
   activityIdByMessageKey.clear()
   cancellationBindings.clear()
   subscribers.clear()
+  scheduleStaleSweep()
 }
 
 export function isActiveConversationTaskActivity(
@@ -373,22 +403,25 @@ export function isActiveConversationTaskActivity(
   return activity.status === 'queued' || activity.status === 'running'
 }
 
-function publishConversationTaskActivityEvent(
+function publishConversationTaskActivityEvents(
   type: ConversationTaskActivityEvent['type'],
-  activity: ConversationTaskActivityRecord,
+  changed: readonly ConversationTaskActivityRecord[],
   emittedAt: number,
 ): void {
-  const event: ConversationTaskActivityEvent = {
-    schema: CONVERSATION_TASK_ACTIVITY_EVENT_SCHEMA,
-    type,
-    activity,
-    emittedAt,
-  }
-  for (const subscriber of subscribers) {
-    try {
-      subscriber(event)
-    } catch {
-      // Activity subscribers are observational and cannot affect Chat execution.
+  scheduleStaleSweep()
+  for (const activity of changed) {
+    const event: ConversationTaskActivityEvent = {
+      schema: CONVERSATION_TASK_ACTIVITY_EVENT_SCHEMA,
+      type,
+      activity,
+      emittedAt,
+    }
+    for (const subscriber of subscribers) {
+      try {
+        subscriber(event)
+      } catch {
+        // Activity subscribers are observational and cannot affect Chat execution.
+      }
     }
   }
 }
