@@ -15,8 +15,11 @@ const POSITION_BOOST = 90
 
 type SearchField = keyof typeof FIELD_WEIGHT
 type SearchFieldReader = [Exclude<SearchField, 'message'>, () => string | undefined]
-  | ['model', Generator<void, string>] | ['message', () => Message]
-type SearchMatch = { field: SearchField; preview: string; score: number }
+  | ['model', Generator<void, string>] | ['message', Message]
+type SearchMatch = { preview: string; score: number } & (
+  | { field: 'message'; messageId: string }
+  | { field: Exclude<SearchField, 'message'>; messageId?: never }
+)
 export type HistorySearchResult = SearchMatch & { conversation: ConversationRowData }
 
 const FIELD_LABEL: Record<SearchField, string> = {
@@ -70,20 +73,24 @@ function* scanConversation(fields: Iterable<SearchFieldReader>, query: string,
   translate: UserFacingErrorTranslate,
 ): Generator<void, SearchMatch | undefined> {
   let best: SearchMatch | undefined
-  for (const [field, read] of fields) {
+  for (const [field, source] of fields) {
     const weight = FIELD_WEIGHT[field]
     if (best && best.score >= weight + EXACT_BOOST + PREFIX_BOOST + POSITION_BOOST) {
       // All message fields share a weight and come last. Once none can outrank the winner, stop.
       if (field === 'message') break
       continue
     }
-    const text = field === 'message' ? (yield* scanHistoryMessageText(read(), translate))
-      : typeof read === 'function' ? read() : (yield* read)
+    const text = field === 'message' ? (yield* scanHistoryMessageText(source, translate))
+      : typeof source === 'function' ? source() : (yield* source)
     const match = yield* scanHistoryTextMatch(text, query)
     if (match) {
       const score = weight + (match.exact ? EXACT_BOOST : 0) + (match.offset === 0 ? PREFIX_BOOST : 0)
         + Math.max(0, POSITION_BOOST - match.offset)
-      if (!best || score > best.score) best = { field, score, preview: match.preview }
+      if (!best || score > best.score) {
+        best = field === 'message'
+          ? { field, score, preview: match.preview, messageId: source.id }
+          : { field, score, preview: match.preview }
+      }
     }
     // A single chat can contain many short fields that finish within one text slice.
     yield
@@ -103,8 +110,7 @@ function* conversationFields(conversation: Conversation, provider: AIProvider | 
   const { messages } = conversation
   const firstEnd = Math.min(FIRST_MESSAGE_COUNT, messages.length)
   const recentStart = Math.max(firstEnd, messages.length - RECENT_MESSAGE_COUNT)
-  const body = (index: number) => () => messages[index]
-  for (let index = 0; index < firstEnd; index++) yield ['message', body(index)]
-  for (let index = recentStart; index < messages.length; index++) yield ['message', body(index)]
-  for (let index = recentStart - 1; index >= firstEnd; index--) yield ['message', body(index)]
+  for (let index = 0; index < firstEnd; index++) yield ['message', messages[index]]
+  for (let index = recentStart; index < messages.length; index++) yield ['message', messages[index]]
+  for (let index = recentStart - 1; index >= firstEnd; index--) yield ['message', messages[index]]
 }

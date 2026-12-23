@@ -37,9 +37,14 @@ jest.mock('@/presentation/app-shell/AppNavigationContext', () => ({ useAppNaviga
 jest.mock('@/presentation/app-shell/AppNavigationButton', () => ({ AppNavigationButton: () => null }))
 jest.mock('@/presentation/layout/WorkspaceHeader', () => ({ WorkspaceHeader: () => null }))
 jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({ AnimatedNavigationTrigger: () => null }))
-jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ conversation }: { conversation: Conversation }) => {
+jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ conversation, focusMessageId }: { conversation: Conversation; focusMessageId?: string }) => {
   const { Text } = require('react-native')
-  return <Text testID="opened-history-conversation">{conversation.title}</Text>
+  const { useChatMessageFocus } = jest.requireActual<typeof import('@/components/chat/chatMessageFocus')>('@/components/chat/chatMessageFocus')
+  const { target } = useChatMessageFocus(conversation, focusMessageId)
+  return <>
+    <Text testID="opened-history-conversation">{conversation.title}</Text>
+    {focusMessageId ? <Text testID="opened-history-message">{JSON.stringify([target?.message.id, target?.rowId])}</Text> : null}
+  </>
 } }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: { children: React.ReactNode }) => children }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
@@ -274,8 +279,12 @@ it('browses lightweight older pages alongside live rows and opens the exact unlo
   expect(mockLoadHistorySearchPage).not.toHaveBeenCalled()
 })
 
-it.each(['browse', 'search'] as const)('opens an escaped legacy ID from history %s without selecting its decoded collision', async entry => {
+it.each(['browse', 'search', 'message'] as const)('opens an escaped legacy ID from history %s without selecting its decoded collision', async entry => {
   const original = record('chat%2Fpart', 'Imported percent-escape notes')
+  const retainedId = 'reply%2Fpart + #?&/旧'
+  const selectedId = 'reply/part + #?&/旧'
+  original.messages = [message(retainedId, 'Harbor light'), { ...message(selectedId, 'Revised'), answerVersionOf: retainedId }]
+  original.answerVersionSelections = { [retainedId]: selectedId }
   const collision = record('chat/part', 'Different slash notes')
   const { id, title, updatedAt } = original
   useChatStore.setState({ conversations: [collision], currentId: collision.id,
@@ -292,13 +301,17 @@ it.each(['browse', 'search'] as const)('opens an escaped legacy ID from history 
       'chat/[id]': ConversationRoute,
     }, { initialUrl: '/conversations' })
 
-    if (entry === 'search') {
-      await fireEvent.changeText(view.getByLabelText(searchLabel), 'escape')
+    if (entry !== 'browse') {
+      await fireEvent.changeText(view.getByLabelText(searchLabel), entry === 'message' ? 'Harbor light' : 'escape')
       await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalled())
     }
     await fireEvent.press(await view.findByRole('button', { name: original.title }))
     expect(await view.findByTestId('opened-history-conversation')).toHaveTextContent(original.title)
     await waitFor(() => expect(useChatStore.getState().currentId).toBe(original.id))
+    if (entry === 'message') {
+      expect(view.getByTestId('opened-history-message')).toHaveTextContent(JSON.stringify([retainedId, selectedId]))
+      expect(useChatStore.getState().conversations.find(item => item.id === id)?.answerVersionSelections).toEqual({ [retainedId]: selectedId })
+    } else expect(view.queryByTestId('opened-history-message')).toBeNull()
     expect(persistence.loadRecord).toHaveBeenCalledTimes(1)
     expect(persistence.loadRecord).toHaveBeenCalledWith(original.id, expect.any(AbortSignal))
     expect(loadHistoryPage).not.toHaveBeenCalled()
@@ -1017,6 +1030,32 @@ it('shows disabled matches in discovery order, then ranks them before honoring E
   expectBrowsingUnchanged()
 })
 
+it('opens the final ranked message on queued Enter and the chosen message on row press', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const first = { ...record('first', 'Orchard'), messages: [message('guide/1', 'Review the harvest timing')] }
+  const best = { ...record('best', 'Seasonal notes'), messages: [
+    { ...message('query%2F2', 'Harvest'), role: 'user' as const }, message('reply', 'Tomorrow'),
+  ] }
+  const finalPage = deferredPage()
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([first], searchNextCursor)).mockReturnValueOnce(finalPage.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'harvest')
+    expect(await screen.findByRole('button', { name: first.title })).toBeDisabled()
+    await fireEvent(input, 'submitEditing')
+    expect(router.push).not.toHaveBeenCalled()
+    await act(async () => { finalPage.resolve(searchPage([best])) })
+    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: best.id, messageId: 'query%252F2', returnTo: 'history' } })
+    await fireEvent.press(screen.getByRole('button', { name: first.title }))
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/chat/[id]', params: { id: first.id, messageId: 'guide%2F1', returnTo: 'history' } })
+    expectBrowsingUnchanged()
+  } finally {
+    platform.restore()
+  }
+})
+
 it('caps the preview without truncating the final ranked results', async () => {
   const previewMatches = Array.from({ length: 24 }, (_, index) => record(`preview-${index}`, `Archived notes ${index + 1}`))
   const laterMatch = record('exact-match', 'Archived')
@@ -1235,7 +1274,7 @@ it('does not carry a pending Enter to matches ranked in a different app language
 
     await fireEvent(input, 'submitEditing')
     expect(router.push).toHaveBeenCalledTimes(1)
-    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: notes.id, returnTo: 'history' } })
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: notes.id, messageId: 'notes-reply', returnTo: 'history' } })
     expectBrowsingUnchanged()
   } finally {
     await mockHistoryI18n.changeLanguage('en')

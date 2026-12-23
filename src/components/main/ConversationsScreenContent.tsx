@@ -638,11 +638,14 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     }
   }, [active, conversations.length, requestRelativeTimeRefresh])
 
-  const navigateToChat = useCallback((conversationId?: string) => {
+  const navigateToChat = useCallback((conversationId?: string, messageId?: string) => {
     if (conversationId) {
       router.push({
         pathname: '/chat/[id]',
-        params: { id: encodeConversationRouteParam(conversationId), returnTo: 'history' },
+        params: {
+          id: encodeConversationRouteParam(conversationId), returnTo: 'history',
+          ...(messageId ? { messageId: encodeURIComponent(messageId) } : {}),
+        },
       })
       return
     }
@@ -667,8 +670,10 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     setSearchInputFocused(false)
     // An unloaded row is selected by the focused detail route after its addressed read succeeds.
     if (useChatStore.getState().conversations.some(conversation => conversation.id === id)) select(id)
-    navigateToChat(id)
-  }, [navigateToChat, select])
+    // Press and Enter share the winning excerpt, never a preview index from before ranking.
+    const match = searchResults.find(result => result.conversation.id === id)
+    navigateToChat(id, match?.messageId)
+  }, [navigateToChat, searchResults, select])
 
   const keepRenameInputVisible = useCallback((index: number) => {
     clearRenameFocusFrame()

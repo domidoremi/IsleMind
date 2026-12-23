@@ -56,8 +56,23 @@ it('yields repeatedly within one conversation before reaching a match after thou
   let result = scan.next()
   while (!result.done) result = scan.next()
   expect(reachedTarget).toBe(true)
-  expect(result.value).toMatchObject([{ conversation: { id: conversation.id }, field: 'message', preview: target }])
+  expect(result.value).toMatchObject([{ conversation: { id: conversation.id }, field: 'message', messageId: 'message-2', preview: target }])
   expect(result.value[0].conversation).not.toHaveProperty('messages')
+})
+
+it('binds the winning excerpt to just its source ID, including ties and metadata-only results', () => {
+  const conversation = thread([
+    { ...assistant('Consider the lighthouse option'), id: 'early', role: 'user' },
+    { ...assistant('Unrelated'), id: 'version-1', responseText: 'Lighthouse' },
+    { ...assistant('Lighthouse'), id: 'version-2', answerVersionOf: 'version-1' },
+  ])
+  const [match] = search(conversation, 'lighthouse').results
+  expect(match).toMatchObject({ field: 'message', messageId: 'version-1', preview: 'Lighthouse' })
+  expect(match).not.toHaveProperty('message')
+  expect(search(conversation, 'consider').results[0]).toMatchObject({ field: 'message', messageId: 'early' })
+  const [title] = search({ ...conversation, title: 'Lighthouse' }, 'lighthouse').results
+  expect(title.field).toBe('title')
+  expect(title).not.toHaveProperty('messageId')
 })
 
 it('does not expose persisted diagnostic output as a search result or a row preview', () => {
