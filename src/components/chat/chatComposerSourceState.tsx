@@ -15,7 +15,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { Settings, SettingsModelDisplayAlias } from '@/types/settingsContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 
-import { buildComposerCommands, buildComposerReferences, collectSkillVariableDefaults, orderComposerReferences } from './chatComposerData'
+import { buildComposerCommands, buildComposerMemoryReferences, buildComposerReferences, collectSkillVariableDefaults, orderComposerReferences } from './chatComposerData'
 import { invalidateComposerSourceCache, loadComposerSourceSnapshot, type ComposerSourceSnapshot } from './chatComposerSourceCache'
 import { providerHasSpecificPolicyModel, type ModelAccessSettings } from './chatModelSelection'
 import { SkillVariableDialogBody } from './SkillVariableDialogBody'
@@ -273,9 +273,10 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
   )
 
   const memoryItems = useComposerMemoryWindow(memories, runtimeConversation?.id)
-  const referenceMemories = useMemo(() => settings.memoryEnabled === true
-    ? memoryItems.filter(item => item.status === 'active')
-    : [], [memoryItems, settings.memoryEnabled])
+  const referenceHistory = runtimeConversation?.commandRefs
+  const memoryReferences = useMemo(() => active && settings.memoryEnabled === true
+    ? buildComposerMemoryReferences(memoryItems, referenceHistory)
+    : [], [active, memoryItems, referenceHistory, settings.memoryEnabled])
   const target = runtimeConversation ?? options.setup?.setupConversation
   const knowledgeMode = target?.resourceScopeOverride?.knowledge
   const knowledgeSources = target?.knowledgeSources ?? (knowledgeMode === 'selected' ? undefined : target?.skillSnapshot?.knowledgeSources)
@@ -288,17 +289,16 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       providers,
       skills: selectableSkills,
       knowledgeDocuments: referenceDocuments,
-      memoryItems: referenceMemories,
       settings: modelAccessSettings,
       modelDisplayAliases: settings.modelDisplayAliases,
       providerFallbackName: t('providerSettings.customProvider'),
       hasRules: modelAccessHasRules || hasProviderModelAccessRules(modelAccessSettings),
     }),
-    [active, referenceDocuments, referenceMemories, modelAccessHasRules, modelAccessSettings, providers, selectableSkills, settings.modelDisplayAliases, t]
+    [active, referenceDocuments, modelAccessHasRules, modelAccessSettings, providers, selectableSkills, settings.modelDisplayAliases, t]
   )
   const composerReferences = useMemo(
-    () => orderComposerReferences(availableReferences, runtimeConversation?.commandRefs),
-    [availableReferences, runtimeConversation?.commandRefs],
+    () => orderComposerReferences([...availableReferences, ...memoryReferences], referenceHistory),
+    [availableReferences, memoryReferences, referenceHistory],
   )
 
   useEffect(() => {

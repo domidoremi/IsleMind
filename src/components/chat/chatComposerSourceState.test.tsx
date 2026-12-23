@@ -255,6 +255,26 @@ describe('memory validity in a retained chat', () => {
     await view.unmount()
   })
 
+  it('keeps an eligible recent memory in the bounded @ list after newer memories fill it', async () => {
+    const newer = Array.from({ length: 22 }, (_, index) => ({ ...memo, id: 'new-' + index }))
+    const recent = { ...memo, id: 'recent', validUntil: 1100 }
+    jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([
+      ...newer, recent,
+      { ...memo, id: 'pending', status: 'pending' },
+      { ...memo, id: 'outside', scope: { kind: 'conversation', id: 'other-chat' } },
+    ])
+    const commandRefs = ['pending', 'outside', 'recent'].map(id => ({ id, type: 'memory' as const }))
+    const props = { ...options(), runtimeConversation: { ...conversation, commandRefs } }
+    const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+    const references = () => view.result.current.composerReferences.map(item => item.id)
+    try {
+      expect(references()).toEqual([recent.id, ...newer.slice(0, 19).map(item => item.id)])
+      await act(() => jest.advanceTimersByTime(100))
+      expect(references()).toEqual(newer.slice(0, 20).map(item => item.id))
+      expect(knowledgeRepository.listMemories).toHaveBeenCalledTimes(1)
+    } finally { await view.unmount() }
+  })
+
   it('rechecks on foreground after suspension or a clock change and releases the listener on chat switch', async () => {
     const listeners = new Set<(state: AppStateStatus) => void>()
     const change = (state: AppStateStatus) => act(() => {

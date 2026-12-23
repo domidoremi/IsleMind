@@ -19,6 +19,7 @@ import { resolveChatModelDisplayName } from './chatIdentityPresentation'
 import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 
 const COMPOSER_REFERENCE_MODEL_LIMIT = 12
+const COMPOSER_REFERENCE_MEMORY_LIMIT = 20
 export const COMPOSER_REFERENCE_HISTORY_LIMIT = 12
 
 export function buildComposerCommands({
@@ -54,7 +55,6 @@ export function buildComposerReferences({
   providers,
   skills,
   knowledgeDocuments,
-  memoryItems,
   settings,
   modelDisplayAliases,
   providerFallbackName,
@@ -63,7 +63,6 @@ export function buildComposerReferences({
   providers: AIProvider[]
   skills: SkillDefinition[]
   knowledgeDocuments: KnowledgeDocument[]
-  memoryItems: MemoryItem[]
   settings: ModelAccessSettings
   modelDisplayAliases?: readonly SettingsModelDisplayAlias[]
   providerFallbackName: string
@@ -106,14 +105,30 @@ export function buildComposerReferences({
     value: document.sourceUri ?? document.id,
     metadata: { chunkCount: document.chunkCount },
   }))
-  const memoryRefs = memoryItems.slice(0, 20).map((memory) => ({
+  return [...providerRefs, ...modelRefs, ...skillRefs, ...knowledgeRefs]
+}
+
+export function buildComposerMemoryReferences(memoryItems: MemoryItem[], history: Conversation['commandRefs']): CommandReference[] {
+  const recentIds = new Set(history?.slice(0, COMPOSER_REFERENCE_HISTORY_LIMIT)
+    .flatMap(item => item?.type === 'memory' ? [item.id] : []))
+  const candidates: { memory: MemoryItem; recent: boolean }[] = []
+  let recentCount = 0
+  // A live recent memory can reserve a slot beyond the newest sample, without widening search.
+  for (const memory of memoryItems) {
+    if (memory.status !== 'active') continue
+    const recent = recentIds.delete(memory.id)
+    if (recent) recentCount += 1
+    if (recent || candidates.length < COMPOSER_REFERENCE_MEMORY_LIMIT) candidates.push({ memory, recent })
+    if (!recentIds.size && candidates.length >= COMPOSER_REFERENCE_MEMORY_LIMIT) break
+  }
+  let remainingNewestSlots = COMPOSER_REFERENCE_MEMORY_LIMIT - recentCount
+  return candidates.filter(({ recent }) => recent || remainingNewestSlots-- > 0).map(({ memory }) => ({
     id: memory.id,
-    type: 'memory' as const,
+    type: 'memory',
     label: memory.content.slice(0, 36),
     value: memory.content,
     metadata: { status: memory.status },
   }))
-  return [...providerRefs, ...modelRefs, ...skillRefs, ...knowledgeRefs, ...memoryRefs]
 }
 
 export function orderComposerReferences(references: CommandReference[], history: Conversation['commandRefs']): CommandReference[] {
