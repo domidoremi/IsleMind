@@ -81,6 +81,7 @@ export function SettingsThemeAccentControl({ value, draftRef, onChange, onRawDir
   const preview = useMemo(() => getColors(mode, canonicalThemeId, undefined, normalized ?? value), [mode, canonicalThemeId, normalized, value])
   const setText = (text: string) => {
     if (disabled) return
+    setValidated(false)
     draftRef.current.text = text
     // Preserve each edit even when the text changes back before React renders.
     readRawSnapshot()
@@ -138,7 +139,7 @@ export function SettingsThemeAccentControl({ value, draftRef, onChange, onRawDir
             value={draft}
             onChangeText={setText}
             onFocus={() => setValidated(false)}
-            onBlur={() => setValidated(Boolean(draft.trim()))}
+            onBlur={() => setValidated(Boolean(readRawSnapshot().text.trim()))}
             onSubmitEditing={apply}
             submitBehavior="submit"
             // RN Web 0.21 still reads the legacy prop; Enter must not blur there.
