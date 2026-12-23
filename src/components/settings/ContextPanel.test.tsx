@@ -2422,10 +2422,45 @@ it.each(['ready', 'error'] as const)('lets knowledge filters close and reopen wi
   expect(disclosure().props.accessibilityState.expanded).toBe(false)
   expect(screen.getByLabelText('contextPanel.knowledgeFilter').props.value).toBe('QA')
   expect(screen.getByTestId('knowledge-filter-summary')).toBeTruthy()
+  expect(screen.getAllByText('contextPanel.knowledgeFilterSummary')).toHaveLength(1)
+  expect(screen.getByText('contextPanel.knowledgeToolsCollapsedDetail')).toBeTruthy()
   expect(screen.getByText('QA knowledge')).toBeTruthy()
   await fireEvent.press(disclosure())
   expect(screen.getByLabelText('contextPanel.knowledgeFilter').props.value).toBe('QA')
   if (status === 'error') expect(screen.getByTestId('knowledge-readiness-warning')).toBeTruthy()
+})
+
+it('does not hide a new import behind the filters of a library emptied by a single deletion', async () => {
+  mockDocuments.mockResolvedValue([reviewedDocument()])
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByTestId('knowledge-search'), 'Reviewed')
+  await fireEvent.press(screen.getByLabelText('contextPanel.statusFocusReady'))
+  expect(screen.getByText('Reviewed document')).toBeTruthy()
+  mockDocuments.mockResolvedValue([])
+  await fireEvent.press(await assetButton(screen, 'common.delete'))
+  expect(await screen.findByText('contextPanel.noKnowledgeFiles')).toBeTruthy()
+  expect(screen.queryByTestId('knowledge-search')).toBeNull()
+
+  mockDocuments.mockResolvedValue([{ ...reviewedDocument(), id: 'new', title: 'Fresh notes', status: 'extracting', chunkCount: 0 }])
+  await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
+  expect(await screen.findByText('Fresh notes')).toBeTruthy()
+  expect(screen.getByTestId('knowledge-search')).toHaveProp('value', '')
+  expect(screen.queryByTestId('knowledge-filter-summary')).toBeNull()
+})
+
+it.each(['common.delete', 'contextPanel.clearTitle'])('retains filters if a failed readback after %s finds other documents on retry', async action => {
+  const other = { ...reviewedDocument(), id: 'other', title: 'Other notes' }
+  mockDocuments.mockResolvedValue(action === 'common.delete' ? [reviewedDocument(), other] : [reviewedDocument()])
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByTestId('knowledge-search'), 'Reviewed')
+  mockDocuments.mockRejectedValueOnce(new Error('readback unavailable')).mockResolvedValue([other])
+  await fireEvent.press(await assetButton(screen, action))
+  await fireEvent.press(await screen.findByRole('button', { name: 'common.retry' }))
+  expect(await screen.findByTestId('knowledge-filter-empty')).toBeTruthy()
+  expect(screen.getByTestId('knowledge-search')).toHaveProp('value', 'Reviewed')
+  await fireEvent.press(screen.getByLabelText('contextPanel.clearKnowledgeFilters'))
+  expect(screen.getByText('Other notes')).toBeTruthy()
+  expect(action === 'common.delete' ? mockDocumentDelete : mockDocumentClear).toHaveBeenCalledTimes(1)
 })
 
 it('serializes memory writes and keeps persistence failure retryable instead of claiming success', async () => {

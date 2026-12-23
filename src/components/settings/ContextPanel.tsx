@@ -600,6 +600,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         setEmbeddingJobs({ running: jobs.running, error: jobs.error })
         setIndexingJobs(debug.indexingJobs)
         setRagLogs(debug.evaluations)
+        if (!documentItems.length) resetKnowledgeAssetView()
         setCatalogState('ready')
         assetReadbackRequiredRef.current = false
         setAssetReadbackRequired(false)
@@ -2030,8 +2031,6 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         emptyVisible={!documents.length}
         onClear={() => mutateAssets(async signal => {
           await clearKnowledge(documents, signal)
-          if (signal.aborted) return
-          resetKnowledgeAssetView()
           await refreshAfterAssetWrite(signal)
         })}
       >
@@ -2060,9 +2059,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
                 ) : null}
             <ContextDisclosureRow
               title={t('contextPanel.knowledgeTools')}
-              detail={hasKnowledgeFilters
-                ? t('contextPanel.knowledgeFilterSummary', { count: filteredDocuments.length, total: documents.length })
-                : t('contextPanel.knowledgeToolsCollapsedDetail', { ready: knowledgeStatusCounts.ready, failed: knowledgeStatusCounts.failed, empty: knowledgeStatusCounts.empty })}
+              detail={t('contextPanel.knowledgeToolsCollapsedDetail', { ready: knowledgeStatusCounts.ready, failed: knowledgeStatusCounts.failed, empty: knowledgeStatusCounts.empty })}
               icon={<AppIcon name="filter" color={colors.textTertiary} size={15} />}
               open={knowledgeToolsVisible}
               onPress={() => setKnowledgeToolsOpen(!knowledgeToolsVisible)}
