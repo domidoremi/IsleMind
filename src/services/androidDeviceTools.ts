@@ -422,7 +422,7 @@ async function runAndroidTool(toolName: string, args: Record<string, unknown>, o
       execution = inspectApkTool(args)
       break
     case 'android.apk.open_installer':
-      execution = openApkInstallerTool(args)
+      execution = openApkInstallerTool(args, options.signal)
       break
     case 'android.storage.audit':
       execution = auditStorageTool()
@@ -434,13 +434,13 @@ async function runAndroidTool(toolName: string, args: Record<string, unknown>, o
       execution = clearAppCacheTool(options)
       break
     case 'android.alarm.open_create_intent':
-      execution = openAlarmTool(args)
+      execution = openAlarmTool(args, options.signal)
       break
     case 'android.calendar.open_create_event':
-      execution = openCalendarEventTool(args)
+      execution = openCalendarEventTool(args, options.signal)
       break
     case 'android.reminder.open_create_todo':
-      execution = openReminderTool(args)
+      execution = openReminderTool(args, options.signal)
       break
     case 'android.notifications.open_settings':
       execution = openNotificationSettingsTool(args, options.openStatusNotificationSettings)
@@ -705,7 +705,7 @@ async function inspectApkTool(args: Record<string, unknown>): Promise<AndroidToo
   })
 }
 
-async function openApkInstallerTool(args: Record<string, unknown>): Promise<AndroidToolExecution> {
+async function openApkInstallerTool(args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<AndroidToolExecution> {
   assertAndroid()
   const apkUri = requireAndroidUri(args.apkUri, 'apkUri')
   if (!looksLikeApkUri(apkUri)) {
@@ -731,7 +731,7 @@ async function openApkInstallerTool(args: Record<string, unknown>): Promise<Andr
       },
       label: 'view-package-archive',
     },
-  ], 'Android package installer could not be opened for this APK URI.')
+  ], 'Android package installer could not be opened for this APK URI.', signal)
   return jsonExecution({
     installerOpened: true,
     apkUri,
@@ -842,7 +842,7 @@ async function clearAppCacheTool(options: AndroidDeviceToolOptions = {}): Promis
   })
 }
 
-async function openAlarmTool(args: Record<string, unknown>): Promise<AndroidToolExecution> {
+async function openAlarmTool(args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<AndroidToolExecution> {
   assertAndroid()
   const hour = readInteger(args.hour, -1, 0, 23)
   const minutes = readInteger(args.minutes, -1, 0, 59)
@@ -927,7 +927,7 @@ async function openAlarmTool(args: Record<string, unknown>): Promise<AndroidTool
       },
       label: 'deskclock-launcher',
     },
-  ], 'Android Clock could not be opened for alarm creation.')
+  ], 'Android Clock could not be opened for alarm creation.', signal)
   const directRequest = launchMetadata.attempt.startsWith('set-alarm-direct')
   const requiresExternalConfirmation = !directRequest
   const payload = {
@@ -959,7 +959,7 @@ async function openAlarmTool(args: Record<string, unknown>): Promise<AndroidTool
   )
 }
 
-async function openCalendarEventTool(args: Record<string, unknown>): Promise<AndroidToolExecution> {
+async function openCalendarEventTool(args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<AndroidToolExecution> {
   assertAndroid()
   const title = requireNonEmptyString(args.title, 'title')
   const beginTimeMs = readTimestamp(args.beginTimeMs, args.beginTimeIso, Date.now())
@@ -994,7 +994,7 @@ async function openCalendarEventTool(args: Record<string, unknown>): Promise<And
       },
       label: 'calendar-edit',
     },
-  ], 'Android Calendar could not be opened for event creation.')
+  ], 'Android Calendar could not be opened for event creation.', signal)
   const payload = {
     opened: true,
     target: 'calendar-event',
@@ -1011,7 +1011,7 @@ async function openCalendarEventTool(args: Record<string, unknown>): Promise<And
   })
 }
 
-async function openReminderTool(args: Record<string, unknown>): Promise<AndroidToolExecution> {
+async function openReminderTool(args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<AndroidToolExecution> {
   assertAndroid()
   const title = requireNonEmptyString(args.title, 'title')
   const dueTimeMs = readTimestamp(args.dueTimeMs, args.dueTimeIso, Date.now())
@@ -1045,7 +1045,7 @@ async function openReminderTool(args: Record<string, unknown>): Promise<AndroidT
       },
       label: 'calendar-todo-edit',
     },
-  ], 'Android Calendar could not be opened for to-do creation.')
+  ], 'Android Calendar could not be opened for to-do creation.', signal)
   const payload = {
     opened: true,
     target: 'calendar-todo',
@@ -1112,14 +1112,17 @@ interface AndroidIntentLaunchAttempt {
 
 async function launchAndroidIntentWithFallback(
   attempts: AndroidIntentLaunchAttempt[],
-  failureMessage: string
+  failureMessage: string,
+  signal: AbortSignal | undefined
 ): Promise<{ attempt: string }> {
   const errors: string[] = []
   for (const attempt of attempts) {
+    throwIfAndroidToolCancelled(signal)
     try {
       await IntentLauncher.startActivityAsync(attempt.action, attempt.params)
       return { attempt: attempt.label }
     } catch (error) {
+      throwIfAndroidToolCancelled(signal)
       errors.push(`${attempt.label}: ${errorMessageFrom(error)}`)
     }
   }

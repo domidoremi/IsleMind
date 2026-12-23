@@ -1,5 +1,6 @@
 import { Platform } from 'react-native'
 import * as FileSystem from 'expo-file-system/legacy'
+import * as IntentLauncher from 'expo-intent-launcher'
 import type { AndroidFileOperationReceipt } from '@/platform/native/androidFileOperations'
 import { freezeTaskEffectIntent, freezeTaskEffectReceipt, type TaskEffectRecorder } from '@/modules/tasks'
 import { validateToolInputSchema } from '@/modules/integrations'
@@ -15,7 +16,11 @@ jest.mock('@/platform/native/androidFileOperations', () => ({
   }, isAvailable: () => mockAvailable() }),
 }))
 jest.mock('@/platform/native/runtimeLog', () => ({ appendRuntimeLog: jest.fn(async () => undefined) }))
-jest.mock('expo-file-system/legacy', () => ({ StorageAccessFramework: { requestDirectoryPermissionsAsync: jest.fn() } }))
+jest.mock('expo-file-system/legacy', () => ({
+  StorageAccessFramework: { requestDirectoryPermissionsAsync: jest.fn() },
+  getContentUriAsync: jest.fn(),
+}))
+jest.mock('expo-intent-launcher', () => ({ startActivityAsync: jest.fn() }))
 jest.mock('@/i18n/service', () => ({ st: (_key: string, _args: unknown, fallback: string) => fallback }))
 
 import { executeAndroidDeviceTool as executeTool, listAndroidDeviceToolManifests } from './androidDeviceTools'
@@ -31,11 +36,18 @@ const success = (action: string, targetUri = `${root}/document/destination`): An
   data: action === 'mkdir' ? { ok: true, status: 'created', uri: targetUri }
     : { ok: true, status: 'done', action, targetUri },
 })
-const tool = (name = 'apply_operations') => listAndroidDeviceToolManifests().find(value => value.name === `android.files.${name}`)!
+function manifestFor(name: string) {
+  const manifest = listAndroidDeviceToolManifests().find(item => item.name === name)
+  if (!manifest) throw new Error('Missing tool: ' + name)
+  return manifest
+}
+const tool = (name = 'apply_operations') => manifestFor(`android.files.${name}`)
+const launch = jest.mocked(IntentLauncher.startActivityAsync)
 
 beforeEach(() => {
   Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true })
   mockExecute.mockReset()
+  launch.mockReset().mockResolvedValue({ resultCode: -1 })
   mockRequest = 0
   mockAvailable.mockReturnValue(true)
   let pending: string | undefined
@@ -66,6 +78,75 @@ test('scan forwards cooperative cancellation', async () => {
   const controller = new AbortController()
   await executeAndroidDeviceTool(tool('scan'), { directoryUri: root }, { signal: controller.signal })
   expect(mockExecute).toHaveBeenCalledWith('scan', expect.objectContaining({ directoryUri: root }), controller.signal)
+})
+
+test.each([
+  { name: 'android.alarm.open_create_intent', args: { hour: 8, minutes: 30 } },
+  { name: 'android.apk.open_installer', args: { apkUri: 'content://downloads/document/fixture.apk' } },
+])('$name stops before a fallback if cancelled during launch', async ({ name, args }) => {
+  const first = Promise.withResolvers<IntentLauncher.IntentLauncherResult>()
+  launch.mockReturnValueOnce(first.promise)
+  const controller = new AbortController()
+  const result = executeAndroidDeviceTool(manifestFor(name), args, { signal: controller.signal })
+  expect(launch).toHaveBeenCalledTimes(1)
+  controller.abort()
+  first.reject(new Error('No matching activity'))
+  expect((await result).observation).toMatchObject({ ok: false, status: 'skipped', errorCode: 'cancelled' })
+  expect(launch).toHaveBeenCalledTimes(1)
+})
+
+test('does not open the installer if cancelled while preparing a file URI', async () => {
+  const uri = Promise.withResolvers<string>()
+  jest.mocked(FileSystem.getContentUriAsync).mockReturnValueOnce(uri.promise)
+  const controller = new AbortController()
+  const apkUri = 'file:///downloads/fixture.apk'
+  const result = executeAndroidDeviceTool(manifestFor('android.apk.open_installer'), { apkUri }, { signal: controller.signal })
+  expect(FileSystem.getContentUriAsync).toHaveBeenCalledWith(apkUri)
+  controller.abort()
+  uri.resolve('content://downloads/document/fixture.apk')
+  expect((await result).observation).toMatchObject({ ok: false, status: 'skipped', errorCode: 'cancelled' })
+  expect(launch).not.toHaveBeenCalled()
+})
+
+describe.each(['android.calendar.open_create_event', 'android.reminder.open_create_todo'])('%s', name => {
+  function startInsert() {
+    const controller = new AbortController()
+    const insert = Promise.withResolvers<IntentLauncher.IntentLauncherResult>()
+    launch.mockReturnValueOnce(insert.promise)
+    const result = executeAndroidDeviceTool(manifestFor(name), { title: 'Meeting' }, { signal: controller.signal })
+    expect(launch).toHaveBeenNthCalledWith(1, 'android.intent.action.INSERT', expect.anything())
+    return { controller, insert, result }
+  }
+
+  test('does not launch EDIT after cancellation while INSERT was pending', async () => {
+    const { controller, insert, result } = startInsert()
+    controller.abort()
+    insert.reject(new Error('No INSERT handler'))
+    const { observation } = await result
+    expect(launch).toHaveBeenCalledTimes(1)
+    expect(observation).toMatchObject({ ok: false, status: 'skipped', errorCode: 'cancelled' })
+    expect(observation.metadata?.opened).toBeUndefined()
+  })
+
+  test('falls back to EDIT without claiming the system saved the entry', async () => {
+    const { insert, result } = startInsert()
+    insert.reject(new Error('No INSERT handler'))
+    const { observation } = await result
+    expect(launch).toHaveBeenCalledTimes(2)
+    expect(launch).toHaveBeenNthCalledWith(2, 'android.intent.action.EDIT', expect.anything())
+    expect(observation).toMatchObject({ ok: true, metadata: { opened: true, requiresExternalConfirmation: true,
+      androidOperationAudit: { confirmationState: 'system-confirmation-opened' } } })
+  })
+
+  test('preserves the handoff receipt if INSERT opened despite cancellation', async () => {
+    const { controller, insert, result } = startInsert()
+    controller.abort()
+    insert.resolve({ resultCode: -1 })
+    const { observation } = await result
+    expect(launch).toHaveBeenCalledTimes(1)
+    expect(observation).toMatchObject({ ok: false, errorCode: 'cancelled', metadata: {
+      opened: true, requiresExternalConfirmation: true } })
+  })
 })
 
 test('only directory access enters the host-owned system picker scope', async () => {
