@@ -1,5 +1,5 @@
 import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
-import { Pressable } from 'react-native'
+import { AppState, Pressable, type AppStateStatus } from 'react-native'
 import { IsleDialogProvider, useIsleDialog } from '@/components/ui/isle/Dialog'
 import type { TFunction } from 'i18next'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
@@ -56,14 +56,16 @@ const conversation = {
   temperature: 0, maxTokens: 128, messages: [], createdAt: 1, updatedAt: 1,
 }
 
+const memo = {
+  schema: 'islemind.knowledge-memory-record.v1', id: 'memo', content: 'Remember', status: 'active',
+  scope: { kind: 'user', id: 'local-user' }, sourceMessageIds: [], sourceKind: 'manual',
+  sensitivity: 'normal', createdAt: 1, updatedAt: 1,
+} as const
+
 beforeEach(() => {
   jest.clearAllMocks()
   invalidateComposerSourceCache()
-  jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([{
-    schema: 'islemind.knowledge-memory-record.v1', id: 'memo', content: 'Remember', status: 'active',
-    scope: { kind: 'user', id: 'local-user' }, sourceMessageIds: [], sourceKind: 'manual',
-    sensitivity: 'normal', createdAt: 1, updatedAt: 1,
-  }])
+  jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([memo])
   jest.mocked(createBaseSkill).mockReturnValue(skill)
   jest.mocked(upsertSkill).mockResolvedValue(skill)
   jest.mocked(listSkills).mockReset().mockResolvedValueOnce([]).mockResolvedValue([skill])
@@ -216,6 +218,88 @@ it('scopes cached memories and recent @ references to the current chat without r
   await view.rerender(props)
   expect(references()).toEqual(['shared'])
   expect(knowledgeRepository.listMemories).toHaveBeenCalledTimes(1)
+})
+
+describe('memory validity in a retained chat', () => {
+  const originalState = AppState.currentState
+  beforeEach(() => {
+    jest.useFakeTimers({ now: 1000 })
+    AppState.currentState = 'active'
+    jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  })
+  afterEach(() => {
+    AppState.currentState = originalState
+    jest.useRealTimers()
+  })
+
+  it('switches @ suggestions at inclusive starts and exclusive ends, keeping pending reviews', async () => {
+    jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([
+      { ...memo, id: 'expired', validUntil: 1000 }, { ...memo, id: 'now', validFrom: 1000, validUntil: 1100 },
+      { ...memo, id: 'next', validFrom: 1100, validUntil: 1200 }, { ...memo, id: 'review', status: 'pending', validFrom: 1300 },
+    ])
+    const commandRefs = ['expired', 'next'].map(id => ({ id, type: 'memory' as const }))
+    const props = { ...options(), runtimeConversation: { ...conversation, commandRefs } }
+    const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+    const references = () => view.result.current.composerReferences.map(item => item.id)
+    const counted = () => view.result.current.memoryItems.map(item => item.id)
+    expect(references()).toEqual(['now'])
+    expect(counted()).toEqual(['now', 'review'])
+    await act(() => jest.advanceTimersByTime(99))
+    expect(references()).toEqual(['now'])
+    await act(() => jest.advanceTimersByTime(1))
+    expect(references()).toEqual(['next'])
+    await act(() => jest.advanceTimersByTime(100))
+    expect(references()).toEqual([])
+    expect(counted()).toEqual(['review'])
+    expect(knowledgeRepository.listMemories).toHaveBeenCalledTimes(1)
+    await view.unmount()
+  })
+
+  it('rechecks on foreground after suspension or a clock change and releases the listener on chat switch', async () => {
+    const listeners = new Set<(state: AppStateStatus) => void>()
+    const change = (state: AppStateStatus) => act(() => {
+      AppState.currentState = state
+      listeners.forEach(listener => listener(state))
+    })
+    jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([
+      { ...memo, scope: { kind: 'conversation', id: conversation.id }, validUntil: 1200 },
+    ])
+    const props = { ...options(), runtimeConversation: conversation }
+    await jest.mocked(AppState.addEventListener).withImplementation((event, listener) => {
+      if (event === 'change') listeners.add(listener)
+      return { remove: () => { listeners.delete(listener) } }
+    }, async () => {
+      const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+      const references = () => view.result.current.composerReferences.map(item => item.id)
+      expect(references()).toEqual(['memo'])
+      await change('background')
+      await act(() => jest.advanceTimersByTime(300))
+      expect(references()).toEqual(['memo'])
+      await change('active')
+      expect(references()).toEqual([])
+      await change('background')
+      jest.setSystemTime(1100)
+      await change('active')
+      expect(references()).toEqual(['memo'])
+      await view.rerender({ ...props, runtimeConversation: { ...conversation, id: 'other' } })
+      expect(references()).toEqual([])
+      expect(listeners.size).toBe(0)
+      expect(knowledgeRepository.listMemories).toHaveBeenCalledTimes(1)
+      await view.unmount()
+    })
+  })
+
+  it('rearms long deadlines without overflowing the native timeout', async () => {
+    const delay = 2_147_483_647
+    jest.mocked(knowledgeRepository.listMemories).mockResolvedValue([{ ...memo, validFrom: Date.now() + delay + 100 }])
+    const view = await renderHook(useChatComposerSourceState, { initialProps: options() })
+    expect(view.result.current.composerReferences).toEqual([])
+    await act(() => jest.advanceTimersByTime(delay))
+    expect(view.result.current.composerReferences).toEqual([])
+    await act(() => jest.advanceTimersByTime(100))
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['memo'])
+    await view.unmount()
+  })
 })
 
 it('keeps the review count but hides memory suggestions when memory is off or unset', async () => {

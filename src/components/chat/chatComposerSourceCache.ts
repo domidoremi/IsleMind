@@ -3,14 +3,14 @@ import {
   getConversationStoreRestoreRevision,
   isConversationStoreRevisionCurrent,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import type { KnowledgeMemoryScope } from '@/modules/knowledge'
+import type { KnowledgeMemoryRecord } from '@/modules/knowledge'
 import type { KnowledgeDocument, MemoryItem } from '@/types/contextContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 
 export interface ComposerSourceSnapshot {
   skills: SkillDefinition[]
   documents: KnowledgeDocument[]
-  memories: (MemoryItem & { scope: KnowledgeMemoryScope })[]
+  memories: (MemoryItem & Pick<KnowledgeMemoryRecord, 'scope' | 'validFrom' | 'validUntil'>)[]
 }
 
 export interface ComposerSourceLoaders {

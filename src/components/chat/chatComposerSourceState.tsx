@@ -6,7 +6,7 @@ import type { useIsleDialog } from '@/components/ui/isle'
 import { isSkillSelectableWithWorkflowSkillState } from '@/bootstrap/workflowSkills'
 import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
-import { filterConversationMemories, filterReferenceDocuments } from '@/modules/knowledge'
+import { filterReferenceDocuments } from '@/modules/knowledge'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, matchesSkillDefinition, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
 import { parseSkillVariableDraft, skillVariableFields } from '@/presentation/features/conversations/skillVariableDraft'
 import type { Attachment, CommandReference, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
@@ -20,6 +20,7 @@ import { invalidateComposerSourceCache, loadComposerSourceSnapshot, type Compose
 import { providerHasSpecificPolicyModel, type ModelAccessSettings } from './chatModelSelection'
 import { SkillVariableDialogBody } from './SkillVariableDialogBody'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
+import { useComposerMemoryWindow } from './useComposerMemoryWindow'
 
 type ComposerSourceDialog = ReturnType<typeof useIsleDialog>
 type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
@@ -271,7 +272,7 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
     ]
   )
 
-  const memoryItems = useMemo(() => filterConversationMemories(memories, runtimeConversation?.id), [memories, runtimeConversation?.id])
+  const memoryItems = useComposerMemoryWindow(memories, runtimeConversation?.id)
   const referenceMemories = useMemo(() => settings.memoryEnabled === true
     ? memoryItems.filter(item => item.status === 'active')
     : [], [memoryItems, settings.memoryEnabled])
