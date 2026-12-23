@@ -268,6 +268,7 @@ const describeSystemStatusNotification = (
 }
 
 type SettingsAdvancedGroup = SettingsControlPanel
+type DataAction = 'export' | 'import' | 'selected-export' | 'private-export'
 type SettingsGovernanceGroup = 'routing' | 'workflow' | 'observability' | 'runtimeLimits' | 'requestShaping' | 'accessRules'
 interface SettingsControlEntry extends SettingsControlSearchDocument {
   key: string
@@ -362,18 +363,24 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const maintenanceConfirmation = useRef<AbortController | undefined>(undefined)
   const privateExportConfirmation = useRef<AbortController | undefined>(undefined)
   const restoreConfirmation = useRef<AbortController | undefined>(undefined)
-  const importedMemoryConfirmation = useRef<AbortController | undefined>(undefined)
+  const memoryReviewFocus = useRef<AbortSignal | undefined>(undefined)
+  const [pendingMemoryReview, setPendingMemoryReview] = useState<number>()
   useFocusEffect(useCallback(() => {
+    const focus = new AbortController()
+    memoryReviewFocus.current = focus.signal
+    setPendingMemoryReview(undefined)
     const retire = () => {
       logClearConfirmation.current?.abort()
       maintenanceConfirmation.current?.abort()
       privateExportConfirmation.current?.abort()
       restoreConfirmation.current?.abort()
-      importedMemoryConfirmation.current?.abort()
     }
     retire()
-    return retire
-  }, []))
+    return () => {
+      focus.abort()
+      retire()
+    }
+  }, [panel]))
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const logCopyPending = Platform.OS === 'web' && clipboardWritePending
   const maintenanceOperation = useSettingsOperation(panel)
@@ -508,6 +515,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }, [expandedGovernanceGroups.observability, expandedGroups.governance, getObservabilitySinkApiKey, observabilityReadAttempt])
 
   const { busy: dataBusy, failed: dataFailed, run: runDataOperation } = useSettingsOperation(panel)
+  const [dataAction, setDataAction] = useState<DataAction>()
   const dataActionFocus = useRef<{ target: HTMLElement; lifetime: AbortSignal } | undefined>(undefined)
   const [importCancellation, setImportCancellation] = useState<{ lifetime: AbortSignal; phase: 'selecting' | 'waiting'; cancel: () => void }>()
   const cancelImport = dataBusy && importCancellation && !importCancellation.lifetime.aborted ? importCancellation : undefined
@@ -618,15 +626,37 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     })
   }
 
-  function startDataAction(event: GestureResponderEvent, action: (signal: AbortSignal) => Promise<void>) {
+  function startDataAction(event: GestureResponderEvent, source: DataAction) {
     const target = focusedWebPressTarget(event)
     void runDataOperation(lifetime => {
+      setDataAction(source)
       dataActionFocus.current = target ? { target, lifetime } : undefined
-      return action(lifetime)
+      const actions = { export: exportJson, import: importJson, 'selected-export': exportSelectedJson, 'private-export': exportPrivateTavernJson }
+      return actions[source](lifetime)
     })
   }
 
+  function dataStatus(source: DataAction) {
+    if (dataAction !== source || (!dataBusy && !dataFailed)) return null
+    return <Text testID="portable-import-status" accessibilityLiveRegion="polite" accessibilityRole={dataFailed ? 'alert' : undefined}
+      style={{ color: dataFailed ? colors.ui.tone.danger.foreground : colors.textSecondary }}>
+      {t(dataFailed ? 'settingsSubsystem.operationFailed' : waitingToRestore ? 'settings.waitingToRestore' : 'common.loading')}
+    </Text>
+  }
+
+  function retryMemoryReview() {
+    if (dataBusy || memoryReviewFocus.current?.aborted) return
+    try {
+      pushSettingsChildRoute('/settings/memory', { focus: 'review' })
+      setPendingMemoryReview(undefined)
+    } catch {
+      dialog.toast({ title: t('settings.reviewImportedMemories'), message: t('settingsSubsystem.operationFailed'), tone: 'danger' })
+    }
+  }
+
   async function importJson(lifetime: AbortSignal) {
+    const reviewFocus = memoryReviewFocus.current
+    setPendingMemoryReview(undefined)
     const controller = Platform.OS === 'web' ? new AbortController() : undefined
     const signal = controller?.signal ?? lifetime
     const abort = () => controller?.abort()
@@ -695,31 +725,20 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       })
       if (lifetime.aborted || (signal.aborted && !cancelledWait) || reviewExpired) return
       if (result.ok && result.kind === 'mem0') {
-        const confirmation = new AbortController()
-        const abortReview = () => confirmation.abort(signal.reason)
-        signal.addEventListener('abort', abortReview, { once: true })
-        importedMemoryConfirmation.current = confirmation
+        // The import is committed. A failed follow-up must never ask the user to import again.
+        if (!reviewFocus || reviewFocus.aborted) return
         try {
-          let reviewNow: boolean
-          try {
-            reviewNow = await dialog.confirm({
-              title: t('settings.importDone'),
-              message: importResultMessage(result, t),
-              confirmLabel: t('settings.reviewImportedMemories'),
-              cancelLabel: t('settings.reviewImportedMemoriesLater'),
-              tone: 'mint',
-              signal: confirmation.signal,
-            })
-          } catch (error) {
-            if (signal.aborted || confirmation.signal.aborted) return
-            throw error
-          }
-          if (!reviewNow || signal.aborted || confirmation.signal.aborted) return
-          if (importedMemoryConfirmation.current === confirmation) importedMemoryConfirmation.current = undefined
-          pushSettingsChildRoute('/settings/memory', { focus: 'review' })
-        } finally {
-          signal.removeEventListener('abort', abortReview)
-          if (importedMemoryConfirmation.current === confirmation) importedMemoryConfirmation.current = undefined
+          const reviewNow = await dialog.confirm({
+            title: t('settings.importDone'),
+            message: importResultMessage(result, t),
+            confirmLabel: t('settings.reviewImportedMemories'),
+            cancelLabel: t('settings.reviewImportedMemoriesLater'),
+            tone: 'mint',
+            signal: reviewFocus,
+          })
+          if (reviewNow && !signal.aborted && !reviewFocus.aborted) pushSettingsChildRoute('/settings/memory', { focus: 'review' })
+        } catch {
+          if (!signal.aborted && !reviewFocus.aborted) setPendingMemoryReview(result.memories)
         }
         return
       }
@@ -1478,15 +1497,20 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           >
 <View testID="settings-data-actions" style={{ gap: 20, marginBottom: 20 }}>
   <SettingsCapabilityCard title={t('maintenanceExperience.backupTitle')} description={t('maintenanceExperience.backupHint')}>
-    <DataButton label={t('settings.exportJson')} icon={foreground => <AppIcon name="download" color={foreground} size={18} />} disabled={dataBusy} onPress={event => startDataAction(event, exportJson)} />
+    <DataButton label={t('settings.exportJson')} icon={foreground => <AppIcon name="download" color={foreground} size={18} />} disabled={dataBusy} onPress={event => startDataAction(event, 'export')} />
+    {dataStatus('export')}
   </SettingsCapabilityCard>
   <SettingsCapabilityCard title={t('maintenanceExperience.restoreTitle')} description={t('maintenanceExperience.restoreHint')}>
     <IsleButton testID="portable-import-action" block tone="soft" label={t(waitingToRestore ? 'settings.cancelRestoreWait' : cancelImport ? 'common.cancel' : 'settings.importJson')}
       icon={foreground => <AppIcon name={cancelImport ? 'close' : 'upload'} color={foreground} size={18} />}
-      disabled={dataBusy && !cancelImport} onPress={cancelImport?.cancel ?? (event => startDataAction(event, importJson))} />
+      disabled={dataBusy && !cancelImport} onPress={cancelImport?.cancel ?? (event => startDataAction(event, 'import'))} />
+    {dataStatus('import')}
+    {pendingMemoryReview !== undefined ? <>
+      <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{t('settings.importMem0DoneMessage', { count: pendingMemoryReview })}</Text>
+      <IsleButton block label={t('settings.reviewImportedMemories')} disabled={dataBusy} onPress={retryMemoryReview} />
+    </> : null}
   </SettingsCapabilityCard>
 </View>
-{dataBusy || dataFailed ? <Text testID="portable-import-status" accessibilityLiveRegion="polite" style={{ color: dataFailed ? colors.ui.tone.danger.foreground : colors.textSecondary }}>{t(dataFailed ? 'settingsSubsystem.operationFailed' : waitingToRestore ? 'settings.waitingToRestore' : 'common.loading')}</Text> : null}
 <SettingsTaskWorkspace inline tasks={[
  { id: 'selected-export', title: t('settings.exportSelectedJson'), description: t('settingsUx.selectedExportHint'), icon: 'list-check', content: <><SettingsInlineLabel
               title={t('settings.backupCategories')}
@@ -1518,18 +1542,22 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 )
               })}
             </View>
-            {dataFailed ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 22 }}>{t('settingsSubsystem.operationFailed')}</Text> : null}
             <DataButton
               label={t('settings.exportSelectedJson')}
               icon={foreground => <AppIcon name="download" color={foreground} size={18} />}
               disabled={dataBusy || !portableBackupCategories.length}
-              onPress={event => startDataAction(event, exportSelectedJson)}
+              onPress={event => startDataAction(event, 'selected-export')}
             />
+            {dataStatus('selected-export')}
             <Text style={{ color: colors.textTertiary, fontSize: 14, fontWeight: '700', lineHeight: 20 }}>
               {t('settings.importExportDescription')}
             </Text>
           </> },
- { id: 'private-export', title: t('settings.exportTavernPrivateJson'), description: t('settings.exportTavernPrivateMessage'), icon: 'shield', content: <IsleButton label={t('settings.exportTavernPrivateJson')} disabled={dataBusy} onPress={event => startDataAction(event, exportPrivateTavernJson)} /> },
+ { id: 'private-export', title: t('settings.exportTavernPrivateJson'), description: t('settings.exportTavernPrivateMessage'), icon: 'shield', content: <>
+    <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('settings.exportTavernPrivateMessage')}</Text>
+    <IsleButton label={t('settings.exportTavernPrivateJson')} disabled={dataBusy} onPress={event => startDataAction(event, 'private-export')} />
+    {dataStatus('private-export')}
+  </> },
 ]} />
 </MotiView>
         ) : null}

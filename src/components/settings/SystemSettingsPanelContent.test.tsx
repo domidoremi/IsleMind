@@ -66,7 +66,10 @@ jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ De
 const mockAppLanguageContext = createContext('zh-CN')
 const mockFocusContext = createContext(true)
 let mockShowLocalizedTime = false
-const mockTranslate = (key: string, values?: { time?: string }) => mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
+const mockTranslate = (key: string, values?: { time?: string; count?: number }) => {
+  if (key === 'settings.importMem0DoneMessage') return `${key}: ${values?.count}`
+  return mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
+}
 const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilitySinkApiKey: mockReadObservabilityKey, setObservabilitySinkApiKey: mockWriteObservabilityKey, settings: {
   theme: 'dark', themeId: 'material', language: 'zh-CN', backgroundMotion: undefined as ThemeBackgroundMotion | undefined,
   neverRemindUpdates: false, ignoredApkUpdate: undefined as ApkUpdateIgnoreState | undefined, autoUpdateCheckEnabled: true,
@@ -1205,9 +1208,25 @@ describe('imported memory review focus lifetime', () => {
 
   function expectNoMemoryReviewFeedback(screen: Awaited<ReturnType<typeof render>>) {
     expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'settings.reviewImportedMemories' })).toBeNull()
     expect(mockDialog.notice).not.toHaveBeenCalled()
     expect(mockDialog.toast).not.toHaveBeenCalled()
   }
+
+  it('does not open review when a memory import finishes after leaving and returning', async () => {
+    const result = deferred<typeof imported>()
+    mockImportData.mockReturnValueOnce(result.promise)
+    const { screen, button, press, focus } = await importedMemoryScreen()
+    await press()
+    await focus(false)
+    await focus(true)
+    await act(async () => { result.resolve(imported); await result.promise })
+    expect(mockImportData).toHaveBeenCalledTimes(1)
+    expect(mockDialog.confirm).not.toHaveBeenCalled()
+    expect(router.push).not.toHaveBeenCalled()
+    expect(button()).toBeEnabled()
+    expectNoMemoryReviewFeedback(screen)
+  })
 
   it('retires a pending review on blur and keeps the data command lock until its promise settles', async () => {
     const review = deferred<boolean>()
@@ -1293,7 +1312,7 @@ describe('imported memory review focus lifetime', () => {
     expect(mockImportData).toHaveBeenCalledTimes(1)
     expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
     expect(mockDialog.confirm).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'settings.importDone', message: 'settings.importMem0DoneMessage',
+      title: 'settings.importDone', message: 'settings.importMem0DoneMessage: 2',
       confirmLabel: 'settings.reviewImportedMemories', cancelLabel: 'settings.reviewImportedMemoriesLater',
       tone: 'mint', signal: expect.any(AbortSignal),
     }))
@@ -1314,28 +1333,44 @@ describe('imported memory review focus lifetime', () => {
     expectNoMemoryReviewFeedback(screen)
   })
 
-  it('preserves an active review failure and permits retry', async () => {
-    const review = deferred<boolean>()
-    mockDialog.confirm.mockReturnValueOnce(review.promise)
+  it.each(['prompt', 'navigation'])('keeps the imported count and retries only review after a %s failure', async failure => {
+    if (failure === 'prompt') mockDialog.confirm.mockRejectedValueOnce(new Error('Review unavailable'))
+    else jest.mocked(router.push).mockImplementationOnce(() => { throw new Error('Navigation unavailable') })
     const { screen, button, press } = await importedMemoryScreen()
-    try {
-      await press()
-      expect((mockDialog.confirm.mock.calls[0][0].signal as AbortSignal).aborted).toBe(false)
-      await act(async () => { review.reject(new Error('Active imported memory review failed')); await review.promise.catch(() => undefined) })
-      expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
-      expect(router.push).not.toHaveBeenCalled()
-      expect(mockDialog.notice).not.toHaveBeenCalled()
-      expect(mockDialog.toast).not.toHaveBeenCalled()
-      expect(button()).toBeEnabled()
-      await press()
-      expect(mockImportData).toHaveBeenCalledTimes(2)
-      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
-      expect(router.push).toHaveBeenCalledTimes(1)
-      expectNoMemoryReviewFeedback(screen)
-    } finally {
-      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
-      await screen.unmount()
-    }
+    await press()
+    expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    expect(screen.getByText('settings.importMem0DoneMessage: 2')).toBeTruthy()
+    expect(button()).toBeEnabled()
+    expect(mockDialog.toast).not.toHaveBeenCalled()
+    expect(router.push).toHaveBeenCalledTimes(failure === 'prompt' ? 0 : 1)
+    const retry = () => fireEvent.press(screen.getByRole('button', { name: 'settings.reviewImportedMemories' }))
+    jest.mocked(router.push).mockImplementationOnce(() => { throw new Error('Still unavailable') })
+    await retry()
+    expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.reviewImportedMemories', message: 'settingsSubsystem.operationFailed', tone: 'danger' })
+    expect(screen.getByText('settings.importMem0DoneMessage: 2')).toBeTruthy()
+    await retry()
+    expect(mockImportData).toHaveBeenCalledTimes(1)
+    expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/settings/memory', params: { focus: 'review', returnTo: 'settings' } })
+    expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'settings.reviewImportedMemories' })).toBeNull()
+  })
+
+  it('clears the previous review when a new import fails and allows retrying the import', async () => {
+    mockDialog.confirm.mockRejectedValueOnce(new Error('Review unavailable'))
+    const { screen, press } = await importedMemoryScreen()
+    await press()
+    expect(screen.getByRole('button', { name: 'settings.reviewImportedMemories' })).toBeEnabled()
+    mockImportData.mockRejectedValueOnce(new Error('Read failed'))
+    await press()
+    expect(screen.queryByText('settings.importMem0DoneMessage: 2')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'settings.reviewImportedMemories' })).toBeNull()
+    expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+    await press()
+    expect(mockImportData).toHaveBeenCalledTimes(3)
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expectNoMemoryReviewFeedback(screen)
   })
 })
 
@@ -1458,6 +1493,21 @@ it('presents independently checked backup categories and exports only the checke
   expect(editor.getAllByRole('checkbox', { checked: true })).toHaveLength(1)
   await fireEvent.press(exportButton)
   expect(mockExportData).toHaveBeenCalledWith(expect.objectContaining({ selection: { mode: 'selective', categories: ['documents'] } }))
+})
+
+it('reports each export failure once at its own action with the category editor open', async () => {
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  await fireEvent.press(screen.getByTestId('settings-task-selected-export'))
+  const editor = within(screen.getByTestId('settings-task-editor-selected-export'))
+  mockExportData.mockRejectedValueOnce(new Error('Download unavailable'))
+  await fireEvent.press(editor.getByRole('button', { name: 'settings.exportSelectedJson' }))
+  expect(screen.getAllByText('settingsSubsystem.operationFailed')).toHaveLength(1)
+  expect(editor.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+  mockExportData.mockRejectedValueOnce(new Error('Download unavailable'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.exportJson' }))
+  expect(screen.getAllByText('settingsSubsystem.operationFailed')).toHaveLength(1)
+  expect(editor.queryByTestId('portable-import-status')).toBeNull()
+  expect(within(screen.getByTestId('settings-data-actions')).getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
 })
 
 it('reports the saved Downloads backup even when the system share sheet did not open', async () => {
@@ -1929,13 +1979,15 @@ describe('private export confirmation focus lifetime', () => {
     const review = deferred<boolean>()
     mockDialog.confirm.mockReturnValueOnce(review.promise)
     const { screen, button, press } = await privateExportScreen()
+    const editor = within(screen.getByTestId('settings-task-editor-private-export'))
+    expect(editor.getByText('settings.exportTavernPrivateMessage')).toBeTruthy()
     try {
       await press()
       const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
       expect(signal.aborted).toBe(false)
       await act(async () => { review.reject(new Error('Active private export review failed')); await review.promise.catch(() => undefined) })
       expect(mockExportData).not.toHaveBeenCalled()
-      expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+      expect(editor.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
       expect(mockDialog.notice).not.toHaveBeenCalled()
       expect(button()).toBeEnabled()
       await press()
