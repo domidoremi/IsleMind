@@ -69,6 +69,22 @@ it.each(cases)('preserves $platform/$family/$mode scroll hosts, refs and callbac
   expect(scrollRef.current).toBeNull(); expect(listRef.current).toBeNull()
 })
 
+it.each(['web', 'ios', 'android'] as const)('keeps typing through Web scroll events and native drag dismissal on %s', async platform => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  appearance('minimal', 'light')
+  const onTouchStart = jest.fn()
+  const screen = await render(<>
+    <ScrollView testID="entry" keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" onTouchStart={onTouchStart} />
+    <ScrollView testID="interactive" keyboardDismissMode="interactive" />
+  </>)
+  const entry = screen.getByTestId('entry')
+  expect(entry).toHaveProp('keyboardDismissMode', platform === 'web' ? 'none' : 'on-drag')
+  expect(entry).toHaveProp('keyboardShouldPersistTaps', 'handled')
+  expect(screen.getByTestId('interactive')).toHaveProp('keyboardDismissMode', 'interactive')
+  await fireEvent(entry, 'touchStart')
+  expect(onTouchStart).toHaveBeenCalledTimes(1)
+})
+
 it('resolves an explicit default to app mode and preserves a deliberate contrasting indicator override', async () => {
   appearance('minimal', 'dark')
   const screen = await render(<>
