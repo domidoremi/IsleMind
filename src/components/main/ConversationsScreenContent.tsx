@@ -183,7 +183,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const lastNonSearchScrollOffsetRef = useRef(0)
   const searchReturnScrollOffsetRef = useRef<number | null>(null)
   const searchWasActiveRef = useRef(false)
-  const pendingSearchSubmitRef = useRef<{ normalized: string; label: string; revision: number; language: string } | null>(null)
   const renameFocusFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
   const listInteractionReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const listInteractionFailsafeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -232,16 +231,13 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     () => searchActive ? normalizeSearchText(deferredQuery) : '',
     [deferredQuery, searchActive]
   )
-  const providerById = useMemo(
-    () => new Map(providers.map((provider) => [provider.id, provider] as const)),
-    [providers]
-  )
   const scanQuery = active && !chatLoading && deferredNormalizedQuery === normalizedQuery ? normalizedQuery : ''
   const searchLanguage = i18n.resolvedLanguage ?? i18n.language
   const searchTranslate = useMemo(() => i18n.getFixedT(searchLanguage), [i18n, searchLanguage])
   const { results: searchResults, pending: scanPending, failed: searchFailed, historyChanged: searchHistoryChanged,
-    unreadable, total: searchTotal, revision: searchRevision,
-    retry: retrySearch, refresh: refreshSearch } = useHistorySearch(scanQuery, providerById, searchTranslate)
+    unreadable, total: searchTotal, context: searchContext,
+    retry: retrySearch, refresh: refreshSearch } = useHistorySearch(scanQuery, providers, searchTranslate)
+  const pendingSearchSubmitRef = useRef<{ normalized: string; label: string; context: typeof searchContext } | null>(null)
   const searchPending = active && searchActive && (!scanQuery || scanPending)
   const searchIncomplete = searchFailed || (!searchPending && unreadable > 0)
   // FlatList only reports changes in visible key membership, even after ranking
@@ -991,13 +987,13 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     const pendingSubmit = pendingSearchSubmitRef.current
     if (!pendingSubmit) return
     if (!active || !searchActive || searchIncomplete || pendingSubmit.normalized !== normalizedQuery ||
-      pendingSubmit.revision !== searchRevision || pendingSubmit.language !== searchLanguage) {
+      pendingSubmit.context !== searchContext) {
       pendingSearchSubmitRef.current = null
       return
     }
     if (searchPending) return
     finishFirstSearchResultOpen(pendingSubmit.label)
-  }, [active, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchIncomplete, searchLanguage, searchPending, searchRevision])
+  }, [active, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchContext, searchIncomplete, searchPending])
 
   const openFirstSearchResult = useCallback(() => {
     if (!active || searchIncomplete) return
@@ -1005,10 +1001,10 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
       clearSearch()
       return
     }
-    pendingSearchSubmitRef.current = { normalized: normalizedQuery, label: trimmedQuery, revision: searchRevision, language: searchLanguage }
+    pendingSearchSubmitRef.current = { normalized: normalizedQuery, label: trimmedQuery, context: searchContext }
     if (searchPending) return
     finishFirstSearchResultOpen(trimmedQuery)
-  }, [active, clearSearch, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchIncomplete, searchLanguage, searchPending, searchRevision, trimmedQuery])
+  }, [active, clearSearch, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchContext, searchIncomplete, searchPending, trimmedQuery])
 
   const renderConversationRow = useCallback(
     ({ item, index }: { item: ConversationRowData; index: number }) => {

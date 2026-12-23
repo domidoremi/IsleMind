@@ -21,6 +21,7 @@ type SearchMatch = { preview: string; score: number } & (
   | { field: Exclude<SearchField, 'message'>; messageId?: never }
 )
 export type HistorySearchResult = SearchMatch & { conversation: ConversationRowData }
+type SearchProvider = Pick<AIProvider, 'name' | 'type' | 'modelAliases' | 'modelConfigs'>
 
 const FIELD_LABEL: Record<SearchField, string> = {
   title: 'conversation.searchMatchTitle',
@@ -34,13 +35,29 @@ export function historySearchFieldLabel(field: SearchField) {
   return FIELD_LABEL[field]
 }
 
+/** Keep the scan alive across health updates without indexing model catalogs on the UI path. */
+export function createHistoryProviderSelector() {
+  let index = new Map<string, SearchProvider>()
+  return (providers: readonly AIProvider[]): ReadonlyMap<string, SearchProvider> => {
+    if (providers.length === index.size && providers.every(provider => {
+      const current = index.get(provider.id)
+      return current && current.name === provider.name && current.type === provider.type &&
+        current.modelAliases === provider.modelAliases && current.modelConfigs === provider.modelConfigs
+    })) return index
+
+    index = new Map(providers.map(({ id, name, type, modelAliases, modelConfigs }) =>
+      [id, { name, type, modelAliases, modelConfigs }]))
+    return index
+  }
+}
+
 /** Share the model display lookups across all pages in one history search. */
-export function createHistoryConversationScanner(query: string, providers: ReadonlyMap<string, AIProvider>,
+export function createHistoryConversationScanner(query: string, providers: ReadonlyMap<string, SearchProvider>,
   translate: UserFacingErrorTranslate,
 ) {
-  const modelDisplays = new Map<AIProvider, (model: string) => string>()
+  const modelDisplays = new Map<SearchProvider, (model: string) => string>()
 
-  function* modelDisplay(provider: AIProvider | undefined, model: string | null): Generator<void, string> {
+  function* modelDisplay(provider: SearchProvider | undefined, model: string | null): Generator<void, string> {
     if (!provider || model === null) return getProviderDisplayModel(provider, model)
     let lookup = modelDisplays.get(provider)
     if (!lookup) {
@@ -98,7 +115,7 @@ function* scanConversation(fields: Iterable<SearchFieldReader>, query: string,
   return best
 }
 
-function* conversationFields(conversation: Conversation, provider: AIProvider | undefined, modelDisplay: Generator<void, string>): Generator<SearchFieldReader> {
+function* conversationFields(conversation: Conversation, provider: SearchProvider | undefined, modelDisplay: Generator<void, string>): Generator<SearchFieldReader> {
   yield ['title', () => conversation.title]
   yield ['provider', () => provider?.name]
   yield ['provider', () => conversation.providerId ?? undefined]

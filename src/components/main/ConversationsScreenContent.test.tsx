@@ -11,6 +11,7 @@ import { ConversationSearchChangedError } from '@/modules/conversations'
 import { bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
 import type { Conversation } from '@/types/chatContracts'
+import type { AIProvider } from '@/types/providerContracts'
 import ConversationRoute from '../../../app/chat/[id]'
 
 const mockToast = jest.fn()
@@ -19,6 +20,7 @@ const mockFormatSearchSummary = jest.fn((field?: string, value?: string) => `${f
 const mockOnWebSearchCellFocus = jest.fn()
 const mockOnWebSearchCellLayout = jest.fn()
 const mockHistoryI18n = createInstance()
+let mockHistoryProviders: AIProvider[] = []
 let mockWebSearchWindowSize: number | undefined
 let mockOnWebSearchLayout: ((props: MockListProps) => void) | undefined
 type TranslationValues = { field?: string; value?: string; count?: number; total?: number; start?: number; end?: number }
@@ -56,7 +58,7 @@ jest.mock('@/hooks/useAppTheme', () => ({
 }))
 jest.mock('@/hooks/useAppScrollIndicatorStyle', () => ({ useAppScrollIndicatorStyle: () => 'default' }))
 jest.mock('@/store/settingsStore', () => {
-  const state = { providers: [], settings: {} }
+  const state = { get providers() { return mockHistoryProviders }, settings: {} }
   return { useSettingsStore: Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state }) }
 })
 jest.mock('react-native-safe-area-context', () => ({
@@ -197,6 +199,7 @@ beforeAll(async () => {
   await mockHistoryI18n.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: en }, 'zh-CN': { translation: zhCN } } })
 })
 beforeEach(() => {
+  mockHistoryProviders = []
   mockToast.mockClear()
   mockLoadHistorySearchPage.mockReset()
   jest.mocked(router.push).mockClear()
@@ -1243,6 +1246,78 @@ it('aborts the old query and discards its pending Enter when the term changes', 
   expect(router.push).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalled()
   expect(useChatStore.getState().currentId).toBe(recent.id)
+  expectBrowsingUnchanged()
+})
+
+const historyProvider: AIProvider = {
+  id: 'local', name: 'Editorial', type: 'openai', enabled: true, models: ['stable'], apiKey: '',
+}
+
+it('withdraws queued Enter when a provider rename changes the winning history result', async () => {
+  mockHistoryProviders = [historyProvider]
+  const oldPage = deferredPage()
+  const article = { ...record('article', 'Article'), providerId: historyProvider.id }
+  const notes = { ...record('notes', 'Notes'), messages: [message('note', 'Check Editorial')] }
+  const page = searchPage([article, notes])
+  mockLoadHistorySearchPage.mockReturnValueOnce(oldPage.promise).mockResolvedValueOnce(page)
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  await fireEvent.changeText(input, 'Editorial')
+  await waitFor(() => expect(searchCursors()).toEqual([undefined]))
+  const signal = mockLoadHistorySearchPage.mock.calls[0][0]?.signal
+  await fireEvent(input, 'submitEditing')
+
+  mockHistoryProviders = [{ ...historyProvider, name: 'Publishing' }]
+  await screen.rerender(<ConversationsScreenContent />)
+  expect(await screen.findByRole('button', { name: notes.title })).toBeEnabled()
+  expect(signal?.aborted).toBe(true)
+  await act(async () => { oldPage.resolve(page) })
+  expect(screen.queryByRole('button', { name: article.title })).toBeNull()
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+
+  await fireEvent(input, 'submitEditing')
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: notes.id, messageId: 'note', returnTo: 'history' } })
+  expectBrowsingUnchanged()
+})
+
+it('does not submit against changed model aliases while waiting for the initial history read', async () => {
+  useChatStore.setState({ conversations: [], isLoading: true, hasLoadedHistoryPage: false })
+  mockHistoryProviders = [{ ...historyProvider, modelAliases: [{ alias: 'stable', model: 'winter' }] }]
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([{ ...target, providerId: historyProvider.id, model: 'stable' }]))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  await fireEvent.changeText(input, 'winter')
+  await fireEvent(input, 'submitEditing')
+  expect(mockLoadHistorySearchPage).not.toHaveBeenCalled()
+
+  mockHistoryProviders = [{ ...historyProvider, modelAliases: [{ alias: 'stable', model: 'summer' }] }]
+  await act(async () => { useChatStore.setState({ conversations: browsing, isLoading: false, hasLoadedHistoryPage: true }) })
+  expect(await screen.findByText('conversation.noSearchResults')).toBeVisible()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(router.push).not.toHaveBeenCalled()
+  await fireEvent(input, 'submitEditing')
+  expect(mockToast).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the pending scan and Enter when only provider health changes', async () => {
+  mockHistoryProviders = [historyProvider]
+  const firstPage = deferredPage()
+  mockLoadHistorySearchPage.mockReturnValueOnce(firstPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  await fireEvent.changeText(input, 'Editorial')
+  await waitFor(() => expect(searchCursors()).toEqual([undefined]))
+  const signal = mockLoadHistorySearchPage.mock.calls[0][0]?.signal
+  await fireEvent(input, 'submitEditing')
+  mockHistoryProviders = [{ ...historyProvider, lastTestStatus: 'ok' }]
+  await screen.rerender(<ConversationsScreenContent />)
+  expect(signal?.aborted).toBe(false)
+  await act(async () => { firstPage.resolve(searchPage([{ ...target, providerId: historyProvider.id }])) })
+  await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+  expect(searchCursors()).toEqual([undefined])
   expectBrowsingUnchanged()
 })
 

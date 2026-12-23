@@ -3,17 +3,21 @@ import type { UserFacingErrorTranslate } from '@/core'
 import type { AIProvider } from '@/types/providerContracts'
 import { ConversationSearchChangedError } from '@/modules/conversations'
 import { loadConversationHistorySearchPage, subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { compareHistorySearchResults, createHistoryConversationScanner, type HistorySearchResult } from './historySearch'
+import { compareHistorySearchResults, createHistoryConversationScanner, createHistoryProviderSelector, type HistorySearchResult } from './historySearch'
 import { createHistorySearchScheduler } from './historySearchScheduler'
 
 const EMPTY_RESULTS: readonly HistorySearchResult[] = []
 const SEARCH_PAGE_SIZE = 12
 const SEARCH_PREVIEW_LIMIT = 2 * SEARCH_PAGE_SIZE
 
-export function useHistorySearch(query: string, providers: ReadonlyMap<string, AIProvider>, translate: UserFacingErrorTranslate) {
+export function useHistorySearch(query: string, providers: readonly AIProvider[], translate: UserFacingErrorTranslate) {
   const [revision, setRevision] = useState(0)
   const refresh = useCallback(() => setRevision(value => value + 1), [])
-  const session = useMemo(() => ({ query, providers, revision, translate }), [providers, query, revision, translate])
+  const selectProviders = useMemo(createHistoryProviderSelector, [])
+  const providerById = useMemo(() => selectProviders(providers), [providers, selectProviders])
+  // A submit can precede the first scan. Share ranking inputs even while its query is deferred.
+  const context = useMemo(() => ({ providerById, revision, translate }), [providerById, revision, translate])
+  const session = useMemo(() => ({ query, context }), [query, context])
   const [state, setState] = useState<{
     session: typeof session
     results: readonly HistorySearchResult[]
@@ -31,7 +35,7 @@ export function useHistorySearch(query: string, providers: ReadonlyMap<string, A
     const controller = new AbortController()
     const { signal } = controller
     const scheduler = createHistorySearchScheduler(signal)
-    const scanConversations = createHistoryConversationScanner(session.query, session.providers, session.translate)
+    const scanConversations = createHistoryConversationScanner(session.query, session.context.providerById, session.context.translate)
     const matches = new Map<string, HistorySearchResult>()
     const seen = new Set<string>()
     let cursor: string | undefined
@@ -137,7 +141,7 @@ export function useHistorySearch(query: string, providers: ReadonlyMap<string, A
     historyChanged: current?.status === 'changed',
     unreadable: current?.unreadable ?? 0,
     total: current?.total ?? 0,
-    revision,
+    context,
     retry,
     refresh,
   }
