@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native'
 import type { DocumentRepository, DocumentSummary } from '@/modules/documents'
-import { removeDeletedDocumentFromCatalog, useDocumentLibraryViewState } from './useDocumentLibraryViewState'
+import { captureDocumentCatalogSave, removeDeletedDocumentFromCatalog, useDocumentLibraryViewState } from './useDocumentLibraryViewState'
 
 it('restores search, sorting, the opened row and scroll when a route remounts', async () => {
   const repository = {} as DocumentRepository
@@ -32,6 +32,55 @@ it('isolates view state by repository and does not publish every scroll into Rea
   expect(another.result.current.getScrollOffset()).toBe(0)
   await act(() => current.setScrollOffset(NaN))
   expect(current.getScrollOffset()).toBe(0)
+})
+
+it('keeps the committed summary across a stale catalog read without copying a document body into either library', async () => {
+  const original = { id: 'report', title: 'Old report', createdAt: 1, updatedAt: 1 }
+  const summary = { ...original, title: 'New report', updatedAt: 3 }
+  const saved = { ...summary, body: 'Private text', revision: 'new', reviewContext: { body: 'Reviewed text' } }
+  const stale = Promise.withResolvers<DocumentSummary[]>()
+  const list = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
+    .mockResolvedValueOnce([original]).mockReturnValueOnce(stale.promise).mockRejectedValueOnce(new Error('Read failed'))
+  const repository = { list } as unknown as DocumentRepository
+  const view = await renderHook(() => useDocumentLibraryViewState(repository))
+  const other = await renderHook(() => useDocumentLibraryViewState({} as DocumentRepository))
+  const { signal } = new AbortController()
+  await act(() => view.result.current.refreshDocuments(signal))
+  await act(() => {
+    view.result.current.setQuery('report')
+    view.result.current.setSort('title')
+    view.result.current.setOpenedId(original.id)
+    view.result.current.setScrollOffset(120)
+  })
+  const refresh = view.result.current.refreshDocuments(signal)
+  const commit = captureDocumentCatalogSave(repository, original.id)
+  await act(() => commit(saved))
+  expect(view.result.current.documents).toEqual([summary])
+  expect(view.result.current).toMatchObject({ openedId: original.id, sort: 'title', query: 'report' })
+  expect(view.result.current.getScrollOffset()).toBe(120)
+  expect(other.result.current.documents).toEqual([])
+  await act(async () => {
+    stale.resolve([original])
+    await expect(refresh).rejects.toThrow('Read failed')
+  })
+  expect(view.result.current.documents).toEqual([summary])
+})
+
+it('ignores older save results after an intervening save or deletion of the same document', async () => {
+  const repository = {} as DocumentRepository
+  const view = await renderHook(() => useDocumentLibraryViewState(repository))
+  const original = { id: 'report', title: 'Original', createdAt: 1, updatedAt: Number.MAX_SAFE_INTEGER }
+  await act(() => captureDocumentCatalogSave(repository)(original))
+  const stale = captureDocumentCatalogSave(repository, original.id)
+  const newer = { ...original, title: 'Newer' }
+  await act(() => captureDocumentCatalogSave(repository, original.id)(newer))
+  await act(() => stale({ ...original, title: 'Late' }))
+  expect(view.result.current.documents).toEqual([newer])
+
+  const pending = captureDocumentCatalogSave(repository, original.id)
+  await act(() => removeDeletedDocumentFromCatalog(repository, original.id))
+  await act(() => pending({ ...original, title: 'Late' }))
+  expect(view.result.current.documents).toEqual([])
 })
 
 it('keeps a deleted row out of the catalog when a read started before deletion finishes', async () => {

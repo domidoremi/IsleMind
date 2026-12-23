@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { BackHandler, Platform, Pressable, Text, TextInput } from 'react-native'
 import { router, Stack, useLocalSearchParams, useNavigation, usePathname } from 'expo-router'
 import { act, fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
-import { DocumentRecoveryCursor, parseSavedDocuments, SAVED_DOCUMENT_SCHEMA, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type SavedDocument } from '@/modules/documents'
+import { DocumentConflictError, DocumentRecoveryCursor, parseSavedDocuments, SAVED_DOCUMENT_SCHEMA, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type SavedDocument } from '@/modules/documents'
 import DocumentEditorScreen from './DocumentEditorScreen'
 import DocumentLibraryScreen from './DocumentLibraryScreen'
 import { DocumentSourceContext } from './DocumentSourceContext'
@@ -296,6 +296,65 @@ it.each(['direct link', 'library', 'chat'] as const)('returns a dirty editor ope
     expect(router.canGoBack()).toBe(false)
   }
 })
+
+it.each(['rename', 'new', 'copy after conflict', 'failure', 'conflict'] as const)(
+  'retains only committed catalog changes when returning from %s and refreshing fails', async operation => {
+    const original: SavedDocument = { schema: SAVED_DOCUMENT_SCHEMA, id: 'note', title: 'Project Alpha', body: 'Text',
+      revision: 'original', createdAt: 1, updatedAt: 1 }
+    const created = operation === 'new' || operation === 'copy after conflict'
+    const result = { ...original, id: created ? 'created-note' : original.id, title: 'Project Gamma', revision: 'saved', updatedAt: 5 }
+    const list = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
+      .mockResolvedValueOnce(operation === 'new' ? [] : [original]).mockRejectedValue(new Error('Unavailable catalog'))
+    const repository: DocumentRepository = {
+      get: async id => id === original.id ? original : undefined,
+      list, loadSnapshot: async () => [], replaceSnapshot: async () => {}, clear: async () => {},
+      create: async () => result,
+      save: async () => {
+        if (operation === 'failure') throw new Error('Save failed')
+        if (operation !== 'rename') throw new DocumentConflictError()
+        return result
+      },
+      remove: async () => { throw new Error('Unexpected delete') },
+    }
+    mockConfirm.mockImplementation(async ({ title }) => title === 'documents.discardTitle')
+    function Editor() {
+      const editor = useDocumentEditorController(repository)
+      if (!editor.draft) return null
+      return <>
+        <TextInput testID="edit-title" value={editor.draft.title} onChangeText={title => editor.editDraft({ title })} />
+        <Pressable testID="save-document" disabled={editor.busy || !editor.canSave} onPress={() => void editor.save()} />
+        {editor.error ? <Pressable testID={editor.error} onPress={() => void editor.save(true)} /> : null}
+        <Pressable testID="editor-back" disabled={editor.busy} onPress={editor.returnFromEditor} />
+      </>
+    }
+    const view = await renderRouter({
+      _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+      'documents/index': () => <DocumentLibraryScreen repository={repository} />,
+      'documents/edit': Editor,
+    }, { initialUrl: '/documents' })
+
+    if (operation === 'new') await fireEvent.press(await view.findByTestId('document-library-create'))
+    else {
+      const row = await view.findByRole('button', { name: original.title })
+      await fireEvent.changeText(view.getByLabelText('documents.search'), 'project')
+      await fireEvent.press(row)
+    }
+    await fireEvent.changeText(await view.findByTestId('edit-title'), '  Project Gamma  ')
+    await fireEvent.press(view.getByTestId('save-document'))
+    if (operation === 'copy after conflict') await fireEvent.press(await view.findByTestId('conflict'))
+    const rejected = operation === 'conflict' || operation === 'failure'
+    if (rejected) expect(await view.findByTestId(operation === 'conflict' ? 'conflict' : 'saveFailed')).toBeVisible()
+    else await waitFor(() => expect(view.getByTestId('edit-title')).toHaveProp('value', result.title))
+    await fireEvent.press(view.getByTestId('editor-back'))
+
+    expect(await view.findByRole('alert')).toHaveTextContent('documents.refreshFailed')
+    expect(view.getByLabelText('documents.search')).toHaveProp('value', operation === 'new' ? '' : 'project')
+    if (rejected) expect(view.queryByRole('button', { name: /Gamma/ })).toBeNull()
+    else expect(view.getByTestId(`document-row-${result.id}`)).toHaveProp('accessibilityLabel', result.title)
+    if (operation === 'rename') expect(view.queryByRole('button', { name: original.title })).toBeNull()
+    if (rejected || operation === 'copy after conflict') expect(view.getByRole('button', { name: original.title })).toBeVisible()
+  },
+)
 
 it('removes a deleted document from the retained catalog even when refreshing fails', async () => {
   const base = { schema: SAVED_DOCUMENT_SCHEMA, revision: 'stored-revision', createdAt: 1, updatedAt: 1 }

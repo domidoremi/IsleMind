@@ -16,7 +16,7 @@ import { useChatStore } from '@/store/chatStore'
 import type { DocumentRevisionBase } from './DocumentRevisionPanel'
 import { documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW } from './documentEditorViewState'
 import { resolveDocumentDraftState } from './documentDraftState'
-import { removeDeletedDocumentFromCatalog } from './useDocumentLibraryViewState'
+import { captureDocumentCatalogSave, removeDeletedDocumentFromCatalog } from './useDocumentLibraryViewState'
 
 type WebEditorInput = TextInput & Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'setSelectionRange' | 'scrollTop'>
 type BodySelection = { start: number; end: number; direction?: WebEditorInput['selectionDirection'] }
@@ -540,10 +540,12 @@ export function useDocumentEditorController(repository: DocumentRepository) {
         ? (await repository.draftRecovery.load(session.recovery.cursor.key)).cursor.generation : session.recovery?.cursor.generation
       const cursor = retainOtherRecovery ? undefined : await prepareRecovery(session)
       const recoveryArgs = cursor ? [cursor] as const : [] as const
+      const commitCatalog = captureDocumentCatalogSave(repository, asCopy ? undefined : saved?.id)
       const result = saved && !asCopy
         ? await repository.save(saved.id, saved.revision, { title: draft.title, body: draft.body, reviewContext: draft.reviewContext ?? null }, ...recoveryArgs)
         : await repository.create(draft, ...recoveryArgs)
       recoveryCommitted(session, !saved || asCopy)
+      commitCatalog(result)
       if (isCurrent(session) && (!saved || asCopy) && generation) {
         // Retain further edits immediately, even while setParams is still pending.
         session.recovery = recoverySession(new DocumentRecoveryCursor(documentRecoveryKey({ id: result.id }), generation, null), null)
