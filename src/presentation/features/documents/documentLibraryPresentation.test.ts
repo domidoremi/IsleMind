@@ -81,3 +81,33 @@ it('keeps keys unique for mixed-script headings and document identifiers', () =>
     'taskWorkspace.catalog.otherTitles', 'A', 'I', 'R', 'taskWorkspace.catalog.otherTitles',
   ])
 })
+
+it.each(['zh-CN', 'ja', 'en'])('keeps compatible initials together without reordering the %s catalog', language => {
+  const titles = ['Alpha', 'ＡＰＩ', 'Aster', 'Åland', 'East', 'école', 'E\u0301tude', 'Ｅxample', '２０２６', '24号']
+  const values = titles.map((title, index) => ({ ...documents[0], id: String(index), title }))
+  const select = createDocumentSummarySelector(values, 'title', language)
+  const expected = [...values].sort((a, b) => a.title.localeCompare(b.title, language))
+  const rows = buildDocumentCatalogRows(select(''), 'title', language, 0)
+  expect(rows.filter(row => row.kind === 'heading').map(row => row.label)).toEqual(['2', 'A', 'E'])
+  expect(rows.filter(row => row.kind === 'document').map(row => row.document)).toEqual(expected)
+  expect(values.map(value => value.title)).toEqual(titles)
+  expect(select('api').map(value => value.title)).toEqual(['ＡＰＩ'])
+})
+
+it('shares kana headings across width, voicing and script while keeping symbols separate', () => {
+  const titles = ['📝', 'あした', 'アプリ', 'かいぎ', 'がいど', 'カレンダー', 'ｶﾞﾗｽ', 'ﾃｽﾄ']
+  const values = titles.map((title, index) => ({ ...documents[0], id: String(index), title }))
+  const rows = buildDocumentCatalogRows(values, 'title', 'ja', 0)
+  expect(rows.filter(row => row.kind === 'heading').map(row => row.labelKey ?? row.label)).toEqual([
+    'taskWorkspace.catalog.otherTitles', 'あ', 'か', 'て',
+  ])
+})
+
+it('uses the visible Han range instead of a heading per document and never splits the same initial', () => {
+  const titles = ['𠮷野', ...Array.from({ length: 20 }, (_, i) => '计划 ' + i), '预算', '中文', 'A']
+  const values = titles.map((title, index) => ({ ...documents[0], id: String(index), title }))
+  const rows = buildDocumentCatalogRows(values, 'title', 'zh-CN', 0)
+  expect(rows.filter(row => row.kind === 'heading').map(row => row.label)).toEqual(['𠮷 … 计', '预 … 中', 'A'])
+  expect(rows.filter(row => row.kind === 'document').map(row => row.document)).toEqual(values)
+  expect(new Set(rows.map(row => row.id)).size).toBe(rows.length)
+})

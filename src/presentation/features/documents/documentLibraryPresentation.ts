@@ -31,9 +31,11 @@ export function describeSameTitleDocuments(documents: readonly DocumentSummary[]
 }
 
 export function createDocumentSummarySelector(documents: readonly DocumentSummary[], sort: DocumentLibrarySort, language: string) {
+  let collator: Intl.Collator | undefined
+  const byTitle = (a: DocumentSummary, b: DocumentSummary) => (collator ??= new Intl.Collator(language)).compare(a.title, b.title)
   const compare = (a: DocumentSummary, b: DocumentSummary) => sort === 'title'
-    ? a.title.localeCompare(b.title, language) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
-    : b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, language) || a.id.localeCompare(b.id)
+    ? byTitle(a, b) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+    : b.updatedAt - a.updatedAt || byTitle(a, b) || a.id.localeCompare(b.id)
   let titles: Map<DocumentSummary, string> | undefined
   let ordered: readonly DocumentSummary[] | undefined
 
@@ -51,7 +53,46 @@ export type DocumentCatalogRow =
   | { kind: 'heading'; id: string; labelKey?: string; label?: string }
   | { kind: 'document'; id: string; document: DocumentSummary }
 
+const HAN = /\p{Script=Han}/u
+const HAN_RANGE_SIZE = 12
+
+/** Fold only the heading, not the stored title, search text or locale-specific ordering. */
+function titleInitial(title: string, language: string) {
+  const code = title.trimStart().codePointAt(0)
+  if (code === undefined) return '#'
+  const initial = String.fromCodePoint(code)
+  if (HAN.test(initial)) return initial
+  const base = initial.normalize('NFKD').charAt(0)
+  if (/[A-Za-z0-9]/.test(base)) return base.toLocaleUpperCase(language)
+  if (/[ァ-ヶ]/.test(base)) return String.fromCharCode(base.charCodeAt(0) - 0x60)
+  return /[ぁ-ゖ]/.test(base) ? base : '#'
+}
+
+function titleRows(documents: readonly DocumentSummary[], language: string) {
+  const initials = documents.map(document => titleInitial(document.title, language))
+  const rows: DocumentCatalogRow[] = []
+  for (let start = 0; start < documents.length;) {
+    const first = initials[start]
+    // Use actual Han endpoints, not guessed readings. Keep equal initials together at the boundary.
+    const range = HAN.test(first)
+    let end = start + 1
+    while (end < documents.length && (initials[end] === initials[end - 1]
+      || (range && end - start < HAN_RANGE_SIZE && HAN.test(initials[end])))) end++
+    const last = initials[end - 1]
+    rows.push({ kind: 'heading', id: `group:${first}:${documents[start].id}`,
+      ...(first === '#' ? { labelKey: 'taskWorkspace.catalog.otherTitles' } : { label: first === last ? first : `${first} … ${last}` }),
+    })
+    for (let i = start; i < end; i++) {
+      const document = documents[i]
+      rows.push({ kind: 'document', id: `document:${document.id}`, document })
+    }
+    start = end
+  }
+  return rows
+}
+
 export function buildDocumentCatalogRows(documents: readonly DocumentSummary[], sort: DocumentLibrarySort, language: string, now: number): DocumentCatalogRow[] {
+  if (sort === 'title') return titleRows(documents, language)
   const today = new Date(now)
   today.setHours(0, 0, 0, 0)
   const week = new Date(today)
@@ -59,16 +100,13 @@ export function buildDocumentCatalogRows(documents: readonly DocumentSummary[], 
   const rows: DocumentCatalogRow[] = []
   let previousGroup = ''
   for (const document of documents) {
-    const first = sort === 'title' ? document.title.trim().slice(0, 1).toLocaleUpperCase(language) : ''
-    const group = sort === 'title' ? (/^[A-Z0-9]$/.test(first) ? first : '#')
-      : !Number.isFinite(new Date(document.updatedAt).getTime()) ? 'unknownTime'
-        : document.updatedAt >= today.getTime() ? 'today'
-        : document.updatedAt >= week.getTime() ? 'week' : 'earlier'
+    const group = !Number.isFinite(new Date(document.updatedAt).getTime()) ? 'unknownTime'
+      : document.updatedAt >= today.getTime() ? 'today'
+      : document.updatedAt >= week.getTime() ? 'week' : 'earlier'
     if (group !== previousGroup) {
       rows.push({
         kind: 'heading', id: `group:${group}:${document.id}`,
-        ...(sort === 'title' ? group === '#' ? { labelKey: 'taskWorkspace.catalog.otherTitles' } : { label: group }
-          : { labelKey: `taskWorkspace.catalog.${group}` }),
+        labelKey: `taskWorkspace.catalog.${group}`,
       })
       previousGroup = group
     }

@@ -818,6 +818,25 @@ it('aborts the owned read on exit and ignores a late result', async () => {
   expect(router.push).not.toHaveBeenCalled()
 })
 
+it('updates the accessible title range after a search and opens the original document', async () => {
+  const list = jest.fn().mockResolvedValue(['预算方案', '计划书', '财务方案', 'ＡＰＩ'].map((title, index) => ({
+    id: String(index), title, createdAt: 1, updatedAt: index + 1,
+  })))
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  try {
+    await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    await fireEvent.press(view.getByTestId('document-sort-title'))
+    expect(view.getByRole('header', { name: '财 … 预' })).toBeVisible()
+    expect(view.getByRole('header', { name: 'A' })).toBeVisible()
+    await fireEvent.changeText(view.getByLabelText('documents.search'), '预算')
+    expect(view.queryByRole('header', { name: '财 … 预' })).toBeNull()
+    expect(view.getByRole('header', { name: '预' })).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: '预算方案' }))
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/documents/edit', params: { id: '0' } })
+    expect(list).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
 it('sorts the existing catalog without re-reading it and retains the chosen sort when returning', async () => {
   const list = jest.fn().mockResolvedValue(summaries())
   const repo = repository(list)
