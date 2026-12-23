@@ -136,7 +136,6 @@ jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
 jest.mock('@/bootstrap/contextCapacityRuntime', () => ({ loadContextCapacity: jest.fn(async () => ({ kind: 'missing' })) }))
 jest.mock('@/bootstrap/contextCapacityDraftRuntime', () => ({}))
 jest.mock('@/presentation/features/settings/ModelEnvironmentNavigation', () => ({ ModelEnvironmentNavigation: () => null }))
-jest.mock('@/presentation/features/conversations/conversationStorePersistenceCommand', () => ({ subscribeConversationRecordRemoval: () => () => {} }))
 jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('@/components/settings/SettingsPageShell', () => ({ SettingsPageShell: ({ children }: { children: React.ReactNode }) => children }))
 jest.mock('@/components/settings/ConversationContextWorkspace', () => ({
@@ -1230,12 +1229,12 @@ it('keeps a durable pause visible without active-generation wording or a failed-
   expect(view.queryByText('messageBubble.emptyResponse')).toBeNull()
 })
 
-function resumableMessage(): Message {
+function resumableMessage(traceId = 'harness-pause-v1:run:9'): Message {
   return {
     ...message, status: 'streaming',
     responseLifecycle: {
       stage: 'paused', startedAt: 1, stageStartedAt: 2,
-      history: [{ stage: 'paused', startedAt: 2, traceId: 'harness-pause-v1:run:9' }],
+      history: [{ stage: 'paused', startedAt: 2, traceId }],
     },
   }
 }
@@ -1277,6 +1276,51 @@ it('locks only the continuation control while awaiting admission and blocks dupl
   expect(onResumePaused).toHaveBeenCalledTimes(1)
   await act(async () => finish())
   expect(view.getByRole('button', { name: 'messageBubble.resumePaused' }).props.accessibilityState.disabled).toBe(false)
+})
+
+it('preserves the same pending pause across multiselect, recycling and a new copy of the message', async () => {
+  const paused = resumableMessage()
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const resume = jest.fn(() => pending)
+  const bubble = (multiSelectActive = false) => <MessageBubble {...props} message={{ ...paused }}
+    multiSelectActive={multiSelectActive} onResumePaused={resume} />
+  const view = await render(bubble())
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    await view.rerender(bubble(true))
+    expect(view.queryByRole('button', { name: 'messageBubble.resumePending' })).toBeNull()
+    await view.rerender(bubble())
+    const checking = view.getByRole('button', { name: 'messageBubble.resumePending' })
+    expect(checking).toBeDisabled()
+    await fireEvent.press(checking)
+    expect(resume).toHaveBeenCalledTimes(1)
+    await act(async () => finish())
+    expect(view.getByRole('button', { name: 'messageBubble.resumePaused' })).toBeEnabled()
+  } finally {
+    await act(async () => finish())
+    await view.unmount()
+  }
+})
+
+it.each(['conversation', 'message', 'run', 'checkpoint'] as const)('isolates pending and late failure when a row changes %s', async target => {
+  const paused = resumableMessage()
+  const next = resumableMessage(target === 'run' ? 'harness-pause-v1:next:9' : target === 'checkpoint' ? 'harness-pause-v1:run:10' : undefined)
+  if (target === 'message') next.id = 'another-answer'
+  let fail!: (cause: Error) => void
+  const pending = new Promise<void>((_, reject) => { fail = reject })
+  const resume = jest.fn(async () => undefined)
+  const view = await render(<MessageBubble {...props} message={paused} onResumePaused={() => pending} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    await view.rerender(<MessageBubble {...props} conversationId={target === 'conversation' ? 'other' : props.conversationId}
+      message={next} onResumePaused={resume} />)
+    const available = !!view.queryByRole('button', { name: 'messageBubble.resumePaused' })
+    await act(async () => fail(new Error('Old pause was not admitted')))
+    expect({ available, failed: !!view.queryByText('messageBubble.resumeFailed') }).toEqual({ available: true, failed: false })
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    expect(resume).toHaveBeenCalledWith(next)
+  } finally { await view.unmount() }
 })
 
 it('does not show continuation during multiselection, without its handler or for an unsafe legacy pause', async () => {

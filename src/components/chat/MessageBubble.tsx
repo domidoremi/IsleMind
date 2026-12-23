@@ -42,7 +42,8 @@ import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import type { MotionIntensity } from '@/theme/themeMotion'
 import { getWorkflowContinuationActionFromMessage, getWorkflowEvidenceRepairActionFromMessage, getWorkflowPendingActionFromMessage, getWorkflowRecoveryActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
-import { getPausedConversationResponseAction } from '@/presentation/features/conversations/pausedConversationResponseAction'
+import { getPausedConversationResponseAction, type PausedConversationResponseIdentity } from '@/presentation/features/conversations/pausedConversationResponseAction'
+import { usePausedReplyAdmission } from './usePausedReplyAdmission'
 import { clampTraceText, redactSensitiveText, relocalizeUserFacingError } from '@/core'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import { isMessageResponseActive, normalizeMessageUsageExecution, safeResponseLifecycleTraceSummary } from '@/modules/conversations'
@@ -275,7 +276,7 @@ function MessageBubbleComponent({
     onCopy || speakDisplayedText || (isLastAssistant && onRegenerate),
   )
   const showInlineRetry = !isUser && (message.status === 'error' || message.status === 'cancelled') && !multiSelectActive && Boolean(onRetry)
-  const showInlineResume = !multiSelectActive && !!onResumePaused && !!getPausedConversationResponseAction(message)
+  const resumeAction = !multiSelectActive && onResumePaused ? getPausedConversationResponseAction(message) : undefined
   useEffect(() => {
     setLocalActionsOpen(false)
     if (activeActionMessageId === message.id) onActionMessageChange?.(null)
@@ -496,8 +497,9 @@ function MessageBubbleComponent({
         {showInlineRetry ? (
           <MessageInlineRetry motion={motion} onPress={() => onRetry?.(message)} />
         ) : null}
-        {showInlineResume && onResumePaused ? (
-          <MessageInlineResume motion={motion} onPress={() => onResumePaused(message)} />
+        {resumeAction && onResumePaused ? (
+          <MessageInlineResume conversationId={conversationId} messageId={message.id} action={resumeAction}
+            motion={motion} onPress={() => onResumePaused(message)} />
         ) : null}
         </View>
       </View>
@@ -661,31 +663,16 @@ function formatMessageTimestamp(timestamp: number, locale?: string): string {
   }
 }
 
-function MessageInlineResume({ motion, onPress }: { motion: MotionIntensity; onPress: () => Promise<void> }) {
+function MessageInlineResume({ conversationId, messageId, action, motion, onPress }: {
+  conversationId: string
+  messageId: string
+  action: PausedConversationResponseIdentity
+  motion: MotionIntensity
+  onPress: () => Promise<void>
+}) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
-  const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const locked = useRef(false)
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
-  async function resume() {
-    if (locked.current) return
-    locked.current = true
-    setPending(true)
-    setFailed(false)
-    try {
-      await onPress()
-    } catch {
-      if (mounted.current) setFailed(true)
-    } finally {
-      locked.current = false
-      if (mounted.current) setPending(false)
-    }
-  }
+  const { resume, pending, disabled, failed } = usePausedReplyAdmission(conversationId, messageId, action)
   const label = t(pending ? 'messageBubble.resumePending' : 'messageBubble.resumePaused')
   return (
     <MotiView
@@ -698,9 +685,9 @@ function MessageInlineResume({ motion, onPress }: { motion: MotionIntensity; onP
         haptic
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityState={{ disabled: pending, busy: pending }}
-        disabled={pending}
-        onPress={() => void resume()}
+        accessibilityState={{ disabled, busy: pending }}
+        disabled={disabled}
+        onPress={() => void resume(onPress)}
         style={{
           minHeight: ISLE_MIN_TOUCH_TARGET, paddingHorizontal: 13, paddingVertical: 8,
           borderRadius: colors.ui.radius.controlMiddle, flexDirection: 'row', alignItems: 'center', gap: 7,

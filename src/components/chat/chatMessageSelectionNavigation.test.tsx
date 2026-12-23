@@ -11,7 +11,7 @@ import ja from '@/i18n/resources/ja.json'
 import zhCN from '@/i18n/resources/zh-CN.json'
 import { createResponseLifecycle, type ConversationStorePersistencePort } from '@/modules/conversations'
 import type { AssistantRun } from '@/modules/assistant-runtime'
-import type { Conversation } from '@/types/chatContracts'
+import type { Conversation, Message } from '@/types/chatContracts'
 import * as messageActionCommand from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { getWorkflowPendingActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
@@ -715,6 +715,63 @@ function delayedControlFixture(stopping: boolean, withInterruptedAttempt = false
   }
   return { source, next, previous, original, records, persistence, runtime, finish, reject, release }
 }
+
+it.each(['unchanged', 'advanced', 'failed after advance'] as const)('reports resume feedback only for the current paused checkpoint (%s)', async outcome => {
+  const { source, next, finish, reject, release, runtime } = delayedControlFixture(false)
+  mockActualMessageBubble = true
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    const sequence = outcome === 'unchanged' ? '9' : '10'
+    const replacement: Message = { ...source.messages[2], responseLifecycle: { stage: 'paused', startedAt: 2, stageStartedAt: 3,
+      history: [{ stage: 'paused', startedAt: 3, traceId: 'harness-pause-v1:synthetic-run:' + sequence }] } }
+    await act(() => useChatStore.setState({ conversations: [{ ...source, messages: [...source.messages.slice(0, 2), replacement] }, next] }))
+    if (outcome === 'unchanged') expect(view.getByRole('button', { name: 'messageBubble.resumePending' })).toBeDisabled()
+    else expect(view.getByRole('button', { name: 'messageBubble.resumePaused' })).toBeEnabled()
+    await act(async () => {
+      if (outcome === 'failed after advance') reject(new Error('Superseded check failed'))
+      else finish(false)
+    })
+    expect(runtime.resumePausedResponse).toHaveBeenCalledTimes(1)
+    expect(view.queryByText('messageBubble.resumeFailed')).toBeNull()
+    expect(!!view.queryByText('messageBubble.resumeUnavailable')).toBe(outcome === 'unchanged')
+  } finally {
+    finish(false)
+    await view?.unmount()
+    release()
+  }
+}, 15000)
+
+it('releases the old continuation lock on restore and never unlocks its replacement on late failure', async () => {
+  const { runtime, finish, reject, release, original } = delayedControlFixture(false)
+  mockActualMessageBubble = true
+  let admit!: (value: boolean) => void
+  const current = new Promise<boolean>(resolve => { admit = resolve })
+  jest.mocked(runtime.resumePausedResponse!).mockImplementationOnce(() => current)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    expect(view.getByRole('button', { name: 'messageBubble.resumePending' })).toBeDisabled()
+    await act(() => withConversationStoreRestore(async () => undefined))
+    expect(runtime.resumePausedResponse).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    expect(runtime.resumePausedResponse).toHaveBeenCalledTimes(2)
+    await act(async () => reject(new Error('Prior check failed')))
+    expect(view.getByRole('button', { name: 'messageBubble.resumePending' })).toBeDisabled()
+    expect(view.queryByText('messageBubble.resumeFailed')).toBeNull()
+    await act(async () => admit(true))
+    expect(view.getByRole('button', { name: 'messageBubble.resumePaused' })).toBeEnabled()
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+  } finally {
+    await act(async () => { finish(false); admit(false) })
+    await view?.unmount()
+    release()
+  }
+}, 15000)
 
 it.each(['none', 'full'] as const)('locates a paused retry from history without duplicating its resume control (motion: %s)', async motion => {
   const { source, original, runtime, finish, release } = delayedControlFixture(false, true)

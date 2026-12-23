@@ -14,6 +14,7 @@ import {
 } from '@/presentation/features/conversations/conversationControlCommand'
 import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
+import { getPausedConversationResponseAction } from '@/presentation/features/conversations/pausedConversationResponseAction'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { speakText } from '@/services/speech'
 import type { Attachment, Message } from '@/types/chatContracts'
@@ -324,7 +325,17 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onResumePaused={async item => {
           const signal = getMessageActionSignal()
           if (signal.aborted) return
-          const canReport = captureConversationFeedbackGuard(conversationId, signal)
+          const isCurrent = captureConversationFeedbackGuard(conversationId, signal)
+          const checkpoint = getPausedConversationResponseAction(item)
+          const canReport = () => {
+            if (!isCurrent()) return false
+            const conversation = useChatStore.getState().conversations.find(value => value.id === conversationId)
+            const latest = conversation?.messages.find(value => value.id === item.id)
+            if (latest === item) return true
+            if (!latest || !checkpoint) return false
+            const current = getPausedConversationResponseAction(latest)
+            return current?.runId === checkpoint.runId && current.journalSequence === checkpoint.journalSequence
+          }
           try {
             if (!await resumePausedConversationMessage(conversationId, item) && canReport()) {
               dialog.toast({
