@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 
@@ -63,7 +63,7 @@ export function ChatActiveStatusLayer({
 }: ChatActiveStatusLayerProps) {
   const { t } = useTranslation()
   const { isLiquidGlass } = useAppTheme()
-  const conversationError = useChatStore((state) => state.error)
+  const conversationError = useChatStore((state) => active ? state.error : null)
   const setError = useChatStore((state) => state.setError)
   const pendingCancellation = useRef<(() => boolean) | null>(null)
   const [cancelling, setCancelling] = useState(false)
@@ -100,11 +100,18 @@ export function ChatActiveStatusLayer({
     if (incomingProgramError) setProgramError(incomingProgramError)
   }, [conversationError, incomingProgramError, isProjectedError, setError])
 
-  function dismissProgramError() {
-    const dismissedError = programError
+  const currentDismiss = useRef<(() => void) | null>(null)
+  const dismissProgramError = useCallback(function dismiss() {
+    if (!active || !programError || currentDismiss.current !== dismiss) return
     setProgramError(null)
-    if (dismissedError && conversationError === dismissedError) setError(null)
-  }
+    if (useChatStore.getState().error === programError) setError(null)
+  }, [active, programError, setError])
+
+  // A queued press belongs only to the banner that was visible when it began.
+  useLayoutEffect(() => {
+    currentDismiss.current = dismissProgramError
+    return () => { currentDismiss.current = null }
+  }, [dismissProgramError])
 
   async function cancelPrimaryConversationTask() {
     const task = primaryConversationTask

@@ -5,7 +5,7 @@ import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
-import { IslePressable } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import type { ConversationTaskActivityRecord } from '@/modules/tasks'
 import { getWorkflowEvidenceRepairActionFromMessage, getWorkflowPendingActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -291,6 +291,8 @@ function TaskAttentionRow({ projection, compact, onRepairAgentEvidence, onConfir
 function TaskCancelButton({ onCancel, compact, cancelling }: { onCancel: () => void; compact: boolean; cancelling: boolean }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
+  const size = compact ? 34 : 36
+  const tone = colors.ui.tone.danger
   return (
     <IslePressable
       haptic={!cancelling}
@@ -299,15 +301,16 @@ function TaskCancelButton({ onCancel, compact, cancelling }: { onCancel: () => v
       accessibilityLabel={t('chat.taskCardCancel')}
       accessibilityHint={t('chat.taskCardCancelHint')}
       accessibilityState={cancelling ? { busy: true, disabled: true } : undefined}
-      hitSlop={QUICK_TOOL_HIT_SLOP}
       onPress={onCancel}
-      style={{ width: compact ? 34 : 36, height: compact ? 34 : 36, alignSelf: 'center', borderRadius: colors.ui.radius.controlLarge, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.tone.danger.background, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.ui.tone.danger.border }}
+      style={{ width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, alignSelf: 'center', alignItems: 'center', justifyContent: 'center' }}
     >
-      {cancelling ? (
-        <AppLoadingIndicator color={colors.ui.tone.danger.foreground} size="small" />
-      ) : (
-        <AppIcon name="stop" color={colors.ui.tone.danger.foreground} size={compact ? 11 : 12} strokeWidth={appIconStroke.bold} fill={colors.ui.tone.danger.foreground} />
-      )}
+      <View style={{ width: size, height: size, borderRadius: colors.ui.radius.controlLarge, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background, borderWidth: StyleSheet.hairlineWidth, borderColor: tone.border }}>
+        {cancelling ? (
+          <AppLoadingIndicator color={tone.foreground} size="small" />
+        ) : (
+          <AppIcon name="stop" color={tone.foreground} size={compact ? 11 : 12} strokeWidth={appIconStroke.bold} fill={tone.foreground} />
+        )}
+      </View>
     </IslePressable>
   )
 }
@@ -327,7 +330,7 @@ function TaskAttentionChip({
   const { foreground, background, border } = colors.ui.tone.warning
   const chipStyle = {
     maxWidth: '100%' as const,
-    minHeight: onPress ? 44 : compact ? 22 : 24,
+    minHeight: onPress ? ISLE_MIN_TOUCH_TARGET : compact ? 22 : 24,
     borderRadius: 999,
     paddingHorizontal: compact ? 6 : 7,
     paddingVertical: compact ? 4 : 5,
