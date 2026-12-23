@@ -48,14 +48,28 @@ export function filterKnowledgeSources<Source extends KnowledgeScopedSource>(
   sources: readonly Source[],
   scope?: KnowledgeScope,
 ): Source[] {
-  return sources.filter((source) => {
-    const documentId = normalizeScopeValue(source.documentId)
-    if (isSelfTestDocument(documentId)) return scope?.terms.length === 0 && scope.ids.has(documentId)
-    if (!scope) return true
-    if (documentId && scope.ids.has(documentId)) return true
-    const title = normalizeScopeValue(source.title)
-    return scope.terms.some((term) => title.includes(term))
-  })
+  return sources.filter(source => matchesKnowledgeSource(source.documentId, source.title, scope))
+}
+
+/** Resolve titles against the whole catalog before removing unavailable or diagnostic entries. */
+export function filterReferenceDocuments<T extends { id: string; title: string; status: string }>(
+  documents: readonly T[], mode?: 'selected' | 'none', values?: readonly string[],
+): T[] {
+  if (mode === 'none') return []
+  if (mode === 'selected') {
+    const selected = new Set(resolveKnowledgeScopeReferences(values ?? [], documents).ids)
+    return documents.filter(item => item.status === 'ready' && selected.has(item.id) && !isSelfTestDocument(item.id))
+  }
+  const scope = buildKnowledgeScope(values)
+  return documents.filter(item => item.status === 'ready' && matchesKnowledgeSource(item.id, item.title, scope))
+}
+
+function matchesKnowledgeSource(id?: string, title?: string, scope?: KnowledgeScope): boolean {
+  const documentId = normalizeScopeValue(id)
+  if (isSelfTestDocument(documentId)) return scope?.terms.length === 0 && scope.ids.has(documentId)
+  if (!scope || (documentId && scope.ids.has(documentId))) return true
+  const normalizedTitle = normalizeScopeValue(title)
+  return scope.terms.some(term => normalizedTitle.includes(term))
 }
 
 export function isSelfTestDocument(id: string): boolean {

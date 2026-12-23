@@ -6,13 +6,13 @@ import type { useIsleDialog } from '@/components/ui/isle'
 import { isSkillSelectableWithWorkflowSkillState } from '@/bootstrap/workflowSkills'
 import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
-import { filterConversationMemories } from '@/modules/knowledge'
+import { filterConversationMemories, filterReferenceDocuments } from '@/modules/knowledge'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, matchesSkillDefinition, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
 import { parseSkillVariableDraft, skillVariableFields } from '@/presentation/features/conversations/skillVariableDraft'
 import type { Attachment, CommandReference, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
 import type { MemoryItem } from '@/types/contextContracts'
 import type { AIProvider } from '@/types/providerContracts'
-import type { SettingsModelDisplayAlias } from '@/types/settingsContracts'
+import type { Settings, SettingsModelDisplayAlias } from '@/types/settingsContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 
 import { buildComposerCommands, buildComposerReferences, collectSkillVariableDefaults, orderComposerReferences } from './chatComposerData'
@@ -33,7 +33,7 @@ async function listComposerMemories(signal?: AbortSignal): Promise<ComposerSourc
     .map(({ schema: _schema, ...memory }) => memory)
 }
 
-interface ComposerSourceSettings {
+interface ComposerSourceSettings extends Pick<Settings, 'knowledgeEnabled' | 'ragMode'> {
   commandPaletteEnabled?: boolean
   memoryEnabled?: boolean
   modelDisplayAliases?: SettingsModelDisplayAlias[]
@@ -275,19 +275,25 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
   const referenceMemories = useMemo(() => settings.memoryEnabled === true
     ? memoryItems.filter(item => item.status === 'active')
     : [], [memoryItems, settings.memoryEnabled])
+  const target = runtimeConversation ?? options.setup?.setupConversation
+  const knowledgeMode = target?.resourceScopeOverride?.knowledge
+  const knowledgeSources = target?.knowledgeSources ?? (knowledgeMode === 'selected' ? undefined : target?.skillSnapshot?.knowledgeSources)
+  const referenceDocuments = useMemo(() => settings.knowledgeEnabled && settings.ragMode !== 'off'
+    ? filterReferenceDocuments(knowledgeDocuments, knowledgeMode, knowledgeSources)
+    : [], [knowledgeDocuments, knowledgeMode, knowledgeSources, settings.knowledgeEnabled, settings.ragMode])
 
   const availableReferences = useMemo(
     () => !active ? [] : buildComposerReferences({
       providers,
       skills: selectableSkills,
-      knowledgeDocuments,
+      knowledgeDocuments: referenceDocuments,
       memoryItems: referenceMemories,
       settings: modelAccessSettings,
       modelDisplayAliases: settings.modelDisplayAliases,
       providerFallbackName: t('providerSettings.customProvider'),
       hasRules: modelAccessHasRules || hasProviderModelAccessRules(modelAccessSettings),
     }),
-    [active, knowledgeDocuments, referenceMemories, modelAccessHasRules, modelAccessSettings, providers, selectableSkills, settings.modelDisplayAliases, t]
+    [active, referenceDocuments, referenceMemories, modelAccessHasRules, modelAccessSettings, providers, selectableSkills, settings.modelDisplayAliases, t]
   )
   const composerReferences = useMemo(
     () => orderComposerReferences(availableReferences, runtimeConversation?.commandRefs),

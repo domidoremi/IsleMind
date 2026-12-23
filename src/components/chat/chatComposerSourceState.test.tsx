@@ -28,7 +28,7 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 
 function options(): Parameters<typeof useChatComposerSourceState>[0] {
   return {
-    active: true, runtimeConversation: null, providers: [], settings: { memoryEnabled: true },
+    active: true, runtimeConversation: null, providers: [], settings: { memoryEnabled: true, knowledgeEnabled: true },
     setup: { setupConversation: { ...conversation, id: '__setup__' }, applySetupSkill: jest.fn(() => true) },
     modelAccessHasRules: false, modelAccessSettings: {}, t: ((key: string) => key) as TFunction,
     applyQuickStartDraft: jest.fn(), onOpenKnowledge: jest.fn(), onOpenModelPicker: jest.fn(),
@@ -104,13 +104,15 @@ it('offers every selectable skill to slash search and applies the matching late 
   expect(view.result.current.composerReferences.map(item => item.id)).toContain(target.id)
 })
 
+const notes = {
+  schema: 'islemind.knowledge-document-record.v1', id: 'doc', title: 'Notes',
+  status: 'ready', mimeType: 'text/plain', size: 32, chunkCount: 1, createdAt: 1, updatedAt: 1,
+} as const
+
 it('keeps each available source kind visible in the eight @ suggestions and the rest searchable', async () => {
   const skills = Array.from({ length: 10 }, (_, i) => ({ ...skill, id: 'skill-' + i }))
   jest.mocked(listSkills).mockReset().mockResolvedValue(skills)
-  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([{
-    schema: 'islemind.knowledge-document-record.v1', id: 'doc', title: 'Notes',
-    status: 'ready', mimeType: 'text/plain', size: 32, chunkCount: 1, createdAt: 1, updatedAt: 1,
-  }])
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([notes])
   const props = options()
   const view = await renderHook(useChatComposerSourceState, { initialProps: props })
   const suggestions = () => view.result.current.composerReferences.slice(0, 8).map(item => item.id)
@@ -120,6 +122,68 @@ it('keeps each available source kind visible in the eight @ suggestions and the 
   expect(suggestions().slice(0, 3)).toEqual(['skill-9', 'skill-8', 'skill-7'])
   expect(suggestions()).toEqual(expect.arrayContaining(['doc', 'memo']))
   expect(view.result.current.composerReferences.map(item => item.id).sort()).toEqual(['doc', 'memo', ...skills.map(item => item.id)])
+})
+
+it('keeps older documents searchable by @ and promotes the live title rather than stale history', async () => {
+  const recent = Array.from({ length: 25 }, (_, i) => ({ ...notes, id: 'doc-' + i, title: 'Notes ' + i }))
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([...recent, { ...notes, title: 'Archived notes' }])
+  const props = options()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const documents = () => view.result.current.composerReferences.filter(item => item.type === 'knowledge')
+  expect(documents()).toHaveLength(26)
+  expect(documents().at(-1)?.label).toBe('Archived notes')
+  const commandRefs = ['deleted', notes.id].map(id => ({ id, type: 'knowledge' as const, label: 'Old title' }))
+  await view.rerender({ ...props, runtimeConversation: { ...conversation, commandRefs } })
+  expect(documents()[0]).toMatchObject({ id: notes.id, label: 'Archived notes' })
+  expect(documents()).toHaveLength(26)
+  expect(knowledgeRepository.listDocuments).toHaveBeenCalledTimes(1)
+})
+
+it('limits @ documents to ready user sources and the exact chat selection before applying history', async () => {
+  const diagnostic = 'knowledge-self-test-1'
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([
+    notes, { ...notes, id: 'similar', title: 'Other Notes' }, { ...notes, id: 'duplicate', title: 'Shared' },
+    { ...notes, id: 'pending', status: 'extracting', title: 'Shared' }, { ...notes, id: 'error', status: 'error' },
+    { ...notes, id: diagnostic },
+  ])
+  const props = options()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const documents = () => view.result.current.composerReferences.filter(item => item.type === 'knowledge').map(item => item.id)
+  expect(documents()).toEqual(['doc', 'similar', 'duplicate'])
+  const selected = {
+    ...conversation, commandRefs: [{ id: 'similar', type: 'knowledge' as const }],
+    resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1' as const, knowledge: 'selected' as const },
+  }
+  await view.rerender({ ...props, runtimeConversation: { ...selected, knowledgeSources: ['doc', 'Shared', diagnostic, 'error'] } })
+  expect(documents()).toEqual(['doc'])
+  await view.rerender({ ...props, runtimeConversation: { ...selected, knowledgeSources: ['Other Notes'] } })
+  expect(documents()).toEqual(['similar'])
+  for (const knowledgeSources of [[], ['missing'], ['Shared']]) {
+    await view.rerender({ ...props, runtimeConversation: { ...selected, knowledgeSources } })
+    expect(documents()).toEqual([])
+  }
+  await view.rerender({ ...props, runtimeConversation: { ...selected, resourceScopeOverride: { ...selected.resourceScopeOverride, knowledge: 'none' } } })
+  expect(documents()).toEqual([])
+  expect(knowledgeRepository.listDocuments).toHaveBeenCalledTimes(1)
+})
+
+it('honors setup and legacy title scopes and removes @ documents when retrieval is turned off', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([notes, { ...notes, id: 'other', title: 'Other' }])
+  const props = options()
+  const setup = { setupConversation: { ...conversation, knowledgeSources: ['ote'] }, applySetupSkill: jest.fn() }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: { ...props, setup } })
+  const references = () => view.result.current.composerReferences.map(item => item.id)
+  expect(references()).toEqual(['doc', 'memo'])
+  const chat = { ...props, setup, runtimeConversation: { ...conversation, knowledgeSources: ['OTHER'] } }
+  await view.rerender(chat)
+  expect(references()).toEqual(['other', 'memo'])
+  for (const settings of [{ knowledgeEnabled: false }, { knowledgeEnabled: true, ragMode: 'off' as const }, {}]) {
+    await view.rerender({ ...chat, settings: { memoryEnabled: true, ...settings } })
+    expect(references()).toEqual(['memo'])
+  }
+  await view.rerender(chat)
+  expect(references()).toEqual(['other', 'memo'])
+  expect(knowledgeRepository.listDocuments).toHaveBeenCalledTimes(1)
 })
 
 it('scopes cached memories and recent @ references to the current chat without rereading storage', async () => {

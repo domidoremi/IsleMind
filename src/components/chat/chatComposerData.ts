@@ -99,7 +99,7 @@ export function buildComposerReferences({
     value: skill.systemPrompt.slice(0, 120),
     metadata: { layer: skill.layer, tags: skill.tags },
   }))
-  const knowledgeRefs = knowledgeDocuments.slice(0, 20).map((document) => ({
+  const knowledgeRefs = knowledgeDocuments.map((document) => ({
     id: document.id,
     type: 'knowledge' as const,
     label: document.title,
