@@ -230,6 +230,22 @@ describe('agent task scheduler failure and recovery', () => {
     expect(h.launch).not.toHaveBeenCalled()
   })
 
+  it.each(['claimed', 'accepted'] as const)('reports a recovered %s identity only after its observation CAS succeeds', async state => {
+    const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    h.claims.seed(state)
+    if (state === 'claimed') h.claims.compareAndSet.mockImplementationOnce(compare).mockResolvedValueOnce(undefined)
+    else {
+      h.snapshots.set(occurrence.runId, { runId: occurrence.runId, status: 'succeeded' })
+      h.claims.compareAndSet.mockResolvedValueOnce(undefined)
+    }
+    expect(await h.scheduler.tick()).toMatchObject({ conflicts: 1, reconciled: 0, reconciledClaimIds: [] })
+    expect(h.claims.current().state).toBe(state === 'claimed' ? 'dispatching' : 'accepted')
+    h.environment.now += 1001
+    expect(await h.scheduler.tick()).toMatchObject({ conflicts: 0, reconciled: 1, reconciledClaimIds: [occurrence.id] })
+    expect(h.claims.current().state).toBe(state === 'claimed' ? 'accepted' : 'succeeded')
+    expect(h.launch).toHaveBeenCalledTimes(state === 'claimed' ? 1 : 0)
+  })
+
   it('first-dispatches the same fixed run after a restart before the dispatch barrier', async () => {
     const h = harness()
     const old = h.claims.seed('claimed', { leaseUntil: h.environment.now + 1000 })

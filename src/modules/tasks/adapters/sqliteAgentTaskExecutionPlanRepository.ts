@@ -1,7 +1,7 @@
 import { throwIfAborted } from '@/core'
 import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
 import * as v from 'valibot'
-import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError,
+import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError, MAX_AGENT_TASK_EXECUTION_PLANS,
   type AgentTaskExecutionPlan, type AgentTaskExecutionPlanInput, type AgentTaskExecutionPlansPort,
   type AgentTaskExecutionPlanWriteOptions } from '../application/agentTaskExecutionPlans'
 import { nextAgentTaskScheduleTime } from '../application/agentTaskScheduleCalendar'
@@ -113,21 +113,41 @@ export function createSqliteAgentTaskExecutionPlanRepository(
     return Object.freeze({ ...input, revision: nextRevision, nextDueAt })
   }
 
+  async function validateNullCursors(transaction: SqliteExecutor, options: AgentTaskSchedulerOperationOptions) {
+    // A NULL cursor is valid only for consumed once plans. Do not let SQL's
+    // filter turn a damaged repeating plan into a successful empty observation.
+    // The repository bounds the collection to 100 plans; bound this read too.
+    const withoutCursor = await transaction.getAll<PlanRow>(`SELECT * FROM agent_task_execution_plans
+      WHERE enabled = 1 AND nextDueAt IS NULL LIMIT ?`, [MAX_AGENT_TASK_EXECUTION_PLANS + 1])
+    throwIfAborted(options.signal)
+    if (withoutCursor.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskExecutionPlanPersistenceDataError()
+    for (const row of withoutCursor) {
+      decode(row)
+      throwIfAborted(options.signal)
+    }
+  }
+
   const schedulePlans: SqliteAgentTaskSchedulePlansPort = {
+    async nextDueAt(transaction, options) {
+      checkOperation(options)
+      await validateNullCursors(transaction, options)
+      throwIfAborted(options.signal)
+      const row = await transaction.getFirst<{ nextDueAt: number | null }>(`
+        SELECT MIN(p.nextDueAt) AS nextDueAt FROM agent_task_execution_plans p
+        WHERE p.enabled = 1 AND p.nextDueAt IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM agent_task_schedule_claims c WHERE c.planId = p.id
+            AND (c.state NOT IN ('succeeded', 'failed', 'cancelled')
+              OR c.occurrenceId = 'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt))`)
+      throwIfAborted(options.signal)
+      const deadline = v.safeParse(v.nullable(timestamp), row?.nextDueAt)
+      if (!deadline.success) throw new AgentTaskExecutionPlanPersistenceDataError()
+      return deadline.output
+    },
     async listDue(transaction, options: AgentTaskSchedulerBatchOptions) {
       checkOperation(options)
       if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 32) throw new RangeError('Invalid scheduled task batch limit.')
-      // A NULL cursor is valid only for consumed once plans. Do not let SQL's
-      // due filter turn a damaged repeating plan into a successful empty batch.
-      // The repository bounds the collection to 100 plans; bound this read too.
-      const withoutCursor = await transaction.getAll<PlanRow>(`SELECT * FROM agent_task_execution_plans
-        WHERE enabled = 1 AND nextDueAt IS NULL LIMIT 101`)
+      await validateNullCursors(transaction, options)
       throwIfAborted(options.signal)
-      if (withoutCursor.length > 100) throw new AgentTaskExecutionPlanPersistenceDataError()
-      for (const row of withoutCursor) {
-        decode(row)
-        throwIfAborted(options.signal)
-      }
       const rows = await transaction.getAll<SqliteAgentTaskScheduleOccurrence>(`
         SELECT p.id AS planId, p.revision AS planRevision, p.nextDueAt AS dueAt,
           'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt AS occurrenceId
@@ -202,7 +222,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         }
         if (!current) {
           const row = await transaction.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM agent_task_execution_plans')
-          if (!row || row.count >= 100) throw new AgentTaskExecutionPlansFullError()
+          if (!row || row.count >= MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskExecutionPlansFullError()
         }
         throwIfAborted(options.signal)
         const saved = await write(transaction, parsed, current ? current.revision + 1 : 1, parsed.firstDueAt)

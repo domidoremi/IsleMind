@@ -7,7 +7,8 @@ import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError,
   type AgentTaskExecutionPlanInput } from '../application/agentTaskExecutionPlans'
 import { createSqliteAgentTaskExecutionPlanRepository, AgentTaskExecutionPlanPersistenceDataError } from './sqliteAgentTaskExecutionPlanRepository'
 import { createSqliteAgentTaskScheduleStore } from './sqliteAgentTaskScheduleStore'
-import { createAgentTaskScheduler, type AgentTaskSchedulerRunSnapshot } from '../application/agentTaskScheduler'
+import { createAgentTaskScheduler, type AgentTaskSchedulerClaim, type AgentTaskSchedulerRunSnapshot } from '../application/agentTaskScheduler'
+import { createAgentTaskScheduleDriver } from '../application/agentTaskScheduleDriver'
 
 interface NativeDatabase {
   exec(sql: string): void
@@ -34,6 +35,7 @@ function fixture() {
   }
   open()
   let runFailure: ((sql: string) => Error | undefined) | undefined
+  let readFailure: ((sql: string) => Error | undefined) | undefined
   const executor: SqliteExecutor = {
     async exec(sql) { native.exec(sql) },
     async run(sql, values = []) {
@@ -43,9 +45,13 @@ function fixture() {
       return { changes: result.changes, lastInsertRowId: Number(result.lastInsertRowid) }
     },
     async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      const failure = readFailure?.(sql)
+      if (failure) throw failure
       return native.query(sql).get(...values) as Row | null
     },
     async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      const failure = readFailure?.(sql)
+      if (failure) throw failure
       return native.query(sql).all(...values) as readonly Row[]
     },
   }
@@ -76,6 +82,7 @@ function fixture() {
     claims: () => database.getAll<{ id: string; planId: string; occurrenceId: string; runId: string; state: string }>(
       'SELECT * FROM agent_task_schedule_claims ORDER BY dueAt, id'),
     failRun: (failure?: typeof runFailure) => { runFailure = failure },
+    failRead: (failure?: typeof readFailure) => { readFailure = failure },
     reopen() { native.close(); open() },
     dispose() { native.close(); rmSync(directory, { recursive: true, force: true }) },
   }
@@ -402,6 +409,7 @@ test('an enabled repeating plan with a missing cursor is a persistence error, no
     await f.database.run('UPDATE agent_task_execution_plans SET nextDueAt = NULL WHERE id = ?', [input.id])
     await expect(f.plans.get(input.id)).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
     await expect(store.claimDue({ now: firstDueAt, limit: 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+    await expect(store.readNextWakeAt({ now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
     expect(await f.claims()).toEqual([])
   } finally { f.dispose() }
 })
@@ -414,10 +422,234 @@ test('null-cursor inspection accepts 100 legitimately consumed once plans and re
     for (let batch = 0; batch < 4; batch += 1) await store.claimDue({ now: firstDueAt, limit: 32 })
     expect(await f.claims()).toHaveLength(100)
     expect(await store.claimDue({ now: firstDueAt, limit: 1 })).toEqual([])
+    const plans = await f.plans.schedulePlans()
+    expect(await f.database.transaction(transaction => plans.nextDueAt(transaction, { now: firstDueAt }))).toBeNull()
+    expect(await store.readNextWakeAt({ now: firstDueAt })).toBe(firstDueAt + 100)
     const overflow = { ...input, id: 'synthetic-overflow' }
     await f.database.run(`INSERT INTO agent_task_execution_plans (id, revision, inputJson, enabled, nextDueAt, conversationId)
       VALUES (?, 1, ?, 1, NULL, ?)`, [overflow.id, JSON.stringify(overflow), overflow.conversationId])
     await expect(store.claimDue({ now: firstDueAt, limit: 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+    await expect(store.readNextWakeAt({ now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
     expect(await f.claims()).toHaveLength(100)
   } finally { f.dispose() }
+})
+
+test('the production deadline observes future and overdue occurrences without moving their cursor', async () => {
+  const f = fixture()
+  try {
+    const saved = await f.save(), store = await f.store()
+    expect(await store.readNextWakeAt({ now: firstDueAt - 60_000 })).toBe(firstDueAt)
+    const plans = await f.plans.schedulePlans()
+    expect(await f.database.transaction(transaction => plans.nextDueAt(transaction, { now: firstDueAt + 1 }))).toBe(firstDueAt)
+    expect(await store.readNextWakeAt({ now: firstDueAt + 1 })).toBe(firstDueAt + 1)
+    expect(await f.plans.get(input.id)).toEqual(saved)
+    expect(await f.claims()).toEqual([])
+  } finally { f.dispose() }
+})
+
+test('the production minimum excludes disabled and unsettled plans before choosing an independent future deadline', async () => {
+  const f = fixture()
+  try {
+    await f.save({ ...input, repeat: 'daily' })
+    const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    const dispatching = await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt })
+    await store.compareAndSet(dispatching!, { state: 'paused' }, { now: firstDueAt })
+    await f.save({ ...input, id: 'disabled', enabled: false, firstDueAt: firstDueAt - 1 })
+    const independentDueAt = firstDueAt + 2 * 86_400_000
+    await f.save({ ...input, id: 'independent', firstDueAt: independentDueAt })
+    const before = await f.claims(), plans = await f.plans.schedulePlans()
+    expect(await f.database.transaction(transaction => plans.nextDueAt(transaction, { now: firstDueAt }))).toBe(independentDueAt)
+    expect(await store.readNextWakeAt({ now: firstDueAt })).toBe(independentDueAt)
+    expect(await f.claims()).toEqual(before)
+  } finally { f.dispose() }
+})
+
+test('the production minimum does not wake for an already claimed occurrence whose old cursor reappears', async () => {
+  const f = fixture()
+  try {
+    await f.save()
+    const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    const dispatching = await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt })
+    await store.compareAndSet(dispatching!, { state: 'succeeded' }, { now: firstDueAt })
+    await f.database.run('UPDATE agent_task_execution_plans SET nextDueAt = ? WHERE id = ?', [firstDueAt, input.id])
+    await f.save({ ...input, id: 'independent', firstDueAt: firstDueAt + 1_000 })
+    const plans = await f.plans.schedulePlans()
+    expect(await f.database.transaction(transaction => plans.nextDueAt(transaction, { now: firstDueAt }))).toBe(firstDueAt + 1_000)
+    expect(await store.readNextWakeAt({ now: firstDueAt })).toBe(firstDueAt + 1_000)
+    expect(await f.claims()).toHaveLength(1)
+  } finally { f.dispose() }
+})
+
+test('a corrupt minimum timestamp fails instead of scheduling an invalid deadline', async () => {
+  const f = fixture()
+  try {
+    await f.save()
+    const store = await f.store()
+    await f.database.run('UPDATE agent_task_execution_plans SET nextDueAt = ? WHERE id = ?', [firstDueAt + 0.5, input.id])
+    await expect(store.readNextWakeAt({ now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+    expect(await f.claims()).toEqual([])
+  } finally { f.dispose() }
+})
+
+for (const stage of ['null-cursor', 'deadline'] as const) {
+  test(`cancellation during the production ${stage} observation remains visible and does not change plans`, async () => {
+    const f = fixture(), controller = new AbortController(), reason = new Error('Synthetic plan observation cancellation')
+    try {
+      const saved = await f.save(), store = await f.store()
+      await store.readOccurrence('missing')
+      f.failRead(sql => {
+        if (stage === 'null-cursor' ? sql.includes('nextDueAt IS NULL LIMIT') : sql.includes('SELECT MIN')) controller.abort(reason)
+        return undefined
+      })
+      await expect(store.readNextWakeAt({ now: firstDueAt - 1, signal: controller.signal })).rejects.toBe(reason)
+      f.failRead()
+      expect(await f.plans.get(input.id)).toEqual(saved)
+      expect(await f.claims()).toEqual([])
+      expect(await store.readNextWakeAt({ now: firstDueAt - 1 })).toBe(firstDueAt)
+    } finally { f.dispose() }
+  })
+}
+
+test('a failed production deadline read propagates without advancing or claiming the plan', async () => {
+  const f = fixture(), failure = new Error('Synthetic minimum read failure')
+  try {
+    const saved = await f.save(), store = await f.store()
+    f.failRead(sql => sql.includes('SELECT MIN') ? failure : undefined)
+    await expect(store.readNextWakeAt({ now: firstDueAt - 1 })).rejects.toBe(failure)
+    f.failRead()
+    expect(await f.plans.get(input.id)).toEqual(saved)
+    expect(await f.claims()).toEqual([])
+    expect(await store.readNextWakeAt({ now: firstDueAt - 1 })).toBe(firstDueAt)
+  } finally { f.dispose() }
+})
+
+test('the foreground driver wakes a real SQLite plan once and settles only its same injected run snapshot', async () => {
+  const f = fixture()
+  let driver: ReturnType<typeof createAgentTaskScheduleDriver> | undefined
+  try {
+    await f.save()
+    const store = await f.store(), clock = { value: firstDueAt - 60_000 }
+    const runs = new Map<string, AgentTaskSchedulerRunSnapshot>()
+    const launch = jest.fn(async ({ runId }: { runId: string }) => {
+      runs.set(runId, { runId, status: 'running' })
+      return { runId }
+    })
+    const scheduler = createAgentTaskScheduler({ clock: { now: () => clock.value }, claims: store,
+      runs: { read: async runId => runs.get(runId) ?? null, launch }, isActive: () => true, isForeground: () => true })
+    const timers = new Set<{ callback: () => void; delay: number }>(), onError = jest.fn()
+    driver = createAgentTaskScheduleDriver({ clock: { now: () => clock.value }, scheduler, wakeups: store, onError,
+      setTimer(callback, delay) {
+        const timer = { callback, delay }
+        timers.add(timer)
+        return { cancel() { timers.delete(timer) } }
+      } })
+    await driver.start(true)
+    expect(driver.getSnapshot()).toMatchObject({ phase: 'scheduled', nextWakeAt: firstDueAt })
+    expect(launch).not.toHaveBeenCalled()
+    expect(timers.size).toBe(1)
+    const [timer] = timers
+    expect(timer.delay).toBe(60_000)
+    clock.value = firstDueAt
+    timer.callback()
+    await driver.refresh()
+    expect(launch).toHaveBeenCalledTimes(1)
+    const [accepted] = await f.claims()
+    expect(accepted.state).toBe('accepted')
+    expect(accepted.runId).toBe(launch.mock.calls[0][0].runId)
+    expect(timers.size).toBe(0)
+    runs.set(accepted.runId, { runId: accepted.runId, status: 'succeeded' })
+    await driver.refresh()
+    expect(await f.claims()).toEqual([expect.objectContaining({ id: accepted.id, runId: accepted.runId, state: 'succeeded' })])
+    expect(driver.getSnapshot()).toMatchObject({ phase: 'idle', nextWakeAt: null })
+    expect(timers.size).toBe(0)
+    expect(launch).toHaveBeenCalledTimes(1)
+    expect((await f.plans.get(input.id))?.nextDueAt).toBeNull()
+    expect(onError).not.toHaveBeenCalled()
+  } finally { driver?.stop(); f.dispose() }
+})
+
+test('foreground startup reconciles a complete bounded collection behind old pauses without polling them', async () => {
+  const f = fixture()
+  let driver: ReturnType<typeof createAgentTaskScheduleDriver> | undefined
+  try {
+    for (let index = 0; index < 100; index += 1) await f.save({ ...input, id: `recovery-${index}` })
+    const store = await f.store(), claims: AgentTaskSchedulerClaim[] = []
+    for (let batch = 0; batch < 4; batch += 1) claims.push(...await store.claimDue({ now: firstDueAt, limit: 32 }))
+    expect(claims).toHaveLength(100)
+    const target = claims[claims.length - 1], runs = new Map<string, AgentTaskSchedulerRunSnapshot>()
+    for (const claim of claims) {
+      await store.compareAndSet(claim, { state: claim === target ? 'accepted' : 'paused' }, { now: firstDueAt + 1 })
+      runs.set(claim.runId, { runId: claim.runId, status: claim === target ? 'succeeded' : 'paused' })
+    }
+    const launch = jest.fn(async ({ runId }: { runId: string }) => ({ runId }))
+    const scheduler = createAgentTaskScheduler({ clock: { now: () => firstDueAt + 1 }, claims: store,
+      runs: { read: async runId => runs.get(runId) ?? null, launch }, isActive: () => true, isForeground: () => true })
+    const tick = jest.fn(scheduler.tick), timers = new Set<{ callback: () => void; delay: number }>()
+    const setTimer = jest.fn((callback: () => void, delay: number) => {
+      const timer = { callback, delay }
+      timers.add(timer)
+      return { cancel() { timers.delete(timer) } }
+    })
+    driver = createAgentTaskScheduleDriver({ clock: { now: () => firstDueAt + 1 }, scheduler: { ...scheduler, tick },
+      wakeups: store, setTimer, onError: jest.fn() })
+    await driver.start(true)
+    for (let wake = 0; timers.size && wake < 16; wake += 1) {
+      const [timer] = timers
+      expect(timer.delay).toBe(0)
+      timer.callback()
+      await driver.start(true) // Idempotent startup observes the current worker without resetting its cohort.
+    }
+    expect((await store.readOccurrence(target.id))?.claim.state).toBe('succeeded')
+    expect(tick.mock.calls.length).toBeLessThanOrEqual(13)
+    expect(timers.size).toBe(0)
+    expect(launch).not.toHaveBeenCalled()
+    expect(driver.getSnapshot()).toMatchObject({ phase: 'idle', nextWakeAt: null })
+  } finally { driver?.stop(); f.dispose() }
+})
+
+test('a peer releasing a stale snapshot cannot make an unobserved recovery claim lose its wakeup', async () => {
+  const f = fixture()
+  let driver: ReturnType<typeof createAgentTaskScheduleDriver> | undefined
+  try {
+    for (let index = 0; index < 8; index += 1) await f.save({ ...input, id: `peer-pause-${index}` })
+    await f.save({ ...input, id: 'peer-target' })
+    const peer = await f.store('peer'), claims = await peer.claimDue({ now: firstDueAt, limit: 9 })
+    const target = claims.find(claim => claim.planId === 'peer-target')!
+    for (const claim of claims) await peer.compareAndSet(claim, { state: claim === target ? 'accepted' : 'paused' }, { now: firstDueAt + 1 })
+    const held = await peer.claimUnsettled({ now: firstDueAt + 2, limit: 9 })
+    const oldRead = held.find(claim => claim.id === target.id)!
+    for (const claim of held) if (claim.id !== target.id) await peer.compareAndSet(claim, { state: 'paused' }, { now: firstDueAt + 3 })
+    const current = await f.store('current'), timers = new Set<{ callback: () => void; delay: number }>()
+    let pauses = 0, released: AgentTaskSchedulerClaim | undefined
+    const launch = jest.fn(async ({ runId }: { runId: string }) => ({ runId }))
+    const scheduler = createAgentTaskScheduler({ clock: { now: () => firstDueAt + 4 }, claims: current,
+      runs: { async read(runId) {
+        if (runId === target.runId) return { runId, status: 'succeeded' }
+        if (++pauses === 8) {
+          // The peer read running earlier; the run actually finished before this
+          // driver started. Its delayed projection releases the existing lease.
+          released = await peer.compareAndSet(oldRead, { state: 'running' }, { now: firstDueAt + 4 })
+        }
+        return { runId, status: 'paused' }
+      }, launch }, isActive: () => true, isForeground: () => true })
+    const tick = jest.fn(scheduler.tick), onError = jest.fn()
+    driver = createAgentTaskScheduleDriver({ clock: { now: () => firstDueAt + 4 }, scheduler: { ...scheduler, tick },
+      wakeups: current, onError, setTimer(callback, delay) {
+        const timer = { callback, delay }; timers.add(timer)
+        return { cancel() { timers.delete(timer) } }
+      } })
+    await driver.start(true)
+    expect(released?.state).toBe('running')
+    expect(timers.size).toBe(1)
+    const [timer] = timers
+    expect(timer.delay).toBe(0)
+    timer.callback()
+    await driver.start(true)
+    expect((await current.readOccurrence(target.id))?.claim.state).toBe('succeeded')
+    expect(tick).toHaveBeenCalledTimes(2)
+    expect(timers.size).toBe(0)
+    expect(launch).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(driver.getSnapshot()).toMatchObject({ phase: 'idle', nextWakeAt: null })
+  } finally { driver?.stop(); f.dispose() }
 })

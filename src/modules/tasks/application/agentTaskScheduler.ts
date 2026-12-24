@@ -83,6 +83,9 @@ export interface AgentTaskSchedulerTickResult {
   readonly accepted: number
   readonly needsReview: number
   readonly conflicts: number
+  /** Successful durable observations let the driver finish one bounded recovery
+   * cohort without polling already observed pauses or unknown states. */
+  readonly reconciledClaimIds: readonly string[]
 }
 
 export interface AgentTaskScheduler {
@@ -106,7 +109,8 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
 
   return {
     async tick({ signal } = {}) {
-      const counts = { reconciled: 0, claimed: 0, dispatched: 0, accepted: 0, needsReview: 0, conflicts: 0 }
+      const reconciledClaimIds: string[] = []
+      const counts = { reconciled: 0, claimed: 0, dispatched: 0, accepted: 0, needsReview: 0, conflicts: 0, reconciledClaimIds }
       if (ticking) return { kind: 'busy', ...counts }
       const initialBlock = blocked(signal)
       if (initialBlock) return { kind: initialBlock, ...counts }
@@ -161,7 +165,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
               : { state: 'accepted' }
           const recorded = await dependencies.claims.compareAndSet(dispatching, update, operationOptions())
           if (recorded) {
-            if (recovered) counts.reconciled += 1
+            if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
             if (update.state === 'accepted') counts.accepted += 1
             else counts.needsReview += 1
           } else counts.conflicts += 1
@@ -192,6 +196,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           const recorded = await dependencies.claims.compareAndSet(claim, update, operationOptions())
           if (recorded) {
             counts.reconciled += 1
+            reconciledClaimIds.push(claim.id)
             if (update.state === 'needs-review') counts.needsReview += 1
           } else counts.conflicts += 1
           stop = blocked(signal)
