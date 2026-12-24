@@ -122,6 +122,8 @@ export async function acceptUpdateCatalogCheckpoint(
   const accepted = await store.compareAndSet(Object.freeze({
     expected: verified.expectedPrevious, next: verified.checkpoint, signal,
   }))
-  if (signal?.aborted) return 'cancelled'
-  return accepted === true ? 'accepted' : 'stale'
+  // A committed checkpoint is durable even if cancellation arrives while the
+  // compare-and-set is settling. Only an uncommitted outcome can be cancelled.
+  if (accepted === true) return 'accepted'
+  return signal?.aborted ? 'cancelled' : 'stale'
 }

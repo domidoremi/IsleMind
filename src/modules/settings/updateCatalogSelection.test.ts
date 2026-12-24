@@ -92,3 +92,18 @@ it('requires checkpoint compare-and-set so out-of-order catalog verification can
   expect(await acceptUpdateCatalogCheckpoint(older, store, cancelled.signal)).toBe('cancelled')
   expect(store.compareAndSet).toHaveBeenCalledTimes(2)
 })
+
+it('reports an acknowledged checkpoint commit when cancellation arrives during compare-and-set', async () => {
+  const evidence = await verified()
+  const controller = new AbortController()
+  let accepted: typeof evidence.checkpoint | undefined
+  const store = { compareAndSet: jest.fn(async ({ next }: { next: typeof evidence.checkpoint }) => {
+    accepted = next
+    controller.abort()
+    return true
+  }) }
+
+  await expect(acceptUpdateCatalogCheckpoint(evidence, store, controller.signal)).resolves.toBe('accepted')
+  expect(accepted).toBe(evidence.checkpoint)
+  expect(store.compareAndSet).toHaveBeenCalledTimes(1)
+})
