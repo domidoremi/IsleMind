@@ -1,5 +1,5 @@
 import * as Crypto from 'expo-crypto'
-import { asAssistantRunId, CHAT_REQUEST_SCHEMA, stripPrivateProtocolText, systemClock, type AssistantRunId, type ChatRequest } from '@/core'
+import { asAssistantRunId, CHAT_REQUEST_SCHEMA, stripPrivateProtocolText, systemClock, throwIfAborted, type AssistantRunId, type ChatRequest } from '@/core'
 import { freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
 import type { AssistantAgentResolver } from '@/modules/assistant-runtime'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
@@ -21,6 +21,18 @@ import { packChatMessages } from './contextPacking'
 import { documentLibrary } from './documentLibrary'
 import { safeHttpUrl } from '@/utils/sourceUrlSafety'
 import { taskEffectHistory } from './taskRuntime'
+
+/** Captured scheduling intent uses the same preparation and Harness as manual
+ * tasks. This signal fences preparation only, never cancels an accepted run. */
+export interface AgentTaskScheduledStartOptions {
+  readonly runId: AssistantRunId
+  readonly agentRevision: number
+  readonly analysisOnly: boolean
+  readonly signal?: AbortSignal
+  /** Recheck persisted plan/claim identity and foreground ownership after the
+   * asynchronous preparation. It grants no background or resume permission. */
+  readonly assertCurrent: () => Promise<void>
+}
 
 async function taskSources(id: string) {
   const sources = await assistantRunPersistence.listCitations!(asAssistantRunId(id))
@@ -94,17 +106,32 @@ export const agentTaskRuntime = {
   subscribe: applicationAssistantRuntime.subscribe,
   backgroundEnabled: assistantExecutionHost.backgroundEnabled,
   async setBackground(id: string, enabled: boolean) { await assistantExecutionHost.enableBackground(asAssistantRunId(id), enabled) },
-  async start(input: { conversationId: string; agentId: string; text: string; background?: boolean; taskKind?: 'chat' | 'research' | 'artifact' }) {
+  async start(input: { conversationId: string; agentId: string; text: string; background?: boolean; taskKind?: 'chat' | 'research' | 'artifact' }, scheduled?: AgentTaskScheduledStartOptions) {
+    throwIfAborted(scheduled?.signal)
+    if (scheduled && input.background) throw new Error('Scheduled tasks cannot enable background execution')
     const text = input.text.trim()
     if (!text || text.length > 32_000) throw new Error('Agent task must contain 1–32000 characters')
     const definition = await agentDefinitionManagement.get(input.agentId)
+    throwIfAborted(scheduled?.signal)
     if (!definition) throw new Error('Agent definition is unavailable')
-    const { session, runtime, request, context } = await prepareTask(input.conversationId, definition, text)
-    const runId = asAssistantRunId(`run-${Crypto.randomUUID()}`)
+    if (scheduled && definition.revision !== scheduled.agentRevision) throw new Error('The scheduled Agent revision has changed')
+    const prepared = await prepareTask(input.conversationId, definition, text)
+    throwIfAborted(scheduled?.signal)
+    const { runtime, request, context } = prepared
+    let session = prepared.session
+    if (scheduled?.analysisOnly && session) {
+      if (!session.forAgent) throw new Error('Analysis-only Agent tool binding is unavailable')
+      session = await session.forAgent(freezeAgentDefinition(definition), { independentReadOnly: true })
+    }
+    if (scheduled) {
+      await scheduled.assertCurrent()
+      throwIfAborted(scheduled.signal)
+    }
+    const runId = scheduled?.runId ?? asAssistantRunId(`run-${Crypto.randomUUID()}`)
     if (input.background) await assistantExecutionHost.enableBackground(runId, true)
     const result = await runtime.start({ runId, agentDefinition: definition, request, context, modelOperationSession: session,
       taskKind: input.taskKind ?? 'chat', agentResolver: agentResolver(input.conversationId) })
-    if (!result.ok) { await assistantExecutionHost.enableBackground(runId, false); throw new Error(result.error.message) }
+    if (!result.ok) { if (input.background) await assistantExecutionHost.enableBackground(runId, false); throw new Error(result.error.message) }
     return result.value
   },
   async resume(id: string) {

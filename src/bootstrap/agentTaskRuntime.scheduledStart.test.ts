@@ -1,0 +1,292 @@
+import * as Crypto from 'expo-crypto'
+import { asAssistantRunId, asContextSnapshotId, err, ok } from '@/core'
+import { createAgentDefinition, type AgentDefinition, type AssistantModelOperationSession, type AssistantRun, type AssistantRuntime } from '@/modules/assistant-runtime'
+import { createProviderGateway } from '@/modules/providers'
+import type { AIProvider } from '@/types/providerContracts'
+import { getModelConfig } from '@/types/modelCatalog'
+import { agentTaskRuntime, type AgentTaskScheduledStartOptions } from './agentTaskRuntime'
+import { agentDefinitionManagement } from './agentDefinitionManagement'
+import { applicationAssistantRuntime, bindAssistantRuntimeGateway } from './applicationAssistantRuntime'
+import { assistantExecutionHost } from './assistantExecutionHostRuntime'
+import { createConversationModelOperationSession } from './conversationModelOperationRuntime'
+import { conversationPersistence } from './conversationPersistence'
+import { readApplicationDataRecord } from './applicationDataRecords'
+import { packChatMessages } from './contextPacking'
+
+type HarnessStart = AssistantRuntime['start']
+const mockHarnessStart = jest.fn<ReturnType<HarnessStart>, Parameters<HarnessStart>>()
+const mockHarnessCancel = jest.fn()
+const mockAssemble = jest.fn()
+const mockHydrateProviderKey = jest.fn()
+const mockForAgent = jest.fn()
+const mockGateway = { describe: jest.fn(), stream: jest.fn() }
+
+jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => 'manual-fixture') }))
+jest.mock('@/modules/assistant-runtime', () => {
+  const actual = jest.requireActual<typeof import('@/modules/assistant-runtime')>('@/modules/assistant-runtime')
+  return { createAgentDefinition: actual.createAgentDefinition, freezeAgentDefinition: actual.freezeAgentDefinition }
+})
+jest.mock('@/modules/knowledge', () => ({
+  createContextSnapshotAssembler: jest.fn(() => ({ assemble: (...args: unknown[]) => mockAssemble(...args) })),
+  createSqliteContextSnapshotRepository: jest.fn(() => ({})),
+}))
+jest.mock('@/modules/providers', () => ({ createProviderGateway: jest.fn(() => mockGateway) }))
+jest.mock('@/platform/storage', () => ({ createExpoSqliteDatabaseProvider: jest.fn(() => ({})) }))
+jest.mock('@/types/modelCatalog', () => ({ getModelConfig: jest.fn() }))
+jest.mock('@/store/settingsStore', () => ({
+  useSettingsStore: { getState: () => ({ settings: {}, hydrateProviderKey: mockHydrateProviderKey }) },
+}))
+jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: jest.fn() } }))
+jest.mock('./agentModelBinding', () => ({ assertAgentModelBinding: jest.fn() }))
+jest.mock('./applicationAssistantRuntime', () => ({
+  applicationAssistantRuntime: { cancel: jest.fn(), subscribe: jest.fn() },
+  assistantRunPersistence: {},
+  bindAssistantRuntimeGateway: jest.fn(() => ({ start: mockHarnessStart, cancel: mockHarnessCancel })),
+}))
+jest.mock('./assistantExecutionHostRuntime', () => ({
+  assistantExecutionHost: { backgroundEnabled: jest.fn(() => false), enableBackground: jest.fn(async () => undefined),
+    prepareUserResume: jest.fn() },
+}))
+jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: {} }))
+jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: jest.fn() }))
+jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: jest.fn(() => ({})) }))
+jest.mock('./conversationPersistence', () => ({ conversationPersistence: { loadRecord: jest.fn() } }))
+jest.mock('./applicationDataRecords', () => ({ readApplicationDataRecord: jest.fn() }))
+jest.mock('./contextPacking', () => ({ packChatMessages: jest.fn() }))
+jest.mock('./documentLibrary', () => ({ documentLibrary: { create: jest.fn() } }))
+jest.mock('./taskRuntime', () => ({ taskEffectHistory: {} }))
+
+const input = { conversationId: 'fixture-conversation', agentId: 'fixture-agent', text: '  inspect the fixture  ' }
+const fixedRunId = asAssistantRunId('run-scheduled-fixture')
+const context = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('fixture-context'), createdAt: 1000,
+  conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
+let definition: AgentDefinition
+let unscopedSession: AssistantModelOperationSession
+let readOnlySession: AssistantModelOperationSession
+
+function operationSession(): AssistantModelOperationSession {
+  return { prepareRequest: jest.fn(request => request), validatePending: jest.fn(() => false),
+    evaluateTurn: jest.fn(async () => ({ kind: 'no-operation' as const })),
+    resume: jest.fn(async () => ({ kind: 'no-operation' as const })) }
+}
+
+function scheduledOptions(overrides: Partial<AgentTaskScheduledStartOptions> = {}): AgentTaskScheduledStartOptions {
+  return { runId: fixedRunId, agentRevision: definition.revision, analysisOnly: false,
+    assertCurrent: jest.fn(async () => undefined), ...overrides }
+}
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void
+  const promise = new Promise<Value>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  definition = createAgentDefinition({ id: input.agentId, name: 'Fixture Agent', providerId: 'fixture-provider', modelId: 'fixture-model' })
+  definition.revision = 4
+  definition.modelBinding = { ...definition.modelBinding, actionCapability: 'native_tool_calling', capabilityRevision: 'fixture-capability' }
+  definition.allowedToolIds = ['rag:context_pack']
+  definition.knowledgeIds = ['fixture-knowledge']
+  readOnlySession = operationSession()
+  unscopedSession = { ...operationSession(), forAgent: mockForAgent }
+  mockForAgent.mockReset().mockResolvedValue(readOnlySession)
+  mockHarnessCancel.mockReset()
+  // This mock admission value is not evidence of a real Harness/SQLite run.
+  mockHarnessStart.mockReset().mockImplementation(async value => ok({ id: value.runId!, status: 'running' } as AssistantRun))
+  mockAssemble.mockReset().mockResolvedValue(ok({ snapshot: context }))
+  mockHydrateProviderKey.mockReset().mockResolvedValue({ id: 'fixture-provider', name: 'Fixture', type: 'openai', enabled: true } as AIProvider)
+  jest.mocked(agentDefinitionManagement.get).mockReset().mockResolvedValue(definition)
+  jest.mocked(conversationPersistence.loadRecord).mockReset().mockResolvedValue({ id: input.conversationId } as NonNullable<Awaited<ReturnType<typeof conversationPersistence.loadRecord>>>)
+  jest.mocked(createConversationModelOperationSession).mockReset().mockResolvedValue(unscopedSession)
+  jest.mocked(readApplicationDataRecord).mockReset().mockResolvedValue([])
+  jest.mocked(getModelConfig).mockReset().mockReturnValue({ id: 'fixture-model', contextWindow: 8192, defaultMaxTokens: 128 } as ReturnType<typeof getModelConfig>)
+  jest.mocked(packChatMessages).mockReset().mockImplementation(value => ({ messages: value.messages } as ReturnType<typeof packChatMessages>))
+  jest.mocked(assistantExecutionHost.enableBackground).mockReset().mockResolvedValue(undefined)
+})
+
+test('manual start keeps a fresh UUID, normal session and bound Harness', async () => {
+  const result = await agentTaskRuntime.start({ ...input, taskKind: 'research' })
+  expect(Crypto.randomUUID).toHaveBeenCalledTimes(1)
+  expect(result.id).toBe('run-manual-fixture')
+  expect(bindAssistantRuntimeGateway).toHaveBeenCalledWith(mockGateway)
+  expect(createProviderGateway).toHaveBeenCalledTimes(1)
+  expect(mockHarnessStart).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-manual-fixture',
+    agentDefinition: definition, context, modelOperationSession: unscopedSession, taskKind: 'research',
+    request: expect.objectContaining({ conversationId: input.conversationId,
+      messages: [expect.objectContaining({ text: 'inspect the fixture' })] }),
+    agentResolver: expect.objectContaining({ resolve: agentDefinitionManagement.get, bind: expect.any(Function) }) }))
+  expect(mockForAgent).not.toHaveBeenCalled()
+  expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+  expect(mockGateway.stream).not.toHaveBeenCalled()
+})
+
+test('manual background start retains explicit opt-in before Harness admission', async () => {
+  await agentTaskRuntime.start({ ...input, background: true })
+  expect(assistantExecutionHost.enableBackground).toHaveBeenCalledTimes(1)
+  expect(assistantExecutionHost.enableBackground).toHaveBeenCalledWith(asAssistantRunId('run-manual-fixture'), true)
+  expect(jest.mocked(assistantExecutionHost.enableBackground).mock.invocationCallOrder[0])
+    .toBeLessThan(mockHarnessStart.mock.invocationCallOrder[0])
+})
+
+test('scheduled start uses the pinned revision and fixed run ID without UUID or background opt-in', async () => {
+  const scheduled = scheduledOptions()
+  const result = await agentTaskRuntime.start(input, scheduled)
+  expect(result.id).toBe(fixedRunId)
+  expect(agentDefinitionManagement.get).toHaveBeenCalledWith(input.agentId)
+  expect(scheduled.assertCurrent).toHaveBeenCalledTimes(1)
+  expect(mockAssemble.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(scheduled.assertCurrent).mock.invocationCallOrder[0])
+  expect(mockHarnessStart).toHaveBeenCalledWith(expect.objectContaining({ runId: fixedRunId, agentDefinition: definition, taskKind: 'chat' }))
+  expect(Crypto.randomUUID).not.toHaveBeenCalled()
+  expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+  expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+})
+
+test('a changed pinned Agent revision rejects before task preparation', async () => {
+  const scheduled = scheduledOptions({ agentRevision: definition.revision - 1 })
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('The scheduled Agent revision has changed')
+  expect(conversationPersistence.loadRecord).not.toHaveBeenCalled()
+  expect(mockAssemble).not.toHaveBeenCalled()
+  expect(scheduled.assertCurrent).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+  expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+})
+
+test('analysis-only start forwards the restricted session selected by independentReadOnly binding', async () => {
+  await agentTaskRuntime.start(input, scheduledOptions({ analysisOnly: true }))
+  expect(mockForAgent).toHaveBeenCalledTimes(1)
+  expect(mockForAgent).toHaveBeenCalledWith(definition, { independentReadOnly: true })
+  const frozenDefinition = mockForAgent.mock.calls[0][0]
+  expect(frozenDefinition).not.toBe(definition)
+  expect(Object.isFrozen(frozenDefinition)).toBe(true)
+  expect(mockHarnessStart.mock.calls[0][0].modelOperationSession).toBe(readOnlySession)
+})
+
+test('analysisOnly false keeps the original session without an independent binding', async () => {
+  await agentTaskRuntime.start(input, scheduledOptions({ analysisOnly: false }))
+  expect(mockForAgent).not.toHaveBeenCalled()
+  expect(mockHarnessStart.mock.calls[0][0].modelOperationSession).toBe(unscopedSession)
+})
+
+test('analysis-only session without forAgent rejects explicitly rather than forwarding the broad session', async () => {
+  jest.mocked(createConversationModelOperationSession).mockResolvedValueOnce(operationSession())
+  const scheduled = scheduledOptions({ analysisOnly: true })
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('Analysis-only Agent tool binding is unavailable')
+  expect(scheduled.assertCurrent).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+  expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+})
+
+test('an already aborted scheduled start does not begin preparation', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  await expect(agentTaskRuntime.start(input, scheduledOptions({ signal: controller.signal })))
+    .rejects.toMatchObject({ name: 'AbortError' })
+  expect(agentDefinitionManagement.get).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+})
+
+test.each(['agent lookup', 'context preparation', 'scoped session'] as const)(
+  'abort during %s prevents late Harness dispatch', async stage => {
+    const controller = new AbortController()
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    if (stage === 'agent lookup') {
+      jest.mocked(agentDefinitionManagement.get).mockImplementationOnce(async () => {
+        entered.resolve(undefined); await release.promise; return definition
+      })
+    } else if (stage === 'context preparation') {
+      mockAssemble.mockImplementationOnce(async () => {
+        entered.resolve(undefined); await release.promise; return ok({ snapshot: context })
+      })
+    } else {
+      mockForAgent.mockImplementationOnce(async () => {
+        entered.resolve(undefined); await release.promise; return readOnlySession
+      })
+    }
+    const started = agentTaskRuntime.start(input, scheduledOptions({ analysisOnly: true, signal: controller.signal }))
+    await entered.promise
+    controller.abort()
+    release.resolve(undefined)
+    await expect(started).rejects.toMatchObject({ name: 'AbortError' })
+    expect(mockHarnessStart).not.toHaveBeenCalled()
+    expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+  },
+)
+
+test('abort while assertCurrent is pending prevents dispatch even when the recheck later resolves', async () => {
+  const controller = new AbortController()
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const assertCurrent = jest.fn(async () => { entered.resolve(undefined); await release.promise })
+  const started = agentTaskRuntime.start(input, scheduledOptions({ signal: controller.signal, assertCurrent }))
+  await entered.promise
+  controller.abort()
+  release.resolve(undefined)
+  await expect(started).rejects.toMatchObject({ name: 'AbortError' })
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+  expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+})
+
+test.each(['foreground ownership lost', 'execution plan changed'])(
+  'a post-preparation recheck rejecting %s prevents dispatch', async reason => {
+    const assertCurrent = jest.fn(async () => { throw new Error(reason) })
+    await expect(agentTaskRuntime.start(input, scheduledOptions({ assertCurrent }))).rejects.toThrow(reason)
+    expect(mockAssemble).toHaveBeenCalledTimes(1)
+    expect(assertCurrent).toHaveBeenCalledTimes(1)
+    expect(mockHarnessStart).not.toHaveBeenCalled()
+    expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['during admission', 'after acceptance'] as const)(
+  'driver abort %s never becomes Harness cancellation', async stage => {
+    const controller = new AbortController()
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const accepted = { id: fixedRunId, status: 'running' } as AssistantRun
+    mockHarnessStart.mockImplementationOnce(async () => { entered.resolve(undefined); await release.promise; return ok(accepted) })
+    const started = agentTaskRuntime.start(input, scheduledOptions({ signal: controller.signal }))
+    await entered.promise
+    if (stage === 'during admission') controller.abort()
+    release.resolve(undefined)
+    expect(await started).toBe(accepted)
+    if (stage === 'after acceptance') controller.abort()
+    await Promise.resolve()
+    expect(mockHarnessStart.mock.calls[0][0]).not.toHaveProperty('cancellationSignal')
+    expect(mockHarnessStart.mock.calls[0][0]).not.toHaveProperty('signal')
+    expect(mockHarnessCancel).not.toHaveBeenCalled()
+    expect(applicationAssistantRuntime.cancel).not.toHaveBeenCalled()
+    expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+  },
+)
+
+test('scheduled background opt-in is rejected before any preparation', async () => {
+  const scheduled = scheduledOptions()
+  await expect(agentTaskRuntime.start({ ...input, background: true }, scheduled))
+    .rejects.toThrow('Scheduled tasks cannot enable background execution')
+  expect(agentDefinitionManagement.get).not.toHaveBeenCalled()
+  expect(scheduled.assertCurrent).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+  expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['manual foreground', false, false],
+  ['scheduled foreground', true, false],
+  ['manual background', false, true],
+] as const)('Harness refusal cleans up only explicit background opt-in: %s', async (_name, scheduled, background) => {
+  mockHarnessStart.mockResolvedValueOnce(err('run_not_active', 'fixture admission refused'))
+  await expect(agentTaskRuntime.start({ ...input, background }, scheduled ? scheduledOptions() : undefined))
+    .rejects.toThrow('fixture admission refused')
+  expect(mockHarnessStart).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(assistantExecutionHost.enableBackground).mock.calls).toEqual(background
+    ? [[asAssistantRunId('run-manual-fixture'), true], [asAssistantRunId('run-manual-fixture'), false]] : [])
+})
+
+test('a rejected explicit background opt-in neither starts Harness nor disables an unacquired opt-in', async () => {
+  jest.mocked(assistantExecutionHost.enableBackground).mockRejectedValueOnce(new Error('fixture opt-in unavailable'))
+  await expect(agentTaskRuntime.start({ ...input, background: true })).rejects.toThrow('fixture opt-in unavailable')
+  expect(jest.mocked(assistantExecutionHost.enableBackground).mock.calls).toEqual([[asAssistantRunId('run-manual-fixture'), true]])
+  expect(mockHarnessStart).not.toHaveBeenCalled()
+})

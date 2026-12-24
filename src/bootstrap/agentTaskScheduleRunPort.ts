@@ -1,0 +1,69 @@
+import { asAssistantRunId, throwIfAborted } from '@/core'
+import type { AgentTaskExecutionPlansPort, AgentTaskSchedulerClaim, AgentTaskSchedulerRunsPort,
+  SqliteAgentTaskScheduleStore } from '@/modules/tasks'
+import type { AgentTaskRuntime } from './agentTaskRuntime'
+
+interface AgentTaskScheduleRunPortDependencies {
+  readonly plans: Pick<AgentTaskExecutionPlansPort, 'get'>
+  readonly claims: Pick<SqliteAgentTaskScheduleStore, 'readOccurrence'>
+  readonly tasks: Pick<AgentTaskRuntime, 'get' | 'start'>
+  readonly isActive: () => boolean
+  readonly isForeground: () => boolean
+}
+
+type LaunchIdentity = Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenceId' | 'runId'>
+
+/** Connects durable claims to the application's existing task preparation and
+ * Harness. It owns no run state, cancellation, resume or approval authority. */
+export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRunPortDependencies): AgentTaskSchedulerRunsPort {
+  function assertForeground(signal?: AbortSignal) {
+    throwIfAborted(signal)
+    if (!dependencies.isActive() || !dependencies.isForeground()) throw new Error('Scheduled task preparation requires foreground ownership')
+  }
+
+  async function readBinding(input: LaunchIdentity, signal?: AbortSignal) {
+    assertForeground(signal)
+    const recorded = await dependencies.claims.readOccurrence(input.id)
+    assertForeground(signal)
+    if (!recorded || recorded.claim.id !== input.id || recorded.claim.planId !== input.planId
+      || recorded.claim.occurrenceId !== input.occurrenceId || recorded.claim.runId !== input.runId
+      || recorded.claim.state !== 'dispatching') {
+      throw new Error('The scheduled dispatch identity is no longer current')
+    }
+    const plan = await dependencies.plans.get(input.planId, signal)
+    assertForeground(signal)
+    if (!plan || !plan.enabled || plan.revision !== recorded.occurrence.planRevision) {
+      throw new Error('The scheduled execution plan is no longer enabled or current')
+    }
+    return { recorded, plan }
+  }
+
+  return {
+    async read(runId, { signal }) {
+      throwIfAborted(signal)
+      // get is the public Harness lookup backed by its owning persistence. Only
+      // a successful absent-row read is absence; errors are never suppressed.
+      const run = await dependencies.tasks.get(runId)
+      throwIfAborted(signal)
+      return run ? { runId: run.id, status: run.status } : null
+    },
+    async launch(input, { signal }) {
+      const captured = await readBinding(input, signal)
+      const run = await dependencies.tasks.start({ conversationId: captured.plan.conversationId,
+        agentId: captured.plan.agentId, text: captured.plan.text }, {
+        runId: asAssistantRunId(input.runId), agentRevision: captured.plan.agentRevision,
+        analysisOnly: captured.plan.analysisOnly, signal,
+        async assertCurrent() {
+          const current = await readBinding(input, signal)
+          if (current.recorded.claim.revision !== captured.recorded.claim.revision
+            || current.plan.revision !== captured.plan.revision) {
+            throw new Error('The scheduled preparation binding has changed')
+          }
+        },
+      })
+      // Public start returns durable admission, not final success. Preserve the
+      // returned identity so the coordinator can detect a mismatched run.
+      return { runId: run.id }
+    },
+  }
+}
