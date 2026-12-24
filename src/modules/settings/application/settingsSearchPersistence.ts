@@ -22,7 +22,7 @@ export interface SettingsSearchPersistence {
 }
 
 export function normalizeSettingsSearchQuery(value: unknown): string {
-  return typeof value === 'string' ? value.slice(0, SETTINGS_SEARCH_MAX_LENGTH) : ''
+  return typeof value === 'string' ? Array.from(value).slice(0, SETTINGS_SEARCH_MAX_LENGTH).join('') : ''
 }
 
 export function createSettingsSearchPersistence(records: {

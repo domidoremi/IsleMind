@@ -1,5 +1,6 @@
 import {
   createSettingsSearchPersistence,
+  normalizeSettingsSearchQuery,
   SETTINGS_SEARCH_MAX_LENGTH,
   SETTINGS_SEARCH_SCHEMA,
   type SettingsSearchRecord,
@@ -21,6 +22,14 @@ it('restores only a bounded search record without rewriting it on load', async (
   await search.load()
   expect(search.getSnapshot()).toEqual({ query: 'x'.repeat(SETTINGS_SEARCH_MAX_LENGTH), hydrated: true, pending: false, failure: null })
   expect(write).not.toHaveBeenCalled()
+})
+
+it('preserves a complete Unicode character at the persisted query boundary', () => {
+  const query = `${'x'.repeat(SETTINGS_SEARCH_MAX_LENGTH - 1)}😀tail`
+  const normalized = normalizeSettingsSearchQuery(query)
+  expect(normalized).toBe(`${'x'.repeat(SETTINGS_SEARCH_MAX_LENGTH - 1)}😀`)
+  expect(Array.from(normalized)).toHaveLength(SETTINGS_SEARCH_MAX_LENGTH)
+  expect(Array.from(normalized).at(-1)).toBe('😀')
 })
 
 it.each([null, [], { schema: 'unknown', query: 'ignore' }, { schema: SETTINGS_SEARCH_SCHEMA, query: false }])(
