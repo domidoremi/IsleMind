@@ -218,6 +218,50 @@ test('disabled or changed execution bindings cannot cross the dispatching CAS ba
   } finally { f.dispose() }
 })
 
+test('revoked claimed work retires only after its scheduling lease expires and rejects the old owner', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    await f.database.run('UPDATE schedule_test_plans SET enabled = 0 WHERE id = ?', ['plan'])
+    expect(await store.claimUnsettled({ now: 1_099, limit: 1 })).toEqual([])
+    expect((await store.readOccurrence(claim.id))?.claim.state).toBe('claimed')
+    expect(f.plans.isAdmitted).not.toHaveBeenCalled()
+    expect(await store.claimUnsettled({ now: 1_100, limit: 1 })).toEqual([])
+    expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
+    expect(await store.compareAndSet(claim, { state: 'dispatching' }, { now: 1_100 })).toBeUndefined()
+  } finally { f.dispose() }
+})
+
+test('an admission observation error does not retire claimed work as if the plan were unavailable', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    const failure = new Error('synthetic plan read failure')
+    f.plans.isAdmitted.mockRejectedValueOnce(failure)
+    await expect(store.claimUnsettled({ now: 1_100, limit: 1 })).rejects.toBe(failure)
+    expect((await store.readOccurrence(claim.id))?.claim).toEqual(claim)
+    expect(await store.claimUnsettled({ now: 1_100, limit: 1 })).toHaveLength(1)
+  } finally { f.dispose() }
+})
+
+test('cancellation during unstarted claim retirement rolls back the terminal state and permits fresh recovery', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    await f.database.run('UPDATE schedule_test_plans SET enabled = 0 WHERE id = ?', ['plan'])
+    const controller = new AbortController()
+    f.failRun(sql => { if (sql.includes("state = 'cancelled'")) controller.abort(); return undefined })
+    await expect(store.claimUnsettled({ now: 1_100, limit: 1, signal: controller.signal })).rejects.toThrow()
+    expect((await store.readOccurrence(claim.id))?.claim).toEqual(claim)
+    f.failRun()
+    expect(await store.claimUnsettled({ now: 1_100, limit: 1 })).toEqual([])
+    expect((await store.readOccurrence(claim.id))?.claim.state).toBe('cancelled')
+  } finally { f.dispose() }
+})
+
 test('accepted is not completed; durable failed status settles the same occurrence', async () => {
   const f = fixture()
   try {

@@ -47,7 +47,7 @@ const rowSchema = v.object({
   runId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/)),
   planRevision: positiveInteger, dueAt: timestamp, revision: positiveInteger, recoveryOrder: positiveInteger,
   state: v.picklist(states), leaseOwner: v.nullable(identifier), leaseExpiresAt: v.nullable(timestamp),
-  reason: v.nullable(v.picklist(['missing-run', 'run-id-mismatch', 'launch-unconfirmed'])),
+  reason: v.nullable(v.picklist(['missing-run', 'run-id-mismatch', 'launch-unconfirmed', 'plan-unavailable'])),
 })
 type ClaimRow = v.InferOutput<typeof rowSchema>
 
@@ -178,6 +178,20 @@ export function createSqliteAgentTaskScheduleStore(
         for (const raw of rows) {
           const row = parseRow(raw)
           throwIfAborted(input.signal)
+          // Only claimed is known not to have crossed the dispatch barrier.
+          // Retire revoked work after its lease ends, in the same transaction
+          // as admission observation. Unknown external effects are not cancelled.
+          if (row.state === 'claimed' && (await plans.isAdmitted(transaction, occurrence(row), input)) === false) {
+            throwIfAborted(input.signal)
+            const retired = parseRow({ ...row, revision: row.revision + 1, state: 'cancelled',
+              leaseOwner: null, leaseExpiresAt: null, reason: 'plan-unavailable' })
+            await transaction.run(`UPDATE agent_task_schedule_claims
+              SET revision = ?, state = 'cancelled', reason = 'plan-unavailable', leaseOwner = NULL, leaseExpiresAt = NULL
+              WHERE id = ? AND revision = ? AND state = 'claimed' AND (leaseOwner IS NULL OR leaseExpiresAt <= ?)`,
+            [retired.revision, row.id, row.revision, input.now])
+            throwIfAborted(input.signal)
+            continue
+          }
           const recoveryOrder = await nextRecoveryOrder(transaction)
           const updated = await transaction.run(`
             UPDATE agent_task_schedule_claims SET revision = revision + 1, recoveryOrder = ?, leaseOwner = ?, leaseExpiresAt = ?

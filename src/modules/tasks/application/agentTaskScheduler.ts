@@ -19,7 +19,7 @@ export interface AgentTaskSchedulerClaim {
 
 export interface AgentTaskSchedulerClaimUpdate {
   readonly state: AgentTaskSchedulerClaimState
-  readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed'
+  readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed' | 'plan-unavailable'
 }
 
 export interface AgentTaskSchedulerOperationOptions {
@@ -39,6 +39,8 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
  * CAS must reject stale/expired claims; dispatching additionally rechecks plan
  * admission. A non-dispatching update releases the claim's scheduling lease.
  * A valid dispatching claim may return to claimed only before launch is called.
+ * Recovery may retire expired/unowned claimed work with revoked admission;
+ * dispatching and later states require observation of the fixed durable run.
  */
 export interface AgentTaskSchedulerClaimsPort {
   claimUnsettled(options: AgentTaskSchedulerBatchOptions): Promise<readonly AgentTaskSchedulerClaim[]>
