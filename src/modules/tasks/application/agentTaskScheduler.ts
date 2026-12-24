@@ -1,0 +1,214 @@
+import type { Clock } from '@/core'
+
+export type AgentTaskSchedulerRunStatus =
+  | 'queued' | 'running' | 'paused' | 'awaiting-confirmation'
+  | 'succeeded' | 'failed' | 'cancelled'
+
+export type AgentTaskSchedulerClaimState =
+  | 'claimed' | 'dispatching' | 'accepted' | 'needs-review'
+  | Exclude<AgentTaskSchedulerRunStatus, 'queued'>
+
+export interface AgentTaskSchedulerClaim {
+  readonly id: string
+  readonly planId: string
+  readonly occurrenceId: string
+  readonly runId: string
+  readonly revision: number
+  readonly state: AgentTaskSchedulerClaimState
+}
+
+export interface AgentTaskSchedulerClaimUpdate {
+  readonly state: AgentTaskSchedulerClaimState
+  readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed'
+}
+
+export interface AgentTaskSchedulerOperationOptions {
+  readonly now: number
+  readonly signal?: AbortSignal
+}
+
+export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperationOptions {
+  readonly limit: number
+}
+
+/**
+ * The store owns fixed run IDs, atomic leases and revision/expiry CAS. Recovery
+ * claims exclude another live dispatcher. Due claims are explicitly enabled
+ * execution occurrences, never legacy reminders, and exclude every plan with an
+ * unsettled occurrence (including paused, approval-waiting and unknown runs).
+ * CAS must reject stale/expired claims; dispatching additionally rechecks plan
+ * admission. A non-dispatching update releases the claim's scheduling lease.
+ * A valid dispatching claim may return to claimed only before launch is called.
+ */
+export interface AgentTaskSchedulerClaimsPort {
+  claimUnsettled(options: AgentTaskSchedulerBatchOptions): Promise<readonly AgentTaskSchedulerClaim[]>
+  claimDue(options: AgentTaskSchedulerBatchOptions): Promise<readonly AgentTaskSchedulerClaim[]>
+  compareAndSet(
+    expected: AgentTaskSchedulerClaim,
+    update: AgentTaskSchedulerClaimUpdate,
+    options: AgentTaskSchedulerOperationOptions,
+  ): Promise<AgentTaskSchedulerClaim | undefined>
+}
+
+export interface AgentTaskSchedulerRunSnapshot {
+  readonly runId: string
+  readonly status: AgentTaskSchedulerRunStatus
+}
+
+/** Observation and admission to the existing executor, not a second executor. */
+export interface AgentTaskSchedulerRunsPort {
+  read(runId: string, options: { readonly signal?: AbortSignal }): Promise<AgentTaskSchedulerRunSnapshot | null>
+  launch(
+    input: Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenceId' | 'runId'>,
+    options: { readonly signal?: AbortSignal },
+  ): Promise<{ readonly runId: string }>
+}
+
+export interface AgentTaskSchedulerDependencies {
+  readonly clock: Clock
+  readonly claims: AgentTaskSchedulerClaimsPort
+  readonly runs: AgentTaskSchedulerRunsPort
+  readonly isActive: () => boolean
+  readonly isForeground: () => boolean
+  readonly batchSize?: number
+}
+
+export interface AgentTaskSchedulerTickResult {
+  readonly kind: 'processed' | 'busy' | 'inactive' | 'background' | 'cancelled'
+  readonly reconciled: number
+  readonly claimed: number
+  readonly dispatched: number
+  readonly accepted: number
+  readonly needsReview: number
+  readonly conflicts: number
+}
+
+export interface AgentTaskScheduler {
+  tick(options?: { readonly signal?: AbortSignal }): Promise<AgentTaskSchedulerTickResult>
+}
+
+/** No timers, replay, resume, approval or run cancellation authority lives here. */
+export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDependencies): AgentTaskScheduler {
+  const batchSize = dependencies.batchSize ?? 8
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 32) {
+    throw new RangeError('Scheduled task batch size must be an integer between 1 and 32.')
+  }
+  let ticking = false
+
+  function blocked(signal?: AbortSignal): 'inactive' | 'background' | 'cancelled' | undefined {
+    if (signal?.aborted) return 'cancelled'
+    if (!dependencies.isActive()) return 'inactive'
+    if (!dependencies.isForeground()) return 'background'
+    return undefined
+  }
+
+  return {
+    async tick({ signal } = {}) {
+      const counts = { reconciled: 0, claimed: 0, dispatched: 0, accepted: 0, needsReview: 0, conflicts: 0 }
+      if (ticking) return { kind: 'busy', ...counts }
+      const initialBlock = blocked(signal)
+      if (initialBlock) return { kind: initialBlock, ...counts }
+      ticking = true
+      const operationOptions = () => ({ now: dependencies.clock.now(), signal })
+      const batchOptions = () => ({ ...operationOptions(), limit: batchSize })
+
+      try {
+        async function dispatch(claim: AgentTaskSchedulerClaim, recovered = false): Promise<ReturnType<typeof blocked>> {
+          let stop = blocked(signal)
+          if (stop) return stop
+          const dispatching = await dependencies.claims.compareAndSet(
+            claim, { state: 'dispatching' }, operationOptions(),
+          )
+          stop = blocked(signal)
+          if (!dispatching) {
+            counts.conflicts += 1
+            return stop
+          }
+          if (dispatching.runId !== claim.runId || dispatching.id !== claim.id
+            || dispatching.planId !== claim.planId || dispatching.occurrenceId !== claim.occurrenceId
+            || dispatching.state !== 'dispatching') {
+            throw new Error('Scheduled task dispatch changed its fixed claim identity.')
+          }
+          if (stop) {
+            // launch has not been called: with a still-valid CAS this is known
+            // undispatched work, not an uncertain external effect. Cleanup must
+            // not inherit cancellation, but still uses current-time lease CAS.
+            const restored = await dependencies.claims.compareAndSet(
+              dispatching, { state: 'claimed' }, { now: dependencies.clock.now() },
+            )
+            if (!restored) counts.conflicts += 1
+            return blocked(signal) ?? stop
+          }
+
+          let acknowledgement: { readonly runId: string } | undefined
+          counts.dispatched += 1
+          try {
+            acknowledgement = await dependencies.runs.launch({
+              id: claim.id, planId: claim.planId, occurrenceId: claim.occurrenceId, runId: claim.runId,
+            }, { signal })
+          } catch {
+            // Dispatch may have been accepted before the error. Persist unknown
+            // status and reconcile this exact run later; never retry launch.
+          }
+          stop = blocked(signal)
+          if (stop) return stop
+          const update: AgentTaskSchedulerClaimUpdate = !acknowledgement
+            ? { state: 'needs-review', reason: 'launch-unconfirmed' }
+            : acknowledgement.runId !== claim.runId
+              ? { state: 'needs-review', reason: 'run-id-mismatch' }
+              : { state: 'accepted' }
+          const recorded = await dependencies.claims.compareAndSet(dispatching, update, operationOptions())
+          if (recorded) {
+            if (recovered) counts.reconciled += 1
+            if (update.state === 'accepted') counts.accepted += 1
+            else counts.needsReview += 1
+          } else counts.conflicts += 1
+          return blocked(signal)
+        }
+
+        // Unknown reads are errors, not absence. Reconcile before admitting any
+        // new occurrence. Only claimed with authoritative absence is known not
+        // to have crossed the dispatch barrier and may receive its first launch.
+        const unsettled = await dependencies.claims.claimUnsettled(batchOptions())
+        let stop = blocked(signal)
+        if (stop) return { kind: stop, ...counts }
+        for (const claim of unsettled.slice(0, batchSize)) {
+          const snapshot = await dependencies.runs.read(claim.runId, { signal })
+          stop = blocked(signal)
+          if (stop) return { kind: stop, ...counts }
+          if (!snapshot && claim.state === 'claimed') {
+            stop = await dispatch(claim, true)
+            stop = blocked(signal) ?? stop
+            if (stop) return { kind: stop, ...counts }
+            continue
+          }
+          const update: AgentTaskSchedulerClaimUpdate = !snapshot
+            ? { state: 'needs-review', reason: 'missing-run' }
+            : snapshot.runId !== claim.runId
+              ? { state: 'needs-review', reason: 'run-id-mismatch' }
+              : { state: snapshot.status === 'queued' ? 'accepted' : snapshot.status }
+          const recorded = await dependencies.claims.compareAndSet(claim, update, operationOptions())
+          if (recorded) {
+            counts.reconciled += 1
+            if (update.state === 'needs-review') counts.needsReview += 1
+          } else counts.conflicts += 1
+          stop = blocked(signal)
+          if (stop) return { kind: stop, ...counts }
+        }
+
+        const due = await dependencies.claims.claimDue(batchOptions())
+        counts.claimed = due.length
+        stop = blocked(signal)
+        if (stop) return { kind: stop, ...counts }
+        for (const claim of due.slice(0, batchSize)) {
+          stop = await dispatch(claim)
+          stop = blocked(signal) ?? stop
+          if (stop) return { kind: stop, ...counts }
+        }
+        return { kind: 'processed', ...counts }
+      } finally {
+        ticking = false
+      }
+    },
+  }
+}
