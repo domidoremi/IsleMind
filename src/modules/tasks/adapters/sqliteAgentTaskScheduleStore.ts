@@ -1,0 +1,230 @@
+import { throwIfAborted, type IdGenerator } from '@/core'
+import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
+import * as v from 'valibot'
+import type {
+  AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
+  AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOperationOptions,
+} from '../application/agentTaskScheduler'
+
+export interface SqliteAgentTaskScheduleOccurrence {
+  readonly planId: string
+  readonly planRevision: number
+  readonly occurrenceId: string
+  readonly dueAt: number
+}
+
+/** All callbacks operate on the supplied transaction, in the same SQLite file.
+ * An AsyncStorage reminder repository cannot implement this atomic contract.
+ * Only explicitly enabled execution plans may produce due occurrences.
+ */
+export interface SqliteAgentTaskSchedulePlansPort {
+  /** Exclude plans with unsettled claims and already claimed occurrences in SQL
+   * before applying LIMIT, so a paused overdue plan cannot hide other plans. */
+  listDue(transaction: SqliteExecutor, options: AgentTaskSchedulerBatchOptions): Promise<readonly SqliteAgentTaskScheduleOccurrence[]>
+  /** Rechecks plan revision/admission and advances once/daily/weekly nextDueAt.
+   * False means no change. Failure rolls back both advancement and the claim. */
+  advance(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
+  isAdmitted(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
+}
+
+export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPort {
+  /** Inspection does not claim dispatch authority. */
+  readOccurrence(id: string): Promise<{
+    readonly claim: AgentTaskSchedulerClaim
+    readonly occurrence: SqliteAgentTaskScheduleOccurrence
+    readonly reason: AgentTaskSchedulerClaimUpdate['reason'] | null
+  } | null>
+}
+
+const states = ['claimed', 'dispatching', 'accepted', 'needs-review', 'running', 'paused',
+  'awaiting-confirmation', 'succeeded', 'failed', 'cancelled'] as const
+const terminalStates = new Set<AgentTaskSchedulerClaim['state']>(['succeeded', 'failed', 'cancelled'])
+const identifier = v.pipe(v.string(), v.minLength(1), v.maxLength(512))
+const positiveInteger = v.pipe(v.number(), v.safeInteger(), v.minValue(1))
+const timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
+const rowSchema = v.object({
+  id: identifier, planId: identifier, occurrenceId: identifier,
+  runId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/)),
+  planRevision: positiveInteger, dueAt: timestamp, revision: positiveInteger, recoveryOrder: positiveInteger,
+  state: v.picklist(states), leaseOwner: v.nullable(identifier), leaseExpiresAt: v.nullable(timestamp),
+  reason: v.nullable(v.picklist(['missing-run', 'run-id-mismatch', 'launch-unconfirmed'])),
+})
+type ClaimRow = v.InferOutput<typeof rowSchema>
+
+export class AgentTaskSchedulePersistenceDataError extends Error {
+  constructor() { super('A persisted scheduled task occurrence is invalid.'); this.name = 'AgentTaskSchedulePersistenceDataError' }
+}
+
+function parseRow(value: unknown): ClaimRow {
+  const result = v.safeParse(rowSchema, value)
+  if (!result.success || ((result.output.leaseOwner === null) !== (result.output.leaseExpiresAt === null))) {
+    throw new AgentTaskSchedulePersistenceDataError()
+  }
+  return result.output
+}
+
+function projectClaim(row: ClaimRow): AgentTaskSchedulerClaim {
+  return Object.freeze({ id: row.id, planId: row.planId, occurrenceId: row.occurrenceId,
+    runId: row.runId, revision: row.revision, state: row.state })
+}
+
+function occurrence(row: ClaimRow): SqliteAgentTaskScheduleOccurrence {
+  return { planId: row.planId, planRevision: row.planRevision, occurrenceId: row.occurrenceId, dueAt: row.dueAt }
+}
+
+export function createSqliteAgentTaskScheduleStore(
+  provider: SqliteDatabaseProvider,
+  plans: SqliteAgentTaskSchedulePlansPort,
+  options: { readonly ownerId: string; readonly leaseMs: number; readonly ids: IdGenerator },
+): SqliteAgentTaskScheduleStore {
+  v.parse(identifier, options.ownerId)
+  v.parse(positiveInteger, options.leaseMs)
+  let initialized: Promise<void> | undefined
+  async function database() {
+    const value = await provider.get()
+    initialized ??= applySqliteMigrations(value, [{ scope: 'agent-task-schedules', version: 1,
+      name: 'scheduled-occurrences-and-dispatch-claims', async up(transaction) {
+        await transaction.exec(`
+          CREATE TABLE IF NOT EXISTS agent_task_schedule_claims (
+            id TEXT PRIMARY KEY NOT NULL,
+            planId TEXT NOT NULL,
+            planRevision INTEGER NOT NULL CHECK (planRevision > 0),
+            occurrenceId TEXT NOT NULL,
+            runId TEXT NOT NULL UNIQUE,
+            dueAt INTEGER NOT NULL CHECK (dueAt >= 0),
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            recoveryOrder INTEGER NOT NULL UNIQUE CHECK (recoveryOrder > 0 AND recoveryOrder <= 9007199254740991),
+            state TEXT NOT NULL CHECK (state IN ('claimed', 'dispatching', 'accepted', 'needs-review',
+              'running', 'paused', 'awaiting-confirmation', 'succeeded', 'failed', 'cancelled')),
+            leaseOwner TEXT,
+            leaseExpiresAt INTEGER,
+            reason TEXT,
+            UNIQUE (planId, occurrenceId),
+            CHECK ((leaseOwner IS NULL) = (leaseExpiresAt IS NULL))
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS agent_task_schedule_one_unsettled_plan
+            ON agent_task_schedule_claims (planId) WHERE state NOT IN ('succeeded', 'failed', 'cancelled');
+          CREATE INDEX IF NOT EXISTS agent_task_schedule_recovery
+            ON agent_task_schedule_claims (recoveryOrder, leaseExpiresAt)
+            WHERE state NOT IN ('succeeded', 'failed', 'cancelled');
+        `)
+      } }]).catch(error => { initialized = undefined; throw error })
+    await initialized
+    return value
+  }
+  function leaseUntil(now: number) {
+    v.parse(timestamp, now)
+    return v.parse(timestamp, now + options.leaseMs)
+  }
+  function checkBatch(input: AgentTaskSchedulerBatchOptions) {
+    throwIfAborted(input.signal)
+    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 32) throw new RangeError('Scheduled task batch limit must be between 1 and 32.')
+    return leaseUntil(input.now)
+  }
+  async function nextRecoveryOrder(transaction: SqliteExecutor) {
+    const row = await transaction.getFirst<{ next: number }>(
+      'SELECT COALESCE(MAX(recoveryOrder), 0) + 1 AS next FROM agent_task_schedule_claims',
+    )
+    if (!row) throw new AgentTaskSchedulePersistenceDataError()
+    return v.parse(positiveInteger, row.next)
+  }
+
+  return {
+    async claimDue(input) {
+      const expiresAt = checkBatch(input)
+      const value = await database()
+      return value.transaction(async transaction => {
+        throwIfAborted(input.signal)
+        const candidates = await plans.listDue(transaction, input)
+        const claimed: AgentTaskSchedulerClaim[] = []
+        for (const candidate of candidates.slice(0, input.limit)) {
+          throwIfAborted(input.signal)
+          if (candidate.dueAt > input.now) continue
+          const existing = await transaction.getFirst<{ id: string }>(`
+            SELECT id FROM agent_task_schedule_claims
+            WHERE planId = ? AND (occurrenceId = ? OR state NOT IN ('succeeded', 'failed', 'cancelled')) LIMIT 1
+          `, [candidate.planId, candidate.occurrenceId])
+          if (existing) continue
+          throwIfAborted(input.signal)
+          if (!await plans.advance(transaction, candidate, input)) continue
+          throwIfAborted(input.signal)
+          const row = parseRow({ ...candidate, id: options.ids.next('schedule-claim'),
+            runId: options.ids.next('scheduled-run'), revision: 1, state: 'claimed',
+            recoveryOrder: await nextRecoveryOrder(transaction),
+            leaseOwner: options.ownerId, leaseExpiresAt: expiresAt, reason: null })
+          await transaction.run(`
+            INSERT INTO agent_task_schedule_claims
+              (id, planId, planRevision, occurrenceId, runId, dueAt, revision, recoveryOrder, state, leaseOwner, leaseExpiresAt, reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `, [row.id, row.planId, row.planRevision, row.occurrenceId, row.runId, row.dueAt,
+            row.revision, row.recoveryOrder, row.state, row.leaseOwner, row.leaseExpiresAt, row.reason])
+          throwIfAborted(input.signal)
+          claimed.push(projectClaim(row))
+        }
+        return claimed
+      })
+    },
+    async claimUnsettled(input) {
+      const expiresAt = checkBatch(input)
+      const value = await database()
+      return value.transaction(async transaction => {
+        throwIfAborted(input.signal)
+        const rows = await transaction.getAll<ClaimRow>(`
+          SELECT * FROM agent_task_schedule_claims
+          WHERE state NOT IN ('succeeded', 'failed', 'cancelled') AND (leaseOwner IS NULL OR leaseExpiresAt <= ?)
+          ORDER BY recoveryOrder LIMIT ?
+        `, [input.now, input.limit])
+        const claimed: AgentTaskSchedulerClaim[] = []
+        for (const raw of rows) {
+          const row = parseRow(raw)
+          throwIfAborted(input.signal)
+          const recoveryOrder = await nextRecoveryOrder(transaction)
+          const updated = await transaction.run(`
+            UPDATE agent_task_schedule_claims SET revision = revision + 1, recoveryOrder = ?, leaseOwner = ?, leaseExpiresAt = ?
+            WHERE id = ? AND revision = ? AND (leaseOwner IS NULL OR leaseExpiresAt <= ?)
+          `, [recoveryOrder, options.ownerId, expiresAt, row.id, row.revision, input.now])
+          throwIfAborted(input.signal)
+          if (updated.changes === 1) claimed.push(projectClaim({ ...row, revision: row.revision + 1,
+            recoveryOrder,
+            leaseOwner: options.ownerId, leaseExpiresAt: expiresAt }))
+        }
+        return claimed
+      })
+    },
+    async compareAndSet(expected, update, input) {
+      throwIfAborted(input.signal)
+      v.parse(timestamp, input.now)
+      const value = await database()
+      return value.transaction(async transaction => {
+        throwIfAborted(input.signal)
+        const raw = await transaction.getFirst<ClaimRow>('SELECT * FROM agent_task_schedule_claims WHERE id = ?', [expected.id])
+        if (!raw) return undefined
+        const row = parseRow(raw)
+        if (row.revision !== expected.revision || row.state !== expected.state || row.planId !== expected.planId
+          || row.occurrenceId !== expected.occurrenceId || row.runId !== expected.runId
+          || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || row.leaseExpiresAt <= input.now
+          || terminalStates.has(row.state)) return undefined
+        if (update.state === 'dispatching') {
+          if (row.state !== 'claimed' || !await plans.isAdmitted(transaction, occurrence(row), input)) return undefined
+        } else if (update.state === 'claimed' && row.state !== 'dispatching') return undefined
+        throwIfAborted(input.signal)
+        const retainedLease = update.state === 'dispatching'
+        const next = parseRow({ ...row, revision: row.revision + 1, state: update.state, reason: update.reason ?? null,
+          leaseOwner: retainedLease ? row.leaseOwner : null, leaseExpiresAt: retainedLease ? row.leaseExpiresAt : null })
+        const result = await transaction.run(`
+          UPDATE agent_task_schedule_claims SET revision = ?, state = ?, reason = ?, leaseOwner = ?, leaseExpiresAt = ?
+          WHERE id = ? AND revision = ? AND leaseOwner = ? AND leaseExpiresAt > ?
+        `, [next.revision, next.state, next.reason, next.leaseOwner, next.leaseExpiresAt,
+          row.id, row.revision, options.ownerId, input.now])
+        throwIfAborted(input.signal)
+        return result.changes === 1 ? projectClaim(next) : undefined
+      })
+    },
+    async readOccurrence(id) {
+      const raw = await (await database()).getFirst<ClaimRow>('SELECT * FROM agent_task_schedule_claims WHERE id = ?', [id])
+      if (!raw) return null
+      const row = parseRow(raw)
+      return { claim: projectClaim(row), occurrence: occurrence(row), reason: row.reason }
+    },
+  }
+}
