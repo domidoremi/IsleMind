@@ -3753,6 +3753,36 @@ describe('local model focus lifetime', () => {
     return reset
   }
 
+  it.each(['download', 'delete'] as const)('rejects retained %s actions after blur and requires fresh approval after refocus', async kind => {
+    const approval = deferredModel<boolean>()
+    mockConfirm.mockReturnValueOnce(approval.promise)
+    const { screen, action } = await localModelScreen(kind)
+    const adapter = kind === 'download' ? mockModelDownload : mockModelDelete
+    try {
+      await focus(screen, false)
+      await act(async () => { action() })
+      expect(mockConfirm).not.toHaveBeenCalled()
+      expect(mockModelDownload).not.toHaveBeenCalled()
+      expect(mockModelDelete).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockFlush).not.toHaveBeenCalled()
+
+      await focus(screen, true)
+      await act(async () => { mockModelPresses[localModelAction(kind)]() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect((mockConfirm.mock.calls[0][0].signal as AbortSignal).aborted).toBe(false)
+      expect(adapter).not.toHaveBeenCalled()
+      await act(async () => { approval.resolve(true); await approval.promise })
+      await waitFor(() => {
+        expect(adapter).toHaveBeenCalledTimes(1)
+        expect(mockFlush).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      await act(async () => { approval.resolve(false); await approval.promise })
+      await screen.unmount()
+    }
+  })
+
   it.each([
     ['download', 'approval'], ['delete', 'approval'],
     ['download', 'failure'], ['delete', 'failure'],

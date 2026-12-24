@@ -773,6 +773,13 @@ Module._load = function loadWithMocks(request, parent, isMain) {
       },
     }
   }
+  if (request === 'expo-modules-core') {
+    return {
+      useReleasingSharedObjectWithLifecycle() {
+        throw new Error('Native recorder hooks are unavailable in the provider host fixture')
+      },
+    }
+  }
   if (request === 'expo-audio') {
     return {
       AudioModule: {

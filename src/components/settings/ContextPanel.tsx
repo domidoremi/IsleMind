@@ -338,7 +338,9 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   useEffect(() => useSettingsStore.subscribe(state => observeLocalModelSettings(state.settings)), [])
   const modelOperationRef = useRef<LocalModelOperation | null>(null)
   const memoryReviewOperationRef = useRef<MemoryReviewOperation | null>(null)
+  const modelPanelFocusedRef = useRef(false)
   useFocusEffect(useCallback(() => {
+    modelPanelFocusedRef.current = true
     const retire = () => {
       const modelOperation = modelOperationRef.current
       if (modelOperation?.phase === 'review') modelOperation.controller.abort()
@@ -346,7 +348,10 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       if (memoryOperation?.phase === 'review') memoryOperation.controller.abort()
     }
     retire()
-    return retire
+    return () => {
+      modelPanelFocusedRef.current = false
+      retire()
+    }
   }, []))
   const [modelBusyId, setModelBusyId] = useState<string | null>(null)
   const [modelDownloadCanCancel, setModelDownloadCanCancel] = useState(false)
@@ -1348,6 +1353,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   }
 
   async function runLocalModelOperation(kind: LocalModelOperationKind, view: LocalEmbeddingModelView) {
+    if (!modelPanelFocusedRef.current) return
     await mutateAssets(async signal => {
       const reviewedView = snapshotProviderConfiguration(view)
       const reviewedSettings = snapshotProviderConfiguration(useSettingsStore.getState().settings)
