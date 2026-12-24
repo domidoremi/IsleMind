@@ -11,6 +11,7 @@
     "web"
   ],
   "files": [
+    "scripts/conversation-message-command-tests.js",
     "src/modules/conversations/application/conversationChatWorkflowReplyStart.ts",
     "src/modules/conversations/application/conversationChatWorkflowReplyStart.test.ts",
     "src/presentation/features/conversations/conversationActionConfirmationController.ts",
