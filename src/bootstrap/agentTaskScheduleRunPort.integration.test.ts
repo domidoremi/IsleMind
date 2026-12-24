@@ -1,0 +1,284 @@
+import { expect, jest, test } from '@jest/globals'
+import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { asAssistantRunId, asContextSnapshotId } from '@/core'
+import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRunPersistence,
+  type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunPersistence } from '@/modules/assistant-runtime'
+import { createAgentTaskScheduler, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
+  type AgentTaskExecutionPlanInput } from '@/modules/tasks'
+import type { ProviderGateway } from '@/modules/providers'
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
+import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
+import { assistantExecutionHost } from './assistantExecutionHostRuntime'
+
+let mockRuntime: AssistantRuntime
+let mockPersistence: AssistantRunPersistence
+let mockDatabase: SqliteDatabase
+let mockDefinition: AgentDefinition
+let mockGateway: ProviderGateway
+const mockContext = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('integration-context'), createdAt: 1000,
+  conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
+
+// Substitute only external preparation/application bindings. The public launcher,
+// Harness, owning persistence, plan repository, claim store and coordinator are real.
+jest.mock('@/modules/knowledge', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/modules/knowledge'),
+  createContextSnapshotAssembler: () => ({ assemble: async () => ({ ok: true, value: { snapshot: mockContext } }) }),
+  createSqliteContextSnapshotRepository: () => ({}),
+}))
+jest.mock('@/modules/providers', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/modules/providers'),
+  createProviderGateway: () => mockGateway,
+}))
+jest.mock('@/platform/storage', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/platform/storage'),
+  createExpoSqliteDatabaseProvider: () => ({ get: async () => mockDatabase }),
+}))
+jest.mock('@/types/modelCatalog', () => ({ getModelConfig: () => ({ id: 'integration-model', contextWindow: 8192, defaultMaxTokens: 128 }) }))
+jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {},
+  hydrateProviderKey: async () => ({ id: 'integration-provider', name: 'Synthetic', enabled: true, type: 'openai' }) }) } }))
+jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: async () => mockDefinition } }))
+jest.mock('./agentModelBinding', () => ({ assertAgentModelBinding: () => undefined }))
+jest.mock('./applicationAssistantRuntime', () => ({
+  applicationAssistantRuntime: {
+    getRun: (id: Parameters<AssistantRuntime['getRun']>[0]) => mockRuntime.getRun(id),
+    subscribe: (listener: Parameters<AssistantRuntime['subscribe']>[0]) => mockRuntime.subscribe(listener),
+  },
+  assistantRunPersistence: {
+    listRuns: (...args: Parameters<NonNullable<AssistantRunPersistence['listRuns']>>) => mockPersistence.listRuns!(...args),
+  },
+  // Same application binding shape: one real Harness, only a per-call gateway.
+  bindAssistantRuntimeGateway: (gateway: ProviderGateway) => ({ ...mockRuntime,
+    start: (input: Parameters<AssistantRuntime['start']>[0]) => mockRuntime.start({ ...input, providerGateway: gateway }) }),
+}))
+jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {
+  backgroundEnabled: () => false,
+  enableBackground: jest.fn(async () => { throw new Error('Unexpected background side effect') }),
+  prepareUserResume: jest.fn(() => { throw new Error('Unexpected resume side effect') }),
+} }))
+jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: {} }))
+jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: async () => undefined }))
+jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: () => ({}) }))
+jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
+  loadRecord: async (id: string) => ({ id }),
+} }))
+jest.mock('./applicationDataRecords', () => ({ readApplicationDataRecord: async () => [] }))
+jest.mock('./contextPacking', () => ({ packChatMessages: (input: { messages: unknown[] }) => ({ messages: input.messages }) }))
+jest.mock('./documentLibrary', () => ({ documentLibrary: { create: () => { throw new Error('Unexpected document side effect') } } }))
+jest.mock('./taskRuntime', () => ({ taskEffectHistory: {} }))
+
+interface NativeDatabase {
+  exec(sql: string): void
+  prepare(sql: string): {
+    run(...values: readonly SqliteValue[]): { changes: number | bigint; lastInsertRowid: number | bigint }
+    get(...values: readonly SqliteValue[]): unknown
+    all(...values: readonly SqliteValue[]): readonly unknown[]
+  }
+  close(): void
+}
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void
+  const promise = new Promise<Value>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+const dueAt = Date.UTC(2026, 11, 24, 12)
+const plan: AgentTaskExecutionPlanInput = { id: 'integration-plan', agentId: 'integration-agent', agentRevision: 3,
+  conversationId: 'integration-conversation', text: 'Complete this synthetic integration task', firstDueAt: dueAt,
+  repeat: 'once', timeZone: 'UTC', analysisOnly: true, enabled: true }
+
+async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmissionReply = false) {
+  jest.clearAllMocks()
+  // Node's built-in SQLite keeps this test compatible with the ordinary Jest
+  // entry point; transaction serialization matches the existing Bun fixtures.
+  const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (path: string) => NativeDatabase }
+  const temporaryRoot = realpathSync(tmpdir())
+  const prefix = 'islemind-schedule-harness-integration-'
+  const directory = mkdtempSync(join(temporaryRoot, prefix))
+  const databasePath = join(directory, 'integration.db')
+  let native: NativeDatabase
+  const open = () => {
+    native = new DatabaseSync(databasePath)
+    native.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON')
+  }
+  open()
+  const executor: SqliteExecutor = {
+    async exec(sql) { native.exec(sql) },
+    async run(sql, values = []) {
+      const result = native.prepare(sql).run(...values)
+      return { changes: Number(result.changes), lastInsertRowId: Number(result.lastInsertRowid) }
+    },
+    async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      return native.prepare(sql).get(...values) as Row | undefined ?? null
+    },
+    async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      return native.prepare(sql).all(...values) as readonly Row[]
+    },
+  }
+  let tail: Promise<unknown> = Promise.resolve()
+  const enqueue = <Value,>(work: () => Promise<Value>): Promise<Value> => {
+    const result = tail.then(work)
+    tail = result.then(() => undefined, () => undefined)
+    return result
+  }
+  mockDatabase = {
+    exec: sql => enqueue(() => executor.exec(sql)),
+    run: (sql, values) => enqueue(() => executor.run(sql, values)),
+    getFirst: (sql, values) => enqueue(() => executor.getFirst(sql, values)),
+    getAll: (sql, values) => enqueue(() => executor.getAll(sql, values)),
+    transaction: work => enqueue(async () => {
+      native.exec('BEGIN IMMEDIATE')
+      try { const value = await work(executor); native.exec('COMMIT'); return value }
+      catch (error) { native.exec('ROLLBACK'); throw error }
+    }),
+  }
+  const provider = { get: async () => mockDatabase }
+  mockDefinition = createAgentDefinition({ id: plan.agentId, name: 'Synthetic Integration Agent',
+    providerId: 'integration-provider', modelId: 'integration-model' })
+  mockDefinition.revision = plan.agentRevision
+  const entered = deferred<void>(), release = deferred<void>()
+  const stream = jest.fn<ProviderGateway['stream']>().mockImplementation(async function* () {
+    entered.resolve(undefined)
+    await release.promise
+    if (outcome === 'failed') throw new Error('Controlled synthetic provider failure')
+    yield { type: 'text-delta', text: 'Synthetic completed result' }
+  })
+  mockGateway = { describe: () => undefined, stream }
+  let runtimeTime = dueAt
+  const terminals = new Map<string, ReturnType<typeof deferred<AssistantRun>>>()
+  let unsubscribe = () => undefined as void
+  function newRuntime() {
+    unsubscribe()
+    mockPersistence = createSqliteAssistantRunPersistence(provider)
+    mockRuntime = createAssistantRuntime({ persistence: mockPersistence, providerGateway: mockGateway,
+      clock: { now: () => runtimeTime++ }, ids: { next: prefix => `${prefix}-unexpected-fallback` } })
+    unsubscribe = mockRuntime.subscribe(({ run }) => {
+      let terminal = terminals.get(run.id)
+      if (!terminal) { terminal = deferred<AssistantRun>(); terminals.set(run.id, terminal) }
+      if (['succeeded', 'failed', 'cancelled'].includes(run.status)) terminal.resolve(run)
+    })
+  }
+  newRuntime()
+  let plans = createSqliteAgentTaskExecutionPlanRepository(provider)
+  await plans.save(plan, undefined, { now: dueAt - 60_000 })
+  const start = jest.fn<AgentTaskRuntime['start']>().mockImplementation(async (...args) => {
+    const admitted = await agentTaskRuntime.start(...args)
+    if (loseAdmissionReply) throw new Error('Controlled lost admission reply after real durable acceptance')
+    return admitted
+  })
+  let sequence = 0
+  async function coordinator(ownerId = 'integration-owner') {
+    const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
+      { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
+    const runs = createAgentTaskScheduleRunPort({ plans, claims, tasks: { start, get: agentTaskRuntime.get },
+      isActive: () => true, isForeground: () => true })
+    const scheduler = createAgentTaskScheduler({ clock: { now: () => dueAt }, claims, runs,
+      isActive: () => true, isForeground: () => true })
+    return { claims, runs, scheduler }
+  }
+  return {
+    start, stream, entered, release, coordinator,
+    claims: () => mockDatabase.getAll<{ id: string; runId: string; state: string; reason: string | null }>(
+      'SELECT id, runId, state, reason FROM agent_task_schedule_claims ORDER BY dueAt, id'),
+    plans: () => plans,
+    persistence: () => mockPersistence,
+    waitForTerminal: (runId: string) => terminals.get(runId)!.promise,
+    async reopen() {
+      await tail
+      native.close()
+      open()
+      newRuntime()
+      plans = createSqliteAgentTaskExecutionPlanRepository(provider)
+    },
+    async dispose() {
+      release.resolve(undefined)
+      await Promise.all([...terminals.values()].map(terminal => terminal.promise))
+      await tail
+      unsubscribe()
+      native.close()
+      expect(lstatSync(directory).isSymbolicLink()).toBe(false)
+      expect(dirname(realpathSync(directory))).toBe(temporaryRoot)
+      expect(basename(directory).startsWith(prefix)).toBe(true)
+      const pending = [directory]
+      while (pending.length) {
+        for (const entry of readdirSync(pending.pop()!, { withFileTypes: true })) {
+          expect(entry.isSymbolicLink()).toBe(false)
+          if (entry.isDirectory()) throw new Error('Unexpected directory in SQLite integration fixture')
+        }
+      }
+      rmSync(directory, { recursive: true, force: true })
+      expect(existsSync(directory)).toBe(false)
+    },
+  }
+}
+
+test.each(['succeeded', 'failed'] as const)(
+  'real scheduled Harness admission is not completion and reconciles durable %s without replay after reopen', async outcome => {
+    const f = await fixture(outcome)
+    try {
+      const first = await f.coordinator()
+      const admitted = await first.scheduler.tick()
+      expect(admitted).toMatchObject({ dispatched: 1, accepted: 1 })
+      await f.entered.promise
+      const [claim] = await f.claims()
+      expect(claim.state).toBe('accepted')
+      expect(f.start.mock.calls[0][1]?.runId).toBe(claim.runId)
+      expect(await first.runs.read(claim.runId, {})).toEqual({ runId: claim.runId, status: 'running' })
+      expect((await f.persistence().get(asAssistantRunId(claim.runId)))?.status).toBe('running')
+      expect((await f.plans().get(plan.id))?.nextDueAt).toBeNull()
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+      expect((await f.claims())[0].state).toBe('running')
+      expect(f.start).toHaveBeenCalledTimes(1)
+
+      f.release.resolve(undefined)
+      await f.waitForTerminal(claim.runId)
+      const completed = await f.persistence().get(asAssistantRunId(claim.runId))
+      expect(completed?.status).toBe(outcome)
+      if (outcome === 'succeeded') expect(completed?.result?.outputText).toBe('Synthetic completed result')
+      else expect(completed?.failure?.code).toBe('provider_failed')
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+      expect((await f.claims())[0].state).toBe(outcome)
+
+      await f.reopen()
+      const restarted = await f.coordinator('integration-restarted-owner')
+      expect(await restarted.runs.read(claim.runId, {})).toEqual({ runId: claim.runId, status: outcome })
+      expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(await f.claims()).toHaveLength(1)
+      expect((await f.persistence().list(asAssistantRunId(claim.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).toHaveBeenCalledTimes(1)
+      expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+      expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    } finally { await f.dispose() }
+  }, 10_000,
+)
+
+test('a lost reply after real durable admission becomes needs-review, then observation reconciles without another start', async () => {
+  const f = await fixture('succeeded', true)
+  try {
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 0, needsReview: 1 })
+    await f.entered.promise
+    const [claim] = await f.claims()
+    expect(claim).toMatchObject({ state: 'needs-review', reason: 'launch-unconfirmed' })
+    expect(await agentTaskRuntime.get(claim.runId)).toMatchObject({ id: claim.runId, status: 'running' })
+    const recovered = await f.coordinator('integration-recovery-owner')
+    expect(await recovered.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect((await f.claims())[0].state).toBe('running')
+    expect(f.start).toHaveBeenCalledTimes(1)
+    f.release.resolve(undefined)
+    await f.waitForTerminal(claim.runId)
+    expect(await recovered.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect((await f.claims())[0].state).toBe('succeeded')
+    await f.reopen()
+    const restarted = await f.coordinator('integration-reopened-owner')
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(await f.claims()).toHaveLength(1)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+  } finally { await f.dispose() }
+}, 10_000)

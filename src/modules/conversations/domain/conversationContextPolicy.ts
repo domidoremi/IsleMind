@@ -1,9 +1,14 @@
 import type { ConversationContextPolicyOverride } from '@/core'
-import type { Conversation } from '@/types/chatContracts'
 
 export const CONVERSATION_CONTEXT_POLICY_SCHEMA = 'islemind.conversation-context-policy.v1' as const
 
-export type ConversationContextSummary = Pick<Conversation, 'id' | 'title' | 'providerId' | 'model' | 'contextPolicyOverride'>
+export interface ConversationContextSummary {
+  id: string
+  title: string
+  providerId: string | null
+  model: string | null
+  contextPolicyOverride?: ConversationContextPolicyOverride
+}
 
 /** Keep the editor's revision fields without retaining the transcript or system prompt. */
 export function projectConversationContextSummary(source: ConversationContextSummary): ConversationContextSummary {
