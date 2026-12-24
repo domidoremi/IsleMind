@@ -1,0 +1,202 @@
+import { useEffect } from 'react'
+import { TextInput } from 'react-native'
+import { act, render } from '@testing-library/react-native'
+import type { AgentTaskPort } from './agentTaskPort'
+import type { AgentTaskSchedulePort, AgentTaskScheduleTiming } from './agentTaskSchedulePort'
+import type { AgentTaskExecutionPlan } from '@/modules/tasks'
+import type { BrowserLeave } from '@/presentation/app-shell/browserLeaveGuards'
+import { asAssistantRunId, asContextSnapshotId } from '@/core'
+import { useAgentTaskLaunch } from './useAgentTaskLaunch'
+
+let mockFocused = true
+let mockActions: ReturnType<typeof useAgentTaskLaunch> | undefined
+let mockLeave: BrowserLeave
+const mockOpen = jest.fn()
+const mockConfirm = jest.fn()
+const mockNotice = jest.fn()
+const mockBlocker = jest.fn()
+const mockNavigation = { dispatch: jest.fn() }
+jest.mock('expo-router', () => ({ useNavigation: () => mockNavigation,
+  useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
+}))
+jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
+jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => ({ useBrowserLeaveGuard: (_blocked: boolean, leave: BrowserLeave) => { mockLeave = leave } }))
+jest.mock('@/hooks/useAppUpdateBlocker', () => ({ useAppUpdateBlocker: (...args: unknown[]) => mockBlocker(...args) }))
+jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => ({ confirm: mockConfirm, notice: mockNotice }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+
+function actions() {
+  if (!mockActions) throw new Error('Launch fixture is not mounted')
+  return mockActions
+}
+function fixture() {
+  const run = { id: asAssistantRunId('synthetic-run'), kind: 'chat' as const, conversationId: 'chat',
+    contextSnapshotId: asContextSnapshotId('synthetic-context'),
+    providerId: 'synthetic-provider', model: 'synthetic-model', status: 'running' as const, createdAt: 1, journalSequence: 1 }
+  const unexpected = async () => { throw new Error('Unexpected task command') }
+  const runtime = {
+    definitions: { list: async () => [] }, listRuns: async () => [], get: async () => undefined,
+    budget: async () => undefined, sources: async () => [], activities: async () => ({ entries: [] }),
+    effects: { list: async () => ({ entries: [] }), subscribe: () => () => {} },
+    subscribe: () => () => {}, backgroundEnabled: () => false, setBackground: unexpected,
+    start: jest.fn(async () => run), resume: unexpected, approve: unexpected,
+    pause: unexpected, cancel: unexpected, steer: unexpected, saveDocument: unexpected,
+  } satisfies AgentTaskPort
+  let sequence = 0
+  const port = {
+    newPlanId: jest.fn(() => `synthetic-plan-${++sequence}`),
+    create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]): Promise<AgentTaskExecutionPlan> =>
+      ({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt })),
+    list: async () => [], setEnabled: unexpected, listLatestOccurrences: async () => [], subscribe: () => () => {},
+  } satisfies AgentTaskSchedulePort
+  return { run, runtime, port }
+}
+const timing: AgentTaskScheduleTiming = { firstDueAt: Date.UTC(2099, 0, 2), repeat: 'daily', timeZone: 'UTC', analysisOnly: true }
+function Launch({ runtime, source = 'chat' }: { runtime: AgentTaskPort; source?: string }) {
+  const launch = useAgentTaskLaunch(runtime, source, mockOpen)
+  useEffect(() => launch.acceptAgents(['agent']), [launch.acceptAgents])
+  mockActions = launch
+  return <TextInput testID="request" value={launch.draft.text} onChangeText={text => launch.change({ text })} />
+}
+async function fill(text = 'Synthetic read-only task') {
+  await act(() => actions().change({ text, scheduleTime: '2099-01-02 00:00', scheduleRepeat: 'daily' }))
+}
+beforeEach(() => {
+  mockFocused = true; mockActions = undefined
+  jest.clearAllMocks(); mockConfirm.mockReset().mockResolvedValue(false)
+})
+
+it('shares the pending command with manual start and saves a pinned plan without opening or starting a run', async () => {
+  const fx = fixture(); let finish: ((plan: AgentTaskExecutionPlan) => void) | undefined
+  fx.port.create.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = await render(<Launch runtime={fx.runtime} />)
+  await fill()
+  let pending: Promise<AgentTaskExecutionPlan | undefined> | undefined
+  await act(() => { pending = actions().schedule(fx.port, 7, timing) })
+  await act(async () => { await actions().schedule(fx.port, 7, timing); await actions().start() })
+  expect(fx.port.create).toHaveBeenCalledTimes(1)
+  expect(fx.port.create).toHaveBeenCalledWith({ id: 'synthetic-plan-1', conversationId: 'chat', agentId: 'agent',
+    agentRevision: 7, text: 'Synthetic read-only task', ...timing })
+  expect(actions()).toMatchObject({ busy: true, schedulingBusy: true, startingBusy: false })
+  expect(mockBlocker).toHaveBeenLastCalledWith(true, 'agent-task-launch')
+  const leave = jest.fn()
+  await act(async () => { await mockLeave(leave) })
+  expect(leave).not.toHaveBeenCalled(); expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockNotice).toHaveBeenCalledWith(expect.objectContaining({ title: 'taskExperience.launchPendingTitle' }))
+  const noticeSignal = mockNotice.mock.calls[0][0].signal as AbortSignal
+  const input = fx.port.create.mock.calls[0][0]
+  await act(async () => { finish?.({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt }); await pending })
+  expect(actions()).toMatchObject({ busy: false, scheduledPlanId: 'synthetic-plan-1', scheduleRetryable: false,
+    draft: { text: '', background: false, scheduleRepeat: 'daily' } })
+  expect(noticeSignal.aborted).toBe(true)
+  expect(mockBlocker).toHaveBeenLastCalledWith(false, 'agent-task-launch')
+  expect(fx.runtime.start).not.toHaveBeenCalled(); expect(mockOpen).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('does not generate or save a plan while a manual start owns the same source command', async () => {
+  const fx = fixture(); let finish: ((value: typeof fx.run) => void) | undefined
+  fx.runtime.start.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  let pending: Promise<void> | undefined
+  await act(() => { pending = actions().start() })
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  expect(actions()).toMatchObject({ startingBusy: true, schedulingBusy: false })
+  expect(fx.port.newPlanId).not.toHaveBeenCalled(); expect(fx.port.create).not.toHaveBeenCalled()
+  expect(fx.runtime.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent',
+    text: 'Synthetic read-only task', taskKind: 'chat', background: false })
+  await act(async () => { finish?.(fx.run); await pending })
+  expect(mockOpen).toHaveBeenCalledWith(fx.run.id)
+  await view.unmount()
+})
+
+it('acknowledges the exact same captured plan after a lost reply, deadline and catalog change without resetting a consumed once', async () => {
+  const fx = fixture(); const once = { ...timing, repeat: 'once' as const }
+  fx.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+    .mockImplementationOnce(async input => ({ ...input, enabled: true, revision: 2, nextDueAt: null }))
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  await act(() => actions().change({ scheduleRepeat: 'once' }))
+  await act(async () => { await actions().schedule(fx.port, 7, once) })
+  expect(actions()).toMatchObject({ busy: false, error: 'Reply lost', scheduleRetryable: true, scheduleUnconfirmed: true })
+  await act(() => actions().acceptAgents(['new-agent']))
+  expect(actions().draft.agentId).toBe('agent')
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(once.firstDueAt + 60_000)
+  try { await act(async () => { await actions().retrySchedule(fx.port) }) } finally { clock.mockRestore() }
+  expect(fx.port.newPlanId).toHaveBeenCalledTimes(1)
+  expect(fx.port.create.mock.calls[1][0]).toEqual(fx.port.create.mock.calls[0][0])
+  expect(actions()).toMatchObject({ scheduledPlanId: 'synthetic-plan-1', scheduleRetryable: false, draft: { text: '' } })
+  expect(fx.runtime.start).not.toHaveBeenCalled(); expect(mockOpen).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('requires a new intent for an edited request but ignores manual background and review choices in plan retries', async () => {
+  const fx = fixture(); fx.port.create.mockRejectedValueOnce(new Error('Unconfirmed')).mockRejectedValueOnce(new Error('Unconfirmed again'))
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  await act(() => actions().change({ background: true, taskKind: 'research' }))
+  expect(actions().scheduleRetryable).toBe(true)
+  await act(async () => { await actions().retrySchedule(fx.port) })
+  expect(fx.port.create.mock.calls[1][0]).toEqual(fx.port.create.mock.calls[0][0])
+  await act(() => actions().change({ text: 'Changed explicit task' }))
+  expect(actions()).toMatchObject({ scheduleRetryable: false, scheduleUnconfirmed: true })
+  await act(async () => { await actions().retrySchedule(fx.port) })
+  expect(fx.port.create).toHaveBeenCalledTimes(2)
+  await act(async () => { await actions().schedule(fx.port, 8, timing) })
+  expect(fx.port.newPlanId).toHaveBeenCalledTimes(2)
+  expect(fx.port.create.mock.calls[2][0]).toMatchObject({ id: 'synthetic-plan-2', agentRevision: 8, text: 'Changed explicit task' })
+  expect(fx.port.create.mock.calls[2][0]).not.toHaveProperty('background')
+  expect(fx.port.create.mock.calls[2][0]).not.toHaveProperty('taskKind')
+  await view.unmount()
+})
+
+it('keeps source-specific schedule drafts and acknowledgements when an earlier save finishes on another source', async () => {
+  const fx = fixture(); let finish: ((plan: AgentTaskExecutionPlan) => void) | undefined
+  fx.port.create.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = await render(<Launch runtime={fx.runtime} source="first" />); await fill('First task')
+  let pending: Promise<AgentTaskExecutionPlan | undefined> | undefined
+  await act(() => { pending = actions().schedule(fx.port, 7, timing) })
+  await view.rerender(<Launch runtime={fx.runtime} source="second" />)
+  await fill('Second task')
+  const input = fx.port.create.mock.calls[0][0]
+  await act(async () => { finish?.({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt }); await pending })
+  expect(actions().draft.text).toBe('Second task')
+  expect(actions().scheduledPlanId).toBeUndefined(); expect(mockOpen).not.toHaveBeenCalled()
+  await view.rerender(<Launch runtime={fx.runtime} source="first" />)
+  expect(actions()).toMatchObject({ scheduledPlanId: 'synthetic-plan-1', draft: { text: '', scheduleTime: '2099-01-02 00:00', scheduleRepeat: 'daily' } })
+  await view.unmount()
+})
+
+it('does not admit a plan from a blurred or obsolete source callback', async () => {
+  const fx = fixture(); const view = await render(<Launch runtime={fx.runtime} source="first" />); await fill()
+  const old = actions().schedule
+  await view.rerender(<Launch runtime={fx.runtime} source="second" />)
+  await act(async () => { await old(fx.port, 7, timing) })
+  mockFocused = false
+  await view.rerender(<Launch runtime={fx.runtime} source="second" />)
+  await fill()
+  await act(async () => { await actions().schedule(fx.port, 7, timing); await actions().retrySchedule(fx.port) })
+  expect(fx.port.newPlanId).not.toHaveBeenCalled(); expect(fx.port.create).not.toHaveBeenCalled()
+  expect(fx.runtime.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('fences a late save acknowledgement after unmount without opening or running a task', async () => {
+  const fx = fixture(); let finish: ((plan: AgentTaskExecutionPlan) => void) | undefined
+  fx.port.create.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  let pending: Promise<AgentTaskExecutionPlan | undefined> | undefined
+  await act(() => { pending = actions().schedule(fx.port, 7, timing) })
+  const input = fx.port.create.mock.calls[0][0]
+  await view.unmount()
+  await act(async () => { finish?.({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt }); expect(await pending).toBeUndefined() })
+  expect(fx.runtime.start).not.toHaveBeenCalled(); expect(mockOpen).not.toHaveBeenCalled()
+})
+
+it('reports ID generation failures through the existing command feedback and preserves the draft', async () => {
+  const fx = fixture(); fx.port.newPlanId.mockImplementation(() => { throw new Error('ID unavailable') })
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  expect(actions()).toMatchObject({ error: 'ID unavailable', busy: false, draft: { text: 'Synthetic read-only task' } })
+  expect(fx.port.create).not.toHaveBeenCalled(); expect(fx.runtime.start).not.toHaveBeenCalled()
+  await view.unmount()
+})

@@ -83,6 +83,7 @@ const imports: Record<string, unknown> = {
   '../src/theme/webGlobalStyles': {},
   '@/components/ui/AppLoadingIndicator': { AppLoadingIndicator: Empty },
   '@/hooks/useBootstrap': { useBootstrap: () => ({ ready: true, status: 'ready' }) },
+  '@/hooks/useAgentTaskScheduling': { useAgentTaskScheduling: () => undefined },
   '@/hooks/useModelsDevSync': { useModelsDevSync: () => undefined },
   '@/hooks/useAppTheme': { useAppTheme },
   '@/hooks/useActionFeedback': require('@/hooks/useActionFeedback'),

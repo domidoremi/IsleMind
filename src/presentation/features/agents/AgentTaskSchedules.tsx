@@ -1,0 +1,207 @@
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { StyleSheet, View } from 'react-native'
+import { useFocusEffect } from 'expo-router'
+import { useTranslation } from 'react-i18next'
+import { Text } from '@/components/ui/AppText'
+import { IsleButton } from '@/components/ui/isle'
+import { useAppTheme } from '@/hooks/useAppTheme'
+import type { AgentTaskExecutionPlan, AgentTaskScheduleOccurrenceSnapshot } from '@/modules/tasks'
+import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
+
+const PAGE_SIZE = 20
+const OPENABLE_STATES = new Set(['accepted', 'running', 'paused', 'awaiting-confirmation', 'succeeded', 'failed', 'cancelled'])
+const SCHEDULE_STATES = new Set(['claimed', 'dispatching', 'accepted', 'needs-review'])
+type Scope = { port: AgentTaskSchedulePort; conversationId: string; afterId?: string }
+type Page = {
+  scope: Scope
+  plans: readonly AgentTaskExecutionPlan[]
+  latest: ReadonlyMap<string, AgentTaskScheduleOccurrenceSnapshot>
+  hasNext: boolean
+  loaded: boolean
+  loading: boolean
+  loadFailed: boolean
+  changeFailed: boolean
+}
+type Owner = { scope: Scope; active: boolean; current(): boolean; refresh(): void; invalidate(): void }
+type Pending = { owner: Owner; id: string }
+function pageFor(page: Page | undefined, scope: Scope): Page {
+  return page?.scope === scope ? page : { scope, plans: [], latest: new Map(), hasNext: false,
+    loaded: false, loading: true, loadFailed: false, changeFailed: false }
+}
+
+/** A disposable view of saved intent and persisted observations, never an executor. */
+export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled = false }: {
+  port: AgentTaskSchedulePort
+  conversationId: string
+  onOpenRun(id: string): void
+  disabled?: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  const { colors } = useAppTheme()
+  const [cursor, setCursor] = useState<Scope>()
+  const afterId = cursor?.port === port && cursor.conversationId === conversationId ? cursor.afterId : undefined
+  const scope = useMemo(() => ({ port, conversationId, afterId }), [port, conversationId, afterId])
+  const [page, setPage] = useState<Page>()
+  const [pending, setPending] = useState<Pending>()
+  const pendingRef = useRef<Pending | undefined>(undefined)
+  const ownerRef = useRef<Owner | undefined>(undefined)
+  const committed = useRef<{ scope: Scope; disabled: boolean } | undefined>(undefined)
+
+  // Fence at commit, before an old focus effect's passive cleanup can run.
+  useLayoutEffect(() => {
+    committed.current = { scope, disabled }
+    return () => { committed.current = undefined }
+  }, [scope, disabled])
+
+  useFocusEffect(useCallback(() => {
+    if (disabled) return
+    const controller = new AbortController()
+    let generation = 0, reading = false, again = false, queued = false
+    const current = () => owner.active && ownerRef.current === owner
+      && committed.current?.scope === scope && !committed.current.disabled
+    const update = (patch: Partial<Omit<Page, 'scope'>>) => {
+      if (current()) setPage(previous => current() ? { ...pageFor(previous, scope), ...patch } : previous)
+    }
+    const load = async () => {
+      if (!current()) return
+      if (reading) { again = true; return }
+      reading = true
+      update({ loading: true })
+      do {
+        again = false
+        const version = generation
+        try {
+          const rows = await scope.port.list({ conversationId: scope.conversationId, afterId: scope.afterId,
+            limit: PAGE_SIZE + 1, signal: controller.signal })
+          if (!current() || version !== generation) continue
+          const plans = rows.slice(0, PAGE_SIZE)
+          const snapshots = plans.length ? await scope.port.listLatestOccurrences({
+            planIds: plans.map(plan => plan.id), signal: controller.signal,
+          }) : []
+          // Plans and their observations replace the page together; partial reads retain old records.
+          if (version === generation) update({ plans, latest: new Map(snapshots.map(snapshot => [snapshot.occurrence.planId, snapshot])),
+            hasNext: rows.length > PAGE_SIZE, loaded: true, loadFailed: false, changeFailed: false })
+        } catch { if (version === generation) update({ loadFailed: true }) }
+      } while (again && current())
+      reading = false
+      update({ loading: false })
+    }
+    const refresh = () => {
+      if (!current() || queued) return
+      queued = true
+      void Promise.resolve().then(() => {
+        queued = false
+        if (!current()) return
+        generation++
+        void load()
+      })
+    }
+    const owner: Owner = { scope, active: true, current, refresh, invalidate: () => { generation++ } }
+    ownerRef.current = owner
+    void load()
+    const unsubscribe = scope.port.subscribe(refresh)
+    return () => {
+      owner.active = false
+      controller.abort()
+      unsubscribe()
+      if (ownerRef.current === owner) ownerRef.current = undefined
+      if (pendingRef.current?.owner === owner) {
+        const command = pendingRef.current
+        pendingRef.current = undefined
+        setPending(previous => previous === command ? undefined : previous)
+      }
+      setPage(previous => previous?.scope === scope ? { ...previous, loading: false } : previous)
+    }
+  }, [scope, disabled]))
+
+  const read = pageFor(page, scope)
+  const pendingId = pending?.owner.scope === scope && pending.owner.active ? pending.id : undefined
+  const changeEnabled = async (plan: AgentTaskExecutionPlan) => {
+    const owner = ownerRef.current
+    if (!owner || owner.scope !== scope || !owner.current() || pendingRef.current
+      || read.loading || read.loadFailed || read.changeFailed || plan.repeat === 'once' && plan.nextDueAt === null) return
+    const command = { owner, id: plan.id }
+    pendingRef.current = command
+    setPending(command)
+    try {
+      const receipt = await port.setEnabled(plan.id, plan.revision, !plan.enabled)
+      if (owner.current() && pendingRef.current === command) {
+        // A read begun before this receipt must not restore the old CAS revision.
+        owner.invalidate()
+        setPage(previous => owner.current() && previous?.scope === scope ? { ...previous,
+          plans: previous.plans.map(row => row.id === receipt.id && row.revision <= receipt.revision ? receipt : row),
+          changeFailed: false } : previous)
+        owner.refresh()
+      }
+    } catch {
+      if (owner.current() && pendingRef.current === command) {
+        owner.invalidate()
+        setPage(previous => owner.current() && previous?.scope === scope ? { ...previous, changeFailed: true } : previous)
+      }
+    } finally {
+      if (pendingRef.current === command) {
+        pendingRef.current = undefined
+        setPending(previous => previous === command ? undefined : previous)
+      }
+    }
+  }
+  const withOwner = (action: () => void) => {
+    const owner = ownerRef.current
+    if (owner?.scope === scope && owner.current() && !pendingRef.current) action()
+  }
+  const locale = i18n?.resolvedLanguage ?? i18n?.language
+  const date = (timestamp: number, timeZone: string) => new Date(timestamp).toLocaleString(locale, { timeZone })
+  const caption = [colors.design!.semantic.typography.caption, { color: colors.textSecondary }]
+  const commandDisabled = disabled || pendingId !== undefined || read.loading || read.loadFailed || read.changeFailed
+  const nextAfterId = read.hasNext ? read.plans.at(-1)?.id : undefined
+
+  return <View testID="agent-task-schedules-list" style={{ gap: 12, minWidth: 0 }}>
+    <View style={styles.commands}>
+      <IsleButton compact testID="agent-task-schedules-refresh" label={t('agentTasks.refresh')}
+        onPress={() => withOwner(() => ownerRef.current?.refresh())} busy={!disabled && read.loading} disabled={disabled || pendingId !== undefined} />
+      {afterId ? <IsleButton compact testID="agent-task-schedules-first" label={t('agentTasks.firstPage')}
+        onPress={() => withOwner(() => setCursor({ port, conversationId }))} disabled={disabled || pendingId !== undefined || read.loading} /> : null}
+      {nextAfterId ? <IsleButton compact testID="agent-task-schedules-next" label={t('agentTasks.nextPage')}
+        onPress={() => withOwner(() => setCursor({ port, conversationId, afterId: nextAfterId }))} disabled={commandDisabled} /> : null}
+    </View>
+    {!disabled && read.loading ? <Text testID="agent-task-schedules-loading" style={caption}>{t('agentTasks.loading')}</Text> : null}
+    {read.loadFailed ? <View accessibilityRole="alert" style={{ gap: 4 }}>
+      <Text style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.loadFailed')}</Text>
+      {read.loaded ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
+    </View> : null}
+    {read.changeFailed ? <Text accessibilityRole="alert" style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.changeFailed')}</Text> : null}
+    {read.loaded && !read.plans.length && !read.loadFailed ? <Text style={caption}>{t('agentSchedules.empty')}</Text> : null}
+    {read.plans.map(plan => {
+      const latest = read.latest.get(plan.id)
+      const consumedOnce = plan.repeat === 'once' && plan.nextDueAt === null
+      // Claim IDs are reserved before dispatch; only acknowledged/observed runs are openable.
+      const openable = latest?.reason === null && OPENABLE_STATES.has(latest.claim.state)
+      return <View key={plan.id} testID={`agent-task-schedule-${plan.id}`} style={[styles.row, { borderBottomColor: colors.ui.section.divider }]}>
+        <Text numberOfLines={3} style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{plan.text}</Text>
+        <Text style={caption}>{[t(`agentSchedules.repeat.${plan.repeat}`), plan.analysisOnly ? t('agentSchedules.analysisOnly') : undefined].filter(Boolean).join(' · ')}</Text>
+        <Text style={caption}>{t(consumedOnce ? 'agentSchedules.onceConsumed' : plan.enabled ? 'agentSchedules.enabled' : 'agentSchedules.disabled')}</Text>
+        {plan.nextDueAt !== null ? <Text style={caption}>{t('agentSchedules.nextDue', { time: date(plan.nextDueAt, plan.timeZone) })}</Text> : null}
+        <Text style={caption}>{t('agentSchedules.timeZone', { zone: plan.timeZone })}</Text>
+        {latest ? <View testID={`agent-task-schedule-latest-${plan.id}`} style={{ gap: 4 }}>
+          <Text style={caption}>{t('agentSchedules.latestOccurrence')}</Text>
+          <Text style={caption}>{t('agentSchedules.occurrenceAt', { time: date(latest.occurrence.dueAt, plan.timeZone) })}</Text>
+          <Text style={[caption, latest.claim.state === 'failed' || latest.reason ? { color: colors.ui.tone.danger.foreground } : undefined]}>
+            {t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
+          </Text>
+          {latest.reason ? <Text style={caption}>{t(`agentSchedules.reason.${latest.reason}`)}</Text> : null}
+        </View> : <Text style={caption}>{t('agentSchedules.noOccurrence')}</Text>}
+        <View style={styles.commands}>
+          {!consumedOnce ? <IsleButton compact testID={`agent-task-schedule-toggle-${plan.id}`} label={t(plan.enabled ? 'agentSchedules.pause' : 'agentSchedules.enable')}
+            onPress={() => { void changeEnabled(plan) }} busy={pendingId === plan.id} disabled={commandDisabled} /> : null}
+          {openable ? <IsleButton compact testID={`agent-task-schedule-open-${plan.id}`} label={t('agentTasks.openRun')}
+            onPress={() => withOwner(() => onOpenRun(latest!.claim.runId))} disabled={disabled || pendingId !== undefined} /> : null}
+        </View>
+      </View>
+    })}
+  </View>
+}
+
+const styles = StyleSheet.create({
+  commands: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  row: { gap: 6, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, minWidth: 0 },
+})

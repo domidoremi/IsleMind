@@ -1,0 +1,382 @@
+import { DatabaseSync } from 'node:sqlite'
+import { asAssistantRunId, asContextSnapshotId } from '@/core'
+import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
+import type { AgentTaskExecutionPlanInput } from '@/modules/tasks'
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import type { AgentTaskRuntime } from './agentTaskRuntime'
+import { createAgentTaskScheduling } from './agentTaskScheduling'
+
+// The composition uses its injected public launcher. These tests execute real
+// plan/claim SQLite owners and driver, not a model, native host or user data.
+jest.mock('./agentTaskRuntime', () => ({ agentTaskRuntime: {} }))
+jest.mock('./agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
+
+const firstDueAt = Date.UTC(2027, 0, 30, 12, 15)
+const plan: AgentTaskExecutionPlanInput = {
+  id: 'plan-a', agentId: 'agent-a', agentRevision: 3, conversationId: 'conversation-a',
+  text: 'Synthetic scheduled task', firstDueAt, repeat: 'once', timeZone: 'UTC',
+  analysisOnly: true, enabled: true,
+}
+const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(yes => { resolve = yes })
+  return { promise, resolve }
+}
+
+function run(id: string, status: AssistantRun['status']): AssistantRun {
+  return { id: asAssistantRunId(id), kind: 'chat', conversationId: plan.conversationId,
+    providerId: 'synthetic-provider', model: 'synthetic-model', contextSnapshotId: asContextSnapshotId('synthetic-context'),
+    createdAt: firstDueAt, journalSequence: 1, status, engineVersion: 'islemind.harness.v1',
+    // The event bridge only checks presence. Definition validation belongs to
+    // the public launcher and is not exercised by this injected substitute.
+    agentDefinition: { id: plan.agentId, revision: plan.agentRevision } as AssistantRun['agentDefinition'] }
+}
+
+function fixture() {
+  const native = new DatabaseSync(':memory:')
+  let latestReadGate: { entered: () => void; promise: Promise<void> } | undefined
+  const parameters = (values: readonly SqliteValue[]) => values.map(value => typeof value === 'boolean' ? Number(value) : value)
+  const executor: SqliteExecutor = {
+    async exec(sql) { native.exec(sql) },
+    async run(sql, values = []) {
+      const result = native.prepare(sql).run(...parameters(values))
+      return { changes: Number(result.changes), lastInsertRowId: Number(result.lastInsertRowid) }
+    },
+    async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      return (native.prepare(sql).get(...parameters(values)) ?? null) as Row | null
+    },
+    async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      if (sql.includes('WITH requested') && latestReadGate) {
+        latestReadGate.entered()
+        await latestReadGate.promise
+      }
+      return native.prepare(sql).all(...parameters(values)) as unknown as readonly Row[]
+    },
+  }
+  let tail: Promise<unknown> = Promise.resolve()
+  function enqueue<Value>(work: () => Promise<Value>): Promise<Value> {
+    const result = tail.then(work)
+    tail = result.catch(() => undefined)
+    return result
+  }
+  const database: SqliteDatabase = {
+    exec: sql => enqueue(() => executor.exec(sql)),
+    run: (sql, values) => enqueue(() => executor.run(sql, values)),
+    getFirst: (sql, values) => enqueue(() => executor.getFirst(sql, values)),
+    getAll: (sql, values) => enqueue(() => executor.getAll(sql, values)),
+    transaction: work => enqueue(async () => {
+      native.exec('BEGIN IMMEDIATE')
+      try { const result = await work(executor); native.exec('COMMIT'); return result }
+      catch (error) { native.exec('ROLLBACK'); throw error }
+    }),
+  }
+  const provider = { get: jest.fn(async () => database) }
+  const runs = new Map<string, AssistantRun>()
+  const listeners = new Set<AssistantRunProjection>()
+  const get = jest.fn<ReturnType<AgentTaskRuntime['get']>, Parameters<AgentTaskRuntime['get']>>(async id => runs.get(id))
+  const start = jest.fn<ReturnType<AgentTaskRuntime['start']>, Parameters<AgentTaskRuntime['start']>>(async (_input, scheduled) => {
+    if (!scheduled) throw new Error('Scheduled public binding was not supplied')
+    await scheduled.assertCurrent()
+    const accepted = run(scheduled.runId, 'running')
+    runs.set(accepted.id, accepted)
+    return accepted
+  })
+  const subscribe = jest.fn<ReturnType<AgentTaskRuntime['subscribe']>, Parameters<AgentTaskRuntime['subscribe']>>(listener => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  })
+  const onError = jest.fn()
+  const timers: { callback: () => void; delayMs: number; cancelled: boolean }[] = []
+  const time = { now: firstDueAt - 60_000 }
+  let sequence = 0
+  const create = () => createAgentTaskScheduling({ provider, tasks: { get, start, subscribe },
+    clock: { now: () => time.now }, ids: { next: prefix => `${prefix}-${++sequence}` }, leaseMs: 100, onError,
+    setTimer(callback, delayMs) {
+      const timer = { callback, delayMs, cancelled: false }
+      timers.push(timer)
+      return { cancel() { timer.cancelled = true } }
+    },
+  })
+  const owners: ReturnType<typeof create>[] = []
+  function owner() { const value = create(); owners.push(value); return value }
+  const runtime = owner()
+  async function emit(value: AssistantRun, type: RunJournalEventType) {
+    runs.set(value.id, value)
+    for (const listener of listeners) await listener({ run: value, journalEntry: {
+      schema: RUN_JOURNAL_ENTRY_SCHEMA, runId: value.id, sequence: value.journalSequence,
+      occurredAt: time.now, type,
+    } })
+    await flush()
+  }
+  return {
+    native, database, provider, runtime, owner, get, start, subscribe, listeners, onError, timers, time, runs, emit,
+    holdLatestRead: (gate: typeof latestReadGate) => { latestReadGate = gate },
+    rows: () => database.getAll<{ id: string; runId: string; state: string; reason: string | null }>(
+      'SELECT id, runId, state, reason FROM agent_task_schedule_claims ORDER BY dueAt, id'),
+    async wake() {
+      const timer = timers.findLast(value => !value.cancelled)
+      if (!timer) throw new Error('Expected one application scheduling deadline')
+      time.now += timer.delayMs
+      timer.callback()
+      await flush()
+    },
+    async close() {
+      for (const value of owners) value.stop()
+      await flush()
+      await tail
+      native.close()
+    },
+  }
+}
+
+test('creates no database work before startup and never launches or arms a timer while backgrounded', async () => {
+  const f = fixture()
+  try {
+    expect(f.provider.get).not.toHaveBeenCalled()
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(false)
+    f.time.now = firstDueAt
+    await f.runtime.refresh()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.timers).toHaveLength(0)
+    await f.runtime.setForeground(true)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.start.mock.calls[0][0]).toEqual({ conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text })
+    expect(f.start.mock.calls[0][1]).toMatchObject({ agentRevision: 3, analysisOnly: true })
+    expect(f.start.mock.calls[0][0]).not.toHaveProperty('background')
+  } finally { await f.close() }
+})
+
+test('a once deadline records durable admission, observes completion and survives owner replacement without a second launch', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    expect(f.timers.findLast(value => !value.cancelled)?.delayMs).toBe(60_000)
+    await f.wake()
+    const [claim] = await f.rows()
+    expect(claim.state).toBe('accepted')
+    expect((await f.runtime.plans.get(plan.id))?.nextDueAt).toBeNull()
+    await f.emit(run(claim.runId, 'succeeded'), 'run.succeeded')
+    expect((await f.rows())[0].state).toBe('succeeded')
+    expect(f.start).toHaveBeenCalledTimes(1)
+    f.runtime.stop()
+    await f.owner().start(true)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toHaveLength(1)
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
+test.each(['daily', 'weekly'] as const)('%s skips missed occurrences, waits for settlement and schedules one next occurrence', async repeat => {
+  const f = fixture()
+  try {
+    const period = (repeat === 'daily' ? 1 : 7) * 86_400_000
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt + period * 4 + 10
+    await f.runtime.start(true)
+    const [first] = await f.rows()
+    const nextDueAt = (await f.runtime.plans.get(plan.id))!.nextDueAt!
+    expect(nextDueAt).toBe(firstDueAt + period * 5)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.timers.filter(value => !value.cancelled)).toHaveLength(0)
+    await f.emit(run(first.runId, 'failed'), 'run.failed')
+    expect((await f.rows())[0].state).toBe('failed')
+    expect(f.timers.filter(value => !value.cancelled)).toHaveLength(1)
+    await f.wake()
+    expect(f.time.now).toBe(nextDueAt)
+    expect(f.start).toHaveBeenCalledTimes(2)
+    const rows = await f.rows()
+    expect(rows).toHaveLength(2)
+    expect(rows[1].runId).not.toBe(rows[0].runId)
+    await f.runtime.refresh()
+    expect(f.start).toHaveBeenCalledTimes(2)
+  } finally { await f.close() }
+})
+
+test('filters stream fragments, provider events, ordinary Chat and child runs but observes Agent root terminal events', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.runtime.start(true)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    const [claim] = await f.rows()
+    f.get.mockClear()
+    for (const type of ['stream.event', 'provider.route-selected', 'run.checkpointed'] as const) {
+      await f.emit(run(claim.runId, 'running'), type)
+    }
+    await f.emit({ ...run('ordinary-chat', 'succeeded'), agentDefinition: undefined }, 'run.succeeded')
+    await f.emit({ ...run('child-run', 'succeeded'), parentRunId: asAssistantRunId(claim.runId) }, 'run.succeeded')
+    expect(f.get).not.toHaveBeenCalled()
+    await f.emit(run(claim.runId, 'succeeded'), 'run.succeeded')
+    expect(f.get).toHaveBeenCalledWith(claim.runId)
+    expect((await f.rows())[0].state).toBe('succeeded')
+    f.runtime.stop()
+    expect(f.listeners.size).toBe(0)
+  } finally { await f.close() }
+})
+
+test('a durable plan edit returns its committed result even if the scheduling refresh fails', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const error = new Error('Synthetic durable run read failed')
+    f.get.mockRejectedValueOnce(error)
+    const saved = await f.runtime.plans.setEnabled(plan.id, 1, false, { now: f.time.now })
+    expect(saved.enabled).toBe(false)
+    await flush()
+    expect(await f.runtime.plans.get(plan.id)).toEqual(saved)
+    expect(f.onError).toHaveBeenCalledTimes(1)
+    expect(f.onError).toHaveBeenCalledWith(error)
+    expect(f.start).toHaveBeenCalledTimes(1)
+  } finally { await f.close() }
+})
+
+test('the reset participant clears the same plan/claim database while suspended without controlling admitted runs', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [claim] = await f.rows()
+    await f.runtime.withSuspended(async () => {
+      await f.runtime.setForeground(false)
+      await f.runtime.setForeground(true)
+      await f.runtime.refresh()
+      await f.runtime.clearData()
+    })
+    expect(await f.runtime.plans.get(plan.id)).toBeNull()
+    expect(await f.rows()).toEqual([])
+    expect(f.runs.get(claim.runId)?.status).toBe('running')
+    expect(f.start).toHaveBeenCalledTimes(1)
+  } finally { await f.close() }
+})
+
+test('stable creation and latest-result inspection share the same single driver and never replay a once task', async () => {
+  const f = fixture()
+  try {
+    const { enabled: _enabled, ...input } = { ...plan, id: f.runtime.newPlanId() }
+    expect(f.provider.get).not.toHaveBeenCalled()
+    expect(await f.runtime.listLatestOccurrences({ planIds: [] })).toEqual([])
+    expect(f.provider.get).not.toHaveBeenCalled()
+    const saved = await f.runtime.create(input)
+    expect(saved.enabled).toBe(true)
+    expect(await f.runtime.listLatestOccurrences({ planIds: [saved.id] })).toEqual([])
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.subscribe).not.toHaveBeenCalled()
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [first] = await f.runtime.listLatestOccurrences({ planIds: [saved.id] })
+    expect(first.claim.state).toBe('accepted')
+    const repeat = await f.runtime.create(input)
+    expect(repeat.nextDueAt).toBeNull()
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
+    const [latest] = await f.runtime.listLatestOccurrences({ planIds: [saved.id] })
+    expect(latest.claim).toMatchObject({ runId: first.claim.runId, state: 'succeeded' })
+  } finally { await f.close() }
+})
+
+test('a read that initializes schedule storage is physically drained before reset clears it', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.holdLatestRead({ entered: entered.resolve, promise: release.promise })
+    const reading = f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    await entered.promise
+    let clearing = false
+    const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
+    await flush()
+    expect(clearing).toBe(false)
+    await expect(f.runtime.listLatestOccurrences({ planIds: [plan.id] })).rejects.toThrow('suspended')
+    release.resolve()
+    await Promise.all([reading, reset])
+    expect(clearing).toBe(true)
+    expect(await f.runtime.plans.get(plan.id)).toBeNull()
+    expect(await f.rows()).toEqual([])
+    expect(f.start).not.toHaveBeenCalled()
+  } finally { release.resolve(); await f.close() }
+})
+
+test('the first UI plan list initializes within the reset barrier, without starting scheduling', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  try {
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const reading = f.runtime.list({ conversationId: plan.conversationId })
+    await entered.promise
+    let clearing = false
+    const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
+    await flush()
+    expect(clearing).toBe(false)
+    await expect(f.runtime.list({ conversationId: plan.conversationId })).rejects.toThrow('suspended')
+    release.resolve()
+    const [rows] = await Promise.all([reading, reset])
+    expect(rows).toEqual([])
+    expect(clearing).toBe(true)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    expect(f.start).not.toHaveBeenCalled(); expect(f.subscribe).not.toHaveBeenCalled()
+  } finally { release.resolve(); await f.close() }
+})
+
+test('successful reset publishes after the read barrier releases so an open UI observes cleared plans', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await flush()
+    const pages: string[][] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      pages.push((await f.runtime.list({ conversationId: plan.conversationId })).map(row => row.id))
+    })
+    const value = await f.runtime.withSuspended(async () => { await f.runtime.clearData(); return 'reset-result' })
+    expect(value).toBe('reset-result')
+    await flush()
+    expect(pages).toEqual([[]])
+    expect(f.onError).not.toHaveBeenCalled(); expect(f.start).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('an uncertain launch without any run event still publishes its persisted needs-review result', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockRejectedValueOnce(new Error('Synthetic unacknowledged launch'))
+    const snapshots: string[] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      const [latest] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+      if (latest) snapshots.push(latest.claim.state)
+    })
+    await f.runtime.start(true)
+    await flush()
+    expect(snapshots).toContain('needs-review')
+    const [latest] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    expect(latest.reason).toBe('launch-unconfirmed')
+    await f.runtime.refresh()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('feedback observer failure cannot fail durable admission or create a retry loop', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    const error = new Error('Synthetic feedback subscriber failure')
+    const unsubscribe = f.runtime.subscribe(() => { throw error })
+    await expect(f.runtime.start(true)).resolves.toBeUndefined()
+    await flush()
+    expect((await f.rows())[0].state).toBe('accepted')
+    expect(f.onError).toHaveBeenCalledTimes(1)
+    expect(f.onError).toHaveBeenCalledWith(error)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    unsubscribe()
+  } finally { await f.close() }
+})

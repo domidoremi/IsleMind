@@ -44,10 +44,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.366.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.367.md)
 
 ### 現在のソースの主な変更
 
+- 読み取り専用の分析を既定として、1回・毎日・毎週のタスクを予定できます。
+- 予定の直近の実行状況を確認し、予定を無効にしたりタスクの結果を開いたりできます。
 - 生成音声の応答を 16 MiB に制限し、大きすぎる音声によるメモリ使用を抑えます。
 - プロバイダーの確認がタイムアウトまたはキャンセルされた後、遅れて届いた応答を破棄します。
 - ファイルのインポートをキャンセルすると、保留中のファイルメタデータ取得を待たなくなります。

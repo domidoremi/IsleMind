@@ -4,16 +4,12 @@ import * as v from 'valibot'
 import { MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
 import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
 import type {
+  AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort,
   AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
-  AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOperationOptions,
+  AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOccurrence, AgentTaskSchedulerOperationOptions,
 } from '../application/agentTaskScheduler'
 
-export interface SqliteAgentTaskScheduleOccurrence {
-  readonly planId: string
-  readonly planRevision: number
-  readonly occurrenceId: string
-  readonly dueAt: number
-}
+export type SqliteAgentTaskScheduleOccurrence = AgentTaskSchedulerOccurrence
 
 /** All callbacks operate on the supplied transaction, in the same SQLite file.
  * An AsyncStorage reminder repository cannot implement this atomic contract.
@@ -32,7 +28,7 @@ export interface SqliteAgentTaskSchedulePlansPort {
   isAdmitted(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
 }
 
-export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPort {
+export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPort, AgentTaskScheduleReadPort {
   /** A bounded snapshot lets one lifecycle/event reconcile the entire initial
    * collection without repeatedly polling old pauses or unknown run states. */
   readRecoveryClaimIds(options: AgentTaskSchedulerOperationOptions): Promise<readonly string[]>
@@ -40,17 +36,18 @@ export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPo
    * no claim, and grants no replay, resume or approval authority. */
   readNextWakeAt(options: AgentTaskScheduleWakeupOptions): Promise<number | null>
   /** Inspection does not claim dispatch authority. */
-  readOccurrence(id: string): Promise<{
-    readonly claim: AgentTaskSchedulerClaim
-    readonly occurrence: SqliteAgentTaskScheduleOccurrence
-    readonly reason: AgentTaskSchedulerClaimUpdate['reason'] | null
-  } | null>
+  readOccurrence(id: string): Promise<AgentTaskScheduleOccurrenceSnapshot | null>
 }
 
 const states = ['claimed', 'dispatching', 'accepted', 'needs-review', 'running', 'paused',
   'awaiting-confirmation', 'succeeded', 'failed', 'cancelled'] as const
 const terminalStates = new Set<AgentTaskSchedulerClaim['state']>(['succeeded', 'failed', 'cancelled'])
 const identifier = v.pipe(v.string(), v.minLength(1), v.maxLength(512))
+const latestPlanIds = v.pipe(
+  v.array(v.pipe(identifier, v.check(value => !!value.trim()))),
+  v.maxLength(MAX_AGENT_TASK_EXECUTION_PLANS),
+  v.check(values => new Set(values).size === values.length),
+)
 const positiveInteger = v.pipe(v.number(), v.safeInteger(), v.minValue(1))
 const timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
 const rowSchema = v.object({
@@ -119,6 +116,10 @@ export function createSqliteAgentTaskScheduleStore(
             ON agent_task_schedule_claims (recoveryOrder, leaseExpiresAt)
             WHERE state NOT IN ('succeeded', 'failed', 'cancelled');
         `)
+      } }, { scope: 'agent-task-schedules', version: 2,
+      name: 'latest-occurrence-per-plan', async up(transaction) {
+        await transaction.exec(`CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_plan
+          ON agent_task_schedule_claims (planId, dueAt DESC, id DESC)`)
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value
@@ -290,6 +291,27 @@ export function createSqliteAgentTaskScheduleStore(
       if (!raw) return null
       const row = parseRow(raw)
       return { claim: projectClaim(row), occurrence: occurrence(row), reason: row.reason }
+    },
+    async listLatestOccurrences(input) {
+      throwIfAborted(input.signal)
+      const planIds = v.parse(latestPlanIds, input.planIds)
+      if (!planIds.length) return []
+      const value = await database()
+      throwIfAborted(input.signal)
+      // One indexed LIMIT 1 lookup per requested plan, then a primary-key read.
+      // Do not rank/scan the complete occurrence history to build a UI snapshot.
+      const rows = await value.getAll<ClaimRow>(`WITH requested(planId, position) AS (
+        VALUES ${planIds.map((_, index) => `(?, ${index})`).join(', ')}
+      ) SELECT selected.* FROM requested
+        JOIN agent_task_schedule_claims AS selected ON selected.id = (
+          SELECT latest.id FROM agent_task_schedule_claims AS latest INDEXED BY agent_task_schedule_latest_plan
+          WHERE latest.planId = requested.planId ORDER BY latest.dueAt DESC, latest.id DESC LIMIT 1
+        ) ORDER BY requested.position`, planIds, input.signal)
+      throwIfAborted(input.signal)
+      return rows.map(raw => {
+        const row = parseRow(raw)
+        return { claim: projectClaim(row), occurrence: occurrence(row), reason: row.reason }
+      })
     },
   }
 }

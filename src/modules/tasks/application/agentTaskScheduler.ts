@@ -22,6 +22,29 @@ export interface AgentTaskSchedulerClaimUpdate {
   readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed' | 'plan-unavailable'
 }
 
+export interface AgentTaskSchedulerOccurrence {
+  readonly planId: string
+  readonly planRevision: number
+  readonly occurrenceId: string
+  readonly dueAt: number
+}
+
+export interface AgentTaskScheduleOccurrenceSnapshot {
+  readonly claim: AgentTaskSchedulerClaim
+  readonly occurrence: AgentTaskSchedulerOccurrence
+  readonly reason: NonNullable<AgentTaskSchedulerClaimUpdate['reason']> | null
+}
+
+/** Latest persisted observation only; never claims, advances or controls a run. */
+export interface AgentTaskScheduleReadPort {
+  /** Up to 100 distinct nonblank IDs; output follows requested plan order.
+   * Missing plans are omitted. Ties use descending occurrence dueAt, then claim ID. */
+  listLatestOccurrences(input: {
+    readonly planIds: readonly string[]
+    readonly signal?: AbortSignal
+  }): Promise<readonly AgentTaskScheduleOccurrenceSnapshot[]>
+}
+
 export interface AgentTaskSchedulerOperationOptions {
   readonly now: number
   readonly signal?: AbortSignal

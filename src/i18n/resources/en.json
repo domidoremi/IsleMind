@@ -588,8 +588,8 @@
     "keepEditing": "Keep editing"
   },
   "taskExperience": {
-    "launchPendingTitle": "A task is still starting",
-    "launchPendingMessage": "Wait for the startup result before leaving this task page. Your instructions are kept.",
+    "launchPendingTitle": "A task request is being processed",
+    "launchPendingMessage": "Wait for the task or plan confirmation before leaving this page. Your instructions are kept.",
     "discardLaunchTitle": "Leave these task drafts?",
     "discardLaunchMessage": "Unsubmitted instructions in this task page will be cleared. Tasks already started will continue.",
     "discardLaunch": "Discard drafts and leave",
@@ -633,6 +633,52 @@
     "older": "View older records",
     "adjustExecution": "Adjust execution",
     "executionDetails": "Execution details and usage"
+  },
+  "agentSchedules": {
+    "title": "Scheduled tasks",
+    "summary": "Create a plan or inspect its latest execution",
+    "foregroundOnly": "Plans start standard tasks only while IsleMind is in the foreground. They do not wake the app or use the background or review options above. Paused runs and requests for approval are not continued automatically.",
+    "firstTime": "First run · local date and time",
+    "firstTimeHint": "YYYY-MM-DD HH:mm",
+    "invalidTime": "Enter a valid future local date and time in YYYY-MM-DD HH:mm format.",
+    "repeatLabel": "Repeat",
+    "repeat": {
+      "once": "Once",
+      "daily": "Daily",
+      "weekly": "Weekly"
+    },
+    "analysisOnly": "Read-only analysis",
+    "analysisOnlyHint": "Restrict tool operations to read-only analysis. Turning this off does not grant any additional permissions.",
+    "timeZone": "Repeating dates use {{zone}}.",
+    "create": "Create scheduled task",
+    "retryCreate": "Confirm previous plan",
+    "unconfirmed": "Plan creation was not confirmed. Confirm the same plan to avoid creating it twice, or refresh the records before changing the request.",
+    "created": "Scheduled task saved. Execution outcomes are recorded in the schedule list.",
+    "empty": "No scheduled tasks for this conversation",
+    "loadFailed": "Could not load scheduled tasks. Refresh to try again.",
+    "stale": "Not refreshed · previously read records may be out of date.",
+    "changeFailed": "The schedule change was not confirmed. Refresh its current state before trying again.",
+    "nextDue": "Next due: {{time}}",
+    "onceConsumed": "One-time occurrence consumed · this does not establish a task outcome.",
+    "enabled": "Schedule on",
+    "disabled": "Schedule paused",
+    "pause": "Pause schedule",
+    "enable": "Enable schedule",
+    "latestOccurrence": "Latest execution",
+    "occurrenceAt": "Occurrence due: {{time}}",
+    "noOccurrence": "No execution record yet",
+    "state": {
+      "claimed": "Awaiting dispatch",
+      "dispatching": "Dispatching · awaiting acknowledgement",
+      "accepted": "Started · outcome pending",
+      "needs-review": "Execution needs review"
+    },
+    "reason": {
+      "missing-run": "The matching task record could not be found. Review task history; nothing is restarted automatically.",
+      "run-id-mismatch": "The returned task identity does not match this occurrence. Review is required.",
+      "launch-unconfirmed": "Task startup was not confirmed. Review task history before any new request.",
+      "plan-unavailable": "The plan changed or became unavailable. Review its current state."
+    }
   },
   "agentTasks": {
     "commandRefused": "Not executed",

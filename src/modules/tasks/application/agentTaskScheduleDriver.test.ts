@@ -20,6 +20,7 @@ function fixture() {
   const readRecoveryClaimIds = jest.fn<Promise<readonly string[]>, [{ now: number; signal?: AbortSignal }]>(async () => [])
   const readNextWakeAt = jest.fn<Promise<number | null>, [{ now: number; signal?: AbortSignal }]>(async () => null)
   const onError = jest.fn()
+  const onTick = jest.fn()
   const timers: { callback: () => void; delay: number; cancel: jest.Mock }[] = []
   const setTimer = jest.fn((callback: () => void, delay: number) => {
     const timer = { callback, delay, cancel: jest.fn() }
@@ -27,8 +28,8 @@ function fixture() {
     return timer
   })
   const driver = createAgentTaskScheduleDriver({ clock, scheduler: { tick },
-    wakeups: { readRecoveryClaimIds, readNextWakeAt }, onError, setTimer })
-  return { driver, clock, tick, readRecoveryClaimIds, readNextWakeAt, onError, setTimer, timers, setTime(value: number) { time = value } }
+    wakeups: { readRecoveryClaimIds, readNextWakeAt }, onError, onTick, setTimer })
+  return { driver, clock, tick, readRecoveryClaimIds, readNextWakeAt, onError, onTick, setTimer, timers, setTime(value: number) { time = value } }
 }
 
 test('does not read, tick or schedule before startup or while backgrounded', async () => {
@@ -548,4 +549,35 @@ test('stopAndWait before the startup microtask prevents all scheduling IO', asyn
   expect(f.readRecoveryClaimIds).not.toHaveBeenCalled()
   expect(f.tick).not.toHaveBeenCalled()
   expect(f.setTimer).not.toHaveBeenCalled()
+})
+
+test('publishes current persisted coordinator results after startup and a deadline', async () => {
+  const f = fixture()
+  f.readNextWakeAt.mockResolvedValueOnce(1_500).mockResolvedValue(null)
+  await f.driver.start(true)
+  expect(f.onTick).toHaveBeenCalledWith(processed)
+  f.timers[0].callback()
+  await settle()
+  expect(f.onTick).toHaveBeenCalledTimes(2)
+  f.driver.stop()
+})
+
+test('does not publish a physical tick that finishes after backgrounding', async () => {
+  const f = fixture(), pending = deferred<AgentTaskSchedulerTickResult>()
+  f.tick.mockReturnValueOnce(pending.promise)
+  const startup = f.driver.start(true)
+  await settle()
+  await f.driver.setForeground(false)
+  pending.resolve(processed)
+  await startup
+  expect(f.onTick).not.toHaveBeenCalled()
+  f.driver.stop()
+})
+
+test('a feedback callback that retires its owner cannot cause a late wakeup read', async () => {
+  const f = fixture()
+  f.onTick.mockImplementation(() => f.driver.stop())
+  await f.driver.start(true)
+  expect(f.onTick).toHaveBeenCalledTimes(1)
+  expect(f.readNextWakeAt).not.toHaveBeenCalled()
 })

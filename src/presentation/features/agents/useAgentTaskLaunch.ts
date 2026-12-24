@@ -8,10 +8,22 @@ import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { useBrowserLeaveGuard, type StageBrowserApproval } from '@/presentation/app-shell/useBrowserLeaveGuard'
 import { useIsleDialog } from '@/components/ui/isle'
 import type { AgentTaskPort } from './agentTaskPort'
+import type { AgentTaskExecutionPlan, AgentTaskExecutionPlanInput, AgentTaskScheduleRepeat } from '@/modules/tasks'
+import type { AgentTaskSchedulePort, AgentTaskScheduleTiming } from './agentTaskSchedulePort'
 
-type LaunchDraft = { agentId: string; text: string; taskKind: 'chat' | 'research' | 'artifact'; background: boolean }
-type LaunchSession = { draft: LaunchDraft; command?: symbol; error?: string; preserveRetryAgent?: boolean; startedRunId?: string }
-const emptyDraft = (): LaunchDraft => ({ agentId: '', text: '', taskKind: 'chat', background: false })
+type LaunchDraft = {
+  agentId: string; text: string; taskKind: 'chat' | 'research' | 'artifact'; background: boolean
+  scheduleTime: string; scheduleRepeat: AgentTaskScheduleRepeat; scheduleAnalysisOnly: boolean
+}
+type ScheduleIntent = { fingerprint: string; draftFingerprint: string; input: Omit<AgentTaskExecutionPlanInput, 'enabled'> }
+type LaunchSession = {
+  draft: LaunchDraft; command?: symbol; commandKind?: 'start' | 'schedule'; error?: string; preserveRetryAgent?: boolean; startedRunId?: string
+  scheduleIntent?: ScheduleIntent; scheduledPlanId?: string
+}
+const emptyDraft = (): LaunchDraft => ({ agentId: '', text: '', taskKind: 'chat', background: false,
+  scheduleTime: '', scheduleRepeat: 'once', scheduleAnalysisOnly: true })
+const scheduleDraftFingerprint = (draft: LaunchDraft) => JSON.stringify({ agentId: draft.agentId, text: draft.text,
+  scheduleTime: draft.scheduleTime, scheduleRepeat: draft.scheduleRepeat, scheduleAnalysisOnly: draft.scheduleAnalysisOnly })
 
 /** Unsaved form state lives only in this retained screen, keyed by its source.
  * The runtime remains the only owner of submitted tasks and their durable state. */
@@ -48,7 +60,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     if (!conversationId) return
     const session = sessionFor(conversationId)
     if (session.command) return
-    session.draft = { ...session.draft, ...patch }; session.error = undefined
+    session.draft = { ...session.draft, ...patch }; session.error = undefined; session.scheduledPlanId = undefined
     if (!session.draft.text.trim()) session.preserveRetryAgent = false
     notify()
   }, [conversationId])
@@ -125,16 +137,18 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   useBrowserLeaveGuard(blocked, leave, hasUnsavedWork)
   async function start() {
     if (!conversationId || !mounted.current) return
-    const session = sessionFor(conversationId), input = { conversationId, ...session.draft }
+    const session = sessionFor(conversationId), input = { conversationId, agentId: session.draft.agentId,
+      text: session.draft.text, taskKind: session.draft.taskKind, background: session.draft.background }
     if (session.command || !input.agentId || !input.text.trim()) return
     const token = Symbol(conversationId)
-    session.command = token; session.error = undefined; notify()
+    session.command = token; session.commandKind = 'start'; session.error = undefined; notify()
     try {
       const run = await runtime.start(input)
       if (!mounted.current || sessions.current.get(conversationId) !== session || session.command !== token) return
       session.draft = { ...session.draft, text: '', background: false }
       session.preserveRetryAgent = false
       session.startedRunId = run.id
+      session.scheduledPlanId = undefined
       if (focused.current && currentSource.current === conversationId) { pendingNotice.current?.abort(); onOpenRun(run.id) }
     } catch (error) {
       if (mounted.current && sessions.current.get(conversationId) === session && session.command === token) {
@@ -144,10 +158,71 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     } finally {
       if (mounted.current && sessions.current.get(conversationId) === session && session.command === token) {
         session.command = undefined
+        session.commandKind = undefined
         if (![...sessions.current.values()].some(session => !!session.command)) pendingNotice.current?.abort()
         notify()
       }
     }
   }
-  return { draft, busy, error: current?.error, startedRunId: current?.startedRunId, change, acceptAgents, refresh, start }
+  async function submitSchedule(plans: AgentTaskSchedulePort, session: LaunchSession, sourceId: string, intent: ScheduleIntent): Promise<AgentTaskExecutionPlan | undefined> {
+    const token = Symbol(sourceId)
+    session.command = token; session.commandKind = 'schedule'; session.error = undefined; notify()
+    try {
+      // Keep the same captured ID until creation is acknowledged. A lost reply
+      // must not create a second plan or reset an already consumed once cursor.
+      const saved = await plans.create(intent.input)
+      if (!mounted.current || sessions.current.get(sourceId) !== session || session.command !== token) return
+      session.draft = { ...session.draft, text: '', background: false }
+      session.preserveRetryAgent = false
+      session.startedRunId = undefined
+      session.scheduledPlanId = saved.id
+      session.scheduleIntent = undefined
+      return saved
+    } catch (error) {
+      if (mounted.current && sessions.current.get(sourceId) === session && session.command === token) {
+        session.preserveRetryAgent = true
+        session.error = error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : ''
+      }
+    } finally {
+      if (mounted.current && sessions.current.get(sourceId) === session && session.command === token) {
+        session.command = undefined
+        session.commandKind = undefined
+        if (![...sessions.current.values()].some(session => !!session.command)) pendingNotice.current?.abort()
+        notify()
+      }
+    }
+  }
+  async function schedule(plans: AgentTaskSchedulePort, agentRevision: number, timing: AgentTaskScheduleTiming): Promise<AgentTaskExecutionPlan | undefined> {
+    if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
+    const session = sessionFor(conversationId)
+    if (session.command || !session.draft.agentId || !session.draft.text.trim()) return
+    const captured = { conversationId, agentId: session.draft.agentId, agentRevision, text: session.draft.text, ...timing }
+    const fingerprint = JSON.stringify(captured)
+    if (session.scheduleIntent?.fingerprint !== fingerprint) {
+      try {
+        session.scheduleIntent = { fingerprint, draftFingerprint: scheduleDraftFingerprint(session.draft),
+          input: { id: plans.newPlanId(), ...captured } }
+      } catch (error) {
+        session.preserveRetryAgent = true
+        session.error = error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : ''
+        notify()
+        return
+      }
+    }
+    return submitSchedule(plans, session, conversationId, session.scheduleIntent)
+  }
+  async function retrySchedule(plans: AgentTaskSchedulePort): Promise<AgentTaskExecutionPlan | undefined> {
+    if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
+    const session = sessions.current.get(conversationId), intent = session?.scheduleIntent
+    if (!session || session.command || !intent || intent.draftFingerprint !== scheduleDraftFingerprint(session.draft)) return
+    // This checks the captured intent even after its deadline or a catalog change.
+    // createOnce can acknowledge a committed plan, but never creates a past plan.
+    return submitSchedule(plans, session, conversationId, intent)
+  }
+  return { draft, busy, error: current?.error, startedRunId: current?.startedRunId,
+    startingBusy: busy && current?.commandKind === 'start', schedulingBusy: busy && current?.commandKind === 'schedule',
+    scheduledPlanId: current?.scheduledPlanId,
+    scheduleUnconfirmed: !!current?.scheduleIntent && !busy,
+    scheduleRetryable: !!current?.scheduleIntent && current.scheduleIntent.draftFingerprint === scheduleDraftFingerprint(draft),
+    change, acceptAgents, refresh, start, schedule, retrySchedule }
 }

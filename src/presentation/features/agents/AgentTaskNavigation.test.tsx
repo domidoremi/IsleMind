@@ -5,6 +5,7 @@ import { act, fireEvent, renderRouter, waitFor } from 'expo-router/testing-libra
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
+import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
 import { useAgentTaskLaunch } from './useAgentTaskLaunch'
 import AgentTasksRoute from '../../../../app/agent'
 import AgentRunRoute from '../../../../app/agent/run/[runId]'
@@ -42,6 +43,10 @@ const mockRuntime = {
   pause: jest.fn(writeCommand), cancel: jest.fn(writeCommand), steer: jest.fn(writeCommand),
   setBackground: jest.fn(writeCommand), saveDocument: jest.fn(writeCommand),
 } satisfies AgentTaskPort
+const mockScheduling = {
+  newPlanId: jest.fn(writeCommand), create: jest.fn(writeCommand), setEnabled: jest.fn(writeCommand),
+  list: jest.fn(async () => []), listLatestOccurrences: jest.fn(async () => []), subscribe: () => () => {},
+} satisfies AgentTaskSchedulePort
 const mockLoadRecord = jest.fn(async (id: string) => mockConversations.find(item => item.id === id))
 const mockConfirm = jest.fn<Promise<boolean>, [{ title: string; signal?: AbortSignal }]>()
 const mockNotice = jest.fn()
@@ -50,6 +55,7 @@ jest.mock('@/components/ui/isle', () => ({
 }))
 
 jest.mock('@/bootstrap/agentTaskRuntime', () => ({ agentTaskRuntime: mockRuntime }))
+jest.mock('@/bootstrap/agentTaskScheduling', () => ({ agentTaskScheduling: mockScheduling }))
 jest.mock('@/bootstrap/workspaceEditReview', () => ({ loadWorkspaceEditReview: jest.fn() }))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
   loadRecord: mockLoadRecord, loadSummaryPage: async () => ({ summaries: mockConversations, hasMore: false }),
@@ -85,7 +91,8 @@ beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockReset().mockResolvedVal
 afterEach(() => {
   jest.restoreAllMocks()
   for (const command of [mockRuntime.start, mockRuntime.resume, mockRuntime.approve, mockRuntime.pause,
-    mockRuntime.cancel, mockRuntime.steer, mockRuntime.setBackground, mockRuntime.saveDocument]) expect(command).not.toHaveBeenCalled()
+    mockRuntime.cancel, mockRuntime.steer, mockRuntime.setBackground, mockRuntime.saveDocument,
+    mockScheduling.newPlanId, mockScheduling.create, mockScheduling.setEnabled]) expect(command).not.toHaveBeenCalled()
 })
 
 it.each(['leaf', 'stack'] as const)('protects an Android task draft on immediate Back from a %s route', async entry => {

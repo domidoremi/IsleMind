@@ -6,6 +6,9 @@ import { agentConfirmationExpiry } from './agentRunPresentation'
 import { createAgentDefinition, type AssistantRun, type AssistantRunProjection, type RunJournalEntry, type OperationActivityPage } from '@/modules/assistant-runtime'
 import { createRunBudget } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
+import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
+import type { AgentTaskExecutionPlan } from '@/modules/tasks'
+import { formatAgentTaskScheduleLocalTime } from './agentTaskScheduleTime'
 import type { BrowserLeave } from '@/presentation/app-shell/browserLeaveGuards'
 import { asAssistantRunId, asTaskId, CHAT_REQUEST_SCHEMA } from '@/core'
 import type { TaskEffectPage } from '@/modules/tasks'
@@ -67,6 +70,131 @@ function fixture(patch: Partial<AssistantRun> = {}) {
       for (const projection of projections) await projection({ run: value, journalEntry: entry, ...(routeChanged ? { routeChanged } : {}) } as Parameters<AssistantRunProjection>[0])
     } }
 }
+
+function scheduleFixture() {
+  const records: AgentTaskExecutionPlan[] = []
+  const listeners = new Set<() => void | Promise<void>>()
+  let sequence = 0
+  const port = {
+    newPlanId: jest.fn(() => `synthetic-plan-${++sequence}`),
+    create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]) => {
+      const saved: AgentTaskExecutionPlan = { ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt }
+      records.push(saved)
+      for (const listener of listeners) void listener()
+      return saved
+    }),
+    list: jest.fn(async () => records),
+    listLatestOccurrences: jest.fn(async () => []),
+    setEnabled: jest.fn(async () => { throw new Error('Unexpected plan edit') }),
+    subscribe: (listener: () => void | Promise<void>) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  } satisfies AgentTaskSchedulePort
+  return { port, records }
+}
+
+it.each(['once', 'daily', 'weekly'] as const)('creates an explicit %s plan with the current saved Agent and read-only default, without starting a task', async repeat => {
+  const fx = fixture(); const schedules = scheduleFixture(); const open = jest.fn()
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    source={{ phase: 'ready', title: 'Synthetic source' }} onOpenRun={open} onManageAgents={() => {}} />)
+  await view.findByTestId('agent-task-agent')
+  expect(view.queryByTestId('agent-task-schedule-time')).toBeNull()
+  expect(schedules.port.list).not.toHaveBeenCalled(); expect(schedules.port.create).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  expect(view.getByText('agentSchedules.foregroundOnly')).toBeTruthy()
+  const readonly = view.getByRole('switch', { name: /agentSchedules\.analysisOnly/ })
+  expect(readonly.props.accessibilityState).toMatchObject({ checked: true })
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Synthetic scheduled analysis')
+  const dueAt = Date.UTC(2099, 0, 3, 0, 0)
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(dueAt))
+  await fireEvent(view.getByTestId('agent-task-schedule-repeat'), 'onChange', repeat)
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByTestId('agent-task-schedule-created')
+  expect(schedules.port.create).toHaveBeenCalledTimes(1)
+  expect(schedules.port.create).toHaveBeenCalledWith({ id: 'synthetic-plan-1', conversationId: 'chat', agentId: 'agent',
+    agentRevision: 1, text: 'Synthetic scheduled analysis', firstDueAt: dueAt, repeat,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, analysisOnly: true })
+  expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', '')
+  expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled()
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('keeps schedule timing source-local and refuses invalid dates or unavailable source/catalog without writing', async () => {
+  const fx = fixture(); const schedules = scheduleFixture()
+  const element = (id: string, source: import('./AgentTasksScreen').AgentTaskSource = { phase: 'ready', title: id }) =>
+    <AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId={id} source={source}
+      onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element('first'))
+  await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'First task')
+  for (const time of ['2099-02-30 09:00', '2000-01-01 00:00', 'not a date']) {
+    await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), time)
+    expect(view.getByTestId('agent-task-schedule-create')).toBeDisabled()
+    expect(view.getByText('agentSchedules.invalidTime')).toBeTruthy()
+    await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  }
+  const time = formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3))
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), time)
+  expect(view.getByTestId('agent-task-schedule-create')).toBeEnabled()
+  await view.rerender(element('first', { phase: 'missing' }))
+  expect(view.getByTestId('agent-task-schedule-create')).toBeDisabled()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.rerender(element('second'))
+  await view.findByTestId('agent-task-agent')
+  expect(view.getByTestId('agent-task-schedule-time')).toHaveProp('value', '')
+  await view.rerender(element('first'))
+  await view.findByTestId('agent-task-agent')
+  expect(view.getByTestId('agent-task-schedule-time')).toHaveProp('value', time)
+  expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'First task')
+  expect(schedules.port.create).not.toHaveBeenCalled(); expect(fx.mocks.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('does not transfer manual background or independent-review choices to a scheduled plan', async () => {
+  const fx = fixture(); const schedules = scheduleFixture()
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-options-toggle'))
+  await fireEvent.press(view.getByRole('switch', { name: /agentTasks\.background/ }))
+  await fireEvent(view.getByTestId('agent-task-kind'), 'onChange', 'research')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Synthetic planned task')
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3)))
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByTestId('agent-task-schedule-created')
+  expect(schedules.port.create.mock.calls[0][0]).not.toHaveProperty('background')
+  expect(schedules.port.create.mock.calls[0][0]).not.toHaveProperty('taskKind')
+  expect(schedules.port.create.mock.calls[0][0]).toMatchObject({ analysisOnly: true })
+  expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('allows acknowledgement of the same unconfirmed plan after its deadline instead of duplicating or re-enabling it', async () => {
+  const fx = fixture(); const schedules = scheduleFixture()
+  schedules.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+    .mockImplementationOnce(async input => ({ ...input, enabled: true, revision: 2, nextDueAt: null }))
+  const element = () => <AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element()); await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Synthetic once task')
+  const dueAt = Date.UTC(2099, 0, 3)
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(dueAt))
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByText('agentSchedules.unconfirmed')
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(dueAt + 60_000)
+  try {
+    await view.rerender(element())
+    expect(view.getByTestId('agent-task-schedule-create')).toBeEnabled()
+    expect(view.getByRole('button', { name: 'agentSchedules.retryCreate' })).toBeTruthy()
+    await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  } finally { clock.mockRestore() }
+  await view.findByTestId('agent-task-schedule-created')
+  expect(schedules.port.create).toHaveBeenCalledTimes(2)
+  expect(schedules.port.newPlanId).toHaveBeenCalledTimes(1)
+  expect(schedules.port.create.mock.calls[1][0]).toEqual(schedules.port.create.mock.calls[0][0])
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled(); expect(fx.mocks.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
 
 function workspaceEditProposal(name: string): NonNullable<AssistantRun['pendingModelOperation']> {
   const operationId = 'builtin:islemind-builtins:edit_file'

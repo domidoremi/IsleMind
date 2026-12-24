@@ -22,6 +22,8 @@ export interface AgentTaskScheduleDriverDependencies {
   readonly wakeups: AgentTaskScheduleWakeupPort
   /** Timer-originated failures must reach the application's existing feedback. */
   readonly onError: (error: unknown) => void
+  /** Disposable feedback after a current, durable coordinator observation. */
+  readonly onTick?: (result: AgentTaskSchedulerTickResult) => void
   readonly setTimer?: (callback: () => void, delayMs: number) => ExecutionTimer
 }
 
@@ -133,6 +135,8 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
         lastTick = result
         failure = undefined
         for (const id of result.reconciledClaimIds) recoveryClaims.delete(id)
+        if (result.kind === 'processed') dependencies.onTick?.(result)
+        if (!current(epoch, controller)) continue
         if (requested || result.kind !== 'processed') continue
         const dueAt = await dependencies.wakeups.readNextWakeAt({ now: now(), signal: controller.signal,
           recoveryClaimIds: [...recoveryClaims] })

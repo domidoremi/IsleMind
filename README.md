@@ -44,10 +44,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.366.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.367.md)
 
 ### What’s new in the source
 
+- Create once, daily or weekly task plans with read-only analysis enabled by default.
+- Check each plan’s latest execution status, pause its schedule and open the task result.
 - Generated speech responses are capped at 16 MiB to limit memory use.
 - Late provider-probe responses are discarded after timeout or cancellation.
 - Canceling a file import stops waiting on a pending file metadata lookup.

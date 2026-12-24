@@ -90,7 +90,8 @@ const plan: AgentTaskExecutionPlanInput = { id: 'integration-plan', agentId: 'in
   conversationId: 'integration-conversation', text: 'Complete this synthetic integration task', firstDueAt: dueAt,
   repeat: 'once', timeZone: 'UTC', analysisOnly: true, enabled: true }
 
-async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmissionReply = false) {
+async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmissionReply = false,
+  repeat: AgentTaskExecutionPlanInput['repeat'] = 'once') {
   jest.clearAllMocks()
   // Node's built-in SQLite keeps this test compatible with the ordinary Jest
   // entry point; transaction serialization matches the existing Bun fixtures.
@@ -163,24 +164,26 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   }
   newRuntime()
   let plans = createSqliteAgentTaskExecutionPlanRepository(provider)
-  await plans.save(plan, undefined, { now: dueAt - 60_000 })
+  await plans.save({ ...plan, repeat }, undefined, { now: dueAt - 60_000 })
   const start = jest.fn<AgentTaskRuntime['start']>().mockImplementation(async (...args) => {
     const admitted = await agentTaskRuntime.start(...args)
     if (loseAdmissionReply) throw new Error('Controlled lost admission reply after real durable acceptance')
     return admitted
   })
   let sequence = 0
+  const time = { now: dueAt }
   async function coordinator(ownerId = 'integration-owner') {
     const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
       { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
     const runs = createAgentTaskScheduleRunPort({ plans, claims, tasks: { start, get: agentTaskRuntime.get },
       isActive: () => true, isForeground: () => true })
-    const scheduler = createAgentTaskScheduler({ clock: { now: () => dueAt }, claims, runs,
+    const scheduler = createAgentTaskScheduler({ clock: { now: () => time.now }, claims, runs,
       isActive: () => true, isForeground: () => true })
     return { claims, runs, scheduler }
   }
   return {
     start, stream, entered, release, coordinator,
+    setNow(now: number) { time.now = now; runtimeTime = now },
     claims: () => mockDatabase.getAll<{ id: string; runId: string; state: string; reason: string | null }>(
       'SELECT id, runId, state, reason FROM agent_task_schedule_claims ORDER BY dueAt, id'),
     plans: () => plans,
@@ -282,3 +285,61 @@ test('a lost reply after real durable admission becomes needs-review, then obser
     expect(f.stream).toHaveBeenCalledTimes(1)
   } finally { await f.dispose() }
 }, 10_000)
+
+test.each((['daily', 'weekly'] as const).flatMap(repeat =>
+  (['succeeded', 'failed'] as const).map(outcome => ({ repeat, outcome }))))(
+  'real $repeat Harness plans wait for $outcome settlement, skip missed dates and retain the next occurrence after SQLite reopen', async ({ repeat, outcome }) => {
+    const f = await fixture(outcome, false, repeat)
+    const period = (repeat === 'daily' ? 1 : 7) * 86_400_000
+    try {
+      const first = await f.coordinator()
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 1 })
+      await f.entered.promise
+      const [initial] = await f.claims()
+      expect((await f.plans().get(plan.id))?.nextDueAt).toBe(dueAt + period)
+
+      f.setNow(dueAt + 3 * period + 1000)
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0, reconciled: 1 })
+      expect(await f.claims()).toHaveLength(1)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect((await f.claims())[0].state).toBe('running')
+
+      f.release.resolve(undefined)
+      await f.waitForTerminal(initial.runId)
+      const completed = await f.persistence().get(asAssistantRunId(initial.runId))
+      expect(completed?.status).toBe(outcome)
+      if (outcome === 'succeeded') expect(completed?.result?.outputText).toBe('Synthetic completed result')
+      else expect(completed?.failure?.code).toBe('provider_failed')
+
+      // A terminal outcome frees the next planned occurrence, not a retry of
+      // the old run. Only one delayed occurrence starts; missed dates are skipped.
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 1, claimed: 1, accepted: 1, reconciled: 1 })
+      const [settled, next] = await f.claims()
+      expect(settled).toMatchObject({ runId: initial.runId, state: outcome })
+      expect(next.runId).not.toBe(initial.runId)
+      expect((await f.plans().get(plan.id))?.nextDueAt).toBe(dueAt + 4 * period)
+      await f.waitForTerminal(next.runId)
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0, reconciled: 1 })
+      expect((await f.claims())[1].state).toBe(outcome)
+
+      await f.reopen()
+      const restarted = await f.coordinator('integration-periodic-restarted-owner')
+      expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(await f.claims()).toHaveLength(2)
+      const [latest] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
+      expect(latest.claim).toMatchObject({ runId: next.runId, state: outcome })
+      expect(latest.occurrence).toMatchObject({ planId: plan.id, planRevision: 1, dueAt: dueAt + period })
+      expect((await f.plans().get(plan.id))?.nextDueAt).toBe(dueAt + 4 * period)
+      expect(await restarted.runs.read(next.runId, {})).toEqual({ runId: next.runId, status: outcome })
+      for (const id of [initial.runId, next.runId]) {
+        expect((await f.persistence().list(asAssistantRunId(id))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+      }
+      expect(f.start).toHaveBeenCalledTimes(2)
+      expect(f.stream).toHaveBeenCalledTimes(2)
+      expect(f.start.mock.calls.every(([, options]) => options?.agentRevision === plan.agentRevision && options.analysisOnly)).toBe(true)
+      expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+      expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    } finally { await f.dispose() }
+  }, 10_000,
+)

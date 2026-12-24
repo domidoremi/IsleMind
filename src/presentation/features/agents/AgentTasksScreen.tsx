@@ -8,6 +8,7 @@ import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleInput, IslePressable, IsleSelect
 import { AppIcon } from '@/components/ui/AppIcon'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { AgentTaskPort } from './agentTaskPort'
+import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
 import type { AssistantRunSummary } from '@/modules/assistant-runtime'
 import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { WORKSPACE_LIST_MAX_WIDTH } from '@/presentation/layout/workspaceLayout'
@@ -17,12 +18,15 @@ import { AGENT_TASK_FILTERS, filterAgentTaskPage } from './agentTaskListPresenta
 import { useAgentTaskLaunch } from './useAgentTaskLaunch'
 import { useAgentTaskBrowse } from './useAgentTaskBrowse'
 import { AgentSection } from './AgentSection'
+import { AgentTaskSchedules } from './AgentTaskSchedules'
+import { parseAgentTaskScheduleLocalTime } from './agentTaskScheduleTime'
 
 export type AgentTaskSource = { phase: 'loading' | 'missing' | 'failed' } | { phase: 'ready'; title: string }
 
 /** Task commands are injected; this screen never owns an executor or a polling loop. */
-export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingRef, onRetrySource, onNewTask, onOpenRun, onManageAgents, onOpenConversation, onOpenDesktop }: {
+export function AgentTasksScreen({ runtime, scheduling, conversationId, source, pageHeadingRef, onRetrySource, onNewTask, onOpenRun, onManageAgents, onOpenConversation, onOpenDesktop }: {
   runtime: AgentTaskPort; conversationId?: string; source?: AgentTaskSource; onRetrySource?(): void; onNewTask?(): void;
+  scheduling?: AgentTaskSchedulePort;
   pageHeadingRef?: RefObject<View | null>;
   onOpenRun(id: string): void; onManageAgents(): void; onOpenConversation?(): void; onOpenDesktop?(): void
 }) {
@@ -41,6 +45,20 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
   const selectedAgent = agents.find(agent => agent.id === agentId)
   const refreshing = catalogLoading || historyLoading
   const canStart = sourceReady && !busy && !catalogLoading && !catalogError && !!selectedAgent && !!text.trim()
+  const scheduledDueAt = parseAgentTaskScheduleLocalTime(launch.draft.scheduleTime, Date.now())
+  const scheduleRetryable = sourceReady && !busy && launch.scheduleRetryable
+  const scheduleTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const createSchedule = () => {
+    if (!scheduling || !sourceReady || busy) return
+    if (launch.scheduleRetryable) { void launch.retrySchedule(scheduling); return }
+    const firstDueAt = parseAgentTaskScheduleLocalTime(launch.draft.scheduleTime, Date.now())
+    if (!canStart || !selectedAgent || firstDueAt === null) {
+      if (firstDueAt === null) launch.change({ scheduleTime: launch.draft.scheduleTime })
+      return
+    }
+    void launch.schedule(scheduling, selectedAgent.revision, { firstDueAt, repeat: launch.draft.scheduleRepeat,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, analysisOnly: launch.draft.scheduleAnalysisOnly })
+  }
   const sourceTitle = source?.phase === 'ready' ? source.title.trim() || t('conversation.untitled') : undefined
   const visibleRuns = filterAgentTaskPage(runs, filter, query)
   const emptyMessage = t(runs.length || before ? 'taskExperience.noMatches' : 'agentTasks.empty')
@@ -110,10 +128,34 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
       </View> : null}
       <View style={styles.commands}>
         <IsleButton label={t('agentTasks.start')} tone="primary" onPress={() => { if (canStart) void launch.start() }}
-          busy={busy} disabled={!canStart} />
+          busy={launch.startingBusy} disabled={!canStart} />
         {sourceReady && onOpenConversation ? <IsleButton compact testID="agent-tasks-open-chat" label={t('taskExperience.openConversation')} onPress={onOpenConversation} disabled={busy} /> : null}
       </View>
       {launch.startedRunId ? <IsleButton label={t('taskExperience.openStartedTask')} onPress={() => onOpenRun(launch.startedRunId!)} /> : null}
+      {scheduling ? <AgentSection testID="agent-task-schedules" title={t('agentSchedules.title')}
+        summary={t(launch.scheduledPlanId ? 'agentSchedules.created' : 'agentSchedules.summary')}
+        collapsedFeedback={launch.scheduleUnconfirmed ? <Text accessibilityRole="alert" style={body}>{t('agentSchedules.unconfirmed')}</Text> : undefined}>
+        <Text style={body}>{t('agentSchedules.foregroundOnly')}</Text>
+        <IsleInput testID="agent-task-schedule-time" label={t('agentSchedules.firstTime')} accessibilityLabel={t('agentSchedules.firstTime')}
+          placeholder={t('agentSchedules.firstTimeHint')} value={launch.draft.scheduleTime} maxLength={16}
+          editable={!busy} onChangeText={scheduleTime => launch.change({ scheduleTime })} />
+        {launch.draft.scheduleTime && scheduledDueAt === null && !launch.scheduleRetryable
+          ? <Text accessibilityLiveRegion="polite" style={body}>{t('agentSchedules.invalidTime')}</Text> : null}
+        <Text style={[typography.label, { color: colors.text }]}>{t('agentSchedules.repeatLabel')}</Text>
+        <IsleSelect testID="agent-task-schedule-repeat" accessibilityLabel={t('agentSchedules.repeatLabel')}
+          value={launch.draft.scheduleRepeat} disabled={busy}
+          options={(['once', 'daily', 'weekly'] as const).map(value => ({ value, label: t(`agentSchedules.repeat.${value}`) }))}
+          onChange={value => launch.change({ scheduleRepeat: value as typeof launch.draft.scheduleRepeat })} />
+        <Text style={body}>{t('agentSchedules.timeZone', { zone: scheduleTimeZone })}</Text>
+        <IsleToggle title={t('agentSchedules.analysisOnly')}
+          description={t('agentSchedules.analysisOnlyHint')} active={launch.draft.scheduleAnalysisOnly} disabled={busy}
+          onPress={() => launch.change({ scheduleAnalysisOnly: !launch.draft.scheduleAnalysisOnly })} />
+        {launch.scheduleUnconfirmed ? <Text accessibilityRole="alert" style={body}>{t('agentSchedules.unconfirmed')}</Text> : null}
+        <IsleButton testID="agent-task-schedule-create" label={t(launch.scheduleRetryable ? 'agentSchedules.retryCreate' : 'agentSchedules.create')}
+          onPress={createSchedule} busy={launch.schedulingBusy} disabled={!scheduleRetryable && (!canStart || scheduledDueAt === null)} />
+        {launch.scheduledPlanId ? <Text testID="agent-task-schedule-created" accessibilityLiveRegion="polite" style={body}>{t('agentSchedules.created')}</Text> : null}
+        <AgentTaskSchedules port={scheduling} conversationId={conversationId} onOpenRun={onOpenRun} disabled={busy} />
+      </AgentSection> : null}
     </View> : null}
     {conversationId ? <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('agentTasks.history')}</Text> : null}
     {historyError ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.historyLoadFailed')}</Text> : null}

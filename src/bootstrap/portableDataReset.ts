@@ -34,6 +34,7 @@ import { assistantRunBudgetStore } from './assistantRunGovernance'
 import { clearToolchainRegistrationRecords } from './toolchainControlPlane'
 import { clearConversationSkillRecords } from './conversationSkills'
 import { clearMcpServerRecords } from './mcpCatalog'
+import { agentTaskScheduling } from './agentTaskScheduling'
 
 interface PortableDataResetSnapshot {
   providers: readonly AIProvider[]
@@ -61,7 +62,9 @@ const RESET_RAW_STORAGE_KEYS = Object.freeze([
 ])
 
 export const portableDataResetRuntime = createPortableDataResetRuntime<PortableDataResetSnapshot>({
-  runGuarded: (clear) => withSettledPortableImport(() => withKnowledgeImportsSuspended(clear)),
+  runGuarded: (clear) => agentTaskScheduling.withSuspended(
+    () => withSettledPortableImport(() => withKnowledgeImportsSuspended(clear)),
+  ),
   async prepare() {
     return { providers: await readApplicationDataRecord<AIProvider[]>('PROVIDERS') ?? [] }
   },
@@ -107,6 +110,10 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
     {
       id: 'agent-definitions',
       clear: () => agentDefinitions.clear(),
+    },
+    {
+      id: 'agent-task-schedules',
+      clear: agentTaskScheduling.clearData,
     },
     {
       id: 'assistant-run-budgets',
