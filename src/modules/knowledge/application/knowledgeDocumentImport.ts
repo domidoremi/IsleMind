@@ -121,7 +121,12 @@ function normalizeOptionalText(value: string | undefined | null, label: string, 
 }
 
 function raceWithAbort<Value>(operation: Promise<Value>, signal: AbortSignal): Promise<Value> {
-  if (signal.aborted) return Promise.reject(new KnowledgeDocumentImportCancelledError())
+  if (signal.aborted) {
+    // Port startup can cancel synchronously, before this race owns its lifetime.
+    // The started operation still needs an observer for any later failure.
+    void operation.catch(() => undefined)
+    return Promise.reject(new KnowledgeDocumentImportCancelledError())
+  }
   return new Promise<Value>((resolve, reject) => {
     const abort = () => {
       cleanup()
