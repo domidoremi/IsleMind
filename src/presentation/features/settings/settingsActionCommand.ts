@@ -34,6 +34,13 @@ export interface SettingsActionCommandResult {
   error?: string
 }
 
+let settingsActionTraceSequence = 0
+
+function createSettingsActionTraceId(kind: 'app-action' | 'app-action-failed', action: string, startedAt: number): string {
+  settingsActionTraceSequence += 1
+  return kind + '-' + action + '-' + startedAt + '-' + settingsActionTraceSequence
+}
+
 const settingsActionUseCase = createSettingsActionUseCase({
   settings: {
     getSnapshot: getSettingsSnapshot,
@@ -221,7 +228,7 @@ function settingsActionSuccess(
     message,
     content: blocks,
     trace: {
-      id: 'app-action-' + action + '-' + startedAt,
+      id: createSettingsActionTraceId('app-action', action, startedAt),
       type: 'tool',
       title: 'IsleMind ' + action,
       content: blocks.map((block) => block.text ?? block.uri ?? block.type).join('\n').slice(0, 1200),
@@ -248,7 +255,7 @@ function settingsActionFailure(
     content: [{ type: 'text', text: message }],
     error: message,
     trace: {
-      id: 'app-action-failed-' + action + '-' + startedAt,
+      id: createSettingsActionTraceId('app-action-failed', action, startedAt),
       type: 'tool',
       title: 'IsleMind ' + action,
       content: message,

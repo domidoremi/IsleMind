@@ -37,3 +37,16 @@ it.each(mutations)('reports a failed $name instead of success when the settings 
   expect(result).toMatchObject({ ok: false, trace: { status: 'error' } })
   expect(changeAppLanguage).not.toHaveBeenCalled()
 })
+
+it('gives concurrent settings actions distinct trace identities within the same millisecond', async () => {
+  jest.clearAllMocks()
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1234)
+  try {
+    const request: SettingsActionCommandRequest = {
+      name: 'set_feature_flag', arguments: { flag: 'haptics', enabled: true }, source: 'builtin-tool',
+    }
+    const results = await Promise.all([executeSettingsAction(request), executeSettingsAction(request)])
+    expect(new Set(results.map(result => result.trace.id)).size).toBe(2)
+    expect(results.every(result => result.ok)).toBe(true)
+  } finally { now.mockRestore() }
+})
