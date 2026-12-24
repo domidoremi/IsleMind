@@ -377,14 +377,35 @@ describe('performance evidence boundaries', () => {
   })
 
   test('runs the real host parser and Usage logic, records thirty samples and refuses evidence overwrite', () => {
-    const file = path.join(temporary(), 'performance.json')
-    const args = ['--expose-gc', path.join(__dirname, 'provider-performance-baseline.js'), '--samples=30', `--report=${file}`]
+    const directory = temporary(), file = path.join(directory, 'performance.json')
+    const loaderGuard = path.join(directory, 'host-loader-guard.cjs')
+    fs.writeFileSync(loaderGuard, `const Module = require('node:module')
+const originalLoad = Module._load
+Module._load = function (request, parent, isMain) {
+  const filename = Module._resolveFilename(request, parent, isMain)
+  if (/provider-intelligence-tests|expo-speech|expo-modules-core|[\\\\/]services[\\\\/]speech\\.ts$/.test(filename)) {
+    throw new Error('Host benchmark must not load unrelated native/test entry: ' + filename)
+  }
+  return originalLoad.apply(this, arguments)
+}
+`, 'utf8')
+    const args = ['--expose-gc', '--require', loaderGuard,
+      path.join(__dirname, 'provider-performance-baseline.js'), '--samples=30', `--report=${file}`]
     const result = spawnSync(process.execPath, args, { cwd: root, env: runner.isolatedEnvironment(),
       encoding: 'utf8', timeout: 120000, maxBuffer: 2 * 1024 * 1024, windowsHide: true })
     expect(result.error).toBeUndefined()
     if (result.status !== 0) throw new Error(result.stderr || result.stdout)
     const report = JSON.parse(fs.readFileSync(file, 'utf8'))
     expect(benchmark.validateHostReport(report).scenarios).toHaveLength(4)
+    expect(report.scenarios.map(value => value.id)).toEqual(['chat-sse', 'responses-sse', 'usage-summary', 'usage-snapshot'])
+    expect(report.conditions).toMatchObject({ samples: 30, warmups: 5 })
+    for (const scenario of report.scenarios) {
+      expect(scenario.latencySamplesMs).toHaveLength(30)
+      expect(scenario.memorySamples).toHaveLength(30)
+    }
+    expect(Object.keys(report.inputFingerprints)).not.toContain('scripts/provider-intelligence-tests.js')
+    expect(report.inputFingerprints['src/modules/providers/providerStreamParsing.ts']).toMatch(/^[a-f0-9]{64}$/)
+    expect(report.inputFingerprints['src/modules/diagnostics/application/usageStatistics.ts']).toMatch(/^[a-f0-9]{64}$/)
     expect(report.nativeQualified).toBe(false)
     expect(report.conditions.memorySampling).toContain('misses in-operation peaks')
     const repeat = spawnSync(process.execPath, args, { cwd: root, env: runner.isolatedEnvironment(),

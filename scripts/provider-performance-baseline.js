@@ -1,6 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const Module = require('node:module')
 const { performance } = require('node:perf_hooks')
 const { spawnSync } = require('node:child_process')
 const { sha256, inside } = require('./dependency-advisory-audit')
@@ -48,16 +49,61 @@ function workload(events = 1000, records = 10000) {
   return { chat, responses, usage, events, records }
 }
 
+function createBenchmarkSourceLoader() {
+  const { transformTypeScriptModule } = require('./node-ts-support')
+  const cache = new Map(), fingerprints = {}
+  function load(filename) {
+    if (cache.has(filename)) return cache.get(filename).exports
+    const source = fs.readFileSync(filename, 'utf8')
+    fingerprints[path.relative(root, filename).replace(/\\/g, '/')] = sha256(source)
+    const loaded = new Module(filename, module)
+    loaded.filename = filename
+    cache.set(filename, loaded)
+    if (filename.endsWith('.json')) {
+      loaded.exports = JSON.parse(source)
+    } else {
+      const nativeRequire = Module.createRequire(filename)
+      loaded.require = request => {
+        if (!request.startsWith('.') && !request.startsWith('@/')) return nativeRequire(request)
+        const base = request.startsWith('@/') ? path.join(root, 'src', request.slice(2))
+          : path.resolve(path.dirname(filename), request)
+        const target = [`${base}.ts`, path.join(base, 'index.ts')].find(file => fs.existsSync(file))
+          ?? nativeRequire.resolve(base)
+        return /\.(?:ts|json)$/.test(target) ? load(target) : nativeRequire(target)
+      }
+      loaded._compile(transformTypeScriptModule(source, filename), filename)
+    }
+    return loaded.exports
+  }
+  return { load: relative => load(path.join(root, relative)), fingerprints }
+}
+
 function realScenarios(input) {
   require('./offline-provider-test-guard')
-  const { parseProviderStreamChunkForTest: parse } = require('./provider-intelligence-tests')
-  const { summarizeUsageRecords, createUsageStatisticsService } =
-    require('../src/modules/diagnostics/application/usageStatistics.ts')
+  // Load only the real parsing/Usage dependency graph, without installing the
+  // provider intelligence suite's global loader or importing native services.
+  const { load, fingerprints } = createBenchmarkSourceLoader()
+  const { st } = load('src/i18n/service.ts')
+  const { redactSensitiveText, sanitizeTraceMetadataValue } = load('src/core/index.ts')
+  const { createWorkflowToolCallTracePolicy } = load('src/modules/tasks/application/workflowToolCallTracePolicy.ts')
+  const { buildWorkflowToolCallTraceMetadata, inferWorkflowToolNameFromTraceContent } = createWorkflowToolCallTracePolicy({
+    redactSensitiveText, sanitizeTraceMetadataValue,
+  })
+  const { createProviderTracePolicy } = load('src/modules/providers/providerTracePolicy.ts')
+  const { createProviderTrace, summarizeToolEvent } = createProviderTracePolicy({
+    translate: st, buildToolCallMetadata: buildWorkflowToolCallTraceMetadata,
+    inferToolName: inferWorkflowToolNameFromTraceContent, redact: redactSensitiveText,
+  })
+  const { createProviderStreamParsingPolicy } = load('src/modules/providers/providerStreamParsing.ts')
+  const { parseProviderStreamChunk: parse } = createProviderStreamParsingPolicy({
+    translate: st, createTrace: createProviderTrace, summarizeToolEvent,
+  })
+  const { summarizeUsageRecords, createUsageStatisticsService } = load('src/modules/diagnostics/application/usageStatistics.ts')
   const service = createUsageStatisticsService({
     listAll: async () => input.usage, listRollups: async () => [],
     list: async () => ({ items: input.usage.slice(0, 100), hasMore: true }),
   })
-  return [
+  return { fingerprints, scenarios: [
     { id: 'chat-sse', scale: { events: input.events, bytes: Buffer.byteLength(input.chat) },
       execute: () => parse(input.chat, 'openai-compatible'),
       check: value => value.text.length === input.events && value.streamOutcome?.status === 'completed' },
@@ -69,14 +115,14 @@ function realScenarios(input) {
     { id: 'usage-snapshot', scale: { records: input.records, pageSize: 100, repository: 'synthetic-in-memory-not-sqlite' },
       execute: () => service.snapshot(),
       check: value => value.summary.requestCount === input.records && value.summary.totalTokens === input.records * 3 },
-  ]
+  ] }
 }
 
 async function runBenchmark({ samples = 30, warmups = 5, events = 1000, records = 10000 } = {}) {
   if (!Number.isInteger(samples) || samples < 30 || samples > 200
     || !Number.isInteger(warmups) || warmups < 1 || warmups > 20) throw new Error('Use 30-200 samples and 1-20 excluded warmups')
   const initialized = performance.now()
-  const scenarios = realScenarios(workload(events, records))
+  const { scenarios, fingerprints } = realScenarios(workload(events, records))
   const harnessInitializationMs = performance.now() - initialized
   const environment = { platform: process.platform, arch: process.arch, osRelease: os.release(),
     nodeVersion: process.version, cpuModel: os.cpus()[0]?.model, cpuCount: os.cpus().length,
@@ -108,10 +154,9 @@ async function runBenchmark({ samples = 30, warmups = 5, events = 1000, records 
       maxObservedRssBytes: Math.max(...memorySamples.flatMap(value => [value.rssBefore, value.rssAfter])),
       maxObservedHeapUsedBytes: Math.max(...memorySamples.flatMap(value => [value.heapUsedBefore, value.heapUsedAfter])) })
   }
-  const files = ['bun.lock', 'scripts/provider-performance-baseline.js', 'scripts/provider-intelligence-tests.js',
-    'src/modules/providers/providerStreamParsing.ts', 'src/modules/providers/providerSseData.ts',
-    'src/modules/providers/providerStreamLifecycle.ts', 'src/modules/diagnostics/application/usageStatistics.ts']
-  report.inputFingerprints = Object.fromEntries(files.map(file => [file, sha256(fs.readFileSync(path.join(root, file)))]))
+  const files = ['bun.lock', 'scripts/provider-performance-baseline.js', 'scripts/node-ts-support.js']
+  report.inputFingerprints = { ...Object.fromEntries(files.map(file => [file, sha256(fs.readFileSync(path.join(root, file)))])),
+    ...fingerprints }
   const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true })
   report.sourceRevision = revision.status === 0 ? revision.stdout.trim() : null
   return report
