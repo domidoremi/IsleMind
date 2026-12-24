@@ -1222,6 +1222,103 @@ it('holds Enter during the initial history read and opens the matching result on
   }
 })
 
+it.each(['android', 'ios', 'web'] as const)('submits the current search text when input changes and Enter share a batch on %s', async (os) => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const replacementPage = deferredPage()
+  const replacementMatch = record('replacement', 'Revised checklist')
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target])).mockReturnValueOnce(replacementPage.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+    const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+    await act(async () => {
+      onChangeText('Revised')
+      onSubmitEditing()
+    })
+
+    expect(router.push).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    await waitFor(() => expect(searchCursors()).toEqual([undefined, undefined]))
+    await act(async () => { replacementPage.resolve(searchPage([replacementMatch])) })
+    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: replacementMatch.id, returnTo: 'history' } })
+    expect(mockToast).not.toHaveBeenCalled()
+    expectBrowsingUnchanged()
+  } finally {
+    platform.restore()
+  }
+})
+
+it.each(['empty', 'failed', 'unreadable'] as const)('queues a newly edited query from %s search state before the next render', async (previousState) => {
+  const replacementPage = deferredPage()
+  const replacementMatch = record('replacement', 'Revised checklist')
+  if (previousState === 'failed') mockLoadHistorySearchPage.mockRejectedValueOnce(new Error('temporary read failure'))
+  if (previousState === 'unreadable') mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target], undefined, 1))
+  mockLoadHistorySearchPage.mockReturnValueOnce(replacementPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  if (previousState !== 'empty') {
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    expect(await screen.findByRole('alert')).toBeVisible()
+  }
+  const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+  await act(async () => {
+    onChangeText('Revised')
+    onSubmitEditing()
+  })
+
+  expect(screen.getByLabelText(searchLabel)).toHaveProp('value', 'Revised')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalledTimes(previousState === 'empty' ? 1 : 2))
+  await act(async () => { replacementPage.resolve(searchPage([replacementMatch])) })
+  await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: replacementMatch.id, returnTo: 'history' } })
+  expect(mockToast).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
+it.each(['', '   '])('does not open an old result when search is cleared to "%s" and submitted in one batch', async (value) => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+  await act(async () => {
+    onChangeText(value)
+    onSubmitEditing()
+  })
+
+  expect(screen.getByLabelText(searchLabel)).toHaveProp('value', '')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(searchCursors()).toEqual([undefined])
+  expectBrowsingUnchanged()
+})
+
+it('opens complete results immediately when the latest input has the same normalized query', async () => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+  await act(async () => {
+    onChangeText('  ARCHIVED\t ')
+    onSubmitEditing()
+    expect(router.push).toHaveBeenCalledTimes(1)
+  })
+
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+  expect(searchCursors()).toEqual([undefined])
+  expect(mockToast).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
 it('aborts the old query and discards its pending Enter when the term changes', async () => {
   const pendingPage = deferredPage()
   const replacementMatch = record('replacement', 'Revised checklist')
