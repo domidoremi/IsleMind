@@ -5,20 +5,27 @@ const { createHash } = require('node:crypto')
 const { stripTypeScriptTypes } = require('node:module')
 const { test } = require('node:test')
 
-// Load the actual dependency-free application modules without installing a
+// Load the actual application modules without installing a
 // transpiler or emitting build files. All storage and filesystem effects below
 // are confined to synthetic in-memory ports.
-async function loadTypeScript(relativePath, imports = {}) {
+function typeScriptModuleUrl(relativePath, imports = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8')
   let javascript = stripTypeScriptTypes(source, { mode: 'transform' })
   for (const [specifier, url] of Object.entries(imports)) javascript = javascript.replaceAll(`'${specifier}'`, JSON.stringify(url))
-  return import(`data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`)
+  return `data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`
 }
 
+async function loadTypeScript(relativePath, imports = {}) {
+  return import(typeScriptModuleUrl(relativePath, imports))
+}
+
+const localKnowledgeModelPolicyUrl = typeScriptModuleUrl('src/modules/knowledge/domain/localKnowledgeModelPolicy.ts')
 const modules = Promise.all([
   loadTypeScript('src/modules/providers/providerCredentialStorage.ts'),
   loadTypeScript('src/core/secureKeyValueStorage.ts'),
-  loadTypeScript('src/modules/knowledge/application/localModelArtifactInstaller.ts'),
+  loadTypeScript('src/modules/knowledge/application/localModelArtifactInstaller.ts', {
+    '../domain/localKnowledgeModelPolicy': localKnowledgeModelPolicyUrl,
+  }),
 ])
 const migrationKey = 'islemind.credentials.v2.migration'
 const searchKey = 'islemind.key.tavily'
@@ -264,6 +271,7 @@ function stubModule(id, values) {
 
 async function productionRecoveryFixture() {
   const [providers, secure] = await modules
+  const { UsageRecordRepositoryDataError } = await loadTypeScript('src/modules/diagnostics/contracts.ts')
   const fixtureId = ++recoveryFixtureSequence
   const fixtureKeys = []
   const stub = (specifier, values) => {
@@ -298,7 +306,7 @@ async function productionRecoveryFixture() {
     '@/modules/knowledge': { KnowledgeSnapshotConflictError: conflict },
     '@/modules/data-management': { PortableImportRecoveryPendingError: conflict },
     '@/modules/diagnostics': { LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA: 'legacy', USAGE_PORTABLE_SNAPSHOT_SCHEMA: 'current',
-      parseUsagePortableSnapshot: noop, UsageSnapshotConflictError: conflict },
+      parseUsagePortableSnapshot: noop, UsageRecordRepositoryDataError, UsageSnapshotConflictError: conflict },
     '@/modules/providers': { providerDeploymentEndpointKey: () => '', retireProviderEndpointRetryState: noop },
     './conversationPersistence': { conversationPersistence: { loadReplacementSnapshot: async () => [] } },
     './knowledgeRepository': { knowledgeRepository: {}, replaceKnowledgeContextSnapshot: noop },
@@ -309,6 +317,7 @@ async function productionRecoveryFixture() {
     './providerCompactStateRepository': { clearAllCompactStates: noop },
     './providerCompactUsage': { clearCompactUsageRecords: noop },
     './tavernWorkspace': { cleanupPortableTavernWorkspaceBackup: noop, importPortableTavernWorkspaceState: noop,
+      matchesTavernRestoreSourceRevision: async () => { throw new Error('Unexpected tavern revision check in credential recovery fixture') },
       resolvePortableTavernWorkspaceBackupId: noop, restorePortableTavernWorkspaceBackup: noop },
     '@/platform/native/runtimeLog': { clearRuntimeLog: noop },
     './usageStatisticsRuntime': { usagePortableSnapshotRepository: {} },
