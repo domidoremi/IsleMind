@@ -3,12 +3,17 @@ import type { AssistantRunId } from '@/core'
 import type { RunSnapshot } from '@/modules/assistant-runtime'
 import type { ExecutionResources } from '@/modules/tasks'
 import { ANDROID_AGENT_LEASE_RENEW_INTERVAL_MS, type AndroidAgentExecutionLease,
-  type AndroidAgentExecutionPort, type AndroidAgentExecutionReleaseReason } from '@/platform/native/androidAgentExecution'
+  type AndroidAgentExecutionPort, type AndroidAgentExecutionReleaseReason,
+  type AndroidAgentExecutionControl, type AndroidAgentMemoryPressure } from '@/platform/native/androidAgentExecution'
 
 export type ExecutionHostPauseReason = 'memory_pressure' | 'background_disabled' | 'execution_lease_lost'
 type Entry = { snapshot?: RunSnapshot; enabled: boolean; generation: number; executions: Set<symbol>; blocked?: ExecutionHostPauseReason;
   picker?: { onVisible?: () => void };
   lease?: AndroidAgentExecutionLease; acquiring?: { generation: number; promise: Promise<void> }; renewing?: AndroidAgentExecutionLease }
+
+const sameLeaseIdentity = (left: AndroidAgentExecutionLease, right: AndroidAgentExecutionLease) =>
+  left.runId === right.runId && left.generation === right.generation
+  && left.startId === right.startId && left.leaseToken === right.leaseToken
 
 /** Application-scoped native control adapter, not a second run registry or execution engine.
  * Stores bounded control projections only. All durable transitions belong to Harness.
@@ -32,6 +37,9 @@ export function createAssistantExecutionHost(input: {
   let generation = Date.now()
   let timer: ReturnType<typeof setExecutionInterval> | undefined
   let unsubscribe: (() => void) | undefined
+  let lifecycle = 0
+  let lastPressureSequence = -1
+  let reconciling: { lifecycle: number; again: boolean } | undefined
   const runnable = (entry: Entry) => entry.executions.size > 0 && entry.snapshot?.status === 'running' && !entry.blocked
   const release = (entry: Entry, reason: AndroidAgentExecutionReleaseReason) => {
     const lease = entry.lease
@@ -45,6 +53,54 @@ export function createAssistantExecutionHost(input: {
     ++entry.generation
     release(entry, reason === 'memory_pressure' ? 'pressure' : 'shutdown')
     if (entry.snapshot) void input.pause(entry.snapshot.id, reason).catch(() => undefined)
+  }
+  const control = (event: AndroidAgentExecutionControl) => {
+    const entry = entries.get(event.runId)
+    const lease = entry?.lease
+    if (!entry || (lease?.generation ?? entry.generation) !== event.generation) return
+    // Native may publish stop/expiry before the acquire bridge reply arrives.
+    if (lease && (lease.startId !== event.startId || lease.leaseToken !== event.leaseToken)) return
+    pause(entry, 'execution_lease_lost')
+  }
+  const pressure = (event: AndroidAgentMemoryPressure) => {
+    if (event.sequence <= lastPressureSequence) return
+    lastPressureSequence = event.sequence
+    if (event.source === 'initial' && event.level === 'normal') return
+    // UI_HIDDEN and moderate/cache-only trims are never execution shutdown.
+    if (event.cacheTrimOnly || event.level !== 'critical') { input.trimCaches?.(false); return }
+    input.resources.setPressure(true)
+    input.trimCaches?.(true)
+    for (const entry of entries.values()) if (runnable(entry)) pause(entry, 'memory_pressure')
+  }
+  function reconcile() {
+    if (!unsubscribe || !input.port.isAvailable()) return
+    if (reconciling?.lifecycle === lifecycle) { reconciling.again = true; return }
+    const attempt = { lifecycle, again: false }
+    reconciling = attempt
+    const projections = [...entries.values()].filter(runnable)
+      .map(entry => ({ entry, generation: entry.generation, lease: entry.lease }))
+    // Event subscriptions do not replay controls or pressure observed while JS
+    // was unavailable. A state read can revoke authority, never restore it.
+    void input.port.getState().then(state => {
+      if (attempt.lifecycle !== lifecycle || !unsubscribe || !state.available || state.reason !== 'ready') return
+      pressure(state.pressure)
+      for (const projection of projections) {
+        const { entry, generation: projectedGeneration, lease } = projection
+        const sameLease = entry.lease === lease || (entry.lease && lease && sameLeaseIdentity(entry.lease, lease))
+        // Renewal changes expiry, not identity. Only a replaced invocation can
+        // invalidate this projection of the native control barrier.
+        if (entry.generation !== projectedGeneration || !sameLease || !runnable(entry)) continue
+        for (const event of state.controls) {
+          if (event.runId === entry.snapshot!.id) control(event)
+        }
+        if (lease && runnable(entry) && !state.leases.some(nativeLease => sameLeaseIdentity(nativeLease, lease)
+          && nativeLease.expiresAtElapsedMs > state.elapsedRealtimeMs)) pause(entry, 'execution_lease_lost')
+      }
+    }).catch(() => undefined).finally(() => {
+      if (reconciling !== attempt) return
+      reconciling = undefined
+      if (attempt.again && attempt.lifecycle === lifecycle && unsubscribe) reconcile()
+    })
   }
   function renew() {
     for (const entry of entries.values()) {
@@ -108,24 +164,15 @@ export function createAssistantExecutionHost(input: {
     },
     start() {
       if (unsubscribe) return
-      const controls = input.port.subscribeControl((event) => {
-        const entry = entries.get(event.runId)
-        const lease = entry?.lease
-        if (!entry || (lease?.generation ?? entry.generation) !== event.generation) return
-        // Native may publish stop/expiry before the acquire bridge reply arrives.
-        if (lease && (lease.startId !== event.startId || lease.leaseToken !== event.leaseToken)) return
-        pause(entry, 'execution_lease_lost')
-      })
-      const pressure = input.port.subscribeMemoryPressure((event) => {
-        // UI_HIDDEN and moderate/cache-only trims are never execution shutdown.
-        if (event.cacheTrimOnly || event.level !== 'critical') { input.trimCaches?.(false); return }
-        input.resources.setPressure(true)
-        input.trimCaches?.(true)
-        for (const entry of entries.values()) if (runnable(entry)) pause(entry, 'memory_pressure')
-      })
-      unsubscribe = () => { controls(); pressure(); unsubscribe = undefined }
+      ++lifecycle
+      const unsubscribeControls = input.port.subscribeControl(control)
+      const unsubscribePressure = input.port.subscribeMemoryPressure(pressure)
+      unsubscribe = () => { unsubscribeControls(); unsubscribePressure(); unsubscribe = undefined }
+      reconcile()
     },
     stop() {
+      ++lifecycle
+      reconciling = undefined
       unsubscribe?.()
       for (const entry of entries.values()) {
         if (runnable(entry)) pause(entry, 'execution_lease_lost')
@@ -176,11 +223,13 @@ export function createAssistantExecutionHost(input: {
       }
     },
     setVisible(value: boolean) {
+      const becameVisible = value && !visible
       visible = value
       for (const entry of entries.values()) {
         if (visible) entry.picker?.onVisible?.()
         else if (runnable(entry) && !entry.picker && (!entry.enabled || !entry.lease)) pause(entry, 'background_disabled')
       }
+      if (becameVisible) reconcile()
     },
     async persisted(snapshot: RunSnapshot) {
       const entry = entryFor(snapshot.id)

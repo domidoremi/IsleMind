@@ -1,23 +1,40 @@
 import { asAssistantRunId } from '@/core'
 import { createExecutionResources } from '@/modules/tasks'
 import type { RunSnapshot } from '@/modules/assistant-runtime'
-import type { AndroidAgentExecutionControl, AndroidAgentMemoryPressure, AndroidAgentExecutionLease, AndroidAgentExecutionPort } from '@/platform/native/androidAgentExecution'
+import type { AndroidAgentExecutionControl, AndroidAgentMemoryPressure, AndroidAgentExecutionLease, AndroidAgentExecutionPort, AndroidAgentExecutionState } from '@/platform/native/androidAgentExecution'
 import { createAssistantExecutionHost } from './assistantExecutionHost'
 
-function fixture() {
+function nativeState(overrides: Partial<AndroidAgentExecutionState> = {}): AndroidAgentExecutionState {
+  return { available: true, reason: 'ready', androidApiLevel: 37, elapsedRealtimeMs: 1_000,
+    leaseTtlMs: 15_000, renewIntervalMs: 5_000, foregroundServiceRunning: false,
+    wakeLockHeld: false, runningCriticalCallbacksReliable: false,
+    leases: [], controls: [], lastControlSequence: 0,
+    pressure: { sequence: 0, level: 'normal', source: 'initial', androidTrimLevel: 0,
+      cacheTrimOnly: false, observedAtElapsedMs: 0 }, ...overrides }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(accept => { resolve = accept })
+  return { promise, resolve }
+}
+
+function fixture(initialState = nativeState({ available: false, reason: 'unavailable' })) {
   let control: (event: AndroidAgentExecutionControl) => void = () => undefined
   let pressure: (event: AndroidAgentMemoryPressure) => void = () => undefined
   const acquire = jest.fn(async ({ runId, generation }) => ({ ok: true, reason: 'acquired' as const,
     lease: { runId, generation, startId: 1, leaseToken: 'token', expiresAtElapsedMs: 15_000 } }))
   const renew = jest.fn(async (lease: AndroidAgentExecutionLease) => ({ ok: true, reason: 'renewed' as const, lease: { ...lease } }))
   const release = jest.fn(async () => ({ ok: true, reason: 'released' as const }))
-  const port = { isAvailable: () => true, acquire, renew, release,
+  const getState = jest.fn(async (): Promise<AndroidAgentExecutionState> => initialState)
+  const port = { isAvailable: () => true, getState, acquire, renew, release,
     subscribeControl: (listener: typeof control) => { control = listener; return () => undefined },
     subscribeMemoryPressure: (listener: typeof pressure) => { pressure = listener; return () => undefined },
   } as unknown as AndroidAgentExecutionPort
   const pause = jest.fn(async () => undefined)
+  const trimCaches = jest.fn()
   const resources = createExecutionResources()
-  const host = createAssistantExecutionHost({ port, resources, pause })
+  const host = createAssistantExecutionHost({ port, resources, pause, trimCaches })
   host.start()
   const snapshot = (id: string, status: RunSnapshot['status'] = 'running'): RunSnapshot => ({ id: asAssistantRunId(id), status, sequence: 1,
     waiting: status === 'paused' || status === 'awaiting-confirmation', pendingSteeringCount: 0 })
@@ -29,11 +46,195 @@ function fixture() {
     await host.persisted(value)
     if (value.status !== 'running') { invocations.get(value.id)?.(); invocations.delete(value.id) }
   }
-  return { host, pause, resources, acquire, renew, release, snapshot, persisted,
-    control: (event: AndroidAgentExecutionControl) => control(event), pressure: (event: Partial<AndroidAgentMemoryPressure>) => pressure(event as AndroidAgentMemoryPressure) }
+  let pressureSequence = initialState.pressure.sequence
+  return { host, pause, resources, acquire, renew, release, getState, trimCaches, snapshot, persisted,
+    control: (event: AndroidAgentExecutionControl) => control(event),
+    pressure: (event: Partial<AndroidAgentMemoryPressure>) => pressure({ ...nativeState().pressure,
+      sequence: ++pressureSequence, source: 'trim_memory', ...event }) }
 }
 beforeEach(() => jest.useFakeTimers())
 afterEach(() => jest.useRealTimers())
+
+test('startup reconciles critical native pressure even when no new event is emitted', async () => {
+  const f = fixture(nativeState({ pressure: { sequence: 1, level: 'critical', source: 'low_memory',
+    androidTrimLevel: 0, cacheTrimOnly: false, observedAtElapsedMs: 500 } }))
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.getState).toHaveBeenCalledTimes(1)
+  expect(() => f.host.assertAdmission('not-created')).toThrow('memory_pressure')
+  expect(f.trimCaches).toHaveBeenCalledWith(true)
+  expect(f.acquire).not.toHaveBeenCalled()
+  f.host.stop()
+})
+
+test('foreground reconciliation applies native stops missed by the event subscription', async () => {
+  const f = fixture()
+  await f.persisted(f.snapshot('missed-stop'))
+  await f.host.enableBackground(asAssistantRunId('missed-stop'), true)
+  const lease = (await f.acquire.mock.results[0].value).lease
+  f.host.setVisible(false)
+  f.getState.mockResolvedValueOnce(nativeState({ controls: [{ ...lease, sequence: 1,
+    kind: 'expired', observedAtElapsedMs: 900 }], lastControlSequence: 1 }))
+  f.host.setVisible(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.pause).toHaveBeenCalledWith('missed-stop', 'execution_lease_lost')
+  expect(() => f.host.assertAdmission('missed-stop')).toThrow('execution_lease_lost')
+  expect(f.release).toHaveBeenCalledWith(lease, 'shutdown')
+  f.host.stop()
+})
+
+test('foreground reconciliation fences a missing lease after bounded native stop history has expired', async () => {
+  const f = fixture()
+  await f.persisted(f.snapshot('missing-lease'))
+  await f.host.enableBackground(asAssistantRunId('missing-lease'), true)
+  f.host.setVisible(false)
+  f.getState.mockResolvedValueOnce(nativeState())
+  f.host.setVisible(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.pause).toHaveBeenCalledWith('missing-lease', 'execution_lease_lost')
+  expect(f.release).toHaveBeenCalledTimes(1)
+  expect(jest.getTimerCount()).toBe(0)
+  f.host.stop()
+})
+
+test('reconciles a still-valid native lease without reacquiring or automatically resuming the run', async () => {
+  const f = fixture()
+  await f.persisted(f.snapshot('valid-lease'))
+  await f.host.enableBackground(asAssistantRunId('valid-lease'), true)
+  const lease = (await f.acquire.mock.results[0].value).lease
+  f.host.setVisible(false)
+  f.getState.mockResolvedValueOnce(nativeState({ leases: [lease], controls: [{ ...lease,
+    leaseToken: 'another-native-generation', sequence: 1, kind: 'expired', observedAtElapsedMs: 900 }],
+    lastControlSequence: 1, foregroundServiceRunning: true, wakeLockHeld: true }))
+  f.host.setVisible(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.pause).not.toHaveBeenCalled()
+  expect(f.acquire).toHaveBeenCalledTimes(1)
+  expect(f.release).not.toHaveBeenCalled()
+  expect(() => f.host.assertAdmission('valid-lease')).not.toThrow()
+  f.host.stop()
+})
+
+test('a delayed native state read cannot revoke a replacement lease generation', async () => {
+  const f = fixture()
+  await f.persisted(f.snapshot('replacement'))
+  await f.host.enableBackground(asAssistantRunId('replacement'), true)
+  const oldLease = (await f.acquire.mock.results[0].value).lease
+  const read = deferred<AndroidAgentExecutionState>()
+  f.host.setVisible(false)
+  f.getState.mockImplementationOnce(() => read.promise)
+  f.host.setVisible(true)
+  await f.host.enableBackground(asAssistantRunId('replacement'), false)
+  await f.host.enableBackground(asAssistantRunId('replacement'), true)
+  read.resolve(nativeState({ controls: [{ ...oldLease, sequence: 1, kind: 'expired',
+    observedAtElapsedMs: 900 }], lastControlSequence: 1 }))
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.pause).not.toHaveBeenCalled()
+  expect(f.acquire).toHaveBeenCalledTimes(2)
+  expect(f.release).toHaveBeenCalledTimes(1)
+  expect(() => f.host.assertAdmission('replacement')).not.toThrow()
+  f.host.stop()
+})
+
+test('a same-identity renewal reply cannot hide a native stop discovered during foreground recovery', async () => {
+  const f = fixture()
+  await f.persisted(f.snapshot('renewed-stop'))
+  await f.host.enableBackground(asAssistantRunId('renewed-stop'), true)
+  const lease = (await f.acquire.mock.results[0].value).lease
+  const renewal = deferred<Awaited<ReturnType<typeof f.renew>>>()
+  f.renew.mockImplementationOnce(() => renewal.promise)
+  f.host.setVisible(false)
+  await jest.advanceTimersByTimeAsync(5_000)
+  const read = deferred<AndroidAgentExecutionState>()
+  f.getState.mockImplementationOnce(() => read.promise)
+  f.host.setVisible(true)
+  renewal.resolve({ ok: true, reason: 'renewed', lease: { ...lease, expiresAtElapsedMs: 20_000 } })
+  await jest.advanceTimersByTimeAsync(0)
+  read.resolve(nativeState({ elapsedRealtimeMs: 6_000, controls: [{ ...lease, sequence: 1,
+    kind: 'stop_requested', observedAtElapsedMs: 5_900 }], lastControlSequence: 1 }))
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.pause).toHaveBeenCalledWith('renewed-stop', 'execution_lease_lost')
+  expect(() => f.host.assertAdmission('renewed-stop')).toThrow('execution_lease_lost')
+  expect(f.release).toHaveBeenCalledTimes(1)
+  expect(jest.getTimerCount()).toBe(0)
+  f.host.stop()
+})
+
+test('a read completed after host shutdown cannot apply pressure or create new polling', async () => {
+  const f = fixture()
+  await jest.advanceTimersByTimeAsync(0)
+  const read = deferred<AndroidAgentExecutionState>()
+  f.getState.mockImplementationOnce(() => read.promise)
+  f.host.setVisible(false); f.host.setVisible(true)
+  f.host.stop()
+  read.resolve(nativeState({ pressure: { sequence: 1, level: 'critical', source: 'low_memory',
+    androidTrimLevel: 0, cacheTrimOnly: false, observedAtElapsedMs: 500 } }))
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.trimCaches).not.toHaveBeenCalled()
+  expect(() => f.resources.assertAdmission()).not.toThrow()
+  expect(f.getState).toHaveBeenCalledTimes(2)
+  expect(jest.getTimerCount()).toBe(0)
+})
+
+test('newer live pressure observations outrank a delayed snapshot without clearing a pressure latch', async () => {
+  const f = fixture()
+  await jest.advanceTimersByTimeAsync(0)
+  const read = deferred<AndroidAgentExecutionState>()
+  f.getState.mockImplementationOnce(() => read.promise)
+  f.host.setVisible(false); f.host.setVisible(true)
+  f.pressure({ sequence: 2, level: 'normal', cacheTrimOnly: true })
+  read.resolve(nativeState({ pressure: { sequence: 1, level: 'critical', source: 'low_memory',
+    androidTrimLevel: 0, cacheTrimOnly: false, observedAtElapsedMs: 500 } }))
+  await jest.advanceTimersByTimeAsync(0)
+  expect(() => f.resources.assertAdmission()).not.toThrow()
+  expect(f.trimCaches).not.toHaveBeenCalledWith(true)
+  f.pressure({ sequence: 3, level: 'critical', cacheTrimOnly: false })
+  f.getState.mockResolvedValueOnce(nativeState({ pressure: { ...nativeState().pressure, sequence: 4 } }))
+  f.host.setVisible(false); f.host.setVisible(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(() => f.resources.assertAdmission()).toThrow('memory_pressure')
+  f.host.stop()
+})
+
+test('an explicit retry is not fenced again by the same acknowledged pressure snapshot', async () => {
+  const f = fixture(nativeState({ pressure: { sequence: 1, level: 'critical', source: 'low_memory',
+    androidTrimLevel: 0, cacheTrimOnly: false, observedAtElapsedMs: 500 } }))
+  await jest.advanceTimersByTimeAsync(0)
+  expect(() => f.resources.assertAdmission()).toThrow('memory_pressure')
+  f.host.prepareUserResume()
+  f.host.setVisible(false); f.host.setVisible(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(() => f.resources.assertAdmission()).not.toThrow()
+  expect(f.trimCaches).toHaveBeenCalledTimes(1)
+  expect(f.acquire).not.toHaveBeenCalled()
+  f.host.stop()
+})
+
+test('coalesces repeated foreground checks while a native state read is outstanding', async () => {
+  const f = fixture()
+  await jest.advanceTimersByTimeAsync(0)
+  const read = deferred<AndroidAgentExecutionState>()
+  f.getState.mockImplementationOnce(() => read.promise)
+  for (let index = 0; index < 5; index++) { f.host.setVisible(false); f.host.setVisible(true) }
+  expect(f.getState).toHaveBeenCalledTimes(2)
+  read.resolve(nativeState())
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.getState).toHaveBeenCalledTimes(3)
+  expect(jest.getTimerCount()).toBe(0)
+  f.host.stop()
+})
+
+test('a failed native read does not invent a stop or schedule a retry loop', async () => {
+  const f = fixture()
+  await jest.advanceTimersByTimeAsync(0)
+  f.getState.mockRejectedValueOnce(new Error('Bridge unavailable'))
+  f.host.setVisible(false); f.host.setVisible(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(f.pause).not.toHaveBeenCalled()
+  expect(f.trimCaches).not.toHaveBeenCalled()
+  expect(f.getState).toHaveBeenCalledTimes(2)
+  expect(jest.getTimerCount()).toBe(0)
+  f.host.stop()
+})
 
 test('publishes only aggregate invocation activity, including delegated children and terminal cleanup', async () => {
   const f = fixture()

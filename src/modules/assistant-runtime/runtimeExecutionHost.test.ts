@@ -29,7 +29,7 @@ function fixture(providerGateway: ProviderGateway) {
     lease: { runId, generation, startId: 1, leaseToken: 'token', expiresAtElapsedMs: 15_000 } }))
   const renew = jest.fn(async (lease: AndroidAgentExecutionLease) => ({ ok: true, reason: 'renewed' as const, lease: { ...lease } }))
   const release = jest.fn(async (_lease: AndroidAgentExecutionLease, _reason?: string) => ({ ok: true, reason: 'released' as const }))
-  const port = { isAvailable: () => true, acquire, renew, release,
+  const port = { isAvailable: () => true, getState: async () => ({ available: false, reason: 'unavailable' }), acquire, renew, release,
     subscribeControl: () => () => undefined, subscribeMemoryPressure: () => () => undefined } as unknown as AndroidAgentExecutionPort
   const host = createAssistantExecutionHost({
     port,
