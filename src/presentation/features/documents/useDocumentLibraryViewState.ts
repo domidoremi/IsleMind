@@ -17,6 +17,11 @@ function catalogSummary({ id, title, createdAt, updatedAt }: DocumentSummary): D
   return { id, title, createdAt, updatedAt }
 }
 
+function sameCatalogSummary(document: DocumentSummary, existing: DocumentSummary): boolean {
+  return document.id === existing.id && document.title === existing.title
+    && document.createdAt === existing.createdAt && document.updatedAt === existing.updatedAt
+}
+
 function createViewState(repository: DocumentRepository) {
   let snapshot: DocumentLibrarySnapshot = { documents: [], query: '', hasSnapshot: false, sort: 'updated' }
   let scrollOffset = 0
@@ -29,12 +34,15 @@ function createViewState(repository: DocumentRepository) {
   const setDocuments = (documents: DocumentSummary[]) => {
     const previous = snapshot.documents
     // Focus still re-reads storage, but unchanged summaries keep the derived catalog reusable.
-    if (snapshot.hasSnapshot && previous.length === documents.length && documents.every((document, index) => {
-      const existing = previous[index]
-      return document.id === existing.id && document.title === existing.title
-        && document.createdAt === existing.createdAt && document.updatedAt === existing.updatedAt
-    })) return
-    publish({ ...snapshot, documents: documents.map(catalogSummary), hasSnapshot: true })
+    if (snapshot.hasSnapshot && previous.length === documents.length
+      && documents.every((document, index) => sameCatalogSummary(document, previous[index]))) return
+    // Unchanged rows retain pending save ownership even when another row or the order changes.
+    const previousById = new Map(previous.map(document => [document.id, document]))
+    const summaries = documents.map(document => {
+      const existing = previousById.get(document.id)
+      return existing && sameCatalogSummary(document, existing) ? existing : catalogSummary(document)
+    })
+    publish({ ...snapshot, documents: summaries, hasSnapshot: true })
   }
   return {
     listKey: nextListKey++,
