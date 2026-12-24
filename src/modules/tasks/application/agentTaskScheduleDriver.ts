@@ -40,6 +40,10 @@ export interface AgentTaskScheduleDriver {
    * Explicit callers observe rejection; timer callbacks report through onError. */
   refresh(): Promise<void>
   stop(): void
+  /** Stop admission and wait for the current physical worker before clearing
+   * owned scheduling data. Callers serialize a replacement start with reset;
+   * this does not cancel any admitted Harness run. */
+  stopAndWait(): Promise<void>
   getSnapshot(): AgentTaskScheduleDriverSnapshot
 }
 
@@ -203,6 +207,16 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
     return refresh()
   }
 
+  function stop() {
+    started = false
+    generation += 1
+    requested = false
+    recoveryRequested = false
+    recoveryClaims.clear()
+    clearDeadline()
+    inFlight?.abort()
+  }
+
   return {
     start(value) {
       if (started) return value === foreground ? currentWork() : setForeground(value)
@@ -215,14 +229,11 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
     },
     setForeground,
     refresh,
-    stop() {
-      started = false
-      generation += 1
-      requested = false
-      recoveryRequested = false
-      recoveryClaims.clear()
-      clearDeadline()
-      inFlight?.abort()
+    stop,
+    stopAndWait() {
+      const worker = pending
+      stop()
+      return worker?.promise ?? Promise.resolve()
     },
     getSnapshot() {
       return { phase: !started ? 'inactive' : !foreground ? 'background'
