@@ -1,0 +1,19 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "runtime-boundary-regression-contracts",
+  "createdAtMs": 1798150761262,
+  "audience": "internal",
+  "priority": "routine",
+  "delivery": "none",
+  "category": "fixes",
+  "platforms": [],
+  "files": [
+    "scripts/architecture-boundary-audit.js",
+    "scripts/walking-skeleton-tests.js"
+  ],
+  "texts": {
+    "en": "Keep the navigation boundary gate rejecting a consumer-local copy of the legacy builder even with a valid factory import. Align the walking-skeleton SQLite fixture with the existing tool-turn answer checkpoint barrier; assert every stream checkpoint and the complete persisted terminal output without changing production execution or recovery authority. These are controlled host and source-contract checks, not device or live-service acceptance.",
+    "zh-CN": "导航边界门禁继续拒绝消费者在保留合法工厂导入时本地复制旧 builder。Walking-skeleton SQLite 夹具对齐现有工具回合回答检查点屏障，逐项验证流检查点及完整持久终态输出，不改变生产执行或恢复权限。受控主机和源码契约检查不代表设备或真实服务验收。",
+    "ja": "正しい factory の import があっても、consumer に旧 builder を複製した場合はナビゲーション境界チェックで拒否します。Walking-skeleton の SQLite fixture を既存のツールターン回答チェックポイント方針に合わせ、各ストリームのチェックポイントと保存済みの最終出力を検証します。本番の実行・復旧権限は変更せず、ホストとソース契約の検証を端末・実サービスの検証とは扱いません。"
+  }
+}
