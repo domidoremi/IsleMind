@@ -731,9 +731,9 @@ const requiredContracts = [
       ['src/modules/assistant-runtime/application/assistantConversationReplyStartRuntime.ts', /dependencies\.plainChatHandoffRuntime\.handoff\(\{[^]*?plainChatHandoff\.kind !== 'continue'/],
       ['src/modules/assistant-runtime/application/assistantConversationStreamFailureRuntime.ts', /export function createAssistantConversationStreamFailureRuntime/],
       ['src/modules/assistant-runtime/application/assistantConversationStreamFailureRuntime.ts', /function projectStartFailure\([^]*?dependencies\.recordTrace\(\{[^]*?dependencies\.projectTerminalFailure\(\{[^]*?function projectCompletionFailure\([^]*?dependencies\.getMessage\([^]*?dependencies\.recordTrace\(\{[^]*?includeErrorCode: true[^]*?dependencies\.projectTerminalFailure\(\{/],
-      ['src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts', /let terminalCallbackStarted = false[^]*?if \(terminalCallbackStarted\) \{[^]*?void handle\.done\.catch\(\(\) => undefined\)[^]*?return \{ kind: 'started', handle \}/],
-      ['src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts', /catch \(error\) \{[^]*?if \(terminalCallbackStarted\) \{[^]*?return \{ kind: 'failed', error \}/],
-      ['src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts', /if \(!isCancelled\(input, providerController\)\) input\.completionFailed\(error\)[^]*?if \(!isCancelled\(input, providerController\)\) input\.providerFailed\(error\)/],
+      ['src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts', /let terminalCallbackStarted = false[^]*?if \(!terminalCallbackStarted\) \{\s*dependencies\.setActiveStream\(input\.conversationId,/],
+      ['src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts', /catch \(error\) \{[^]*?if \(!completion\) \{[^]*?await input\.startFailed\(error, isCurrent\)[^]*?return \{ kind: 'failed', error \}[^]*?handle = \{ controller: input\.requestController, done: Promise\.resolve\(\) \}/],
+      ['src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts', /if \(!release\(\)\) return\s*if \(!isCancelled\(input, providerController\)\) return input\.completionFailed\(error, isCurrent\)[^]*?if \(!release\(\)\) return\s*if \(!isCancelled\(input, providerController\)\) \{\s*completion = Promise\.resolve\(input\.providerFailed\(error, isCurrent\)\)/],
       ['src/modules/assistant-runtime/index.ts', /export \* from ['"]\.\/application\/assistantConversationStreamFailureRuntime['"]/],
       ['src/bootstrap/conversationAssistantStreamFailureRuntime.ts', /createAssistantConversationStreamFailureRuntime<[^]*?classifyError: classifyChatError,[^]*?recordTrace\(\{[^]*?sanitizeTrace\(trace\)[^]*?projectTerminalFailure: projectConversationAssistantFailure/],
       ['src/modules/assistant-runtime/application/assistantConversationStreamLifecycleRuntime.ts', /export function createAssistantConversationStreamLifecycleRuntime/],
@@ -758,7 +758,7 @@ const requiredContracts = [
       ['src/bootstrap/conversationAssistantDurableExecutionRuntime.ts', /export function createConversationAssistantDurableExecutionRuntime/],
       ['src/bootstrap/conversationAssistantDurableExecutionRuntime.ts', /input = snapshotRichDispatchInput\(input\)[^]*?contextOutcome = await dependencies\.createContextSnapshot\(applicationSummary\s*\? \{ \.\.\.input, contextPrompt: input\.applicationSummaryBaseContext \?\? '' \} : input\)[^]*?if \(input\.requestController\.signal\.aborted\) return \{ kind: 'terminal', outcome: \{ kind: 'cancelled' \} \}[^]*?dependencies\.durableExecutionRuntime\.start<ProviderDispatchOutcome>/],
       ['src/bootstrap/conversationAssistantDurableExecutionRuntime.ts', /deferFirstRequestCapture: true[^]*?await applicationSummary\(run, workController\.signal,[^]*?await checkpointFirstProviderDispatch\(\{\s*request:\s*canonicalRequest,\s*contextReceipt:\s*selected\.receipt(?:,\s*\.\.\.\(selected\.summaryRecovery\s*\?\s*\{\s*summaryRecovery:\s*selected\.summaryRecovery\s*\}\s*:\s*\{\}\))?,?\s*\}\)[^]*?await dependencies\.providerDispatchRuntime\.dispatchPrepared\(/],
-      ['src/bootstrap/conversationAssistantDurableExecutionRuntime.ts', /async complete\([^]*?await lifecycle\.complete\([^]*?settleActivity\(\{\s*outcome: 'succeeded'/],
+      ['src/bootstrap/conversationAssistantDurableExecutionRuntime.ts', /async complete\([^]*?const finalization = await lifecycle\.complete\([^]*?await checkpointTail[^]*?if \(checkpointFailure\) throw checkpointFailure[^]*?settleActivity\(finalization\.kind === 'completed'\s*\?\s*\{\s*outcome: 'succeeded'[^]*?\}\s*:\s*\{\s*outcome: 'cancelled'\s*\}\)/],
       ['src/bootstrap/conversationAssistantDurableExecutionRuntime.ts', /completionFailed\(error[^]*?providerFailed\(error[^]*?startFailed\(error/],
       ['src/bootstrap/conversationAssistantDurableExecutionRuntime.ts', /export const conversationAssistantDurableExecutionRuntime/],
       ['src/modules/assistant-runtime/index.ts', /export \* from ['"]\.\/application\/assistantConversationFinalizationRuntime['"]/],
@@ -1028,7 +1028,7 @@ const requiredContracts = [
     requiredMarkers: [
       ['src/modules/data-management/index.ts', /export \* from ['"]\.\/contracts['"][\s\S]*?export \* from ['"]\.\/application\/portableDataApplication['"][\s\S]*?export \* from ['"]\.\/application\/portableDataPayload['"][\s\S]*?export \* from ['"]\.\/application\/portableDataReset['"]/],
       ['src/modules/data-management/contracts.ts', /export interface PortableDataPayloadPort[\s\S]*?export interface PortableDataTransferPort[\s\S]*?selectJsonFile/],
-      ['src/modules/data-management/application/portableDataApplication.ts', /dependencies\.payload\.exportJson\(options\)[\s\S]*?dependencies\.transfer\.exportJsonFile\(payload\.json, \{ signal: options\.signal \}\)/],
+      ['src/modules/data-management/application/portableDataApplication.ts', /const \{ signal \} = options[^]*?throwIfAborted\(signal\)[^]*?dependencies\.payload\.exportJson\(options\)[^]*?throwIfAborted\(signal\)[^]*?dependencies\.transfer\.exportJsonFile\(payload\.json, \{ signal \}\)/],
       ['src/modules/data-management/application/portableDataApplication.ts', /if \(options\.signal\?\.aborted\) return cancelledImportResult\(\)[\s\S]*?dependencies\.transfer\.selectJsonFile\(options\)[\s\S]*?if \(!selection\.ok\) return failedImportResult\(selection\.reason\)[\s\S]*?if \(options\.signal\?\.aborted\) return cancelledImportResult\(\)[\s\S]*?dependencies\.payload\.importJson\(selection\.json, options\)[\s\S]*?if \(!result\.ok\) return result[\s\S]*?dependencies\.projections\?\.refresh\(\)[\s\S]*?dependencies\.reportProjectionRefreshFailure/],
       ['src/modules/data-management/application/portableDataApplication.ts', /async clearAllData\(\)(?:: Promise<void>)? \{\s*await dependencies\.payload\.clearAllData\(\)\s*\},/],
       ['src/platform/native/expoPortableDataTransfer.ts', /createExpoPortableDataTransferPort[\s\S]*?DocumentPicker\.getDocumentAsync\(\{[\s\S]*?copyToCacheDirectory: true[\s\S]*?readUtf8ImportFile\(asset\.uri[\s\S]*?finally \{[\s\S]*?deleteTemporaryImportCopy\(asset\.uri, \{ assumeTemporaryCopy: true \}\)/],
@@ -1850,7 +1850,7 @@ const requiredContracts = [
       ['src/modules/tasks/application/conversationTaskActivityRuntime.ts', /export async function requestConversationTaskActivityCancellation/],
       ['src/modules/conversations/application/conversationChatWorkflowReplyStart.ts', /bindConversationTaskCancellation\([\s\S]*?runtime\.cancel\(handle\.runId\)/],
       ['src/bootstrap/conversationReplyStart.ts', /bindConversationTaskActivityCancellation/],
-      ['src/components/chat/conversationTaskState.ts', /requestConversationTaskActivityCancellation/],
+      ['src/components/chat/conversationTaskState.ts', /return cancelConversationTaskActivity\(\{\s*activityId: task\.id,\s*conversationId: task\.conversationId,\s*messageId: task\.messageId,?\s*\}\)/],
       ['src/modules/tasks/index.ts', /export \* from ['"]\.\/application\/conversationTaskActivityRuntime['"]/],
       ['src/modules/integrations/builtInCapabilityContracts.ts', /export const BUILT_IN_CAPABILITY_SERVER_ID/],
       ['src/modules/integrations/builtInCapabilityContracts.ts', /export function getBuiltInCapabilityToolPolicy/],
@@ -2044,7 +2044,7 @@ const requiredContracts = [
       ['src/modules/conversations/application/conversationChatWorkflowReplyStart.ts', /dependencies\.startConversationTaskActivity\([^]*?kind: 'chat-workflow'[^]*?dependencies\.resolveChatWorkflowReply\(\{[^]*?assistantRunId:\s*run\.id[^]*?signal,[^]*?startOrdinaryReply\(conversation\.id\)/],
       ['src/modules/conversations/application/conversationChatWorkflowReplyStart.ts', /kind: 'chat-workflow'/],
       ['src/presentation/features/conversations/conversationReplyDispatchController.ts', /startAssistantReply\(conversation\.id\)[^]*?resolveDecisionContext\(\s*conversation,\s*settings,?\s*\)[^]*?startWorkflowReply\(conversation, normalizedContent, \{[^]*?requestedOutput,[^]*?limits,/],
-      ['src/presentation/features/conversations/conversationMessageController.ts', /const userMessage(?::[^=]+)?\s*=\s*\{[^]*?role: 'user'[^]*?setError\(null\)[^]*?const (\w+) = await dependencies\.store\.commitUserMessage\(\s*input\.conversation\.id,\s*userMessage,?\s*\)[^]*?dispatchLegacyMessage\(\{[^]*?conversation: \1,[^]*?content,[^]*?attachments,[^]*?input\.requestedOutput/],
+      ['src/presentation/features/conversations/conversationMessageController.ts', /const assertRestoreUnchanged = captureConversationRestoreWriteGuard\(\)[^]*?const userMessage(?::[^=]+)?\s*=\s*\{[^]*?role: ['"]user['"][^]*?dependencies\.store\.setError\(null\)[^]*?const (\w+) = await dependencies\.store\.commitUserMessage\(\s*input\.conversation\.id,\s*userMessage,?\s*\)[^]*?const (\w+) = \1\.messages\.filter\(\(?(\w+)\)? => \3\.id === userMessage\.id\)[^]*?if \(\2\.length !== 1 \|\| \2\[0\] !== userMessage\) \{\s*throw new Error\(['"]conversation_user_projection_missing['"]\)\s*\}[^]*?input\.onUserMessageCommitted\?\.\(userMessage\.id\)[^]*?while \(true\) \{\s*const (\w+) = dependencies\.store\.getPendingHistoryRemoval\(input\.conversation\.id\)\s*if \(!\4\) break\s*await \4\s*\}[^]*?assertRestoreUnchanged\(\)\s*assertConversationUnlocked\(input\.conversation\.id\)\s*const (\w+) = dependencies\.store\.getConversation\(input\.conversation\.id\)\s*if \(!\5\?\.messages\.includes\(userMessage\)\) throw new Error\(['"]conversation_user_projection_missing['"]\)[^]*?await dependencies\.dispatchLegacyMessage\(\{\s*conversation: \5,[^]*?content,[^]*?attachments,[^]*?input\.requestedOutput/],
       ['src/bootstrap/conversationReplyStart.ts', /createChatWorkflowRuntime: createChatWorkflowRuntime/],
       ['src/bootstrap/conversationReplyStart.ts', /return runtime\.start\(\{[^]*?cancellationSignal: controller\.signal/],
       ['src/bootstrap/conversationReplyStart.ts', /listConversationToolManifests\(\)[^]*?projection: async event => \{[^]*?event\.run\.id !== runId[^]*?if \(!projection\) \{[^]*?createPlainChatProjection\(\{\s*conversation,\s*assistantMessageId,\s*provider\s*\}, \(\) => undefined, ownsProjection\)/],
@@ -2057,7 +2057,9 @@ const requiredContracts = [
       ['src/presentation/features/conversations/conversationMessageRuntimeBinding.ts', /export async function startConfirmedConversationWorkflowReplyRuntime/],
       ['src/presentation/features/conversations/conversationActionConfirmationController.ts', /export function createConversationActionConfirmationController/],
       ['src/presentation/features/conversations/conversationActionConfirmationController.ts', /await dependencies\.startWorkflowReply\(/],
-      ['src/presentation/features/conversations/conversationActionConfirmationController.ts', /listToolManifests\(\)[^]*?await dependencies\.stopConversation\(conversationId\)[^]*?if \(signal\?\.aborted\) return false[^]*?const stoppedConversation = dependencies\.getConversation\(conversationId\)[^]*?sameConfirmationTarget\(initial, stopped\)[^]*?dependencies\.removeMessage[^]*?sameJsonValue\(initial\.remainingMessages, nextConversation\.messages\)[^]*?const limits = dependencies\.getRunLimits\(\)[^]*?startWorkflowReply\([^]*?explicitToolRequest:\s*initial\.request,[^]*?limits,[^]*?userConfirmed:\s*true/],
+      ['src/presentation/features/conversations/conversationActionConfirmationController.ts', /const isCurrent = \(\) => !signal\?\.aborted && \(isStoreCurrent\?\.\(\) \?\? true\)[^]*?listToolManifests\(\)[^]*?await dependencies\.stopConversation\(conversationId\)[^]*?if \(!isCurrent\(\)\) return false[^]*?const stoppedConversation = dependencies\.getConversation\(conversationId\)[^]*?sameConfirmationTarget\(initial, stopped\)/],
+      ['src/presentation/features/conversations/conversationActionConfirmationController.ts', /const onReplyProjected = \(responseMessageId(?:: string)?\) => \{[^]*?if \(!isCurrent\(\) \|\| consumed\) return false[^]*?sameConfirmationTarget\(initial, target\)[^]*?dependencies\.removeMessage\(conversationId, initial\.assistantMessage\.id\)[^]*?sameJsonValue\(initial\.remainingMessages, next\.messages\.filter\(message => message\.id !== responseMessageId\)\)[^]*?consumed = true/],
+      ['src/presentation/features/conversations/conversationActionConfirmationController.ts', /const limits = dependencies\.getRunLimits\(\)[^]*?if \(!isCurrent\(\)\) return false[^]*?await dependencies\.startWorkflowReply\([^]*?explicitToolRequest:\s*initial\.request,[^]*?limits,[^]*?userConfirmed:\s*true,[^]*?\}, \{ canStart, onReplyProjected \}\)[^]*?return consumed/],
       ['src/presentation/features/conversations/conversationActionConfirmationController.ts', /pendingAction: snapshotJsonValue\(pendingAction\)[^]*?request: snapshotJsonValue\(request\)/],
       ['src/presentation/features/conversations/conversationControlController.ts', /(?:startAssistantReplyAfterHistoryProjection\(conversationId, messageId\)[^]*?reportReplyStartFailure\(kind, error\)|startAssistantReplyAfterHistoryProjection\(conversationId\)[^]*?reportReplyStartFailure\('retry', error\)[^]*?startAssistantReplyAfterHistoryProjection\(conversationId\)[^]*?reportReplyStartFailure\('regenerate', error\))/],
       ['src/modules/conversations/application/conversationStorePersistence.ts', /export interface ConversationStorePersistencePort \{[^}]*?\bloadHistoryPage(?:\(input\?: ConversationHistoryPageInput\): Promise<ConversationHistoryPage>|:\s*ConversationHistoryPageReader\[['"]loadHistoryPage['"]\])[^}]*?\bloadRecord:\s*ConversationRepository\[['"]loadRecord['"]\][^}]*?saveRecord\(conversation: Conversation\)[^}]*?replaceRecords\(conversations: readonly Conversation\[\]\)[^}]*?readActiveSelection\(\)[^}]*?writeActiveSelection\(conversationId: string \| null\)/],
@@ -2170,12 +2172,13 @@ const requiredContracts = [
       ['src/bootstrap/mcpExecutionRuntime.ts', /export type McpCallResult = ExternalToolExecutionResult/],
       ['src/modules/integrations/mcpToolAdapter.ts', /export function normalizeMcpToolExecutionResult/],
       ['src/modules/integrations/mcpToolAdapter.ts', /const MCP_SECRET_PATTERNS: RegExp\[\]/],
-      ['src/modules/integrations/mcpClientAdapter.ts', /createMcpToolAdapter\([\s\S]*createMcpHttpToolClient\(\s*httpServer,\s*httpClient(?:\s*\)|\s*,)/],
-      ['src/modules/integrations/mcpClientAdapter.ts', /adapter\.execute\([\s\S]*signal: input\.signal/],
+      ['src/modules/integrations/mcpClientAdapter.ts', /createMcpToolAdapter\([^]*?createMcpHttpToolClient\(\s*httpServer,\s*(?:httpClient|client)(?:\s*\)|\s*,)/],
+      ['src/modules/integrations/mcpClientAdapter.ts', /const operation = beginOperation\(input\.server, input\.signal\)[^]*?const \{ client, controller: \{ signal \} \} = operation[^]*?adapter\.execute\([^]*?\}, \{ signal \}\)[^]*?throwIfAborted\(signal\)/],
       ['src/modules/integrations/mcpClientAdapter.ts', /discover\(server: McpClientServer, options\?: McpClientOperationOptions\)/],
-      ['src/modules/integrations/mcpClientAdapter.ts', /list\(server, 'tools\/list', options\.signal\)/],
-      ['src/modules/integrations/mcpClientAdapter.ts', /list\(server, 'resources\/list', options\.signal\)/],
-      ['src/modules/integrations/mcpClientAdapter.ts', /list\(server, 'prompts\/list', options\.signal\)/],
+      ['src/modules/integrations/mcpClientAdapter.ts', /const operation = beginOperation\(server, options\.signal\)[^]*?const \{ client, controller: \{ signal: ownerSignal \} \} = operation[^]*?const signal = AbortSignal\.any\(\[ownerSignal, listFailure\.signal\]\)[^]*?const listOptions = \{ signal, ownerSignal \}/],
+      ['src/modules/integrations/mcpClientAdapter.ts', /list\(client, 'tools\/list', listOptions\)/],
+      ['src/modules/integrations/mcpClientAdapter.ts', /list\(client, 'resources\/list', listOptions\)/],
+      ['src/modules/integrations/mcpClientAdapter.ts', /list\(client, 'prompts\/list', listOptions\)/],
       ['src/modules/integrations/mcpClientAdapter.ts', /signal\.reason !== undefined/],
       ['src/modules/integrations/mcpExecutionApplicationPolicy.ts', /export function createMcpExecutionApplicationPolicy/],
       ['src/modules/integrations/mcpExecutionApplicationPolicy.ts', /signal: input\.signal \?\? new AbortController\(\)\.signal/],
@@ -4689,6 +4692,16 @@ const chatWorkspaceExtractionContracts = [
       'AssistantNavigationScrollOptions',
       'MessageScrollViewport',
       'buildAssistantNavigationItems',
+      'createAssistantNavigationItemsBuilder',
+      'buildMessageScrollViewport',
+      'createEmptyMessageScrollViewport',
+      'shouldReplaceMessageScrollViewport',
+    ],
+    consumerHelpers: [
+      'AssistantNavigationItem',
+      'AssistantNavigationScrollOptions',
+      'MessageScrollViewport',
+      'createAssistantNavigationItemsBuilder',
       'buildMessageScrollViewport',
       'createEmptyMessageScrollViewport',
       'shouldReplaceMessageScrollViewport',
@@ -5457,10 +5470,269 @@ if (require.main === module) {
     runArchitectureBoundaryAuditSelfTest()
     return
   }
+  if (process.argv.includes('--self-test-current-boundaries')) {
+    runArchitectureBoundaryCurrentBoundariesSelfTest()
+    return
+  }
   const result = collectArchitectureBoundaryAudit(root)
   const output = writeArchitectureBoundaryAuditResult(result)
   console.log(JSON.stringify({ ...result, output: relative(root, output) }, null, 2))
   if (result.summary.blockingIssues > 0) process.exit(1)
+}
+
+function assertArchitectureBoundarySelfTestBaseline(result) {
+  assert.equal(result.schema, 'islemind.architecture-boundary-audit.v1', 'architecture audit self-test keeps the public schema stable')
+  assert.equal(result.summary.checks, 14, 'architecture audit self-test includes the agentic workflow, toolchain runtime, ChatWorkspace extraction, types barrel, and review budget checks')
+  assert.equal(
+    result.summary.blockingIssues,
+    8,
+    `architecture audit self-test requires UI/report-policy network, grouped UI data-store, types barrel, provider presentation budget, and production matrix blockers; got ${result.blockingIssues.map((item) => `${item.checkId}:${item.issue}`).join(' | ')}`
+  )
+  assert.equal(result.summary.reviewFindings, 1, 'architecture audit self-test keeps provider presentation evidence explicit')
+  const agenticContractCheck = result.checks.find((check) => check.id === 'agentic-workflow-engine-boundary')
+  assert.equal(agenticContractCheck?.status, 'passed', 'architecture audit self-test keeps agentic workflow trace and recovery markers complete')
+}
+
+function runCurrentArchitectureBoundaryShapeChecks(tempRoot) {
+  const currentBoundaryShapeNegativeCases = [
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('projectedUserMessages.length !== 1', 'projectedUserMessages.length === 0'),
+      message: 'a durable user turn must have exactly one committed projection',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace(' || projectedUserMessages[0] !== userMessage', ''),
+      message: 'the committed projection must preserve the submitted message object',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('      input.onUserMessageCommitted?.(userMessage.id)\n', '').replace(
+        '      const projectedUserMessages =',
+        '      input.onUserMessageCommitted?.(userMessage.id)\n      const projectedUserMessages =',
+      ),
+      message: 'commit acknowledgement must follow committed-projection validation',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('      input.onUserMessageCommitted?.(userMessage.id)\n', '').replace(
+        '      assertRestoreUnchanged()\n      assertConversationUnlocked(input.conversation.id)\n      const current',
+        '      input.onUserMessageCommitted?.(userMessage.id)\n      assertRestoreUnchanged()\n      assertConversationUnlocked(input.conversation.id)\n      const current',
+      ),
+      message: 'history-removal failure must not suppress an already durable commit acknowledgement',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('await removal', 'void removal'),
+      message: 'reply dispatch must await the queued history removal',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('      const current = dependencies.store.getConversation(input.conversation.id)\n', '').replace(
+        '      while (true) {',
+        '      const current = dependencies.store.getConversation(input.conversation.id)\n      while (true) {',
+      ),
+      message: 'reply dispatch must re-read the conversation after history removal',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace(
+        '      assertRestoreUnchanged()\n      assertConversationUnlocked(input.conversation.id)\n      const current',
+        '      assertConversationUnlocked(input.conversation.id)\n      const current',
+      ),
+      message: 'reply dispatch must retain the post-removal restore-write guard',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace(
+        '      assertRestoreUnchanged()\n      assertConversationUnlocked(input.conversation.id)\n      const current',
+        '      assertRestoreUnchanged()\n      const current',
+      ),
+      message: 'reply dispatch must retain the post-removal conversation-lock guard',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('current?.messages.includes(userMessage)', 'current?.messages.some(message => message.id === userMessage.id)'),
+      message: 'the re-read conversation must contain the submitted message object rather than only its ID',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationMessageController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('conversation: current,', 'conversation: committed,'),
+      message: 'legacy dispatch must consume the re-read conversation instead of the stale commit receipt',
+    },
+    {
+      relativePath: 'src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts',
+      checkId: 'context-pipeline-boundary',
+      mutate: source => source.replace('if (!terminalCallbackStarted) {', 'if (true) {'),
+      message: 'terminal callbacks must prevent active-stream republication',
+    },
+    {
+      relativePath: 'src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts',
+      checkId: 'context-pipeline-boundary',
+      mutate: source => source.replace('if (!completion) {', 'if (terminalCallbackStarted) {'),
+      message: 'late dispatch rejection must preserve an accepted terminal callback',
+    },
+    {
+      relativePath: 'src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts',
+      checkId: 'context-pipeline-boundary',
+      mutate: source => source.replace(
+        'if (!isCancelled(input, providerController)) return input.completionFailed(error, isCurrent)',
+        'return input.completionFailed(error, isCurrent)',
+      ),
+      message: 'completion-failure projection must keep cancellation and owner guards',
+    },
+    {
+      relativePath: 'src/bootstrap/conversationAssistantDurableExecutionRuntime.ts',
+      checkId: 'context-pipeline-boundary',
+      mutate: source => source.replace("finalization.kind === 'completed'", 'true'),
+      message: 'durable success must depend on the finalization outcome',
+    },
+    {
+      relativePath: 'src/modules/data-management/application/portableDataApplication.ts',
+      checkId: 'migration-recovery-boundary',
+      mutate: source => source.replace('exportJsonFile(payload.json, { signal })', 'exportJsonFile(payload.json, { signal: undefined })'),
+      message: 'portable export must forward the selected cancellation signal',
+    },
+    {
+      relativePath: 'src/components/chat/conversationTaskState.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('return cancelConversationTaskActivity({', 'return requestConversationTaskActivityCancellation({'),
+      message: 'Chat task cancellation must use the identity-preserving settlement facade',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationActionConfirmationController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('!signal?.aborted', 'true'),
+      message: 'confirmation ownership must retain the caller cancellation signal',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationActionConfirmationController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('if (!target || !sameConfirmationTarget(initial, target)) return false', 'if (!target) return false'),
+      message: 'projecting the replacement reply must revalidate the consent target',
+    },
+    {
+      relativePath: 'src/presentation/features/conversations/conversationActionConfirmationController.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('}, { canStart, onReplyProjected })', '})'),
+      message: 'confirmation startup must retain the projection handshake',
+    },
+    {
+      relativePath: 'src/modules/integrations/mcpClientAdapter.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('createMcpHttpToolClient(', 'createOtherTransport('),
+      message: 'MCP execution must remain behind the HTTP tool adapter',
+    },
+    {
+      relativePath: 'src/modules/integrations/mcpClientAdapter.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('adapter.execute({}, { signal })', 'adapter.execute({}, { signal: input.signal })'),
+      message: 'MCP execution must use the operation-owned signal',
+    },
+    {
+      relativePath: 'src/modules/integrations/mcpClientAdapter.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('AbortSignal.any([ownerSignal, listFailure.signal])', 'ownerSignal'),
+      message: 'MCP discovery must retain owned cancellation and sibling-failure cancellation',
+    },
+    ...['tools', 'resources', 'prompts'].map(kind => ({
+      relativePath: 'src/modules/integrations/mcpClientAdapter.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace(
+        `list(client, '${kind}/list', listOptions)`,
+        `list(client, '${kind}/list', { signal: options.signal })`,
+      ),
+      message: `MCP ${kind} discovery must use the owned client and list options`,
+    })),
+    {
+      relativePath: 'src/modules/integrations/mcpClientAdapter.ts',
+      checkId: 'agentic-workflow-engine-boundary',
+      mutate: source => source.replace('discover(server: McpClientServer, options?: McpClientOperationOptions)', 'discover(server: McpClientServer)'),
+      message: 'the public MCP discovery interface must keep operation options',
+    },
+    {
+      relativePath: 'src/components/chat/messageListNavigation.ts',
+      checkId: 'chat-workspace-extraction-boundary',
+      issue: 'must export buildAssistantNavigationItems',
+      mutate: source => source.replace('export function buildAssistantNavigationItems()', 'function buildAssistantNavigationItems()'),
+      message: 'the extracted navigation helper must preserve its existing public builder export',
+    },
+    {
+      relativePath: 'src/components/chat/messageListNavigation.ts',
+      checkId: 'chat-workspace-extraction-boundary',
+      issue: 'must export createAssistantNavigationItemsBuilder',
+      mutate: source => source.replace('export function createAssistantNavigationItemsBuilder()', 'function createAssistantNavigationItemsBuilder()'),
+      message: 'the extracted navigation helper must export its current builder factory',
+    },
+    {
+      relativePath: 'src/components/chat/chatMessageListScrollState.ts',
+      checkId: 'chat-workspace-extraction-boundary',
+      issue: 'must import createAssistantNavigationItemsBuilder',
+      mutate: source => source.replace('createAssistantNavigationItemsBuilder, buildMessageScrollViewport', 'buildMessageScrollViewport'),
+      message: 'the scrolling controller must import the extracted navigation builder factory',
+    },
+  ]
+  for (const testCase of currentBoundaryShapeNegativeCases) {
+    const fixturePath = path.join(tempRoot, testCase.relativePath)
+    const original = fs.readFileSync(fixturePath, 'utf8')
+    const mutated = testCase.mutate(original)
+    assert.notEqual(mutated, original, `architecture audit self-test mutation applies: ${testCase.message}`)
+    try {
+      fs.writeFileSync(fixturePath, mutated, 'utf8')
+      const mutatedResult = collectArchitectureBoundaryAudit(tempRoot)
+      assert.ok(mutatedResult.blockingIssues.some(item => item.checkId === testCase.checkId
+        && item.issue.includes(testCase.issue ?? testCase.relativePath)
+        && (testCase.issue || item.issue.includes('Missing required marker'))),
+      `architecture audit self-test blocks: ${testCase.message}`)
+    } finally {
+      fs.writeFileSync(fixturePath, original, 'utf8')
+    }
+  }
+  return currentBoundaryShapeNegativeCases.length
+}
+
+function runArchitectureBoundaryCurrentBoundariesSelfTest() {
+  const startedAt = Date.now()
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'islemind-architecture-current-boundaries-'))
+  let negativeCases
+  let fixtureChecks
+  try {
+    writeArchitectureBoundarySelfTestFixture(tempRoot)
+    fs.writeFileSync(path.join(tempRoot, 'src', 'components', 'settings', 'ProviderFixture.test.tsx'), 'const provider = { type: "openai" }\n')
+    const result = collectArchitectureBoundaryAudit(tempRoot)
+    assertArchitectureBoundarySelfTestBaseline(result)
+    for (const checkId of [
+      'context-pipeline-boundary',
+      'agentic-workflow-engine-boundary',
+      'migration-recovery-boundary',
+      'chat-workspace-extraction-boundary',
+    ]) {
+      assert.equal(result.checks.find(check => check.id === checkId)?.status, 'passed',
+        `current-boundary self-test keeps the positive ${checkId} fixture complete`)
+    }
+    fixtureChecks = result.summary.checks
+    negativeCases = runCurrentArchitectureBoundaryShapeChecks(tempRoot)
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+    assert.equal(fs.existsSync(tempRoot), false, 'current-boundary self-test cleans its synthetic fixture directory')
+  }
+  console.log(JSON.stringify({
+    passed: true,
+    positiveBoundaryChecks: 4,
+    negativeCases,
+    fixtureChecks,
+    elapsedMs: Date.now() - startedAt,
+  }))
 }
 
 function runArchitectureBoundaryAuditSelfTest() {
@@ -5477,16 +5749,9 @@ function runArchitectureBoundaryAuditSelfTest() {
     )
     const result = collectArchitectureBoundaryAudit(tempRoot)
 
-    assert.equal(result.schema, 'islemind.architecture-boundary-audit.v1', 'architecture audit self-test keeps the public schema stable')
-    assert.equal(result.summary.checks, 14, 'architecture audit self-test includes the agentic workflow, toolchain runtime, ChatWorkspace extraction, types barrel, and review budget checks')
-    assert.equal(
-      result.summary.blockingIssues,
-      8,
-      `architecture audit self-test requires UI/report-policy network, grouped UI data-store, types barrel, provider presentation budget, and production matrix blockers; got ${result.blockingIssues.map((item) => `${item.checkId}:${item.issue}`).join(' | ')}`
-    )
-    assert.equal(result.summary.reviewFindings, 1, 'architecture audit self-test keeps provider presentation evidence explicit')
-    const agenticContractCheck = result.checks.find((check) => check.id === 'agentic-workflow-engine-boundary')
-    assert.equal(agenticContractCheck?.status, 'passed', 'architecture audit self-test keeps agentic workflow trace and recovery markers complete')
+    assertArchitectureBoundarySelfTestBaseline(result)
+
+    runCurrentArchitectureBoundaryShapeChecks(tempRoot)
 
     const firstDispatchFile = 'src/bootstrap/conversationAssistantDurableExecutionRuntime.ts'
     const firstDispatchPath = path.join(tempRoot, firstDispatchFile)
@@ -12169,10 +12434,10 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
     [
       'src/components/chat/conversationTaskState.ts',
       [
-        "import { finishConversationTaskActivity, listConversationTaskActivities, requestConversationTaskActivityCancellation, subscribeConversationTaskActivities } from '@/modules/tasks'",
+        "import { cancelConversationTaskActivity, listConversationTaskActivities, subscribeConversationTaskActivities } from '@/modules/tasks'",
         'export interface ConversationTaskStatusState { conversationTasks: unknown[]; activeConversationTasks: unknown[] }',
         'export function useConversationTaskStatus() { listConversationTaskActivities(); subscribeConversationTaskActivities(() => listConversationTaskActivities()); return { conversationTasks: [], activeConversationTasks: [] } }',
-        'export function cancelConversationTask({ task }) { requestConversationTaskActivityCancellation(task); finishConversationTaskActivity(task.id, "cancelled", { metadata: { reason: "user_stopped" } }) }',
+        'export async function cancelConversationTask({ task }) { return cancelConversationTaskActivity({ activityId: task.id, conversationId: task.conversationId, messageId: task.messageId }) }',
       ].join('\n'),
     ],
     [
@@ -12211,6 +12476,7 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
         'export interface AssistantNavigationScrollOptions {}',
         'export interface MessageScrollViewport {}',
         'export function buildAssistantNavigationItems() {}',
+        'export function createAssistantNavigationItemsBuilder() { return buildAssistantNavigationItems }',
         'export function buildMessageScrollViewport() {}',
         'export function createEmptyMessageScrollViewport() {}',
         'export function getMessageItemType() {}',
@@ -12221,12 +12487,13 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
       'src/components/chat/chatMessageListScrollState.ts',
       [
         "import { AUTO_SCROLL_DELAY_MS, CONVERSATION_NAVIGATION_IDLE_HIDE_DELAY_MS, CONVERSATION_NAVIGATION_INTERACTION_HIDE_DELAY_MS, CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS, MESSAGE_LIST_MOMENTUM_ELIGIBILITY_MS, MESSAGE_LIST_TOUCH_PAGER_GESTURE_RELEASE_DELAY_MS, USER_SCROLL_PAUSE_THRESHOLD } from './chatWorkspaceConstants'",
-        "import { buildAssistantNavigationItems, buildMessageScrollViewport, createEmptyMessageScrollViewport, shouldReplaceMessageScrollViewport, type AssistantNavigationItem, type AssistantNavigationScrollOptions, type MessageScrollViewport } from './messageListNavigation'",
+        "import { createAssistantNavigationItemsBuilder, buildMessageScrollViewport, createEmptyMessageScrollViewport, shouldReplaceMessageScrollViewport, type AssistantNavigationItem, type AssistantNavigationScrollOptions, type MessageScrollViewport } from './messageListNavigation'",
         'export function useChatMessageListScrollController() {',
         '  const item = {} as AssistantNavigationItem',
         '  const options = {} as AssistantNavigationScrollOptions',
         '  const viewport = {} as MessageScrollViewport',
-        '  buildAssistantNavigationItems([]); buildMessageScrollViewport(1, 1, 1, USER_SCROLL_PAUSE_THRESHOLD); createEmptyMessageScrollViewport(); shouldReplaceMessageScrollViewport(viewport, viewport)',
+        '  const buildNavigationItems = createAssistantNavigationItemsBuilder()',
+        '  buildNavigationItems([]); buildMessageScrollViewport(1, 1, 1, USER_SCROLL_PAUSE_THRESHOLD); createEmptyMessageScrollViewport(); shouldReplaceMessageScrollViewport(viewport, viewport)',
         '  return { item, options, viewport, timing: [AUTO_SCROLL_DELAY_MS, CONVERSATION_NAVIGATION_IDLE_HIDE_DELAY_MS, CONVERSATION_NAVIGATION_INTERACTION_HIDE_DELAY_MS, CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS, MESSAGE_LIST_MOMENTUM_ELIGIBILITY_MS, MESSAGE_LIST_TOUCH_PAGER_GESTURE_RELEASE_DELAY_MS] }',
         '}',
       ].join('\n'),
@@ -13221,8 +13488,12 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
         'input.modelOperationSession',
         'continueProviderTurns({',
         'async complete() {',
-        'await lifecycle.complete()',
-        "settleActivity({ outcome: 'succeeded' })",
+        'const finalization = await lifecycle.complete()',
+        'await checkpointTail',
+        'if (checkpointFailure) throw checkpointFailure',
+        "settleActivity(finalization.kind === 'completed'",
+        "  ? { outcome: 'succeeded', outputText: finalization.output }",
+        "  : { outcome: 'cancelled' })",
         '}',
         'completionFailed(error) {}',
         'providerFailed(error) {}',
@@ -13581,24 +13852,52 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
         "export interface Cancelled { readonly kind: 'cancelled' }",
         "export interface Failed { readonly kind: 'failed' }",
         'export function createAssistantConversationProviderStreamingRuntime(dependencies) {',
-        '  let terminalCallbackStarted = false',
-        '  dependencies.setActiveStream(input.conversationId, { controller: input.requestController })',
-        '  dependencies.dispatch(input.request)',
-        '  if (!isCancelled(input, providerController)) input.completionFailed(error)',
-        '  if (!isCancelled(input, providerController)) input.providerFailed(error)',
-        '  if (terminalCallbackStarted) {',
-        '    void handle.done.catch(() => undefined)',
-        "    return { kind: 'started', handle }",
-        '  }',
-        '  handle.controller.abort()',
-        '  void handle.done.catch(() => undefined)',
-        "  return { kind: 'cancelled' }",
-        '  void handle.done.then(settle, settle)',
-        '  catch (error) {',
-        '    if (terminalCallbackStarted) {',
-        "      return { kind: 'failed', error }",
+        '  return { async start(input) {',
+        '    let terminalCallbackStarted = false',
+        '    let completion',
+        '    let handle',
+        '    let providerController',
+        '    dependencies.setActiveStream(input.conversationId, { controller: input.requestController })',
+        '    try {',
+        '      handle = await dependencies.dispatch(input.request, undefined, result => {',
+        '        if (terminalCallbackStarted) return',
+        '        terminalCallbackStarted = true',
+        '        completion = input.complete(result, { isCurrent }).catch(error => {',
+        '          if (!release()) return',
+        '          if (!isCancelled(input, providerController)) return input.completionFailed(error, isCurrent)',
+        '        })',
+        '      }, error => {',
+        '        if (terminalCallbackStarted) return',
+        '        terminalCallbackStarted = true',
+        '        if (!release()) return',
+        '        if (!isCancelled(input, providerController)) {',
+        '          completion = Promise.resolve(input.providerFailed(error, isCurrent))',
+        '        }',
+        '      })',
+        '    } catch (error) {',
+        '      if (!completion) {',
+        '        const released = release()',
+        '        const cancelled = terminalCallbackStarted || !released || isCancelled(input, providerController)',
+        '        terminalCallbackStarted = true',
+        "        if (cancelled) return { kind: 'cancelled' }",
+        '        await input.startFailed(error, isCurrent)',
+        "        return { kind: 'failed', error }",
+        '      }',
+        '      handle = { controller: input.requestController, done: Promise.resolve() }',
         '    }',
-        '  }',
+        '    providerController = handle.controller',
+        '    if (isCancelled(input, providerController)) {',
+        '      handle.controller.abort()',
+        '      void handle.done.catch(() => undefined)',
+        "      return { kind: 'cancelled' }",
+        '    }',
+        '    if (!terminalCallbackStarted) {',
+        '      dependencies.setActiveStream(input.conversationId, { controller: handle.controller })',
+        '    }',
+        '    const settle = () => { terminalCallbackStarted = true; release(); retire() }',
+        '    void handle.done.then(settle, settle)',
+        "    return { kind: 'started', handle }",
+        '  } }',
         '}',
       ].join('\n'),
     ],
@@ -13885,8 +14184,11 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
         'export function createPortableDataApplication(dependencies) {',
         '  return {',
         '    async exportToJsonFileDetailed(options = {}) {',
+        '      const { signal } = options',
+        '      throwIfAborted(signal)',
         '      const payload = await dependencies.payload.exportJson(options)',
-        '      return dependencies.transfer.exportJsonFile(payload.json, { signal: options.signal })',
+        '      throwIfAborted(signal)',
+        '      return dependencies.transfer.exportJsonFile(payload.json, { signal })',
         '    },',
         '    async importFromJsonFileDetailed(options = {}) {',
         '      if (options.signal?.aborted) return cancelledImportResult()',
@@ -15054,12 +15356,33 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
     [
       'src/modules/integrations/mcpClientAdapter.ts',
         [
-          'createMcpToolAdapter({}, createMcpHttpToolClient(httpServer, httpClient, requestHeaders))',
-          'adapter.execute({}, { signal: input.signal })',
-          'discover(server: McpClientServer, options?: McpClientOperationOptions)',
-          "list(server, 'tools/list', options.signal)",
-          "list(server, 'resources/list', options.signal)",
-          "list(server, 'prompts/list', options.signal)",
+          'export interface McpClientAdapter { discover(server: McpClientServer, options?: McpClientOperationOptions): Promise<unknown> }',
+          'export function createMcpClientAdapter() { return {',
+          '  async discover(server, options = {}) {',
+          '    const operation = beginOperation(server, options.signal)',
+          '    const { client, controller: { signal: ownerSignal } } = operation',
+          '    try {',
+          '      const listFailure = new AbortController()',
+          '      const signal = AbortSignal.any([ownerSignal, listFailure.signal])',
+          '      const listOptions = { signal, ownerSignal }',
+          '      return await Promise.all([',
+          "        list(client, 'tools/list', listOptions),",
+          "        list(client, 'resources/list', listOptions),",
+          "        list(client, 'prompts/list', listOptions),",
+          '      ])',
+          '    } finally { operation.release() }',
+          '  },',
+          '  async executeTool(input) {',
+          '    const operation = beginOperation(input.server, input.signal)',
+          '    const { client, controller: { signal } } = operation',
+          '    try {',
+          '      const adapter = createMcpToolAdapter({}, createMcpHttpToolClient(httpServer, client, requestHeaders))',
+          '      const result = await adapter.execute({}, { signal })',
+          '      throwIfAborted(signal)',
+          '      return result',
+          '    } finally { operation.release() }',
+          '  },',
+          '} }',
           'if (signal.reason !== undefined) throw signal.reason',
         ].join('\n'),
       ],
@@ -15940,10 +16263,43 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
         '  content: string',
         '}',
         'export function createConversationMessageController(dependencies) {',
-        "const userMessage = { role: 'user', content }",
-        'dependencies.store.setError(null)',
-        'const committed = await dependencies.store.commitUserMessage(input.conversation.id, userMessage)',
-        'dependencies.dispatchLegacyMessage({ conversation: committed, content, attachments, requestedOutput: input.requestedOutput })',
+        '  return { async send(input) {',
+        '      const assertRestoreUnchanged = captureConversationRestoreWriteGuard()',
+        '      assertRestoreUnchanged()',
+        '      assertConversationUnlocked(input.conversation.id)',
+        '      const content = input.content',
+        '      const attachments = input.attachments ?? []',
+        '      const userMessage: Message = {',
+        '        id: input.draftSubmissionId ?? dependencies.createMessageId(),',
+        "        role: 'user',",
+        '        content,',
+        '        attachments,',
+        '        timestamp: dependencies.now(),',
+        "        status: 'done',",
+        '      }',
+        '      dependencies.store.setError(null)',
+        '      const committed = await dependencies.store.commitUserMessage(input.conversation.id, userMessage)',
+        '      const projectedUserMessages = committed.messages.filter((message) => message.id === userMessage.id)',
+        '      if (projectedUserMessages.length !== 1 || projectedUserMessages[0] !== userMessage) {',
+        "        throw new Error('conversation_user_projection_missing')",
+        '      }',
+        '      input.onUserMessageCommitted?.(userMessage.id)',
+        '      while (true) {',
+        '        const removal = dependencies.store.getPendingHistoryRemoval(input.conversation.id)',
+        '        if (!removal) break',
+        '        await removal',
+        '      }',
+        '      assertRestoreUnchanged()',
+        '      assertConversationUnlocked(input.conversation.id)',
+        '      const current = dependencies.store.getConversation(input.conversation.id)',
+        "      if (!current?.messages.includes(userMessage)) throw new Error('conversation_user_projection_missing')",
+        '      await dependencies.dispatchLegacyMessage({',
+        '        conversation: current,',
+        '        content,',
+        '        attachments,',
+        '        ...(input.requestedOutput !== undefined ? { requestedOutput: input.requestedOutput } : {}),',
+        '      })',
+        '  } }',
         '}',
       ].join('\n'),
     ],
@@ -16065,21 +16421,39 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
       'src/presentation/features/conversations/conversationActionConfirmationController.ts',
       [
         'export function createConversationActionConfirmationController(dependencies) {',
-        '  return { async confirm() {',
+        '  return { async confirm(conversationId, assistantMessageId, signal, isStoreCurrent) {',
+        '    const isCurrent = () => !signal?.aborted && (isStoreCurrent?.() ?? true)',
         '    const pendingActionSnapshot = { pendingAction: snapshotJsonValue(pendingAction), request: snapshotJsonValue(request) }',
         '    await dependencies.listToolManifests()',
         '    await dependencies.stopConversation(conversationId)',
-        '    if (signal?.aborted) return false',
+        '    if (!isCurrent()) return false',
         '    const stoppedConversation = dependencies.getConversation(conversationId)',
         '    if (!sameConfirmationTarget(initial, stopped)) return false',
-        '    dependencies.removeMessage(conversationId, assistantMessageId)',
-        '    if (!sameJsonValue(initial.remainingMessages, nextConversation.messages)) return false',
+        '    const nextConversation = { ...stoppedConversation, messages: stoppedConversation.messages.filter(message => message.id !== assistantMessageId) }',
+        '    const canStart = () => isCurrent() && sameConfirmationTarget(initial, readTarget(dependencies.getConversation(conversationId), assistantMessageId))',
+        '    let consumed = false',
+        '    const onReplyProjected = (responseMessageId: string) => {',
+        '      if (!isCurrent() || consumed) return false',
+        '      const conversation = dependencies.getConversation(conversationId)',
+        '      const response = conversation?.messages.find(message => message.id === responseMessageId)',
+        "      if (!conversation || !response || response.id === assistantMessageId || response.role !== 'assistant' || response.status !== 'streaming') return false",
+        '      const withoutReply = { ...conversation, messages: conversation.messages.filter(message => message.id !== responseMessageId) }',
+        '      const target = readTarget(withoutReply, assistantMessageId)',
+        '      if (!target || !sameConfirmationTarget(initial, target)) return false',
+        '      dependencies.removeMessage(conversationId, initial.assistantMessage.id)',
+        '      const next = dependencies.getConversation(conversationId)',
+        '      if (!next || !sameJsonValue(initial.remainingMessages, next.messages.filter(message => message.id !== responseMessageId))) return false',
+        '      consumed = true',
+        '      return true',
+        '    }',
         '    const limits = dependencies.getRunLimits()',
-        '    await dependencies.startWorkflowReply(conversation, content, {',
+        '    if (!isCurrent()) return false',
+        '    await dependencies.startWorkflowReply(nextConversation, initial.previousUser.content, {',
         '      explicitToolRequest: initial.request,',
         '      limits,',
         '      userConfirmed: true,',
-        '    })',
+        '    }, { canStart, onReplyProjected })',
+        '    return consumed',
         '  } }',
         '}',
       ].join('\n'),
