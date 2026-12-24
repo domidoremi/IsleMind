@@ -209,6 +209,19 @@ describe('explicit source-backed document revisions (host)', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   })
 
+  it('rejects a source-backed proposal if its live scope changes during generation', async () => {
+    const f = fixture()
+    const selected = await f.service.readSource(f.draft.origin!, 'citation', signal())
+    const entered = deferred<void>()
+    const gate = deferred<string>()
+    f.waitGenerate(() => { entered.resolve(); return gate.promise })
+    const pending = f.service.propose({ draft: f.draft, instruction: 'Revise', sources: [selected], target: f.target }, signal())
+    await entered.promise
+    f.conversation.knowledgeSources = ['private']
+    gate.resolve('Proposal based on the revoked source')
+    await expect(pending).rejects.toMatchObject({ code: 'sourceUnavailable' })
+  })
+
   it('does not send unselected origin/source text and rejects changed targets without fallback', async () => {
     const f = fixture()
     await f.service.propose({ draft: f.draft, instruction: 'Make the text concise', sources: [], target: f.target }, signal())

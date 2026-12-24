@@ -134,6 +134,7 @@ export function createDocumentRevisionService(dependencies: {
       assertSourcesCurrent()
       const body = await dependencies.generate({ target, ...prompt, signal, assertSourcesCurrent })
       checkAbort(signal)
+      assertSourcesCurrent()
       if (!body.trim() || body.length > DOCUMENT_REVISION_INPUT_LIMIT) throw new DocumentRevisionError('generationFailed')
       return body
     },
