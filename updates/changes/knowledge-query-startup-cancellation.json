@@ -1,0 +1,19 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-query-startup-cancellation",
+  "createdAtMs": 1798145609888,
+  "audience": "internal",
+  "priority": "routine",
+  "delivery": "none",
+  "category": "fixes",
+  "platforms": [],
+  "files": [
+    "src/modules/knowledge/application/knowledgeQueryEmbedding.ts",
+    "src/modules/knowledge/application/knowledgeQueryEmbedding.test.ts"
+  ],
+  "texts": {
+    "en": "Observe the started query-embedding promise when ONNX or provider startup synchronously cancels its request. Preserve cancellation without starting fallback or reporting a result, and handle the eventual port failure. Existing uncancelled error and fallback behavior is unchanged. Controlled host regressions are not real-model, device or service acceptance.",
+    "zh-CN": "ONNX 或供应商查询向量端口在启动时同步取消请求后，仍观察已经启动的 Promise 的迟到失败。保留取消，不启动回退或报告结果；未取消请求的错误和回退行为不变。受控主机回归不代表真实模型、设备或服务验收。",
+    "ja": "ONNX またはプロバイダーの問い合わせベクトル処理が起動時に要求を同期的にキャンセルしても、開始済み Promise の後続エラーを監視します。キャンセルを保持し、フォールバックや結果通知を開始しません。未キャンセル要求のエラーとフォールバック動作は変わりません。制御されたホスト回帰テストは実モデル・端末・サービスの検証ではありません。"
+  }
+}
