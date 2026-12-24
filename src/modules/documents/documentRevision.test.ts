@@ -222,6 +222,18 @@ describe('explicit source-backed document revisions (host)', () => {
     await expect(pending).rejects.toMatchObject({ code: 'sourceUnavailable' })
   })
 
+  it('rejects a proposal if its live provider target changes during generation', async () => {
+    const f = fixture()
+    const entered = deferred<void>()
+    const gate = deferred<string>()
+    f.waitGenerate(() => { entered.resolve(); return gate.promise })
+    const pending = f.service.propose({ draft: f.draft, instruction: 'Revise', sources: [], target: f.target }, signal())
+    await entered.promise
+    f.setTargets([{ ...f.target, destination: 'http://127.0.0.1:18086/v1' }])
+    gate.resolve('Proposal generated for the revoked target')
+    await expect(pending).rejects.toMatchObject({ code: 'targetChanged' })
+  })
+
   it('does not send unselected origin/source text and rejects changed targets without fallback', async () => {
     const f = fixture()
     await f.service.propose({ draft: f.draft, instruction: 'Make the text concise', sources: [], target: f.target }, signal())
