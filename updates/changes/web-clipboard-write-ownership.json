@@ -1,0 +1,19 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "web-clipboard-write-ownership",
+  "createdAtMs": 1798141133985,
+  "audience": "internal",
+  "priority": "routine",
+  "delivery": "none",
+  "category": "fixes",
+  "platforms": [],
+  "files": [
+    "src/platform/native/clipboard.ts",
+    "src/platform/native/clipboard.test.ts"
+  ],
+  "texts": {
+    "en": "Release shared Web clipboard ownership if a pending-state subscriber throws before the Expo write begins. Preserve the error and activation-bound entry without replaying the request. A controlled host regression does not establish a real browser trigger or device copy acceptance.",
+    "zh-CN": "Web 剪贴板开始通知的订阅回调在实际写入前抛错时，清理共享写入归属，避免遗留永久 pending。保留错误传播和浏览器激活内的入口，不自动重放请求。受控主机回归不证明真实浏览器触发或设备复制验收。",
+    "ja": "Expo の書き込み開始前に Web クリップボードの保留状態の購読処理が例外を投げても、共有書き込み状態を解放します。エラーとユーザー操作中の開始を維持し、要求を自動再実行しません。制御されたホスト回帰テストは、実ブラウザーでの発生や端末のコピー検証を証明しません。"
+  }
+}
