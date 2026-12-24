@@ -118,6 +118,81 @@ test('does not promote legacy reminders, accept implicit permission fields, or c
   } finally { f.dispose() }
 })
 
+test('a stable creation ID acknowledges one persisted intent across competing callers and connection replacement', async () => {
+  const f = fixture()
+  try {
+    const options = { now: firstDueAt - 1 }, other = f.repository()
+    const replies = await Promise.all([f.plans.createOnce(input, options), other.createOnce(input, options)])
+    expect(replies[0]).toEqual(replies[1])
+    expect(replies[0].revision).toBe(1)
+    expect(await f.plans.list({ conversationId: input.conversationId })).toHaveLength(1)
+    f.reopen()
+    expect(await f.repository().createOnce(input, { now: firstDueAt + 100 })).toEqual(replies[0])
+  } finally { f.dispose() }
+})
+
+test('repeating the same creation never resets a consumed once occurrence or starts another run', async () => {
+  const f = fixture()
+  try {
+    await f.plans.createOnce(input, { now: firstDueAt - 1 })
+    const store = await f.store()
+    const [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    const consumed = await f.plans.get(input.id)
+    expect(consumed?.nextDueAt).toBeNull()
+    expect(await f.plans.createOnce(input, { now: firstDueAt + 1 })).toEqual(consumed)
+    expect(await store.claimDue({ now: firstDueAt + 1, limit: 1 })).toEqual([])
+    expect((await f.claims())[0].runId).toBe(claim.runId)
+  } finally { f.dispose() }
+})
+
+test.each([
+  { text: 'Different task' }, { agentRevision: 4 }, { agentId: 'another-agent' },
+  { conversationId: 'another-conversation' }, { repeat: 'daily' as const },
+  { firstDueAt: firstDueAt + 1 }, { timeZone: 'Asia/Tokyo' }, { analysisOnly: false }, { enabled: false },
+])('a reused creation ID with changed intent rejects without modifying the stored plan (%j)', async patch => {
+  const f = fixture()
+  try {
+    const saved = await f.plans.createOnce(input, { now: firstDueAt - 1 })
+    await expect(f.plans.createOnce({ ...input, ...patch }, { now: firstDueAt - 1 }))
+      .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    expect(await f.plans.get(input.id)).toEqual(saved)
+  } finally { f.dispose() }
+})
+
+test('creation retry never re-enables a plan that was subsequently disabled', async () => {
+  const f = fixture()
+  try {
+    await f.plans.createOnce(input, { now: firstDueAt - 1 })
+    const disabled = await f.plans.setEnabled(input.id, 1, false, { now: firstDueAt - 1 })
+    await expect(f.plans.createOnce(input, { now: firstDueAt - 1 }))
+      .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    expect(await f.plans.get(input.id)).toEqual(disabled)
+  } finally { f.dispose() }
+})
+
+test('creation retry validates malformed input even when the same ID already exists', async () => {
+  const f = fixture()
+  try {
+    const saved = await f.plans.createOnce(input, { now: firstDueAt - 1 })
+    await expect(f.plans.createOnce({ ...input, background: true } as AgentTaskExecutionPlanInput,
+      { now: firstDueAt - 1 })).rejects.toThrow()
+    expect(await f.plans.get(input.id)).toEqual(saved)
+    await expect(f.plans.createOnce({ ...input, id: 'past-plan' }, { now: firstDueAt })).rejects.toThrow('future')
+  } finally { f.dispose() }
+})
+
+test('a cancelled creation write rolls back and leaves the stable ID available for its first commit', async () => {
+  const f = fixture()
+  try {
+    const controller = new AbortController()
+    f.failRun(sql => { if (sql.includes('INSERT INTO agent_task_execution_plans')) controller.abort(); return undefined })
+    await expect(f.plans.createOnce(input, { now: firstDueAt - 1, signal: controller.signal })).rejects.toThrow()
+    expect(await f.plans.get(input.id)).toBeNull()
+    f.failRun()
+    expect((await f.plans.createOnce(input, { now: firstDueAt - 1 })).revision).toBe(1)
+  } finally { f.dispose() }
+})
+
 test('concurrent creation and edits use durable revision conflicts without overwriting the winner', async () => {
   const f = fixture()
   try {

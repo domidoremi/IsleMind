@@ -18,6 +18,11 @@ const plan: AgentTaskExecutionPlanInput = {
   analysisOnly: true, enabled: true,
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(yes => { resolve = yes })
+  return { promise, resolve }
+}
 
 function run(id: string, status: AssistantRun['status']): AssistantRun {
   return { id: asAssistantRunId(id), kind: 'chat', conversationId: plan.conversationId,
@@ -30,6 +35,7 @@ function run(id: string, status: AssistantRun['status']): AssistantRun {
 
 function fixture() {
   const native = new DatabaseSync(':memory:')
+  let latestReadGate: { entered: () => void; promise: Promise<void> } | undefined
   const parameters = (values: readonly SqliteValue[]) => values.map(value => typeof value === 'boolean' ? Number(value) : value)
   const executor: SqliteExecutor = {
     async exec(sql) { native.exec(sql) },
@@ -41,6 +47,10 @@ function fixture() {
       return (native.prepare(sql).get(...parameters(values)) ?? null) as Row | null
     },
     async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      if (sql.includes('WITH requested') && latestReadGate) {
+        latestReadGate.entered()
+        await latestReadGate.promise
+      }
       return native.prepare(sql).all(...parameters(values)) as unknown as readonly Row[]
     },
   }
@@ -101,6 +111,7 @@ function fixture() {
   }
   return {
     native, database, provider, runtime, owner, get, start, subscribe, listeners, onError, timers, time, runs, emit,
+    holdLatestRead: (gate: typeof latestReadGate) => { latestReadGate = gate },
     rows: () => database.getAll<{ id: string; runId: string; state: string; reason: string | null }>(
       'SELECT id, runId, state, reason FROM agent_task_schedule_claims ORDER BY dueAt, id'),
     async wake() {
@@ -243,5 +254,91 @@ test('the reset participant clears the same plan/claim database while suspended 
     expect(await f.rows()).toEqual([])
     expect(f.runs.get(claim.runId)?.status).toBe('running')
     expect(f.start).toHaveBeenCalledTimes(1)
+  } finally { await f.close() }
+})
+
+test('stable creation and latest-result inspection share the same single driver and never replay a once task', async () => {
+  const f = fixture()
+  try {
+    const { enabled: _enabled, ...input } = { ...plan, id: f.runtime.newPlanId() }
+    expect(f.provider.get).not.toHaveBeenCalled()
+    expect(await f.runtime.listLatestOccurrences({ planIds: [] })).toEqual([])
+    expect(f.provider.get).not.toHaveBeenCalled()
+    const saved = await f.runtime.create(input)
+    expect(saved.enabled).toBe(true)
+    expect(await f.runtime.listLatestOccurrences({ planIds: [saved.id] })).toEqual([])
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.subscribe).not.toHaveBeenCalled()
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [first] = await f.runtime.listLatestOccurrences({ planIds: [saved.id] })
+    expect(first.claim.state).toBe('accepted')
+    const repeat = await f.runtime.create(input)
+    expect(repeat.nextDueAt).toBeNull()
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
+    const [latest] = await f.runtime.listLatestOccurrences({ planIds: [saved.id] })
+    expect(latest.claim).toMatchObject({ runId: first.claim.runId, state: 'succeeded' })
+  } finally { await f.close() }
+})
+
+test('a read that initializes schedule storage is physically drained before reset clears it', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.holdLatestRead({ entered: entered.resolve, promise: release.promise })
+    const reading = f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    await entered.promise
+    let clearing = false
+    const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
+    await flush()
+    expect(clearing).toBe(false)
+    await expect(f.runtime.listLatestOccurrences({ planIds: [plan.id] })).rejects.toThrow('suspended')
+    release.resolve()
+    await Promise.all([reading, reset])
+    expect(clearing).toBe(true)
+    expect(await f.runtime.plans.get(plan.id)).toBeNull()
+    expect(await f.rows()).toEqual([])
+    expect(f.start).not.toHaveBeenCalled()
+  } finally { release.resolve(); await f.close() }
+})
+
+test('an uncertain launch without any run event still publishes its persisted needs-review result', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockRejectedValueOnce(new Error('Synthetic unacknowledged launch'))
+    const snapshots: string[] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      const [latest] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+      if (latest) snapshots.push(latest.claim.state)
+    })
+    await f.runtime.start(true)
+    await flush()
+    expect(snapshots).toContain('needs-review')
+    const [latest] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    expect(latest.reason).toBe('launch-unconfirmed')
+    await f.runtime.refresh()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('feedback observer failure cannot fail durable admission or create a retry loop', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    const error = new Error('Synthetic feedback subscriber failure')
+    const unsubscribe = f.runtime.subscribe(() => { throw error })
+    await expect(f.runtime.start(true)).resolves.toBeUndefined()
+    await flush()
+    expect((await f.rows())[0].state).toBe('accepted')
+    expect(f.onError).toHaveBeenCalledTimes(1)
+    expect(f.onError).toHaveBeenCalledWith(error)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    unsubscribe()
   } finally { await f.close() }
 })

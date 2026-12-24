@@ -5,7 +5,8 @@ import {
   createAgentTaskScheduleDriver, createAgentTaskScheduler,
   createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleDataReset,
   createSqliteAgentTaskScheduleStore,
-  type AgentTaskExecutionPlansPort,
+  type AgentTaskExecutionPlanInput, type AgentTaskExecutionPlansPort,
+  type AgentTaskScheduleReadPort, type SqliteAgentTaskScheduleStore,
 } from '@/modules/tasks'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabaseProvider } from '@/platform/storage'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
@@ -34,17 +35,30 @@ const lifecycleEvents = new Set<RunJournalEventType>([
 export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDependencies) {
   const repository = createSqliteAgentTaskExecutionPlanRepository(dependencies.provider)
   const reset = createSqliteAgentTaskScheduleDataReset(dependencies.provider)
+  const listeners = new Set<() => void | Promise<void>>()
+  let claimsPromise: Promise<SqliteAgentTaskScheduleStore> | undefined
+  function claims() {
+    return claimsPromise ??= repository.schedulePlans().then(schedulePlans =>
+      createSqliteAgentTaskScheduleStore(dependencies.provider, schedulePlans, {
+        ownerId: dependencies.ids.next('schedule-owner'), leaseMs: dependencies.leaseMs ?? 60_000, ids: dependencies.ids,
+      }),
+    ).catch(error => { claimsPromise = undefined; throw error })
+  }
+  function publish() {
+    for (const listener of [...listeners]) void Promise.resolve().then(listener).catch(dependencies.onError)
+  }
+  function report(error: unknown) {
+    dependencies.onError(error)
+    publish()
+  }
   const lifecycle = createAgentTaskScheduleLifecycle({
-    onError: dependencies.onError,
+    onError: report,
     async createDriver(state) {
-      const claims = createSqliteAgentTaskScheduleStore(dependencies.provider, await repository.schedulePlans(), {
-        ownerId: dependencies.ids.next('schedule-owner'),
-        leaseMs: dependencies.leaseMs ?? 60_000, ids: dependencies.ids,
-      })
-      const runs = createAgentTaskScheduleRunPort({ plans: repository, claims, tasks: dependencies.tasks, ...state })
-      const scheduler = createAgentTaskScheduler({ clock: dependencies.clock, claims, runs, ...state })
-      return createAgentTaskScheduleDriver({ clock: dependencies.clock, scheduler, wakeups: claims,
-        onError: dependencies.onError, setTimer: dependencies.setTimer })
+      const store = await claims()
+      const runs = createAgentTaskScheduleRunPort({ plans: repository, claims: store, tasks: dependencies.tasks, ...state })
+      const scheduler = createAgentTaskScheduler({ clock: dependencies.clock, claims: store, runs, ...state })
+      return createAgentTaskScheduleDriver({ clock: dependencies.clock, scheduler, wakeups: store,
+        onError: report, onTick: publish, setTimer: dependencies.setTimer })
     },
   })
   let unsubscribe: (() => void) | undefined
@@ -52,7 +66,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   function refreshAfterCommit() {
     // A committed edit must not appear to fail merely because its subsequent
     // scheduling observation failed. Report that separate failure locally.
-    void lifecycle.refresh().catch(dependencies.onError)
+    publish()
+    void lifecycle.refresh().catch(report)
   }
   const plans: AgentTaskExecutionPlansPort = {
     get: repository.get,
@@ -72,11 +87,32 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   function observeRun({ run, journalEntry }: AssistantRunProjectionEvent) {
     if (!run.agentDefinition || run.parentRunId || !lifecycleEvents.has(journalEntry.type)
       || !lifecycle.isActive() || !lifecycle.isForeground()) return
-    void lifecycle.refresh().catch(dependencies.onError)
+    void lifecycle.refresh().catch(report)
   }
 
   return {
     plans,
+    newPlanId: () => dependencies.ids.next('plan'),
+    create(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>) {
+      return lifecycle.trackMutation(async () => {
+        const saved = await repository.createOnce({ ...input, enabled: true }, { now: dependencies.clock.now() })
+        refreshAfterCommit()
+        return saved
+      })
+    },
+    setEnabled(id: string, revision: number, enabled: boolean) {
+      return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now() })
+    },
+    list: plans.list,
+    listLatestOccurrences: ((input) => input.planIds.length === 0 ? Promise.resolve([]) : lifecycle.trackMutation(async () => {
+      // A first read may initialize the schema; reset must wait for that physical
+      // work too. Inspection never starts the driver or acquires a dispatch lease.
+      return (await claims()).listLatestOccurrences(input)
+    })) satisfies AgentTaskScheduleReadPort['listLatestOccurrences'],
+    subscribe(listener: () => void | Promise<void>) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
     start(foreground: boolean) {
       unsubscribe ??= dependencies.tasks.subscribe(observeRun)
       return lifecycle.start(foreground)

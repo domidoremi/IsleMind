@@ -107,7 +107,7 @@ test('clears real repository plans and claims while preserving schema, migration
     const schema = await f.schema()
     const migrations = await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')
     const unrelated = await f.database.getAll('SELECT * FROM unrelated_records')
-    expect(migrations).toHaveLength(3)
+    expect(migrations).toHaveLength(4)
     expect(await f.database.getAll('SELECT * FROM agent_task_execution_plans')).toHaveLength(2)
     expect(await f.database.getAll('SELECT * FROM agent_task_schedule_claims')).toHaveLength(2)
     f.transactionEvents.length = 0

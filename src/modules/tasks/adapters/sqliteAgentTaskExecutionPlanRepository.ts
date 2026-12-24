@@ -60,6 +60,9 @@ function checkOperation(options: AgentTaskSchedulerOperationOptions): void {
 }
 
 export interface SqliteAgentTaskExecutionPlanRepository extends AgentTaskExecutionPlansPort {
+  /** A stable creation ID acknowledges the same intent after a lost reply.
+   * It never edits, re-enables or resets the cursor of an existing plan. */
+  createOnce(input: AgentTaskExecutionPlanInput, options: AgentTaskExecutionPlanWriteOptions): Promise<AgentTaskExecutionPlan>
   /** Initialize before opening the claim transaction. All returned callbacks
    * use only its supplied executor, never nest a provider transaction. The claim
    * store and this repository must share one provider / SQLite file. */
@@ -111,6 +114,11 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       conversationId = excluded.conversationId`,
     [input.id, nextRevision, JSON.stringify(input), input.enabled ? 1 : 0, nextDueAt, input.conversationId])
     return Object.freeze({ ...input, revision: nextRevision, nextDueAt })
+  }
+
+  async function requireCapacity(transaction: SqliteExecutor) {
+    const row = await transaction.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM agent_task_execution_plans')
+    if (!row || row.count >= MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskExecutionPlansFullError()
   }
 
   async function validateNullCursors(transaction: SqliteExecutor, options: AgentTaskSchedulerOperationOptions) {
@@ -185,6 +193,28 @@ export function createSqliteAgentTaskExecutionPlanRepository(
   }
 
   return {
+    async createOnce(input, options) {
+      checkOperation(options)
+      const parsed = v.parse(inputSchema, input)
+      const value = await database()
+      throwIfAborted(options.signal)
+      return value.transaction(async transaction => {
+        checkOperation(options)
+        const current = await read(transaction, parsed.id)
+        throwIfAborted(options.signal)
+        if (current) {
+          const keys = Object.keys(parsed) as (keyof AgentTaskExecutionPlanInput)[]
+          if (keys.some(key => current[key] !== parsed[key])) throw new AgentTaskExecutionPlanConflictError()
+          return current
+        }
+        if (parsed.firstDueAt <= options.now) throw new RangeError('A scheduled task must start in the future.')
+        await requireCapacity(transaction)
+        throwIfAborted(options.signal)
+        const saved = await write(transaction, parsed, 1, parsed.firstDueAt)
+        throwIfAborted(options.signal)
+        return saved
+      })
+    },
     async get(id, signal) {
       throwIfAborted(signal)
       v.parse(identifier, id)
@@ -220,10 +250,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         if (expectedRevision === undefined ? current !== null : !current || current.revision !== expectedRevision) {
           throw new AgentTaskExecutionPlanConflictError()
         }
-        if (!current) {
-          const row = await transaction.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM agent_task_execution_plans')
-          if (!row || row.count >= MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskExecutionPlansFullError()
-        }
+        if (!current) await requireCapacity(transaction)
         throwIfAborted(options.signal)
         const saved = await write(transaction, parsed, current ? current.revision + 1 : 1, parsed.firstDueAt)
         throwIfAborted(options.signal)
