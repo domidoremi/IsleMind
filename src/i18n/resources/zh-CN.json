@@ -600,8 +600,8 @@
     "keepEditing": "继续整理"
   },
   "taskExperience": {
-    "launchPendingTitle": "有任务仍在启动",
-    "launchPendingMessage": "请等待启动结果后再离开任务页。你的指令会保留。",
+    "launchPendingTitle": "任务请求仍在处理",
+    "launchPendingMessage": "请等待任务或计划的确认结果后再离开此页。你的指令会保留。",
     "discardLaunchTitle": "离开任务草稿？",
     "discardLaunchMessage": "此任务页中尚未提交的指令将被清除。已经启动的任务会继续。",
     "discardLaunch": "放弃草稿并离开",
@@ -644,6 +644,52 @@
     "older": "查看更早记录",
     "adjustExecution": "调整执行方式",
     "executionDetails": "执行信息与用量"
+  },
+  "agentSchedules": {
+    "title": "定时任务",
+    "summary": "创建计划或查看最近执行结果",
+    "foregroundOnly": "计划只在 IsleMind 前台启动普通任务，不唤醒应用，也不使用上方的后台或评审选项。已暂停或等待确认的任务不会自动继续。",
+    "firstTime": "首次执行 · 本地日期与时间",
+    "firstTimeHint": "YYYY-MM-DD HH:mm",
+    "invalidTime": "请输入有效的未来本地日期与时间，格式为 YYYY-MM-DD HH:mm。",
+    "repeatLabel": "重复周期",
+    "repeat": {
+      "once": "仅一次",
+      "daily": "每天",
+      "weekly": "每周"
+    },
+    "analysisOnly": "只读分析",
+    "analysisOnlyHint": "将工具操作限制为只读分析。关闭此选项不会自动授予任何额外权限。",
+    "timeZone": "重复日期按 {{zone}} 时区计算。",
+    "create": "创建定时任务",
+    "retryCreate": "核对上次创建的计划",
+    "unconfirmed": "尚未确认计划是否创建成功。可核对同一计划以避免重复创建；修改请求前请先刷新记录。",
+    "created": "定时任务已保存，实际执行结果会记录在计划列表中。",
+    "empty": "此对话还没有定时任务",
+    "loadFailed": "未能读取定时任务，请刷新重试。",
+    "stale": "尚未刷新 · 当前显示的是上次读取的记录，可能不是最新状态。",
+    "changeFailed": "尚未确认计划修改是否成功，请刷新当前状态后再操作。",
+    "nextDue": "下次到期：{{time}}",
+    "onceConsumed": "一次性计划的本次调度已消耗 · 不代表任务成功。",
+    "enabled": "计划已启用",
+    "disabled": "计划已停用",
+    "pause": "停用计划",
+    "enable": "启用计划",
+    "latestOccurrence": "最近执行",
+    "occurrenceAt": "本次到期：{{time}}",
+    "noOccurrence": "尚无执行记录",
+    "state": {
+      "claimed": "等待派发",
+      "dispatching": "正在派发 · 等待启动确认",
+      "accepted": "已启动 · 等待结果",
+      "needs-review": "执行情况待核实"
+    },
+    "reason": {
+      "missing-run": "未找到对应的任务记录，请检查执行历史；不会自动重跑。",
+      "run-id-mismatch": "返回的任务身份与本次调度不一致，需要核实。",
+      "launch-unconfirmed": "任务启动结果未确认，发起新请求前请先检查执行历史。",
+      "plan-unavailable": "计划已变更或不可用，请核实当前状态。"
+    }
   },
   "agentTasks": {
     "commandRefused": "未执行",

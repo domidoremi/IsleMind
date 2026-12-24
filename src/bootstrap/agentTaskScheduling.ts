@@ -71,7 +71,9 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   }
   const plans: AgentTaskExecutionPlansPort = {
     get: repository.get,
-    list: repository.list,
+    // The first UI read can initialize the schema. Reset must drain that
+    // physical work before clearing records, just like a plan command.
+    list: input => lifecycle.trackMutation(() => repository.list(input)),
     save: (...args) => lifecycle.trackMutation(async () => {
       const saved = await repository.save(...args)
       refreshAfterCommit()
@@ -124,7 +126,12 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       unsubscribe?.()
       unsubscribe = undefined
     },
-    withSuspended: lifecycle.withSuspended,
+    async withSuspended<Value>(work: () => Promise<Value>): Promise<Value> {
+      const value = await lifecycle.withSuspended(work)
+      // Publish after the destructive scope has released its read barrier.
+      publish()
+      return value
+    },
     /** Only call inside withSuspended covering every destructive participant.
      * This clears scheduling records, not admitted Harness invocations. */
     clearData: reset.clear,

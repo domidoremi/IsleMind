@@ -304,6 +304,44 @@ test('a read that initializes schedule storage is physically drained before rese
   } finally { release.resolve(); await f.close() }
 })
 
+test('the first UI plan list initializes within the reset barrier, without starting scheduling', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  try {
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const reading = f.runtime.list({ conversationId: plan.conversationId })
+    await entered.promise
+    let clearing = false
+    const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
+    await flush()
+    expect(clearing).toBe(false)
+    await expect(f.runtime.list({ conversationId: plan.conversationId })).rejects.toThrow('suspended')
+    release.resolve()
+    const [rows] = await Promise.all([reading, reset])
+    expect(rows).toEqual([])
+    expect(clearing).toBe(true)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    expect(f.start).not.toHaveBeenCalled(); expect(f.subscribe).not.toHaveBeenCalled()
+  } finally { release.resolve(); await f.close() }
+})
+
+test('successful reset publishes after the read barrier releases so an open UI observes cleared plans', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await flush()
+    const pages: string[][] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      pages.push((await f.runtime.list({ conversationId: plan.conversationId })).map(row => row.id))
+    })
+    const value = await f.runtime.withSuspended(async () => { await f.runtime.clearData(); return 'reset-result' })
+    expect(value).toBe('reset-result')
+    await flush()
+    expect(pages).toEqual([[]])
+    expect(f.onError).not.toHaveBeenCalled(); expect(f.start).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally { await f.close() }
+})
+
 test('an uncertain launch without any run event still publishes its persisted needs-review result', async () => {
   const f = fixture()
   try {

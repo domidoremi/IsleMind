@@ -583,8 +583,8 @@
     "keepEditing": "編集を続ける"
   },
   "taskExperience": {
-    "launchPendingTitle": "タスクを開始しています",
-    "launchPendingMessage": "開始結果が出てから、このタスクページを離れてください。指示は保持されます。",
+    "launchPendingTitle": "タスクの依頼を処理しています",
+    "launchPendingMessage": "タスクまたは予定の確認結果が出てから、このページを離れてください。指示は保持されます。",
     "discardLaunchTitle": "タスクの下書きを閉じますか？",
     "discardLaunchMessage": "このタスクページの未送信の指示は削除されます。開始済みのタスクは続行します。",
     "discardLaunch": "下書きを破棄して閉じる",
@@ -627,6 +627,52 @@
     "older": "以前の記録を見る",
     "adjustExecution": "実行方法を調整",
     "executionDetails": "実行情報と使用量"
+  },
+  "agentSchedules": {
+    "title": "定期タスク",
+    "summary": "予定の作成と直近の実行結果を確認",
+    "foregroundOnly": "予定は IsleMind が前面にあるときのみ通常タスクを開始します。アプリを起動せず、上のバックグラウンドやレビュー設定も使用しません。一時停止中や承認待ちのタスクは自動再開しません。",
+    "firstTime": "初回実行 · ローカル日時",
+    "firstTimeHint": "YYYY-MM-DD HH:mm",
+    "invalidTime": "YYYY-MM-DD HH:mm 形式で有効な将来のローカル日時を入力してください。",
+    "repeatLabel": "繰り返し",
+    "repeat": {
+      "once": "1回のみ",
+      "daily": "毎日",
+      "weekly": "毎週"
+    },
+    "analysisOnly": "読み取り専用の分析",
+    "analysisOnlyHint": "ツール操作を読み取り専用の分析に制限します。オフにしても追加の権限は付与されません。",
+    "timeZone": "繰り返しの日付は {{zone}} で計算します。",
+    "create": "定期タスクを作成",
+    "retryCreate": "前回の予定を確認",
+    "unconfirmed": "予定の作成が確認できませんでした。同じ予定を確認して重複を防ぐか、依頼を変更する前に記録を更新してください。",
+    "created": "予定を保存しました。実際の実行結果は予定一覧に記録されます。",
+    "empty": "この会話の定期タスクはありません",
+    "loadFailed": "予定を読み込めませんでした。更新して再試行してください。",
+    "stale": "未更新 · 前回読み込んだ記録は最新でない可能性があります。",
+    "changeFailed": "予定の変更を確認できませんでした。現在の状態を更新してから再操作してください。",
+    "nextDue": "次回予定：{{time}}",
+    "onceConsumed": "1回分の予定を消費済み · タスクの成功を示すものではありません。",
+    "enabled": "予定は有効",
+    "disabled": "予定は無効",
+    "pause": "予定を無効にする",
+    "enable": "予定を有効にする",
+    "latestOccurrence": "直近の実行",
+    "occurrenceAt": "今回の予定日時：{{time}}",
+    "noOccurrence": "実行記録はまだありません",
+    "state": {
+      "claimed": "実行待ち",
+      "dispatching": "開始を要求中 · 応答待ち",
+      "accepted": "開始済み · 結果待ち",
+      "needs-review": "実行状況の確認が必要"
+    },
+    "reason": {
+      "missing-run": "対応するタスク記録がありません。実行履歴を確認してください。自動では再実行しません。",
+      "run-id-mismatch": "返されたタスク ID が今回の予定と一致しません。確認が必要です。",
+      "launch-unconfirmed": "タスクの開始を確認できませんでした。新しい依頼の前に実行履歴を確認してください。",
+      "plan-unavailable": "予定が変更されたか利用できなくなりました。現在の状態を確認してください。"
+    }
   },
   "agentTasks": {
     "commandRefused": "未実行",
