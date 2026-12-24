@@ -1,0 +1,156 @@
+import type { AgentTaskScheduleDriver } from '@/modules/tasks'
+
+export interface AgentTaskScheduleLifecycleState {
+  isActive(): boolean
+  isForeground(): boolean
+}
+
+export interface AgentTaskScheduleLifecycleDependencies {
+  createDriver(state: AgentTaskScheduleLifecycleState): Promise<AgentTaskScheduleDriver>
+  onError(error: unknown): void
+}
+
+export interface AgentTaskScheduleLifecycle extends AgentTaskScheduleLifecycleState {
+  start(foreground: boolean): Promise<void>
+  setForeground(foreground: boolean): Promise<void>
+  refresh(): Promise<void>
+  stop(): void
+  /** Overlapping/nested suspended work is rejected, not queued behind itself.
+   * Call outside tracked mutation work: the scope must drain those promises. */
+  withSuspended<Value>(work: () => Promise<Value>): Promise<Value>
+  /** The returned promise must cover the mutation's physical settlement. */
+  trackMutation<Value>(work: () => Promise<Value>): Promise<Value>
+}
+
+/** Owns application admission only. The existing driver and Harness retain
+ * scheduling and accepted-run ownership; this gate adds neither timers nor run controls. */
+export function createAgentTaskScheduleLifecycle(
+  dependencies: AgentTaskScheduleLifecycleDependencies,
+): AgentTaskScheduleLifecycle {
+  let driver: AgentTaskScheduleDriver | undefined
+  let initialization: Promise<AgentTaskScheduleDriver> | undefined
+  let active = false
+  let foreground = false
+  let generation = 0
+  let suspended = false
+  const mutations = new Set<Promise<unknown>>()
+
+  const state: AgentTaskScheduleLifecycleState = {
+    isActive: () => active && !suspended,
+    isForeground: () => active && !suspended && foreground,
+  }
+
+  function current(owner: number): boolean {
+    return owner === generation && state.isActive()
+  }
+
+  function getDriver(): Promise<AgentTaskScheduleDriver> {
+    if (driver) return Promise.resolve(driver)
+    if (initialization) return initialization
+    let resolve!: (value: AgentTaskScheduleDriver) => void
+    let reject!: (error: unknown) => void
+    const pending = new Promise<AgentTaskScheduleDriver>((yes, no) => { resolve = yes; reject = no })
+    // Register before calling the factory: even synchronous preparation belongs
+    // to the physical initialization that a reset must drain.
+    initialization = pending
+    void pending.then(value => {
+      driver = value
+      if (initialization === pending) initialization = undefined
+    }, () => {
+      if (initialization === pending) initialization = undefined
+    })
+    try { void dependencies.createDriver(state).then(resolve, reject) }
+    catch (error) { reject(error) }
+    return pending
+  }
+
+  async function arm(owner: number): Promise<void> {
+    if (!current(owner)) return
+    try {
+      const ready = await getDriver()
+      if (!current(owner)) return
+      await ready.start(foreground)
+    } catch (error) {
+      if (owner === generation) {
+        active = false
+        generation += 1
+        driver?.stop()
+      }
+      throw error
+    }
+  }
+
+  function report(error: unknown): void {
+    try { dependencies.onError(error) }
+    catch { /* Diagnostics cannot replace a completed reset's result. */ }
+  }
+
+  async function start(value: boolean): Promise<void> {
+    active = true
+    foreground = value
+    const owner = ++generation
+    if (suspended) return
+    driver?.stop()
+    await arm(owner)
+  }
+
+  function setForeground(value: boolean): Promise<void> {
+    foreground = value
+    if (!state.isActive() || !driver) return Promise.resolve()
+    return driver.setForeground(value)
+  }
+
+  function refresh(): Promise<void> {
+    if (!state.isActive() || !driver) return Promise.resolve()
+    return driver.refresh()
+  }
+
+  function stop(): void {
+    active = false
+    generation += 1
+    if (!suspended) driver?.stop()
+  }
+
+  function trackMutation<Value>(work: () => Promise<Value>): Promise<Value> {
+    if (suspended) return Promise.reject(new Error('agent_task_schedule_mutation_suspended'))
+    const pending = Promise.resolve().then(work)
+    mutations.add(pending)
+    void pending.then(() => { mutations.delete(pending) }, () => { mutations.delete(pending) })
+    return pending
+  }
+
+  async function withSuspended<Value>(work: () => Promise<Value>): Promise<Value> {
+    if (suspended) throw new Error('agent_task_schedule_suspension_in_progress')
+    suspended = true
+    const pendingInitialization = initialization
+    const pendingMutations = [...mutations]
+    let succeeded = false
+    try {
+      const drainDriver = async () => {
+        const ready = pendingInitialization ? await pendingInitialization : driver
+        await ready?.stopAndWait()
+      }
+      // A failed initialization/tick still cannot release this scope ahead of
+      // an admitted physical write. Mutation errors remain with their callers.
+      const [drain] = await Promise.allSettled([
+        drainDriver(),
+        Promise.allSettled(pendingMutations),
+      ])
+      if (drain.status === 'rejected') throw drain.reason
+      const value = await work()
+      succeeded = true
+      return value
+    } finally {
+      suspended = false
+      if (!succeeded) {
+        active = false
+        generation += 1
+      } else if (active) {
+        try { await arm(generation) }
+        catch (error) { report(error) }
+      }
+    }
+  }
+
+  return { ...state, start, setForeground, refresh, stop, withSuspended, trackMutation }
+}

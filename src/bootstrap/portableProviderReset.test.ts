@@ -21,12 +21,17 @@ import { importPortableApplicationDataWithRecovery, recoverInterruptedPortableIm
 import { providerModelAvailabilityRuntime } from './providerModelAvailabilityRuntime'
 import { providerCredentialStorage } from './secureCredentialStorage'
 import { initializeSettingsStorePersistence, settingsStorePersistence } from './settingsStorePersistence'
+import { agentTaskScheduling } from './agentTaskScheduling'
 
 // Keep the settings store, record ownership and secure storage real. The other
 // reset participants do not need databases, filesystem access or a UI here.
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ clearAll: async () => undefined }) } }))
 jest.mock('@/platform/native/expoPortableDataTransfer', () => ({ createExpoPortableDataTransferPort: () => ({}) }))
 jest.mock('@/services/runtimeHealthLog', () => ({ logStorageOperationFailure: jest.fn() }))
+jest.mock('./agentTaskScheduling', () => ({ agentTaskScheduling: {
+  withSuspended: jest.fn(async (clear: () => Promise<void>) => clear()),
+  clearData: jest.fn(async () => undefined),
+} }))
 jest.mock('@/platform/storage', () => ({ ...jest.requireActual('@/platform/storage'),
   createSqlitePortableImportRecoveryBlobStorage: () => undefined,
   createAsyncStoragePortableImportRecoveryStore: () =>
@@ -89,6 +94,8 @@ const records = new Map<string, string>()
 beforeAll(() => initializeSettingsStorePersistence())
 
 beforeEach(() => {
+  jest.mocked(agentTaskScheduling.withSuspended).mockReset().mockImplementation(clear => clear())
+  jest.mocked(agentTaskScheduling.clearData).mockReset().mockResolvedValue(undefined)
   const secure = new Map<string, string>()
   records.clear()
   bindSettingsStorePersistence(settingsStorePersistence)
@@ -439,6 +446,39 @@ it('keeps the connection and credential available for retry if clearing model ev
 
   await portableDataApplication.clearAllData()
   await expectConnectionCleared(readCredential)
+})
+
+it('waits for scheduling suspension before starting any destructive reset participant', async () => {
+  const reached = barrier(), release = barrier()
+  jest.mocked(agentTaskScheduling.withSuspended).mockImplementationOnce(async clear => {
+    reached.release()
+    await release.reached
+    return clear()
+  })
+  jest.mocked(AsyncStorage.multiRemove).mockClear()
+  jest.mocked(clearConversationComposerDraftPersistence).mockClear()
+  const clearing = portableDataApplication.clearAllData()
+  await reached.reached
+  try {
+    expect(agentTaskScheduling.clearData).not.toHaveBeenCalled()
+    expect(AsyncStorage.multiRemove).not.toHaveBeenCalled()
+    expect(clearConversationComposerDraftPersistence).not.toHaveBeenCalled()
+  } finally { release.release() }
+  await clearing
+  expect(agentTaskScheduling.clearData).toHaveBeenCalledTimes(1)
+})
+
+it('a failed scheduling drain prevents all destructive participants and leaves reset retry available', async () => {
+  const error = new Error('Synthetic scheduling worker has not settled')
+  jest.mocked(agentTaskScheduling.withSuspended).mockRejectedValueOnce(error)
+  jest.mocked(AsyncStorage.multiRemove).mockClear()
+  jest.mocked(clearConversationComposerDraftPersistence).mockClear()
+  await expect(portableDataApplication.clearAllData()).rejects.toBe(error)
+  expect(agentTaskScheduling.clearData).not.toHaveBeenCalled()
+  expect(AsyncStorage.multiRemove).not.toHaveBeenCalled()
+  expect(clearConversationComposerDraftPersistence).not.toHaveBeenCalled()
+  await expect(portableDataApplication.clearAllData()).resolves.toBeUndefined()
+  expect(agentTaskScheduling.clearData).toHaveBeenCalledTimes(1)
 })
 
 it('reports a runtime log clear failure during data reset and allows retry', async () => {

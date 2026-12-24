@@ -6,6 +6,7 @@ const { StackRouter } = require('expo-router/build/react-navigation/routers/Stac
 const { transformTypeScriptModule } = require('../../../scripts/node-ts-support')
 type EntryState = Parameters<ReturnType<typeof StackRouter>['getRehydratedState']>[0]
 let bootReady = true
+const schedule = jest.fn()
 let entryState: EntryState | undefined
 let mountedState: ReturnType<ReturnType<typeof StackRouter>['getInitialState']>
 
@@ -40,6 +41,7 @@ const imports: Record<string, unknown> = {
   '../src/devLogFilters': {},
   '../src/theme/webGlobalStyles': {},
   '@/hooks/useBootstrap': { useBootstrap: () => ({ ready: bootReady, status: bootReady ? 'ready' : 'loading' }) },
+  '@/hooks/useAgentTaskScheduling': { useAgentTaskScheduling: schedule },
   '@/hooks/useActionFeedback': {},
   '@/components/ui/ActionFeedback': {},
   '@/presentation/app-shell/clipboardRuntime': {},
@@ -66,6 +68,7 @@ const imports: Record<string, unknown> = {
   '@/platform/native/androidCompatibilityPolicy': { resolveAndroidNetworkRecovery: () => ({}) },
   '@/store/chatStreamingStore': {},
   '@/bootstrap/assistantExecutionHostRuntime': {},
+  '@/utils/lazyLoad': { resetFailedLazyComponents: () => undefined },
 }
 const rootModule = { exports: {} as typeof import('../../../app/_layout') }
 new Function('require', 'module', 'exports', transformTypeScriptModule(
@@ -76,11 +79,12 @@ new Function('require', 'module', 'exports', transformTypeScriptModule(
 }, rootModule, rootModule.exports)
 const RootLayout = rootModule.exports.default
 
-beforeEach(() => { bootReady = true; entryState = undefined })
+beforeEach(() => { bootReady = true; entryState = undefined; schedule.mockClear() })
 
 it('opens the home page when startup has no navigation state', async () => {
   await render(<RootLayout />)
   expect(screen.getByTestId('active-root-route').props.children).toBe('index')
+  expect(schedule).toHaveBeenLastCalledWith(true)
 })
 
 it.each([
@@ -104,6 +108,7 @@ it('returns to home after the startup gate recreates an unseeded navigator', asy
   bootReady = false
   await act(async () => { await view.rerender(<RootLayout />) })
   expect(screen.queryByTestId('active-root-route')).toBeNull()
+  expect(schedule).toHaveBeenLastCalledWith(false)
   bootReady = true
   await act(async () => { await view.rerender(<RootLayout />) })
   expect(screen.getByTestId('active-root-route').props.children).toBe('index')

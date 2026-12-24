@@ -17,6 +17,7 @@ import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { AppStatusSurface } from '@/components/ui/AppStatusSurface'
 import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import { useBootstrap } from '@/hooks/useBootstrap'
+import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { useActionFeedback } from '@/hooks/useActionFeedback'
 import { useModelsDevSync } from '@/hooks/useModelsDevSync'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -55,6 +56,7 @@ const SETTINGS_PROVIDER_SCREEN_OPTIONS: NativeStackNavigationOptions = {
 
 export default function RootLayout() {
   const boot = useBootstrap()
+  useAgentTaskScheduling(boot.ready)
   useModelsDevSync(boot.ready)
   const fontsReady = useAppFontsReady()
   const appReady = boot.ready && fontsReady
