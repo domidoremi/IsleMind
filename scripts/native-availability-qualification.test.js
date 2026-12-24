@@ -194,6 +194,171 @@ test.each([
   expect(() => assertC4Preservation(before, after)).toThrow()
 })
 
+function c4EvidenceFixture(elapsedMs = 1) {
+  const samples = count => Array(count).fill(elapsedMs)
+  const heap = () => ({ usedJSHeapSize: 1024, totalJSHeapSize: 2048 })
+  const storage = () => ({ history: { count: 500 }, current: { count: 201 }, dbBytes: 4096, walBytes: 4096,
+    journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 }, foreignKeys: { foreign_keys: 1 },
+    autoCheckpoint: { wal_autocheckpoint: 1000 } })
+  const observation = (name, value) => ({ name, value })
+  const receipt = observations => ({ completedAt: '2026-12-24T00:00:00Z', apkSha256: 'd'.repeat(64),
+    environmentBefore: { model: 'M2007J3SC' }, observations })
+  const refresh = name => observation(name, { elapsedMs, commits: samples(1), cleanups: samples(1),
+    frameIntervalsMs: samples(10), after: storage(), memoryBefore: heap(), memoryAfter: heap(), heapSamples: [heap()] })
+  const final = receipt([
+    observation('queries', { first: samples(30), detail: samples(30), filtered: samples(30), aggregates: samples(30),
+      memoryBefore: heap(), memoryAfter: heap() }),
+    observation('ui', { samples: Array.from({ length: 10 }, () => ({ elapsedMs })) }),
+    ...Array.from({ length: 10 }, (_, index) => refresh(`refresh-${index}`)),
+    refresh('refresh-while-scrolling'),
+    ...Array.from({ length: 5 }, (_, index) => observation(`cleanup-${index}`, { elapsedMs, samples: samples(1),
+      total: 1, after: storage(), integrity: { foreignKeyViolations: [] } })),
+    ...['scroll-frames', 'refresh-scroll-frames'].map(name => observation(name, { native: { droppedReports: 0,
+      frames: Array.from({ length: 100 }, () => ({ firstDraw: false, totalMs: elapsedMs, intendedVsyncNs: 1e9 })) } })),
+    observation('payload-boundary', { atomic: true }),
+    observation('maximum-payload-seed', { spec: { payload: 'maximum' }, maxNormalizedBytes: 4096, storage: storage() }),
+    observation('maximum-payload-queries', { detail: samples(30) }),
+  ])
+  final.protocol = { acceptance: { ...C4_ACCEPTANCE }, uiScope: 'isolated-model-evidence-inspector' }
+  const startup = receipt([0, 500].flatMap(count => Array.from({ length: 10 }, (_, index) =>
+    observation(`startup-${count}-${index}`, { activityElapsedMs: elapsedMs, availabilityHistoryReads: [], initialErrors: 0,
+      fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } }))))
+  const recovery = receipt([
+    ...['between', 'transaction'].map(kind => observation(`recovery-${kind}`, { completed: true, orderAdvanced: true,
+      trustedEvidencePreserved: true, falseSuccessPrevented: true })),
+    observation('background-result', { storage: { current: { count: 201 }, history: { count: 204 } } }),
+    observation('actual-background', [{ state: 'background' }]),
+    observation('actual-foreground', { events: [{ state: 'active' }] }),
+    ...Array.from({ length: 5 }, (_, index) => observation(`restart-${index}`, {
+      storage: { current: { count: 201 }, history: { count: 204 } },
+      integrity: { integrity: [{ integrity_check: 'ok' }], foreignKeyViolations: [] },
+    })),
+  ])
+  return {
+    'final/measurements.json': final,
+    'startup-qualified/measurements.json': startup,
+    'recovery/measurements.json': recovery,
+    'qualified-install/installation.json': { uid: '10002',
+      identity: { sha256: 'd'.repeat(64), internet: false, backup: false, sharedUid: false } },
+    // These are synthetic receipt fields, not claims that host/device gates were run.
+    'gates/gates.json': Array.from({ length: 24 }, (_, index) => ({ name: `synthetic-gate-${index}`, exitCode: 0 })),
+    'gates/jest.json': { numFailedTests: 0, numPendingTests: 0, numPassedTests: 1, numPassedTestSuites: 1 },
+    'gates/test.log': '30 pass\n0 fail\nRan 30 tests across 6 files\n',
+    'install/preservation-before.json': preservationSnapshot(),
+    'preservation/preservation-final.json': preservationSnapshot(),
+    'retention/measurements.json': receipt([observation('age-only-cleanup', {
+      before: { history: { count: 64 } }, total: 28, after: { history: { count: 36 } }, samples: samples(1),
+    })]),
+    'selected-profile.json': qualificationProfile(),
+  }
+}
+
+function finalObservation(inputs, name) {
+  return inputs['final/measurements.json'].observations.find(item => item.name === name).value
+}
+
+function withC4Evidence(inputs, verify) {
+  const temporaryRoot = fs.realpathSync(os.tmpdir())
+  const prefix = 'islemind-c4-cli-'
+  const directory = fs.mkdtempSync(path.join(temporaryRoot, prefix))
+  try {
+    for (const [name, value] of Object.entries(inputs)) {
+      const target = path.join(directory, name)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, typeof value === 'string' ? value : JSON.stringify(value), 'utf8')
+    }
+    const result = spawnSync(process.execPath, [path.join(root, 'scripts/validate-native-availability-evidence.js'), directory],
+      { encoding: 'utf8', windowsHide: true, timeout: 30000 })
+    expect(result.error).toBeUndefined()
+    const verdictPath = path.join(directory, 'stage9-verdict.json')
+    const verdict = fs.existsSync(verdictPath) ? JSON.parse(fs.readFileSync(verdictPath, 'utf8')) : undefined
+    verify(result, verdict)
+  } finally {
+    expect(fs.lstatSync(directory).isSymbolicLink()).toBe(false)
+    expect(path.dirname(fs.realpathSync(directory))).toBe(temporaryRoot)
+    expect(path.basename(directory).startsWith(prefix)).toBe(true)
+    const pending = [directory]
+    while (pending.length) {
+      const current = pending.pop()
+      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+        expect(entry.isSymbolicLink()).toBe(false)
+        if (entry.isDirectory()) pending.push(path.join(current, entry.name))
+      }
+    }
+    fs.rmSync(directory, { recursive: true, force: true })
+    expect(fs.existsSync(directory)).toBe(false)
+  }
+}
+
+test('C4 CLI accepts a complete positive synthetic baseline', () => {
+  withC4Evidence(c4EvidenceFixture(), (result, verdict) => {
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(JSON.parse(result.stdout).passed).toBe(true)
+    expect(verdict.schema).toBe('islemind.native-availability-verdict.v1')
+    expect(verdict.passed).toBe(true)
+    expect(verdict.checks.every(check => check.passed)).toBe(true)
+    for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
+      expect(verdict.metrics[name]).toMatchObject({ n: 100, min: 1, p95: 1, max: 1, over50MsFraction: 0 })
+    }
+  })
+})
+
+test.each(['scroll-frames', 'refresh-scroll-frames'].flatMap(name => [[name, 100], [name, 1]]))(
+  'C4 CLI rejects %s with %i negative non-first-draw native samples', (name, negativeCount) => {
+    const inputs = c4EvidenceFixture()
+    const frames = finalObservation(inputs, name).native.frames
+    for (const frame of frames.slice(-negativeCount)) frame.totalMs = -0.000001
+    withC4Evidence(inputs, (result, verdict) => {
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('negative native measurements')
+      expect(verdict).toBeUndefined()
+    })
+  },
+)
+
+test.each([
+  ['query latency', inputs => { finalObservation(inputs, 'queries').first[0] = -0.000001 }],
+  ['refresh JS delay', inputs => { finalObservation(inputs, 'refresh-0').frameIntervalsMs[0] = -0.000001 }],
+])('C4 CLI rejects a negative %s', (_name, mutate) => {
+  const inputs = c4EvidenceFixture()
+  mutate(inputs)
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('negative native measurements')
+    expect(verdict).toBeUndefined()
+  })
+})
+
+test('C4 CLI accepts zero latency for query, JS and native samples', () => {
+  withC4Evidence(c4EvidenceFixture(0), (result, verdict) => {
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(verdict.passed).toBe(true)
+    expect(verdict.metrics.first).toMatchObject({ n: 30, min: 0, p95: 0, max: 0 })
+    expect(verdict.metrics.jsFrameIntervals).toMatchObject({ n: 110, min: 0, p95: 0, max: 0, over50MsFraction: 0 })
+    for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
+      expect(verdict.metrics[name]).toMatchObject({ n: 100, min: 0, p95: 0, max: 0, over50MsFraction: 0 })
+    }
+  })
+})
+
+test.each(['scroll-frames', 'refresh-scroll-frames'].flatMap(name => [[name, 1, true], [name, 6, false]]))(
+  'C4 CLI counts positive sentinel samples in %s (%i samples) without rejecting their input', (name, sentinelCount, passed) => {
+    const inputs = c4EvidenceFixture()
+    const sentinelMs = 9_223_372_036_854.775
+    for (const frame of finalObservation(inputs, name).native.frames.slice(0, sentinelCount)) frame.totalMs = sentinelMs
+    withC4Evidence(inputs, (result, verdict) => {
+      expect(result.status).toBe(passed ? 0 : 1)
+      expect(result.stderr).toBe('')
+      expect(verdict.passed).toBe(passed)
+      expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual(passed ? [] : [name])
+      expect(verdict.metrics[name]).toMatchObject({ n: 100, max: sentinelMs, over50MsFraction: sentinelCount / 100,
+        unusableDurationSamples: sentinelCount, usableMaximumMs: 1 })
+    })
+  },
+)
+
 test.each([
   ['relaxed latency budget', inputs => { inputs['final/measurements.json'].protocol.acceptance.uiFirstPageP95Ms = 999999 },
     'Receipt acceptance budgets do not match the C4 policy'],
@@ -204,29 +369,11 @@ test.each([
     }
   }, 'No original database was hashed'],
 ])('C4 CLI cannot certify invalid evidence: %s', (_name, mutate, message) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'islemind-c4-policy-'))
-  try {
-    const inputs = {
-      'final/measurements.json': { protocol: { acceptance: { ...C4_ACCEPTANCE } } },
-      'startup-qualified/measurements.json': {}, 'recovery/measurements.json': {},
-      'qualified-install/installation.json': { uid: '10002', identity: { internet: false, backup: false, sharedUid: false } }, 'gates/gates.json': [],
-      'install/preservation-before.json': preservationSnapshot(),
-      'preservation/preservation-final.json': preservationSnapshot(), 'retention/measurements.json': {},
-    }
-    mutate(inputs)
-    for (const [name, value] of Object.entries(inputs)) {
-      const target = path.join(directory, name)
-      fs.mkdirSync(path.dirname(target), { recursive: true })
-      fs.writeFileSync(target, JSON.stringify(value))
-    }
-    const result = spawnSync(process.execPath, [path.join(root, 'scripts/validate-native-availability-evidence.js'), directory],
-      { encoding: 'utf8', windowsHide: true, timeout: 30000 })
-    expect(result.error).toBeUndefined()
+  const inputs = c4EvidenceFixture()
+  mutate(inputs)
+  withC4Evidence(inputs, (result, verdict) => {
     expect(result.status).toBe(1)
     expect(result.stderr).toContain(message)
-    expect(fs.existsSync(path.join(directory, 'stage9-verdict.json'))).toBe(false)
-  } finally {
-    expect(path.resolve(directory).startsWith(path.join(path.resolve(os.tmpdir()), 'islemind-c4-policy-'))).toBe(true)
-    fs.rmSync(directory, { recursive: true, force: true })
-  }
+    expect(verdict).toBeUndefined()
+  })
 })
