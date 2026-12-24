@@ -1,6 +1,8 @@
 import { throwIfAborted, type IdGenerator } from '@/core'
 import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
 import * as v from 'valibot'
+import { MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
+import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
 import type {
   AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
   AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOperationOptions,
@@ -18,6 +20,9 @@ export interface SqliteAgentTaskScheduleOccurrence {
  * Only explicitly enabled execution plans may produce due occurrences.
  */
 export interface SqliteAgentTaskSchedulePlansPort {
+  /** Read the earliest enabled unclaimed occurrence, including future dates,
+   * with the same history/unsettled exclusions as listDue. Never advance it. */
+  nextDueAt(transaction: SqliteExecutor, options: AgentTaskSchedulerOperationOptions): Promise<number | null>
   /** Exclude plans with unsettled claims and already claimed occurrences in SQL
    * before applying LIMIT, so a paused overdue plan cannot hide other plans. */
   listDue(transaction: SqliteExecutor, options: AgentTaskSchedulerBatchOptions): Promise<readonly SqliteAgentTaskScheduleOccurrence[]>
@@ -28,6 +33,12 @@ export interface SqliteAgentTaskSchedulePlansPort {
 }
 
 export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPort {
+  /** A bounded snapshot lets one lifecycle/event reconcile the entire initial
+   * collection without repeatedly polling old pauses or unknown run states. */
+  readRecoveryClaimIds(options: AgentTaskSchedulerOperationOptions): Promise<readonly string[]>
+  /** A deadline requests foreground reconciliation only; observation acquires
+   * no claim, and grants no replay, resume or approval authority. */
+  readNextWakeAt(options: AgentTaskScheduleWakeupOptions): Promise<number | null>
   /** Inspection does not claim dispatch authority. */
   readOccurrence(id: string): Promise<{
     readonly claim: AgentTaskSchedulerClaim
@@ -128,8 +139,48 @@ export function createSqliteAgentTaskScheduleStore(
     if (!row) throw new AgentTaskSchedulePersistenceDataError()
     return v.parse(positiveInteger, row.next)
   }
+  async function recoveryRows(transaction: SqliteExecutor, signal?: AbortSignal): Promise<readonly ClaimRow[]> {
+    const rows = await transaction.getAll<ClaimRow>(`SELECT * FROM agent_task_schedule_claims
+      WHERE state NOT IN ('succeeded', 'failed', 'cancelled') LIMIT ?`, [MAX_AGENT_TASK_EXECUTION_PLANS + 1])
+    throwIfAborted(signal)
+    if (rows.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskSchedulePersistenceDataError()
+    return rows.map(parseRow)
+  }
 
   return {
+    async readRecoveryClaimIds(input) {
+      throwIfAborted(input.signal)
+      v.parse(timestamp, input.now)
+      const value = await database()
+      throwIfAborted(input.signal)
+      return value.transaction(async transaction => {
+        throwIfAborted(input.signal)
+        return (await recoveryRows(transaction, input.signal)).map(row => row.id)
+      })
+    },
+    async readNextWakeAt(input) {
+      throwIfAborted(input.signal)
+      v.parse(timestamp, input.now)
+      const recoveryIds = new Set(v.parse(v.pipe(v.array(identifier), v.maxLength(MAX_AGENT_TASK_EXECUTION_PLANS)),
+        input.recoveryClaimIds === undefined ? [] : input.recoveryClaimIds))
+      const value = await database()
+      throwIfAborted(input.signal)
+      return value.transaction(async transaction => {
+        throwIfAborted(input.signal)
+        const dueAt = await plans.nextDueAt(transaction, input)
+        throwIfAborted(input.signal)
+        const deadline = v.safeParse(v.nullable(timestamp), dueAt)
+        if (!deadline.success) throw new AgentTaskSchedulePersistenceDataError()
+        const rows = await recoveryRows(transaction, input.signal)
+        let earliest = deadline.output
+        for (const row of rows) {
+          const wakeAt = row.leaseOwner !== null ? row.leaseExpiresAt
+            : row.state === 'claimed' || recoveryIds.has(row.id) ? input.now : null
+          if (wakeAt !== null) earliest = earliest === null ? wakeAt : Math.min(earliest, wakeAt)
+        }
+        return earliest === null ? null : Math.max(input.now, earliest)
+      })
+    },
     async claimDue(input) {
       const expiresAt = checkBatch(input)
       const value = await database()

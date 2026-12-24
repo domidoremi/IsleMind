@@ -1,5 +1,7 @@
 import type { AgentTaskScheduleRepeat } from './agentTaskScheduleCalendar'
 
+export const MAX_AGENT_TASK_EXECUTION_PLANS = 100
+
 /** Explicit execution intent, separate from text-only legacy reminders.
  * Agent revisions are pinned; this record grants neither background admission
  * nor approval, document access, or permission to resume an interrupted run.

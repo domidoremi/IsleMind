@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { createAgentTaskScheduler, type AgentTaskSchedulerClaimsPort,
-  type AgentTaskSchedulerRunSnapshot } from '../application/agentTaskScheduler'
+  type AgentTaskSchedulerOperationOptions, type AgentTaskSchedulerRunSnapshot } from '../application/agentTaskScheduler'
 import { createSqliteAgentTaskScheduleStore, AgentTaskSchedulePersistenceDataError,
   type SqliteAgentTaskSchedulePlansPort } from './sqliteAgentTaskScheduleStore'
 
@@ -32,6 +32,7 @@ function fixture() {
   )`)
   let runFailure: ((sql: string) => Error | undefined) | undefined
   let execFailure: ((sql: string) => Error | undefined) | undefined
+  let readFailure: ((sql: string) => Error | undefined) | undefined
   const executor: SqliteExecutor = {
     async exec(sql) { native.exec(sql); const failure = execFailure?.(sql); if (failure) throw failure },
     async run(sql, values = []) {
@@ -40,9 +41,11 @@ function fixture() {
       return { changes: result.changes, lastInsertRowId: Number(result.lastInsertRowid) }
     },
     async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      const failure = readFailure?.(sql); if (failure) throw failure
       return native.query(sql).get(...values) as Row | null
     },
     async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      const failure = readFailure?.(sql); if (failure) throw failure
       return native.query(sql).all(...values) as readonly Row[]
     },
   }
@@ -52,15 +55,17 @@ function fixture() {
     tail = result.then(() => undefined, () => undefined)
     return result
   }
+  const transactionEvents: string[] = []
   const database: SqliteDatabase = {
     exec: sql => enqueue(() => executor.exec(sql)),
     run: (sql, values) => enqueue(() => executor.run(sql, values)),
     getFirst: (sql, values) => enqueue(() => executor.getFirst(sql, values)),
     getAll: (sql, values) => enqueue(() => executor.getAll(sql, values)),
     transaction: work => enqueue(async () => {
+      transactionEvents.push('begin')
       native.exec('BEGIN IMMEDIATE')
-      try { const result = await work(executor); native.exec('COMMIT'); return result }
-      catch (error) { native.exec('ROLLBACK'); throw error }
+      try { const result = await work(executor); native.exec('COMMIT'); transactionEvents.push('commit'); return result }
+      catch (error) { native.exec('ROLLBACK'); transactionEvents.push('rollback'); throw error }
     }),
   }
   const advance = async (transaction: SqliteExecutor, plan: { planId: string; planRevision: number; dueAt: number }) => {
@@ -71,6 +76,15 @@ function fixture() {
     return updated.changes === 1
   }
   const plans = {
+    nextDueAt: jest.fn(async (transaction: SqliteExecutor, _input: AgentTaskSchedulerOperationOptions) => {
+      const row = await transaction.getFirst<{ nextDueAt: number | null }>(`
+        SELECT MIN(p.dueAt) AS nextDueAt FROM schedule_test_plans p
+        WHERE p.enabled = 1 AND p.dueAt IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM agent_task_schedule_claims c WHERE c.planId = p.id
+            AND (c.state NOT IN ('succeeded', 'failed', 'cancelled') OR c.occurrenceId = p.id || ':' || p.dueAt))
+      `)
+      return row!.nextDueAt
+    }),
     listDue: jest.fn(async (transaction: SqliteExecutor, input: { now: number; limit: number }) => {
       // The real SQL fixture enforces exclusion BEFORE LIMIT. Calendar policy
       // belongs to the future product plan owner, not this fixed-interval fixture.
@@ -97,7 +111,7 @@ function fixture() {
   const launch = jest.fn(async ({ runId }: { runId: string }) => { runs.set(runId, { runId, status: 'running' }); return { runId } })
   const scheduler = (claims: AgentTaskSchedulerClaimsPort, now: () => number = () => 1_000, batchSize = 8) =>
     createAgentTaskScheduler({ clock: { now }, claims, runs: { read, launch }, isActive: () => true, isForeground: () => true, batchSize })
-  return { database, plans, advance, store, runs, read, launch, scheduler,
+  return { database, plans, advance, store, runs, read, launch, scheduler, transactionEvents,
     seed: (id = 'plan', dueAt = 1_000, repeatMs: number | null = null) => database.run(
       'INSERT INTO schedule_test_plans VALUES (?, 1, ?, ?, 1)', [id, dueAt, repeatMs]),
     dueAt: async (id = 'plan') => (await database.getFirst<{ dueAt: number | null }>(
@@ -106,6 +120,7 @@ function fixture() {
       'SELECT * FROM agent_task_schedule_claims ORDER BY dueAt, id'),
     failRun: (failure?: typeof runFailure) => { runFailure = failure },
     failExec: (failure?: typeof execFailure) => { execFailure = failure },
+    failRead: (failure?: typeof readFailure) => { readFailure = failure },
     reopen() { native.close(); open() },
     dispose() { native.close(); rmSync(directory, { recursive: true, force: true }) },
   }
@@ -414,6 +429,337 @@ test('corrupt persisted identities are errors, not absent recoverable runs', asy
     await f.database.run('UPDATE agent_task_schedule_claims SET runId = ? WHERE id = ?', ['invalid identity', claim.id])
     await expect(store.readOccurrence(claim.id)).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
     await expect(store.claimUnsettled({ now: 1_100, limit: 1 })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
+    await expect(store.readNextWakeAt({ now: 1_000 })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
     expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('wake observation finds future and overdue plans without acquiring or advancing an occurrence', async () => {
+  const f = fixture()
+  try {
+    await f.seed('future', 2_000)
+    const store = f.store()
+    expect(await store.readNextWakeAt({ now: 1_000 })).toBe(2_000)
+    expect(await store.readNextWakeAt({ now: 2_500 })).toBe(2_500)
+    expect(f.plans.nextDueAt.mock.calls.map(call => call[1].now)).toEqual([1_000, 2_500])
+    expect(f.plans.listDue).not.toHaveBeenCalled()
+    expect(f.plans.advance).not.toHaveBeenCalled()
+    expect(f.plans.isAdmitted).not.toHaveBeenCalled()
+    expect(await f.rows()).toEqual([])
+    expect(await f.dueAt('future')).toBe(2_000)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('plan and claim wake deadlines are observed through one supplied transaction', async () => {
+  const f = fixture()
+  try {
+    await f.seed('future', 2_000)
+    const store = f.store()
+    await store.readOccurrence('missing')
+    f.transactionEvents.length = 0
+    const outsideFirst = jest.spyOn(f.database, 'getFirst')
+    const outsideAll = jest.spyOn(f.database, 'getAll')
+    expect(await store.readNextWakeAt({ now: 1_000 })).toBe(2_000)
+    expect(f.transactionEvents).toEqual(['begin', 'commit'])
+    expect(f.plans.nextDueAt.mock.calls[0][0]).not.toBe(f.database)
+    expect(outsideFirst).not.toHaveBeenCalled()
+    expect(outsideAll).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('wake selection excludes disabled, occupied and historical occurrences before choosing a deadline', async () => {
+  const f = fixture()
+  try {
+    await f.seed('occupied', 1_000, 1)
+    const store = f.store(), [occupied] = await store.claimDue({ now: 1_000, limit: 1 })
+    const dispatching = await store.compareAndSet(occupied, { state: 'dispatching' }, { now: 1_000 })
+    await store.compareAndSet(dispatching!, { state: 'paused' }, { now: 1_000 })
+    await f.seed('history', 1_002)
+    const [history] = await store.claimDue({ now: 1_002, limit: 1 })
+    const historicalDispatch = await store.compareAndSet(history, { state: 'dispatching' }, { now: 1_002 })
+    await store.compareAndSet(historicalDispatch!, { state: 'succeeded' }, { now: 1_002 })
+    await f.database.run('UPDATE schedule_test_plans SET dueAt = 1002 WHERE id = ?', ['history'])
+    await f.seed('disabled', 500)
+    await f.database.run('UPDATE schedule_test_plans SET enabled = 0 WHERE id = ?', ['disabled'])
+    await f.seed('independent', 5_000)
+    const before = await f.rows()
+    expect(await store.readNextWakeAt({ now: 2_000 })).toBe(5_000)
+    expect(await f.rows()).toEqual(before)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+for (const state of ['claimed', 'dispatching', 'accepted', 'running', 'paused', 'awaiting-confirmation', 'needs-review'] as const) {
+  test(`an owned ${state} claim contributes only its live or expired lease deadline`, async () => {
+    const f = fixture()
+    try {
+      await f.seed()
+      const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+      await f.database.run('UPDATE agent_task_schedule_claims SET state = ? WHERE id = ?', [state, claim.id])
+      const before = await f.rows()
+      expect(await store.readNextWakeAt({ now: 1_000 })).toBe(1_100)
+      expect(await store.readNextWakeAt({ now: 1_200 })).toBe(1_200)
+      expect(await f.rows()).toEqual(before)
+      expect(f.launch).not.toHaveBeenCalled()
+    } finally { f.dispose() }
+  })
+}
+
+for (const state of ['dispatching', 'accepted', 'running', 'paused', 'awaiting-confirmation', 'needs-review', 'succeeded', 'failed', 'cancelled'] as const) {
+  test(`an unowned or terminal ${state} occurrence never creates a polling wakeup`, async () => {
+    const f = fixture()
+    try {
+      await f.seed()
+      const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+      const terminal = state === 'succeeded' || state === 'failed' || state === 'cancelled'
+      await f.database.run('UPDATE agent_task_schedule_claims SET state = ?, leaseOwner = ?, leaseExpiresAt = ? WHERE id = ?',
+        [state, terminal ? 'dispatcher-a' : null, terminal ? 1_100 : null, claim.id])
+      const before = await f.rows()
+      expect(await store.readNextWakeAt({ now: 1_000 })).toBeNull()
+      expect(await store.readNextWakeAt({ now: 1_200 })).toBeNull()
+      expect(await f.rows()).toEqual(before)
+      expect(f.launch).not.toHaveBeenCalled()
+    } finally { f.dispose() }
+  })
+}
+
+test('a known unowned claimed occurrence requests reconciliation after restart without taking its lease', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const [claim] = await f.store().claimDue({ now: 1_000, limit: 1 })
+    await f.database.run('UPDATE agent_task_schedule_claims SET leaseOwner = NULL, leaseExpiresAt = NULL WHERE id = ?', [claim.id])
+    const before = await f.rows()
+    f.reopen()
+    expect(await f.store('dispatcher-b').readNextWakeAt({ now: 1_050 })).toBe(1_050)
+    expect(await f.rows()).toEqual(before)
+    expect(await f.dueAt()).toBeNull()
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('a wakeup read failure rolls back the transaction and permits a fresh read without claim changes', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store()
+    await store.claimDue({ now: 1_000, limit: 1 })
+    const before = await f.rows(), failure = new Error('Synthetic claim observation failure')
+    f.transactionEvents.length = 0
+    f.failRead(sql => sql.includes('SELECT * FROM agent_task_schedule_claims') ? failure : undefined)
+    await expect(store.readNextWakeAt({ now: 1_000 })).rejects.toBe(failure)
+    expect(f.transactionEvents).toEqual(['begin', 'rollback'])
+    f.failRead()
+    expect(await f.rows()).toEqual(before)
+    expect(await store.readNextWakeAt({ now: 1_000 })).toBe(1_100)
+    expect(f.transactionEvents.slice(-2)).toEqual(['begin', 'commit'])
+  } finally { f.dispose() }
+})
+
+test('a pre-cancelled wakeup observation does not initialize storage or read the plan source', async () => {
+  const f = fixture(), controller = new AbortController(), reason = new Error('Synthetic cancelled observation')
+  try {
+    controller.abort(reason)
+    await expect(f.store().readNextWakeAt({ now: 1_000, signal: controller.signal })).rejects.toBe(reason)
+    expect(f.transactionEvents).toEqual([])
+    expect(f.plans.nextDueAt).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+for (const stage of ['plan', 'claims'] as const) {
+  test(`cancellation after ${stage} observation rolls back without acquiring or modifying claims`, async () => {
+    const f = fixture(), controller = new AbortController(), reason = new Error('Synthetic late observation cancellation')
+    try {
+      await f.seed()
+      const store = f.store()
+      await store.claimDue({ now: 1_000, limit: 1 })
+      const before = await f.rows()
+      f.transactionEvents.length = 0
+      if (stage === 'plan') {
+        const next = f.plans.nextDueAt.getMockImplementation()!
+        f.plans.nextDueAt.mockImplementationOnce(async (...args) => { const result = await next(...args); controller.abort(reason); return result })
+      } else {
+        f.failRead(sql => { if (sql.includes('SELECT * FROM agent_task_schedule_claims')) controller.abort(reason); return undefined })
+      }
+      await expect(store.readNextWakeAt({ now: 1_000, signal: controller.signal })).rejects.toBe(reason)
+      expect(f.transactionEvents).toEqual(['begin', 'rollback'])
+      f.failRead()
+      expect(await f.rows()).toEqual(before)
+      expect(await store.readNextWakeAt({ now: 1_000 })).toBe(1_100)
+    } finally { f.dispose() }
+  })
+}
+
+test('invalid observed plan deadlines are errors rather than absent or immediate wakeups', async () => {
+  const f = fixture()
+  try {
+    await f.seed('future', 2_000)
+    const store = f.store()
+    for (const value of [undefined, Number.NaN, -1, 1.5]) {
+      f.plans.nextDueAt.mockResolvedValueOnce(value as number)
+      await expect(store.readNextWakeAt({ now: 1_000 })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
+    }
+    expect(await f.rows()).toEqual([])
+    expect(await f.dueAt('future')).toBe(2_000)
+  } finally { f.dispose() }
+})
+
+test('a corrupt lease deadline cannot be projected as a valid wakeup', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    await f.database.run('UPDATE agent_task_schedule_claims SET leaseExpiresAt = 1100.5 WHERE id = ?', [claim.id])
+    await expect(store.readNextWakeAt({ now: 1_000 })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('the recovery snapshot includes peer-leased and unowned nonterminal rows without acquiring or changing them', async () => {
+  const f = fixture()
+  try {
+    for (const [index, id] of ['peer', 'paused', 'unknown', 'terminal'].entries()) await f.seed(id, 1_000 + index)
+    const claims = await f.store('peer-owner').claimDue({ now: 1_003, limit: 4 })
+    const peer = claims.find(claim => claim.planId === 'peer')!
+    const paused = claims.find(claim => claim.planId === 'paused')!
+    const unknown = claims.find(claim => claim.planId === 'unknown')!
+    const terminal = claims.find(claim => claim.planId === 'terminal')!
+    await f.database.run("UPDATE agent_task_schedule_claims SET state = 'paused', leaseOwner = NULL, leaseExpiresAt = NULL WHERE id = ?", [paused.id])
+    await f.database.run("UPDATE agent_task_schedule_claims SET state = 'needs-review', leaseOwner = NULL, leaseExpiresAt = NULL WHERE id = ?", [unknown.id])
+    await f.database.run("UPDATE agent_task_schedule_claims SET state = 'succeeded' WHERE id = ?", [terminal.id])
+    const before = await f.rows(), observer = f.store('observer')
+    f.plans.advance.mockClear()
+    f.plans.listDue.mockClear()
+    const ids = await observer.readRecoveryClaimIds({ now: 1_003 })
+    expect([...ids].sort()).toEqual([peer.id, paused.id, unknown.id].sort())
+    expect(f.plans.nextDueAt).not.toHaveBeenCalled()
+    expect(f.plans.isAdmitted).not.toHaveBeenCalled()
+    expect(f.plans.advance).not.toHaveBeenCalled()
+    expect(f.plans.listDue).not.toHaveBeenCalled()
+    expect(await observer.readNextWakeAt({ now: 1_003, recoveryClaimIds: [peer.id] })).toBe(1_103)
+    expect(await observer.readNextWakeAt({ now: 1_200, recoveryClaimIds: [peer.id] })).toBe(1_200)
+    expect(await f.rows()).toEqual(before)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+for (const state of ['paused', 'needs-review'] as const) {
+  test(`an unowned ${state} wakes only while its ID remains in the specified observation cohort`, async () => {
+    const f = fixture()
+    try {
+      await f.seed()
+      const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+      await f.database.run('UPDATE agent_task_schedule_claims SET state = ?, leaseOwner = NULL, leaseExpiresAt = NULL WHERE id = ?', [state, claim.id])
+      const before = await f.rows(), ids = await store.readRecoveryClaimIds({ now: 1_050 })
+      expect(ids).toEqual([claim.id])
+      expect(await store.readNextWakeAt({ now: 1_050 })).toBeNull()
+      expect(await store.readNextWakeAt({ now: 1_050, recoveryClaimIds: ids })).toBe(1_050)
+      // The driver removes an ID after observing it; the read-only store must
+      // not create a recurring deadline for that already-observed pause/unknown.
+      const remaining = ids.filter(id => id !== claim.id)
+      expect(await store.readNextWakeAt({ now: 1_050, recoveryClaimIds: remaining })).toBeNull()
+      expect(await store.readNextWakeAt({ now: 1_050, recoveryClaimIds: ['not-in-snapshot'] })).toBeNull()
+      expect(await store.readNextWakeAt({ now: 1_050 })).toBeNull()
+      expect(await f.rows()).toEqual(before)
+      expect(f.launch).not.toHaveBeenCalled()
+    } finally { f.dispose() }
+  })
+}
+
+test('a pre-cancelled recovery snapshot does not initialize storage and a fresh read still succeeds', async () => {
+  const f = fixture(), controller = new AbortController(), reason = new Error('Synthetic cancelled recovery snapshot')
+  try {
+    const store = f.store()
+    controller.abort(reason)
+    await expect(store.readRecoveryClaimIds({ now: 1_000, signal: controller.signal })).rejects.toBe(reason)
+    expect(f.transactionEvents).toEqual([])
+    expect(f.plans.nextDueAt).not.toHaveBeenCalled()
+    expect(await store.readRecoveryClaimIds({ now: 1_000 })).toEqual([])
+  } finally { f.dispose() }
+})
+
+test('cancellation during recovery snapshot reading rolls back without changing peer ownership', async () => {
+  const f = fixture(), controller = new AbortController(), reason = new Error('Synthetic late recovery snapshot cancellation')
+  try {
+    await f.seed()
+    const [claim] = await f.store('peer-owner').claimDue({ now: 1_000, limit: 1 })
+    const observer = f.store('observer')
+    await observer.readOccurrence('missing')
+    const before = await f.rows()
+    f.transactionEvents.length = 0
+    f.failRead(sql => { if (sql.includes('SELECT * FROM agent_task_schedule_claims')) controller.abort(reason); return undefined })
+    await expect(observer.readRecoveryClaimIds({ now: 1_000, signal: controller.signal })).rejects.toBe(reason)
+    expect(f.transactionEvents).toEqual(['begin', 'rollback'])
+    f.failRead()
+    expect(await f.rows()).toEqual(before)
+    expect(await observer.readRecoveryClaimIds({ now: 1_000 })).toEqual([claim.id])
+  } finally { f.dispose() }
+})
+
+test('a recovery snapshot read failure is propagated rather than converted to an empty cohort', async () => {
+  const f = fixture(), failure = new Error('Synthetic recovery snapshot read failure')
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    const before = await f.rows()
+    f.transactionEvents.length = 0
+    f.failRead(sql => sql.includes('SELECT * FROM agent_task_schedule_claims') ? failure : undefined)
+    await expect(store.readRecoveryClaimIds({ now: 1_000 })).rejects.toBe(failure)
+    expect(f.transactionEvents).toEqual(['begin', 'rollback'])
+    f.failRead()
+    expect(await f.rows()).toEqual(before)
+    expect(await store.readRecoveryClaimIds({ now: 1_000 })).toEqual([claim.id])
+  } finally { f.dispose() }
+})
+
+test('a corrupt unowned pause cannot masquerade as a valid recovery ID or an empty cohort wakeup', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    await f.database.run("UPDATE agent_task_schedule_claims SET state = 'paused', leaseOwner = NULL, leaseExpiresAt = NULL, runId = 'invalid identity' WHERE id = ?", [claim.id])
+    const before = await f.rows()
+    await expect(store.readRecoveryClaimIds({ now: 1_000 })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
+    await expect(store.readNextWakeAt({ now: 1_000, recoveryClaimIds: [claim.id] })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
+    expect(await f.rows()).toEqual(before)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('a recovery snapshot accepts 100 fully observed rows but rejects 101 without truncating the cohort', async () => {
+  const f = fixture()
+  try {
+    for (let index = 0; index < 100; index += 1) await f.seed(`plan-${index}`)
+    const store = f.store()
+    for (let batch = 0; batch < 4; batch += 1) await store.claimDue({ now: 1_000, limit: 32 })
+    const before = await f.rows(), ids = await store.readRecoveryClaimIds({ now: 1_000 })
+    expect(ids).toHaveLength(100)
+    expect([...ids].sort()).toEqual(before.map(row => row.id).sort())
+    expect(await store.readNextWakeAt({ now: 1_000, recoveryClaimIds: ids })).toBe(1_100)
+    expect(await f.rows()).toEqual(before)
+    // The synthetic plan fixture permits an extra row to exercise the persisted
+    // collection guard independently of the production plan write limit.
+    await f.seed('synthetic-overflow')
+    await store.claimDue({ now: 1_000, limit: 1 })
+    const overflow = await f.rows()
+    expect(overflow).toHaveLength(101)
+    await expect(store.readRecoveryClaimIds({ now: 1_000 })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
+    await expect(store.readNextWakeAt({ now: 1_000, recoveryClaimIds: ids })).rejects.toBeInstanceOf(AgentTaskSchedulePersistenceDataError)
+    expect(await f.rows()).toEqual(overflow)
+  } finally { f.dispose() }
+})
+
+test('a caller cohort exceeding 100 IDs is rejected before any deadline read or claim transaction', async () => {
+  const f = fixture()
+  try {
+    const store = f.store()
+    await store.readOccurrence('missing')
+    f.transactionEvents.length = 0
+    const recoveryClaimIds = Array.from({ length: 101 }, (_, index) => `synthetic-claim-${index}`)
+    await expect(store.readNextWakeAt({ now: 1_000, recoveryClaimIds })).rejects.toThrow()
+    expect(f.transactionEvents).toEqual([])
+    expect(f.plans.nextDueAt).not.toHaveBeenCalled()
+    expect(await f.rows()).toEqual([])
   } finally { f.dispose() }
 })

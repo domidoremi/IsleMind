@@ -15,7 +15,9 @@ if (process.argv.includes('--qualification')) {
 }
 function stats(values) {
   const a = [...values].sort((a, b) => a - b)
-  assert(a.length && a.every(Number.isFinite), 'Missing/non-finite native measurements')
+  // FrameMetrics returns a negative sentinel for an unavailable duration. Keep
+  // it out of passing sample counts/percentiles by rejecting, not filtering it.
+  assert(a.length && a.every(value => Number.isFinite(value) && value >= 0), 'Missing/non-finite/negative native measurements')
   return { n: a.length, min: a[0], median: a[Math.ceil(a.length * .5) - 1], p95: a[Math.ceil(a.length * .95) - 1], max: a.at(-1) }
 }
 const final = load('final/measurements.json'), startup = load('startup-qualified/measurements.json'), recovery = load('recovery/measurements.json')
