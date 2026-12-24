@@ -154,11 +154,14 @@ export function createConversationActionConfirmationController<
         // The request history excludes it while the live store retains the retry entry.
         const nextConversation = { ...stoppedConversation,
           messages: stoppedConversation.messages.filter(message => message.id !== assistantMessageId) }
-        const canStart = () => {
+        const canStart = async () => {
+          if (!isCurrent()) return false
+          const manifests = await dependencies.listToolManifests()
           if (!isCurrent()) return false
           const conversation = dependencies.getConversation(conversationId)
           const target = conversation && readTarget(conversation, assistantMessageId)
           return !!target && sameConfirmationTarget(initial, target)
+            && !!dependencies.resolveConfirmedTool({ pendingAction: target.pendingAction, manifests })
         }
         let consumed = false
         const onReplyProjected = (responseMessageId: string) => {

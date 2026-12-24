@@ -1,5 +1,8 @@
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { ConversationChatWorkflowReplyStartLifecycle } from '@/modules/conversations'
+import type { ConversationToolCatalogManifest } from '@/modules/integrations'
+import type { WorkflowMessagePendingAction } from '@/modules/tasks'
+import { resolveConfirmedPendingActionTool } from './workflowActionPolicy'
 import {
   createConversationActionConfirmationController,
   type ConversationActionPendingAction,
@@ -46,30 +49,31 @@ function fixture() {
   const discover = jest.fn(async () => [{ id: 'fixture.read' }])
   const stop = jest.fn(async (): Promise<void> => undefined)
   const execute = jest.fn()
-  function project(lifecycle: ConversationChatWorkflowReplyStartLifecycle, afterProjection?: () => void) {
-    if (!conversation || !lifecycle.canStart()) return
+  async function project(lifecycle: ConversationChatWorkflowReplyStartLifecycle, afterProjection?: () => void) {
+    if (!conversation || !await lifecycle.canStart()) return
     conversation = { ...conversation, messages: [...conversation.messages,
       { id: 'replacement', role: 'assistant', content: '', status: 'streaming', timestamp: 4 }] }
     afterProjection?.()
     if (lifecycle.onReplyProjected('replacement')) execute()
     else if (conversation) conversation = { ...conversation, messages: conversation.messages.filter(message => message.id !== 'replacement') }
   }
-  const start = jest.fn<ReturnType<Start>, Parameters<Start>>(async (_conversation, _content, _options, lifecycle) => { project(lifecycle) })
+  const start = jest.fn<ReturnType<Start>, Parameters<Start>>(async (_conversation, _content, _options, lifecycle) => { await project(lifecycle) })
   const remove = jest.fn((_conversationId: string, messageId: string) => {
     conversation = conversation && { ...conversation, messages: conversation.messages.filter(item => item.id !== messageId) }
   })
+  const resolveTool = jest.fn(({ manifests }: { pendingAction: Pending; manifests: { id: string }[] }): { id: string } | undefined => manifests[0])
   const controller = createConversationActionConfirmationController({
     getConversation: () => conversation,
     getPendingAction: (message) => (message as PendingMessage).pendingAction,
     listToolManifests: discover,
-    resolveConfirmedTool: ({ manifests }) => manifests[0],
+    resolveConfirmedTool: resolveTool,
     getRunLimits: () => ({ maxSteps: 7 }),
     stopConversation: stop,
     removeMessage: remove,
     startWorkflowReply: start,
   })
   return {
-    controller, discover, stop, start, remove, execute, project,
+    controller, discover, stop, start, remove, execute, project, resolveTool,
     read: () => conversation!,
     replace: (next: Conversation | undefined) => { conversation = next },
   }
@@ -78,6 +82,82 @@ function fixture() {
 function pending(conversation: Conversation): Pending {
   return (conversation.messages[1] as PendingMessage).pendingAction!
 }
+
+it.each(['confirmation stop', 'workflow preparation'] as const)('keeps approval retryable when the tool becomes unavailable during %s', async boundary => {
+  const test = fixture()
+  const entered = deferred<void>(), release = deferred<void>()
+  if (boundary === 'confirmation stop') {
+    test.stop.mockImplementationOnce(async () => { entered.resolve(); await release.promise })
+  } else {
+    test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
+      entered.resolve()
+      await release.promise
+      await test.project(lifecycle)
+    })
+  }
+  const confirmation = test.controller.confirm('conversation', 'response')
+  await entered.promise
+  test.discover.mockResolvedValue([])
+  release.resolve()
+  await expect(confirmation).resolves.toBe(false)
+  expect(test.remove).not.toHaveBeenCalled()
+  expect(test.execute).not.toHaveBeenCalled()
+  expect(test.read().messages.map(message => message.id)).toEqual(['user', 'response', 'cancelled-tail'])
+
+  test.discover.mockResolvedValue([{ id: 'fixture.read' }])
+  await expect(test.controller.confirm('conversation', 'response')).resolves.toBe(true)
+  expect(test.execute).toHaveBeenCalledTimes(1)
+})
+
+it.each(['unchanged', 'disabled', 'permission changed'] as const)('uses the current confirmed-tool policy after Stop when the catalog is %s', async change => {
+  const test = fixture()
+  const reviewed: ConversationToolCatalogManifest = {
+    id: 'fixture.read', name: 'read', description: 'Synthetic tool', source: 'builtin',
+    serverId: 'fixture', enabled: true, permission: 'read-only',
+  }
+  pending(test.read()).permission = reviewed.permission
+  test.resolveTool.mockImplementation(({ pendingAction, manifests }) => resolveConfirmedPendingActionTool({
+    pendingAction: pendingAction as WorkflowMessagePendingAction,
+    tool: manifests[0] as ConversationToolCatalogManifest,
+  }))
+  test.discover.mockResolvedValue([reviewed])
+  const entered = deferred<void>(), release = deferred<void>()
+  test.stop.mockImplementationOnce(async () => { entered.resolve(); await release.promise })
+  const confirmation = test.controller.confirm('conversation', 'response')
+  await entered.promise
+  const currentTool: ConversationToolCatalogManifest = {
+    ...reviewed,
+    enabled: change !== 'disabled',
+    permission: change === 'permission changed' ? 'destructive' : reviewed.permission,
+  }
+  test.discover.mockResolvedValue([currentTool])
+  release.resolve()
+  await expect(confirmation).resolves.toBe(change === 'unchanged')
+  expect(test.remove).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0)
+  expect(test.execute).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0)
+})
+
+it.each(['cancelled', 'rejected'] as const)('keeps confirmation retryable when final catalog admission is %s', async outcome => {
+  const test = fixture()
+  const lifetime = new AbortController()
+  const entered = deferred<void>(), catalog = deferred<{ id: string }[]>()
+  const failure = new Error('Final catalog refresh failed')
+  test.discover.mockImplementationOnce(async () => [{ id: 'fixture.read' }])
+    .mockImplementationOnce(async () => { entered.resolve(); return catalog.promise })
+  const confirmation = test.controller.confirm('conversation', 'response', lifetime.signal)
+  const observed = confirmation.catch(error => error)
+  await entered.promise
+  if (outcome === 'cancelled') {
+    lifetime.abort()
+    catalog.resolve([{ id: 'fixture.read' }])
+  } else catalog.reject(failure)
+  expect(await observed).toBe(outcome === 'cancelled' ? false : failure)
+  expect(test.remove).not.toHaveBeenCalled()
+  expect(test.execute).not.toHaveBeenCalled()
+  expect(test.read().messages.map(message => message.id)).toEqual(['user', 'response', 'cancelled-tail'])
+  await expect(test.controller.confirm('conversation', 'response')).resolves.toBe(true)
+  expect(test.execute).toHaveBeenCalledTimes(1)
+})
 
 it.each((['catalog', 'stop'] as const).flatMap(boundary =>
   (['departure', 'restore'] as const).flatMap(change =>
@@ -228,7 +308,7 @@ it('admits only one confirmation until the durable restart settles', async () =>
   const restart = deferred<void>()
   test.discover.mockReturnValue(catalog.promise)
   test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
-    test.project(lifecycle)
+    await test.project(lifecycle)
     await restart.promise
   })
   const confirmation = test.controller.confirm('conversation', 'response')
@@ -272,7 +352,7 @@ it.each(['departure', 'restore', 'pending action', 'new turn'] as const)('rechec
   let current = true
   test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
     await ready.promise
-    test.project(lifecycle)
+    await test.project(lifecycle)
   })
   const confirmation = test.controller.confirm('conversation', 'response', lifetime.signal, () => current)
   await Promise.resolve()
@@ -294,7 +374,7 @@ it.each(['history', 'departure'] as const)('preserves the confirmation when %s c
   const test = fixture()
   const lifetime = new AbortController()
   test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
-    test.project(lifecycle, () => {
+    await test.project(lifecycle, () => {
       if (change === 'departure') lifetime.abort()
       else test.read().messages.push({ id: 'new-user', role: 'user', content: 'New turn', status: 'done', timestamp: 5 })
     })
@@ -311,7 +391,7 @@ it('does not restore consumed consent after a projected workflow fails', async (
   const test = fixture()
   const failure = new Error('workflow failed after projection')
   test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
-    test.project(lifecycle)
+    await test.project(lifecycle)
     throw failure
   })
   await expect(test.controller.confirm('conversation', 'response')).rejects.toBe(failure)

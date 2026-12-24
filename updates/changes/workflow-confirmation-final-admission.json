@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "workflow-confirmation-final-admission",
+  "createdAtMs": 1798143578780,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/conversations/application/conversationChatWorkflowReplyStart.ts",
+    "src/modules/conversations/application/conversationChatWorkflowReplyStart.test.ts",
+    "src/presentation/features/conversations/conversationActionConfirmationController.ts",
+    "src/presentation/features/conversations/conversationActionConfirmationController.test.ts"
+  ],
+  "texts": {
+    "en": "Keep workflow approval retryable when its tool disappears, is disabled, or changes permission during Stop or startup preparation. Refresh the catalog at final admission and wait before projecting a reply; recheck the store and request after asynchronous admission. Preserve cancellation and error propagation without automatically replaying effects. Controlled host tests are not device or live-service acceptance.",
+    "zh-CN": "工作流确认期间，工具在 Stop 或启动准备中消失、禁用或改变权限时，保留可重试的确认。最终准入重新读取目录，完成后才投影回复，并复核存储及请求归属。保留取消与错误传播，不自动重放效果。受控主机测试不代表设备或真实服务验收。",
+    "ja": "Stop や起動準備中にツールが消失・無効化される、または権限が変わる場合、ワークフローの確認を再試行できる状態で保持します。最終許可で一覧を再取得し、完了後に返信を表示してストアと要求の所有関係を再確認します。キャンセルとエラー伝播を維持し、処理を自動再実行しません。制御されたホストテストは端末や実サービスの検証ではありません。"
+  }
+}
