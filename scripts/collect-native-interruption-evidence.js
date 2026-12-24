@@ -11,13 +11,14 @@ const { execFileSync, spawn } = require('node:child_process')
 const root = path.resolve(__dirname, '..')
 const pkg = 'com.islemind.app'
 const cli = process.argv.slice(2)
+const preflightOnly = cli.includes('--preflight')
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
 const serial = option('--serial')
 const avdName = option('--avd-name')
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const adb = option('--adb', sdk && path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb'))
-const apk = path.resolve(root, option('--apk', 'android/app/build/outputs/apk/debug/app-debug.apk'))
-const destination = path.resolve(root, option('--out', `test-evidence/native-interruption/${new Date().toISOString().replace(/[:.]/g, '-')}`))
+const apk = preflightOnly ? null : path.resolve(root, option('--apk', 'android/app/build/outputs/apk/debug/app-debug.apk'))
+const destination = preflightOnly ? null : path.resolve(root, option('--out', `test-evidence/native-interruption/${new Date().toISOString().replace(/[:.]/g, '-')}`))
 const scratch = path.join(root, 'output', `e4-bundle-${process.pid}`)
 const bundle = path.join(scratch, 'index.bundle')
 const expectedOutput = 'E4 output\n繁體 日本語 😀 e\u0301\n'.repeat(96)
@@ -750,6 +751,103 @@ async function embeddingAdmissionEvidence({ model, reference }) {
   check('admission campaign restores its files and causes no provider requests or external effects', receipt.requests.length === 0 && receipt.effects.length === 0)
 }
 
+/** Metadata only: never calls main, its finalizer, a shell mutation, or an evidence writer. */
+function collectNativeInterruptionPreflight(args = cli, { fileSystem = fs, run = execFileSync, env = process.env } = {}) {
+  const getOption = (name, fallback) => {
+    const index = args.indexOf(name)
+    if (index < 0) return fallback
+    const value = args[index + 1]
+    assert.ok(value && !value.startsWith('--'), `Missing value for ${name}`)
+    return value
+  }
+  const sdkPath = env.ANDROID_HOME || env.ANDROID_SDK_ROOT
+  const adbPath = getOption('--adb', sdkPath && path.join(sdkPath, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb'))
+  const apkPath = path.resolve(root, getOption('--apk', 'android/app/build/outputs/apk/debug/app-debug.apk'))
+  const targetSerial = getOption('--serial')
+  const targetAvdName = getOption('--avd-name')
+  function inspectPath(value, kind) {
+    if (!value) return { path: null, exists: false }
+    if (!path.isAbsolute(value)) return { path: value, exists: false, error: 'Expected an absolute path' }
+    try {
+      return { path: value, exists: fileSystem.existsSync(value) && fileSystem.statSync(value)[kind]() }
+    } catch (error) { return { path: value, exists: false, error: String(error.message || error) } }
+  }
+  const report = {
+    schema: 'islemind.native-interruption-preflight.v1', readOnly: true, nativeQualified: false,
+    packageName: pkg, requestedTarget: { serial: targetSerial || null, avdName: targetAvdName || null },
+    sdk: inspectPath(sdkPath, 'isDirectory'), adb: inspectPath(adbPath, 'isFile'), apk: inspectPath(apkPath, 'isFile'),
+    devices: [], blockers: [], metadataReady: false,
+    limitations: ['Environment metadata only; not native recovery or performance acceptance.',
+      'No APK contents, signing/source identity, output-directory readiness, or private app data are inspected.',
+      'An installed/running app is observed but is not required by the collector, which normally installs its APK.',
+      'No install, launch, stop, reverse, build, evidence write, or cleanup is performed.'],
+  }
+  if (!report.adb.exists) report.blockers.push('ADB executable is missing or is not an absolute file path')
+  if (!report.apk.exists) report.blockers.push('Debug APK file is missing')
+  if (!/^emulator-\d+$/.test(targetSerial || '')) report.blockers.push('Collector requires an explicit emulator-N serial')
+  if (!/^IsleMind_E4_Disposable[_A-Za-z0-9]*$/.test(targetAvdName || '')) report.blockers.push('Collector requires a purpose-created IsleMind_E4_Disposable AVD name')
+  if (!report.adb.exists) return report
+
+  function query(command) {
+    try {
+      return { exitCode: 0, stdout: String(run(adbPath, command, {
+        encoding: 'utf8', timeout: 10000, windowsHide: true, maxBuffer: 64 * 1024, stdio: 'pipe',
+      })).trim() }
+    } catch (error) {
+      return { exitCode: Number.isInteger(error.status) ? error.status : null,
+        stdout: String(error.stdout || '').trim(), stderr: String(error.stderr || '').trim(),
+        error: String(error.message || error) }
+    }
+  }
+  report.adb.version = query(['version'])
+  if (report.adb.version.exitCode !== 0) report.blockers.push('ADB version query failed')
+  report.adb.inventory = query(['devices', '-l'])
+  if (report.adb.inventory.exitCode !== 0) {
+    report.blockers.push('ADB device inventory query failed')
+    return report
+  }
+  const inventoryLines = report.adb.inventory.stdout.split(/\r?\n/)
+  const header = inventoryLines.findIndex(line => line.trim() === 'List of devices attached')
+  if (header < 0) {
+    report.blockers.push('ADB device inventory header is missing')
+    return report
+  }
+  for (const line of inventoryLines.slice(header + 1)) {
+    if (!line.trim()) continue
+    const match = /^(\S+)\s+(\S+)(?:\s+(.*))?$/.exec(line.trim())
+    if (!match || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(match[1])) {
+      report.blockers.push('ADB device inventory contains an unreadable row')
+      continue
+    }
+    report.devices.push({ serial: match[1], state: match[2], metadata: match[3] || '' })
+  }
+  const targetRows = report.devices.filter(device => device.serial === targetSerial)
+  if (targetSerial && (targetRows.length !== 1 || targetRows[0].state !== 'device')) {
+    report.blockers.push('Requested target is not uniquely online; no fallback device is selected')
+  }
+  for (const item of report.devices) {
+    if (item.state !== 'device' || (targetSerial && item.serial !== targetSerial)
+      || report.devices.filter(device => device.serial === item.serial).length !== 1) continue
+    item.packagePath = query(['-s', item.serial, 'shell', 'pm', 'path', pkg])
+    item.pid = query(['-s', item.serial, 'shell', 'pidof', pkg])
+    if (/^emulator-\d+$/.test(item.serial)) {
+      item.emulator = {
+        kernelQemu: query(['-s', item.serial, 'shell', 'getprop', 'ro.kernel.qemu']),
+        avdName: query(['-s', item.serial, 'emu', 'avd', 'name']),
+        bootCompleted: query(['-s', item.serial, 'shell', 'getprop', 'sys.boot_completed']),
+      }
+    }
+  }
+  const emulator = targetRows.length === 1 ? targetRows[0].emulator : undefined
+  if (targetSerial && /^emulator-\d+$/.test(targetSerial) && targetRows.length === 1 && targetRows[0].state === 'device') {
+    if (emulator?.kernelQemu.exitCode !== 0 || emulator.kernelQemu.stdout !== '1') report.blockers.push('Requested target is not confirmed to be an emulator')
+    if (targetAvdName && (emulator?.avdName.exitCode !== 0 || emulator.avdName.stdout.split(/\r?\n/)[0].trim() !== targetAvdName)) report.blockers.push('Requested AVD identity does not match')
+    if (emulator?.bootCompleted.exitCode !== 0 || emulator.bootCompleted.stdout !== '1') report.blockers.push('Requested emulator is not fully booted')
+  }
+  report.metadataReady = report.blockers.length === 0
+  return report
+}
+
 async function main() {
   const embeddingFixture = cli.includes('--embedding-only') || cli.includes('--embedding-admission-only') || cli.includes('--file-integrity-only') ? readEmbeddingFixture() : undefined
   assert.match(serial || '', /^emulator-\d+$/, 'Pass --serial emulator-N; physical targets are prohibited')
@@ -891,7 +989,17 @@ async function main() {
   await productionChat()
 }
 
-if (cli.includes('--self-test')) {
+module.exports = { collectNativeInterruptionPreflight }
+
+if (require.main !== module) {
+  // Importing the read-only preflight must not start the collector.
+} else if (preflightOnly) {
+  try {
+    const report = collectNativeInterruptionPreflight()
+    console.log(JSON.stringify(report, null, 2))
+    process.exitCode = report.metadataReady ? 0 : 1
+  } catch (error) { console.error(error); process.exitCode = 1 }
+} else if (cli.includes('--self-test')) {
   selfTest().catch(error => { console.error(error); process.exitCode = 1 })
 } else main().catch((error) => {
   receipt.errors.push(String(error)); console.error(error)
