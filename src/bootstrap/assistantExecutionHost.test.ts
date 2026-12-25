@@ -1,7 +1,8 @@
 import { asAssistantRunId } from '@/core'
 import { createExecutionResources } from '@/modules/tasks'
 import type { RunSnapshot } from '@/modules/assistant-runtime'
-import type { AndroidAgentExecutionControl, AndroidAgentMemoryPressure, AndroidAgentExecutionLease, AndroidAgentExecutionPort, AndroidAgentExecutionState } from '@/platform/native/androidAgentExecution'
+import { createExpoAndroidAgentExecutionPort } from '@/platform/native/androidAgentExecution'
+import type { AndroidAgentExecutionControl, AndroidAgentMemoryPressure, AndroidAgentExecutionLease, AndroidAgentExecutionNativeModule, AndroidAgentExecutionPort, AndroidAgentExecutionState } from '@/platform/native/androidAgentExecution'
 import { createAssistantExecutionHost } from './assistantExecutionHost'
 
 function nativeState(overrides: Partial<AndroidAgentExecutionState> = {}): AndroidAgentExecutionState {
@@ -15,8 +16,9 @@ function nativeState(overrides: Partial<AndroidAgentExecutionState> = {}): Andro
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(accept => { resolve = accept })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function fixture(initialState = nativeState({ available: false, reason: 'unavailable' })) {
@@ -568,3 +570,63 @@ test('duplicate user resume cannot invalidate the generation of an active lease'
   expect(() => f.host.assertAdmission('a')).toThrow('execution_lease_lost')
   f.host.stop()
 })
+
+test.each(['success', 'stale', 'failure'] as const)(
+  'a late native release %s cannot revoke a replacement lease or its renewals', async outcome => {
+    const pendingRelease = deferred<unknown>()
+    const leases: AndroidAgentExecutionLease[] = []
+    const acquire = jest.fn<ReturnType<AndroidAgentExecutionNativeModule['acquire']>, Parameters<AndroidAgentExecutionNativeModule['acquire']>>(
+      async ({ runId, generation }) => {
+        const startId = leases.length + 1
+        const lease = { runId, generation, startId,
+          leaseToken: `00000000-0000-0000-0000-${String(startId).padStart(12, '0')}`, expiresAtElapsedMs: 15_000 }
+        leases.push(lease)
+        return { ok: true, reason: 'acquired', lease }
+      },
+    )
+    const renew = jest.fn<ReturnType<AndroidAgentExecutionNativeModule['renew']>, Parameters<AndroidAgentExecutionNativeModule['renew']>>(
+      async identity => ({ ok: true, reason: 'renewed', lease: { ...identity, expiresAtElapsedMs: 20_000 } }),
+    )
+    const release = jest.fn<ReturnType<AndroidAgentExecutionNativeModule['release']>, Parameters<AndroidAgentExecutionNativeModule['release']>>()
+      .mockResolvedValue({ ok: true, reason: 'released' }).mockImplementationOnce(() => pendingRelease.promise)
+    const port = createExpoAndroidAgentExecutionPort({ platform: { os: 'android', version: 37 },
+      nativeModule: { acquire, renew, release, getState: async () => nativeState() } })
+    const pause = jest.fn(async () => undefined)
+    const host = createAssistantExecutionHost({ port, resources: createExecutionResources(), pause })
+    const runId = asAssistantRunId('release-race')
+    host.start()
+    const finish = host.executionStarted({ runId, rootRunId: runId })
+    try {
+      await host.persisted({ id: runId, status: 'running', sequence: 1, waiting: false, pendingSteeringCount: 0 })
+      await host.enableBackground(runId, true)
+      await host.enableBackground(runId, false)
+      await host.enableBackground(runId, true)
+      const [old, replacement] = leases
+      expect(replacement.generation).toBeGreaterThan(old.generation)
+      expect(replacement.leaseToken).not.toBe(old.leaseToken)
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(release).toHaveBeenCalledWith({ runId, generation: old.generation, startId: old.startId,
+        leaseToken: old.leaseToken, reason: 'shutdown' })
+      host.setVisible(false)
+      expect(() => host.assertAdmission(runId)).not.toThrow()
+      await jest.advanceTimersByTimeAsync(5_000)
+      expect(renew).toHaveBeenCalledTimes(1)
+
+      if (outcome === 'failure') pendingRelease.reject(new Error('Synthetic late native release failure'))
+      else pendingRelease.resolve({ ok: outcome === 'success', reason: outcome === 'success' ? 'released' : 'stale' })
+      await jest.advanceTimersByTimeAsync(0)
+      expect(() => host.assertAdmission(runId)).not.toThrow()
+      await jest.advanceTimersByTimeAsync(5_000)
+      expect(renew.mock.calls).toEqual(Array.from({ length: 2 }, () => [{ runId,
+        generation: replacement.generation, startId: replacement.startId, leaseToken: replacement.leaseToken }]))
+      expect(acquire).toHaveBeenCalledTimes(2)
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(pause).not.toHaveBeenCalled()
+    } finally {
+      pendingRelease.resolve({ ok: false, reason: 'stale' })
+      finish()
+      host.stop()
+      await jest.advanceTimersByTimeAsync(0)
+    }
+  },
+)
