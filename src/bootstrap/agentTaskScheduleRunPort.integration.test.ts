@@ -49,6 +49,7 @@ jest.mock('./agentModelBinding', () => ({ assertAgentModelBinding: () => undefin
 jest.mock('./applicationAssistantRuntime', () => ({
   applicationAssistantRuntime: {
     getRun: (id: Parameters<AssistantRuntime['getRun']>[0]) => mockRuntime.getRun(id),
+    cancel: (id: Parameters<AssistantRuntime['cancel']>[0]) => mockRuntime.cancel(id),
     subscribe: (listener: Parameters<AssistantRuntime['subscribe']>[0]) => mockRuntime.subscribe(listener),
   },
   assistantRunPersistence: {
@@ -107,7 +108,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   const temporaryRoot = realpathSync(tmpdir())
   const prefix = 'islemind-schedule-harness-integration-'
   const directory = mkdtempSync(join(temporaryRoot, prefix))
-  const databasePath = join(directory, 'integration.db')
+  let databasePath = join(directory, 'integration.db')
   let native: NativeDatabase
   const open = () => {
     native = new DatabaseSync(databasePath)
@@ -205,7 +206,18 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     persistence: () => mockPersistence,
     waitForTerminal: (runId: string) => terminals.get(runId)!.promise,
     waitForExecution: (index: number) => executions[index],
-    async reopen() {
+    async reopen(from?: 'running-checkpoint') {
+      if (from === 'running-checkpoint') {
+        // Capture only committed state while the synthetic provider is blocked.
+        // Drain the old invocation on its own database; its terminal writes must
+        // never reach the fresh Harness or satisfy the new terminal observers.
+        const checkpoint = join(directory, 'interrupted.db')
+        await mockDatabase.run('VACUUM INTO ?', [checkpoint])
+        release.resolve(undefined)
+        await Promise.all(executions)
+        terminals.clear()
+        databasePath = checkpoint
+      }
       await tail
       native.close()
       open()
@@ -421,6 +433,62 @@ test.each(['succeeded', 'failed'] as const)(
     } finally { await f.dispose() }
   }, 10_000,
 )
+
+test.each([
+  { repeat: 'once', state: 'needs-review' },
+  { repeat: 'daily', state: 'accepted' },
+  { repeat: 'weekly', state: 'running' },
+] as const)('restart while $repeat is $state pauses the same Harness before scheduling and waits for explicit cancellation', async ({ repeat, state }) => {
+  const f = await fixture('succeeded', state === 'needs-review', repeat)
+  const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+  try {
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ dispatched: 1 })
+    await f.entered.promise
+    if (state === 'running') expect(await first.scheduler.tick()).toMatchObject({ reconciled: 1, dispatched: 0 })
+    const [original] = await f.claims()
+    expect(original.state).toBe(state)
+    const runId = asAssistantRunId(original.runId)
+    await f.reopen('running-checkpoint')
+    f.setNow(dueAt + period + 101)
+    expect(await agentTaskRuntime.get(runId)).toMatchObject({ status: 'running' })
+    expect(await mockRuntime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ id: runId, status: 'paused',
+      lifecycleCheckpoint: { waitingReason: 'process_restart' } }] })
+    const recovered = await f.coordinator('integration-after-interruption')
+    expect(await recovered.scheduler.tick()).toMatchObject({ reconciled: 1, dispatched: 0, claimed: 0, needsReview: 0 })
+    const [latest] = await recovered.claims.listLatestOccurrences({ planIds: [plan.id] })
+    expect(latest).toMatchObject({ claim: { id: original.id, runId, state: 'paused' }, reason: null })
+
+    await f.reopen()
+    expect(await mockRuntime.recoverInterruptedRuns()).toEqual({ ok: true, value: [] })
+    const restarted = await f.coordinator('integration-already-paused')
+    expect(await restarted.scheduler.tick()).toMatchObject({ reconciled: 1, claimed: 0, dispatched: 0 })
+    expect(await restarted.runs.read(runId, {})).toEqual({ runId, status: 'paused' })
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+
+    expect(await agentTaskRuntime.cancel(runId)).toMatchObject({ ok: true, value: { id: runId, status: 'cancelled' } })
+    const nextCount = repeat === 'once' ? 0 : 1
+    expect(await restarted.scheduler.tick()).toMatchObject({ reconciled: 1, claimed: nextCount, dispatched: nextCount, accepted: nextCount })
+    const claims = await f.claims()
+    expect(claims).toHaveLength(1 + nextCount)
+    expect(claims[0]).toMatchObject({ id: original.id, runId, state: 'cancelled' })
+    if (repeat !== 'once') {
+      expect(claims[1].runId).not.toBe(runId)
+      await f.waitForTerminal(claims[1].runId)
+      expect(await restarted.scheduler.tick()).toMatchObject({ reconciled: 1, dispatched: 0 })
+      expect((await f.claims())[1].state).toBe('succeeded')
+    }
+    expect(f.start).toHaveBeenCalledTimes(1 + nextCount)
+    expect(f.stream).toHaveBeenCalledTimes(1 + nextCount)
+    const journal = await f.persistence().list(runId)
+    expect(journal.filter(entry => entry.type === 'run.created')).toHaveLength(1)
+    expect(journal.filter(entry => entry.type === 'run.paused')).toHaveLength(1)
+    expect(journal.some(entry => entry.type === 'run.resumed' || entry.type === 'run.succeeded')).toBe(false)
+  } finally { await f.dispose() }
+}, 10_000)
 
 test('a lost reply after real durable admission becomes needs-review, then observation reconciles without another start', async () => {
   const f = await fixture('succeeded', true)
