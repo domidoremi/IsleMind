@@ -5,6 +5,7 @@ import { useChatStore, type ChatErrorOwner } from '@/store/chatStore'
 import type { Conversation, Message } from '@/types/chatContracts'
 import { ChatActiveStatusLayer, type ChatActiveStatusLayerProps } from './ChatActiveStatusLayer'
 import { CompressionBanner } from './ChatStatusBanners'
+import { ConversationTaskStatusCard } from './ConversationTaskStatusCard'
 import { ProgramErrorBanner } from './ProgramErrorBanner'
 import { cancelConversationTask, type ConversationTaskCancellationOutcome } from './conversationTaskState'
 
@@ -38,6 +39,9 @@ jest.mock('./ChatStatusBanners', () => ({
   CompressionBanner: jest.fn(jest.requireActual('./ChatStatusBanners').CompressionBanner), ConversationHealthBanner: () => null,
 }))
 jest.mock('./ProgramErrorBanner', () => ({ ProgramErrorBanner: jest.fn(jest.requireActual('./ProgramErrorBanner').ProgramErrorBanner) }))
+jest.mock('./ConversationTaskStatusCard', () => ({
+  ConversationTaskStatusCard: jest.fn(jest.requireActual('./ConversationTaskStatusCard').ConversationTaskStatusCard),
+}))
 jest.mock('./conversationTaskState', () => ({ cancelConversationTask: jest.fn() }))
 
 const failure = 'Local fixture returned HTTP 503'
@@ -326,7 +330,7 @@ it.each(['switch', 'remount', 'local notice', 'restore'] as const)(
     expect(view.getByText('chat.stopFailedMessage')).toBeTruthy()
 
     if (change === 'local notice') await act(() => useChatStore.getState().setError(null))
-    if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+    if (change === 'restore') await act(() => withConversationStoreRestore(async () => undefined))
     const next = change === 'restore' ? conversation : { ...conversation, id: 'other' }
     const nextTask = { ...task, conversationId: next.id }
     useChatStore.setState({ currentId: next.id })
@@ -379,6 +383,51 @@ it('releases a superseded stop without showing a second error on the same task',
   expect(view.getByRole('button', { name: 'Cancel task' })).toBeEnabled()
 })
 
+it.each(['replacement', 'restore', 'refocus', 'notice', 'unmount'] as const)(
+  'drops a queued cancel from an earlier task card after %s', async change => {
+    const running = { ...task, messageId: message.id }
+    const safeStopMessage = jest.fn(async () => true)
+    const current = { ...props, safeStopMessage, primaryConversationTask: running,
+      conversation: { ...conversation, messages: [{ ...message, status: 'streaming' as const }] } }
+    jest.mocked(cancelConversationTask).mockImplementation(
+      jest.requireActual<typeof import('./conversationTaskState')>('./conversationTaskState').cancelConversationTask,
+    )
+    const view = await render(<ChatActiveStatusLayer {...current} />)
+    const earlier = jest.mocked(ConversationTaskStatusCard).mock.calls[0][0].onCancel
+    const next = change === 'replacement' ? { ...running, id: 'next-task' } : running
+    if (change === 'unmount') await view.unmount()
+    else {
+      if (change === 'restore') await act(() => withConversationStoreRestore(async () => undefined))
+      if (change === 'refocus') await view.rerender(<ChatActiveStatusLayer {...current} active={false} />)
+      if (change === 'notice') {
+        await act(() => useChatStore.getState().setError('Storage offline'))
+        await fireEvent.press(view.getByRole('button', { name: 'Dismiss' }))
+      }
+      await view.rerender(<ChatActiveStatusLayer {...current} primaryConversationTask={next} />)
+    }
+    await act(() => earlier())
+    expect(safeStopMessage).not.toHaveBeenCalled()
+    expect(cancelConversationTask).not.toHaveBeenCalled()
+    if (change === 'unmount') return
+    await fireEvent.press(view.getByRole('button', { name: 'Cancel task' }))
+    expect(cancelConversationTask).toHaveBeenCalledWith(expect.objectContaining({ task: next }))
+    expect(safeStopMessage).toHaveBeenCalledTimes(1)
+  },
+)
+
+it('keeps a queued cancel through a progress update and uses the latest message status', async () => {
+  const running = { ...task, messageId: message.id }
+  const view = await render(<ChatActiveStatusLayer {...props} primaryConversationTask={running}
+    conversation={{ ...conversation, messages: [{ ...message, status: 'streaming' }] }} />)
+  const earlier = jest.mocked(ConversationTaskStatusCard).mock.calls[0][0].onCancel
+  const progress = { ...running, progress: 0.9 }
+  await view.rerender(<ChatActiveStatusLayer {...props} primaryConversationTask={progress} />)
+  jest.mocked(cancelConversationTask).mockResolvedValue('superseded')
+  await act(() => earlier())
+  expect(cancelConversationTask).toHaveBeenCalledTimes(1)
+  expect(cancelConversationTask).toHaveBeenCalledWith(expect.objectContaining({ conversation, task: progress }))
+})
+
 it.each(['task', 'conversation', 'restore'] as const)('allows a new cancellation immediately after a change of %s', async change => {
   const first = Promise.withResolvers<ConversationTaskCancellationOutcome>()
   const second = Promise.withResolvers<ConversationTaskCancellationOutcome>()
@@ -393,7 +442,7 @@ it.each(['task', 'conversation', 'restore'] as const)('allows a new cancellation
 
   const next = change === 'conversation' ? { ...conversation, id: 'other' } : conversation
   const nextTask = { ...task, id: change === 'task' ? 'other-task' : task.id, conversationId: next.id }
-  if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+  if (change === 'restore') await act(() => withConversationStoreRestore(async () => undefined))
   useChatStore.setState({ currentId: next.id })
   await view.rerender(<ChatActiveStatusLayer {...props} conversation={next} primaryConversationTask={nextTask} />)
   expect(cancel()).toBeEnabled()
@@ -420,7 +469,7 @@ it.each(['removed', 'unmounted', 'switched', 'restored', 'covered'] as const)('i
   if (change === 'removed') await view.rerender(<ChatActiveStatusLayer {...props} />)
   if (change === 'covered') await view.rerender(<ChatActiveStatusLayer {...props} active={false} primaryConversationTask={task} />)
   if (change === 'switched') useChatStore.setState({ currentId: 'other' })
-  if (change === 'restored') await withConversationStoreRestore(async () => undefined)
+  if (change === 'restored') await act(() => withConversationStoreRestore(async () => undefined))
   await act(() => pending.reject(new Error('Previous cancellation failed')))
   expect(useChatStore.getState().setError).not.toHaveBeenCalled()
   if (change !== 'unmounted') expect(view.queryByRole('alert')).toBeNull()

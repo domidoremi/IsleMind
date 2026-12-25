@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-stop-card-lifetime",
+  "createdAtMs": 1798238801475,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/ChatActiveStatusLayer.tsx",
+    "src/components/chat/ChatActiveStatusLayer.test.tsx",
+    "scripts/chat-error-isolation-tests.js"
+  ],
+  "texts": {
+    "en": "A delayed tap on Cancel no longer stops a replacement task. The current task still responds to Cancel as its progress updates.",
+    "zh-CN": "旧任务卡上延迟生效的取消操作不再误停新任务。当前任务更新进度时仍可正常取消。",
+    "ja": "以前のタスクカードでのキャンセル操作が遅れて届いても、新しいタスクを停止しなくなりました。進捗の更新中も現在のタスクをキャンセルできます。"
+  }
+}

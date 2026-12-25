@@ -11,13 +11,14 @@ function read(relativePath) {
 function run() {
   const chatStoreSource = read('src/store/chatStore.ts')
   assert.ok(chatStoreSource.includes('error: string | null'), 'Chat state exposes one recoverable error value')
-  assert.ok(chatStoreSource.includes('setError: (error: string | null) => void'), 'Chat state exposes one error setter')
+  assert.ok(chatStoreSource.includes('setError: (error: string | null, owner?: ChatErrorOwner) => void'), 'one Chat error setter supports optional conversation ownership')
+  assert.match(chatStoreSource, /setError:\s*\(error, owner\)\s*=>\s*\{\s*set\(\{ error, errorOwner: error \? owner : undefined \}\)/, 'ordinary or cleared errors drop previous ownership')
   assert.equal(/modeErrors|setErrorForMode|getErrorForMode|type ModeErrors/.test(chatStoreSource), false, 'mode-scoped error storage stays deleted')
   const clearAllSource = chatStoreSource.match(/\n  clearAll:\s*async\s*\(mode\)\s*=>\s*\{[\s\S]*?\n  \},/)?.[0] ?? ''
-  assert.match(clearAllSource, /error:\s*null/, 'clearAll resets the Chat error')
+  assert.match(clearAllSource, /error:\s*null,\s*errorOwner:\s*undefined/, 'clearAll resets the Chat error and owner')
   assert.ok(
-    /importData:\s*\(conversations:\s*Conversation\[\]\)\s*=>\s*\{[\s\S]*error:\s*null/.test(chatStoreSource),
-    'importData resets the Chat error',
+    /importData:\s*\(conversations:\s*Conversation\[\]\)\s*=>\s*\{[\s\S]*?error:\s*null,\s*errorOwner:\s*undefined/.test(chatStoreSource),
+    'importData resets the Chat error and owner',
   )
   assert.ok(chatStoreSource.includes("get().setError(st('chat.providerMissingDescription'"), 'missing-provider failures use the visible Chat error channel')
   assert.ok(chatStoreSource.includes("get().setError(st('chat.modelSwitchBlockedMessage'"), 'blocked-model failures use the visible Chat error channel')
@@ -64,8 +65,11 @@ function run() {
   const programErrorBannerSource = read('src/components/chat/ProgramErrorBanner.tsx')
   assert.ok(chatStatusLayerSource.includes('state.error'), 'active status presentation reads the single Chat error')
   assert.match(chatStatusLayerSource, /function isConversationErrorProjected\([\s\S]*?message\.status !== 'error' && message\.status !== 'cancelled'[\s\S]*?value\?\.trim\(\) === normalizedError/, 'session failures and cancellations already projected into the message list do not render a duplicate warning')
-  assert.ok(chatStatusLayerSource.includes('useState<string | null>(incomingProgramError)') && chatStatusLayerSource.includes('if (incomingProgramError) setProgramError(incomingProgramError)'), 'program errors stay latched until explicit dismissal')
-  assert.ok(chatStatusLayerSource.includes('onDismiss={dismissProgramError}') && chatStatusLayerSource.includes('setProgramError(null)'), 'the program warning exposes an explicit manual close path')
+  assert.match(chatStatusLayerSource, /useState\(\(\) => incomingProgramError \? \{ message: incomingProgramError, owner: errorOwner \} : null\)/, 'the initial program warning retains its owner')
+  assert.match(chatStatusLayerSource, /if \(incomingProgramError\) setNotice\([\s\S]*?\{ message: incomingProgramError, owner: errorOwner \}\)/, 'new program errors stay latched with their owner until explicit dismissal')
+  assert.ok(chatStatusLayerSource.includes('belongsHere(state.errorOwner)') && chatStatusLayerSource.includes('belongsHere(noticeOwner)'), 'both store and latched errors respect conversation ownership')
+  assert.ok(chatStatusLayerSource.includes('onDismiss={dismissProgramError}') && chatStatusLayerSource.includes('setNotice(null)'), 'the program warning exposes an explicit manual close path')
+  assert.match(chatStatusLayerSource, /if \(state\.error === message && state\.errorOwner === owner\) state\.setError\(null\)/, 'dismissal only clears the matching error and owner')
   assert.ok(chatStatusLayerSource.includes('topOffset={providerHealthTopOffset}'), 'the program warning uses the measured floating-notice offset without double-counting safe-area insets')
   assert.ok(chatStatusLayerSource.includes('chat.programErrorTitle'), 'the program warning has application-owned localized copy')
   assert.ok(programErrorBannerSource.includes('chat.programErrorDismissAccessibilityLabel'), 'the program warning dismiss action has application-owned accessibility copy')
