@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "provider-discovery-draft",
+  "createdAtMs": 1798230362861,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/components/settings/ApiKeyPanel.tsx",
+    "src/components/settings/__tests__/ApiKeyPanel.discovery.test.tsx"
+  ],
+  "texts": {
+    "en": "If you switch tabs with the keyboard while models are syncing, your connection edits and the Save button stay available when the request finishes.",
+    "zh-CN": "同步模型时用键盘切换到连接页，同步结束后会保留新输入的内容和保存按钮。",
+    "ja": "モデルの同期中にキーボードで接続タブに移動しても、同期後に編集内容と保存ボタンが残ります。"
+  }
+}

@@ -439,10 +439,14 @@ export function ApiKeyPanel({
       if (!lifetime.current?.signal.aborted) setTask('idle')
     }
   }, [renderedProviderSession]))
-  function resetEditor(next = provider) {
+  function setEditorBaseline(next: AIProvider) {
     const draft = createProviderEditorDraft(next)
     baseline.current = JSON.stringify(draft)
     serverBaseline.current = providerEditVersion(next)
+    return draft
+  }
+  function resetEditor(next = provider) {
+    const draft = setEditorBaseline(next)
     liveEditorDraft.current = { ...liveEditorDraft.current, draft }
     setEditorDraft(draft)
     setProtocolChoiceIdentity(null)
@@ -928,9 +932,14 @@ export function ApiKeyPanel({
       if (abortController.signal.aborted) return
       setTask('syncing')
       const current = useSettingsStore.getState().providers.find((item) => item.id === provider.id) ?? provider
+      const savedDraft = liveEditorDraft.current.draft
+      let published: AIProvider | undefined
       const result = await syncAndTestProvider(current, {
         readProviderConfiguration: providerId => useSettingsStore.getState().providers.find(item => item.id === providerId),
-        updateProvider: (providerId, updates, options) => useSettingsStore.getState().updateProvider(providerId, updates, options),
+        updateProvider: async (providerId, updates, options) => {
+          await useSettingsStore.getState().updateProvider(providerId, updates, options)
+          published = useSettingsStore.getState().providers.find(item => item.id === providerId)
+        },
         hydrateProviderKey: (providerId, options) => useSettingsStore.getState().hydrateProviderKey(providerId, { signal: options?.signal }),
         updateProviderCredentialGroupHealth: (providerId, groupId, ok, options) => useSettingsStore.getState().updateProviderCredentialGroupHealth(providerId, groupId, ok, options),
       }, {
@@ -942,10 +951,21 @@ export function ApiKeyPanel({
       if (abortController.signal.aborted || syncAndTestAbortController.current !== abortController) return
       const state = useSettingsStore.getState()
       const latest = state.providers.find((item) => item.id === provider.id)
-      if (latest) resetEditor(latest)
+      const draft = liveEditorDraft.current.draft
+      const edited = JSON.stringify(draft) !== baseline.current
+      if (latest && !edited) resetEditor(latest)
+      else if (latest && published && (latest === published || providerEditVersion(latest) === providerEditVersion(published))
+        && draft.draftGroups === savedDraft.draftGroups && draft.enabledModels === savedDraft.enabledModels
+        && draft.capabilitiesDraft === savedDraft.capabilitiesDraft) {
+        // Keep newer input, accepting only this request's catalog changes in untouched fields.
+        const refreshedDraft = setEditorBaseline(latest)
+        setDraftGroups(refreshedDraft.draftGroups)
+        setEnabledModels(refreshedDraft.enabledModels)
+        setCapabilitiesDraft(refreshedDraft.capabilitiesDraft)
+      }
       const refreshed = latest ?? current
       const reviewCount = result.synced ? getPolicyAllowedProviderModels({ ...refreshed, enabledModels: undefined }, state.settings).length : 0
-      if (result.synced) {
+      if (result.synced && !edited && currentView.current === 'models') {
         if (reviewCount > 0) {
           focus?.queue()
           setModelSelection({ before: refreshed.enabledModels })
