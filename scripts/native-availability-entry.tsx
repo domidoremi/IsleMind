@@ -29,14 +29,23 @@ function memory() {
 }
 let usageLifecycleGeneration = 0
 let interruptUsageCommand: (() => void) | undefined
+let startupReceiptWritten = false
+function failStartup(error: string) {
+  if (startupReceiptWritten) return
+  save(resultFile, { id: native.runId, name: 'startup', error })
+  startupReceiptWritten = true
+}
 AppState.addEventListener('change', state => {
-  if (state !== 'active') { usageLifecycleGeneration += 1; interruptUsageCommand?.() }
+  if (state !== 'active') {
+    usageLifecycleGeneration += 1
+    interruptUsageCommand?.()
+    if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
+  }
   lifecycle.push({ state, at: Date.now() }); save(lifecycleFile, lifecycle)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 let startupBootstrapDetail: Input | undefined
 let startupRoot: { detail: Input; pending: boolean } | undefined
-let startupReceiptWritten = false
 let startupPresented = false
 function presentStartupIfReady() {
   const bootstrap = startupBootstrapDetail, root = startupRoot
@@ -48,6 +57,8 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
   try {
     const rendered = await native.presented()
     if (startupRoot !== root || startupReceiptWritten) return
+    assert(AppState.currentState === 'active' && rendered?.startupInterrupted === false,
+      'Startup was interrupted or lacks a foreground presentation')
     const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
     save(resultFile, { id: native.runId, name: 'startup', value: { ...rendered, ...bootstrap,
       startupPhase: 'root-navigation-presented', bootstrapReady: root.detail.bootstrapReady, fontsReady: root.detail.fontsReady,
@@ -57,9 +68,7 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
     startupPresented = bootstrap.initialErrors === 0
     startupReceiptWritten = true
   } catch (error) {
-    if (startupRoot !== root || startupReceiptWritten) return
-    save(resultFile, { id: native.runId, name: 'startup', error: error instanceof Error ? error.message : String(error) })
-    startupReceiptWritten = true
+    if (startupRoot === root) failStartup(error instanceof Error ? error.message : String(error))
   }
 }
 global.__stage9BootstrapReady = (detail: Input) => {

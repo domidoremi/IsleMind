@@ -4,16 +4,18 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
-const { instrumentQualificationStartupRoot, assertQualificationStartupReady } = require('./native-availability-qualification')
+const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
 const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
 
-function fixture() {
+function fixture(initialState = 'active', mode = 'app') {
   const writes = [], presentations = []
+  const listeners = []
+  const appState = { currentState: initialState, addEventListener(name, work) { listeners.push(work) } }
   const native = {
-    packageName: 'com.islemind.stage9', mode: 'app', runId: 'synthetic-startup',
+    packageName: 'com.islemind.stage9', mode, runId: 'synthetic-startup',
     presented() {
       let resolve, reject
       const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -23,7 +25,7 @@ function fixture() {
   }
   const imports = {
     react: {}, 'react/jsx-runtime': {},
-    'react-native': { AppState: { currentState: 'active', addEventListener() {} }, NativeModules: { Stage9: native } },
+    'react-native': { AppState: appState, NativeModules: { Stage9: native } },
     expo: { registerRootComponent() {} },
     'expo-file-system': {
       Paths: { document: 'synthetic://disposable-not-a-real-directory' },
@@ -46,11 +48,14 @@ function fixture() {
     },
   })
   vm.runInContext(entry, context, { filename })
-  return { context, writes, presentations }
+  return { context, writes, presentations,
+    transition(state) { appState.currentState = state; for (const work of listeners) work(state) },
+    receipts() { return writes.filter(item => item.uri.endsWith('/stage9-result.json')).map(item => item.value) },
+  }
 }
 
 const ready = { bootstrapReady: true, fontsReady: true }
-const rendered = { uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
+const rendered = { clock: 'android-uptime', pid: 42, startupInterrupted: false, uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
 async function flush() { await Promise.resolve(); await Promise.resolve() }
 
 test('bootstrap completion cannot present or write startup while the root still waits for fonts', () => {
@@ -108,10 +113,56 @@ test('an unmounted root cannot turn a late native reply into a ready receipt, an
   presentations[0].resolve(rendered)
   await flush()
   assert.equal(writes.length, 0)
-  presentations[1].resolve({ ...rendered, activityElapsedMs: 40 })
+  presentations[1].resolve({ ...rendered, activityElapsedMs: 40, processElapsedMs: 50 })
   await flush()
   assert.equal(writes.length, 1)
   assert.equal(writes[0].value.value.activityElapsedMs, 40)
+})
+
+test('leaving the foreground before or during presentation settles startup once, even if the same window resumes', async () => {
+  for (const phase of ['bootstrap', 'presentation']) {
+    const f = fixture()
+    f.context.__stage9BootstrapReady({ initialErrors: 0 })
+    if (phase === 'presentation') f.context.__stage9AppReady(ready)
+    f.transition('background')
+    assert.match(f.receipts()[0]?.error, /interrupted/)
+    f.transition('active')
+    f.presentations[0]?.resolve(rendered)
+    await flush()
+    f.context.__stage9AppReady(ready)
+    assert.equal(f.presentations.length, Number(phase === 'presentation'))
+    assert.equal(f.receipts().length, 1)
+    assert.equal(f.receipts()[0].value, undefined)
+  }
+})
+
+test('startup needs a foreground reply with native proof that no early pause or recreation occurred', async () => {
+  for (const [state, startupInterrupted] of [['active', true], ['active', undefined], ['background', false]]) {
+    const f = fixture(state)
+    f.context.__stage9BootstrapReady({ initialErrors: 0 })
+    f.context.__stage9AppReady(ready)
+    f.presentations[0].resolve({ ...rendered, startupInterrupted })
+    await flush()
+    assert.match(f.receipts()[0]?.error, /interrupted/)
+    assert.equal(f.receipts()[0].value, undefined)
+  }
+})
+
+test('initializing AppState and backgrounding after startup do not invalidate a foreground launch or write over other commands', async () => {
+  for (const initial of [null, 'background']) {
+    const f = fixture(initial)
+    f.transition('active')
+    f.context.__stage9BootstrapReady({ initialErrors: 0 })
+    f.context.__stage9AppReady(ready)
+    f.presentations[0].resolve(rendered)
+    await flush()
+    f.transition('background')
+    assert.equal(f.receipts().length, 1)
+    assert.equal(assertQualificationStartupReady(f.receipts()[0].value), true)
+  }
+  const bench = fixture('active', 'bench')
+  bench.transition('background')
+  assert.equal(bench.receipts().length, 0)
 })
 
 test('presentation failure is an error receipt, never a successful startup', async () => {
@@ -189,6 +240,14 @@ test('committed readiness loss revokes the old presentation before any passive c
   assert.equal(writes.length, 1)
 })
 
+test('staging refuses ambiguous activity creation or an existing pause handler', () => {
+  const source = 'class MainActivity : ReactActivity() { override fun onCreate(state: Bundle?) { super.onCreate(null) } }'
+  assert.throws(() => instrumentQualificationStartupActivity(source.replace('super.onCreate(null)', '')), /anchor changed/)
+  assert.throws(() => instrumentQualificationStartupActivity(source + source), /anchor changed/)
+  assert.throws(() => instrumentQualificationStartupActivity(source.replace('{ override', '{ override fun onPause() {} override')), /pause handler/)
+  assert.throws(() => instrumentQualificationStartupActivity(instrumentQualificationStartupActivity(source)), /uninstrumented/)
+})
+
 test('staging refuses missing, duplicated or already instrumented root anchors', () => {
   const source = fs.readFileSync(path.join(root, 'app/_layout.tsx'), 'utf8')
   const anchor = '  const appReady = boot.ready && fontsReady'
@@ -206,5 +265,7 @@ test('qualification rejects bootstrap-only, incomplete-font and unavailable timi
   for (const mutation of [
     { startupPhase: undefined }, { bootstrapReady: false }, { fontsReady: false },
     { initialErrors: 1 }, { dev: true }, { hermes: false }, { activityElapsedMs: NaN }, { processElapsedMs: -1 },
+    { startupInterrupted: true }, { startupInterrupted: undefined }, { clock: 'wall' }, { pid: 0 }, { pid: 1.5 },
+    { activityElapsedMs: 31 }, { processElapsedMs: 101 }, { uptimeMs: 101.5 }, { jsElapsedMs: -1 },
   ]) assert.throws(() => assertQualificationStartupReady({ ...value, ...mutation }))
 })

@@ -8,7 +8,7 @@ const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
-  instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
   instrumentQualificationUsageRoute } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
@@ -98,8 +98,7 @@ for (const file of fs.readdirSync(path.join(stage, javaDir)).filter(f => f.endsW
 edit(`${javaDir}/MainApplication.kt`, text => text
   .replace('context = applicationContext,', 'context = applicationContext,\n      useDevSupport = false,')
   .replace('PackageList(this).packages.apply {', 'PackageList(this).packages.apply {\n          add(Stage9Package())'))
-edit(`${javaDir}/MainActivity.kt`, text => text.replace('super.onCreate(null)',
-  'Stage9Environment.startedAt = android.os.SystemClock.uptimeMillis()\n    Stage9Environment.mode = intent.getStringExtra("stage9Mode") ?: "bench"\n    Stage9Environment.runId = intent.getStringExtra("stage9RunId") ?: "manual"\n    super.onCreate(null)'))
+edit(`${javaDir}/MainActivity.kt`, instrumentQualificationStartupActivity)
 fs.writeFileSync(path.join(stage, javaDir, 'Stage9ProcessSampler.kt'), replaceOnce(
   fs.readFileSync(path.join(stage, 'scripts/Stage9ProcessSampler.kt'), 'utf8'), 'package com.islemind.stage9', `package ${pkg}`))
 fs.writeFileSync(path.join(stage, javaDir, 'Stage9Module.kt'), `package ${pkg}
@@ -118,7 +117,8 @@ import com.facebook.react.common.LifecycleState
 import com.facebook.react.uimanager.ViewManager
 
 object Stage9Environment {
-  var startedAt = 0L
+  var startedAt = -1L
+  var startupInterrupted = false
   var mode = "bench"
   var runId = "manual"
 }
@@ -205,6 +205,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
             putDouble("activityElapsedMs", (end - Stage9Environment.startedAt).toDouble())
             putDouble("processElapsedMs", (end - Process.getStartUptimeMillis()).toDouble())
             putInt("pid", Process.myPid())
+            if (commandId == null) putBoolean("startupInterrupted", Stage9Environment.startupInterrupted)
             if (points != null) {
               putString("commandId", commandId)
               putArray("memorySamples", Arguments.createArray().apply {

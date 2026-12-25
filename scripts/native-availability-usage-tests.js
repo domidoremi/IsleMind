@@ -87,7 +87,7 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
     async ready(initialErrors = 0) {
       context.__stage9BootstrapReady({ initialErrors })
       const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true })
-      presentations.shift().resolve(rendered)
+      presentations.shift().resolve({ ...rendered, clock: 'android-uptime', pid: 42, startupInterrupted: false })
       await flush()
       return dispose
     },

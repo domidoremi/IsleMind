@@ -52,6 +52,30 @@ function qualificationProfile(network = false) {
   }
 }
 
+function instrumentQualificationStartupActivity(source) {
+  const activity = 'class MainActivity : ReactActivity() {'
+  const create = 'super.onCreate(null)'
+  assert.equal(source.split(activity).length, 2, 'Qualification activity anchor changed')
+  assert.equal(source.split(create).length, 2, 'Qualification activity creation anchor changed')
+  assert(!source.includes('Stage9Environment') && !/\bfun\s+onPause\s*\(/.test(source),
+    'Qualification requires an uninstrumented activity without an existing pause handler')
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  // React may not have registered any AppState listeners when Android pauses.
+  // Remember interruptions for the process lifetime, including activity recreation.
+  return source.replace(activity, [activity,
+    '  override fun onPause() {',
+    '    Stage9Environment.startupInterrupted = true',
+    '    super.onPause()',
+    '  }', '',
+  ].join(newline)).replace(create, [
+    'if (Stage9Environment.startedAt >= 0L) Stage9Environment.startupInterrupted = true',
+    '    Stage9Environment.startedAt = android.os.SystemClock.uptimeMillis()',
+    '    Stage9Environment.mode = intent.getStringExtra("stage9Mode") ?: "bench"',
+    '    Stage9Environment.runId = intent.getStringExtra("stage9RunId") ?: "manual"',
+    '    super.onCreate(null)',
+  ].join(newline))
+}
+
 function instrumentQualificationStartupRoot(source) {
   const anchor = '  const appReady = boot.ready && fontsReady'
   assert.equal(source.split(anchor).length, 2, 'Qualification root readiness anchor changed')
@@ -70,9 +94,13 @@ function assertQualificationStartupReady(value) {
     'Startup needs a committed fonts-ready navigation root, not bootstrap completion alone')
   assert(value.hermes === true && value.dev === false && value.initialErrors === 0,
     'Root startup must succeed on optimized Hermes')
-  for (const field of ['uptimeMs', 'activityElapsedMs', 'processElapsedMs', 'jsElapsedMs']) {
-    assert(Number.isFinite(value[field]) && value[field] >= 0, `Missing native root-startup timing: ${field}`)
-  }
+  assert(value.startupInterrupted === false, 'Startup must be uninterrupted through presentation')
+  assert(value.clock === 'android-uptime' && Number.isSafeInteger(value.pid) && value.pid > 0,
+    'Missing Android startup process and clock')
+  assert([value.activityElapsedMs, value.processElapsedMs, value.uptimeMs].every(Number.isSafeInteger)
+    && 0 <= value.activityElapsedMs && value.activityElapsedMs <= value.processElapsedMs && value.processElapsedMs <= value.uptimeMs,
+    'Inconsistent Android root-startup timing')
+  assert(Number.isFinite(value.jsElapsedMs) && value.jsElapsedMs >= 0, 'Missing JS root-startup timing')
   return true
 }
 
@@ -199,6 +227,6 @@ function validateQualificationProbe(receipt) {
 }
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
-  instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }
