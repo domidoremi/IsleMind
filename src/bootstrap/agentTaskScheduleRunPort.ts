@@ -73,6 +73,10 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
         if (!admissionStarted && (signal?.aborted || !dependencies.isActive() || !dependencies.isForeground())) {
           return { runId: input.runId, kind: 'not-started' }
         }
+        // The public starter synchronously calls our observer immediately before
+        // Harness start. A preparation rejection cannot have admitted this run;
+        // persist its failed occurrence instead of inventing an unknown run.
+        if (!admissionStarted) return { runId: input.runId, kind: 'preparation-failed' }
         throw error
       }
     },

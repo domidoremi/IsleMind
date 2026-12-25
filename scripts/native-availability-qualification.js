@@ -76,6 +76,33 @@ function assertQualificationStartupReady(value) {
   return true
 }
 
+function instrumentQualificationUsageScreen(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const replace = (before, after) => {
+    assert.equal(source.split(before).length, 2, `Qualification Usage anchor changed: ${before}`)
+    source = source.replace(before, after)
+  }
+  assert(!source.includes('__stage9UsageCommitted'), 'Qualification Usage screen must start from uninstrumented source')
+  replace('initialOffset = 0, onNavigationStateChange }: {', 'initialOffset = 0, onNavigationStateChange, stage9CommandId }: {')
+  replace('  onNavigationStateChange?: (snapshot:', `  stage9CommandId?: string${newline}  onNavigationStateChange?: (snapshot:`)
+  const anchor = '  useEffect(() => { void refreshPricing() }, [refreshPricing])'
+  replace(anchor, [anchor,
+    '  useLayoutEffect(() => {',
+    '    return (globalThis as any).__stage9UsageCommitted?.({ commandId: stage9CommandId, state: screenState, pricingState, queryKey,',
+    '      totalRecords: snapshot?.summary.requestCount, pageRecords: snapshot?.requests.requests.length })',
+    '  }, [stage9CommandId, screenState, pricingState, queryKey, snapshot])',
+  ].join(newline))
+  return source
+}
+
+function instrumentQualificationUsageRoute(source) {
+  const anchor = '<UsageStatisticsScreen initialFilters={initial.filters}'
+  assert.equal(source.split(anchor).length, 2, 'Qualification Usage route anchor changed')
+  assert(!source.includes('stage9CommandId'), 'Qualification Usage route must start from uninstrumented source')
+  return source.replace(anchor, '<UsageStatisticsScreen key={typeof params.stage9CommandId === \'string\' ? params.stage9CommandId : undefined}'
+    + ' stage9CommandId={typeof params.stage9CommandId === \'string\' ? params.stage9CommandId : undefined} initialFilters={initial.filters}')
+}
+
 function configureQualificationGradle(source, profile) {
   const marker = '// Isolated qualification build type'
   assert(!source.includes(marker), 'Qualification instrumentation must start from a fresh native project')
@@ -172,4 +199,5 @@ function validateQualificationProbe(receipt) {
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  instrumentQualificationUsageScreen, instrumentQualificationUsageRoute,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }

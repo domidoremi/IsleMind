@@ -188,7 +188,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
           <Text style={[caption, latest.claim.state === 'failed' || latest.reason ? { color: colors.ui.tone.danger.foreground } : undefined]}>
             {t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
           </Text>
-          {latest.reason ? <Text style={caption}>{t(`agentSchedules.reason.${latest.reason}`)}</Text> : null}
+          {latest.reason ? <Text style={caption}>{t(latest.reason === 'preparation-failed'
+            ? 'agentTasks.activityState.notExecuted' : `agentSchedules.reason.${latest.reason}`)}</Text> : null}
         </View> : <Text style={caption}>{t('agentSchedules.noOccurrence')}</Text>}
         <View style={styles.commands}>
           {!consumedOnce ? <IsleButton compact testID={`agent-task-schedule-toggle-${plan.id}`} label={t(plan.enabled ? 'agentSchedules.pause' : 'agentSchedules.enable')}

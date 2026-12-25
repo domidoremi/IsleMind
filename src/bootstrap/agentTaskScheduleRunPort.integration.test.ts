@@ -21,6 +21,7 @@ let mockDatabase: SqliteDatabase
 let mockDefinition: AgentDefinition
 let mockDefinitionRead: () => Promise<AgentDefinition> = async () => mockDefinition
 let mockGateway: ProviderGateway
+let mockProviderAvailable = true
 const mockContext = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('integration-context'), createdAt: 1000,
   conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
 
@@ -42,7 +43,7 @@ jest.mock('@/platform/storage', () => ({
 jest.mock('@/types/modelCatalog', () => ({ getModelConfig: () => ({ id: 'integration-model', contextWindow: 8192, defaultMaxTokens: 128 }) }))
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'integration-manual' }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {},
-  hydrateProviderKey: async () => ({ id: 'integration-provider', name: 'Synthetic', enabled: true, type: 'openai' }) }) } }))
+  hydrateProviderKey: async () => ({ id: 'integration-provider', name: 'Synthetic', enabled: mockProviderAvailable, type: 'openai' }) }) } }))
 jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: () => mockDefinitionRead() } }))
 jest.mock('./agentModelBinding', () => ({ assertAgentModelBinding: () => undefined }))
 jest.mock('./applicationAssistantRuntime', () => ({
@@ -99,6 +100,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   repeat: AgentTaskExecutionPlanInput['repeat'] = 'once') {
   jest.clearAllMocks()
   mockDefinitionRead = async () => mockDefinition
+  mockProviderAvailable = true
   // Node's built-in SQLite keeps this test compatible with the ordinary Jest
   // entry point; transaction serialization matches the existing Bun fixtures.
   const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (path: string) => NativeDatabase }
@@ -573,6 +575,59 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
       expect(f.start).toHaveBeenCalledTimes(2)
       expect(f.stream).toHaveBeenCalledTimes(2)
       expect(f.start.mock.calls.every(([, options]) => options?.agentRevision === plan.agentRevision && options.analysisOnly)).toBe(true)
+      expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+      expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    } finally { await f.dispose() }
+  }, 10_000,
+)
+
+test.each(['once', 'daily', 'weekly'] as const)(
+  'real %s preparation failure settles the unstarted occurrence and does not block a repaired later period', async repeat => {
+    const f = await fixture('succeeded', false, repeat)
+    const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+    try {
+      mockProviderAvailable = false
+      const first = await f.coordinator('integration-preparation-failure')
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 0, needsReview: 0 })
+      const [failed] = await f.claims()
+      expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(await f.persistence().get(asAssistantRunId(failed.runId))).toBeUndefined()
+      expect(await f.persistence().list(asAssistantRunId(failed.runId))).toEqual([])
+      expect(f.stream).not.toHaveBeenCalled()
+
+      await f.reopen()
+      mockProviderAvailable = true
+      f.setNow(dueAt + 101)
+      const restarted = await f.coordinator('integration-preparation-repaired')
+      expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(await f.claims()).toEqual([expect.objectContaining(failed)])
+      const [observed] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
+      expect(observed.claim).toMatchObject({ runId: failed.runId, state: 'failed' })
+      expect(observed.reason).toBe('preparation-failed')
+      expect(f.start).toHaveBeenCalledTimes(1)
+
+      f.setNow(dueAt + period + 101)
+      if (repeat === 'once') {
+        expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+        expect((await f.plans().get(plan.id))?.nextDueAt).toBeNull()
+        expect(f.start).toHaveBeenCalledTimes(1)
+        expect(f.stream).not.toHaveBeenCalled()
+      } else {
+        expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 1, claimed: 1, accepted: 1 })
+        await f.entered.promise
+        const [retained, next] = await f.claims()
+        expect(retained).toMatchObject(failed)
+        expect(next.runId).not.toBe(failed.runId)
+        expect((await f.plans().get(plan.id))?.nextDueAt).toBe(dueAt + 2 * period)
+        f.release.resolve(undefined)
+        await f.waitForTerminal(next.runId)
+        expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+        expect((await f.claims())[1]).toMatchObject({ runId: next.runId, state: 'succeeded', reason: null })
+        expect((await f.persistence().list(asAssistantRunId(next.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+        expect(f.start).toHaveBeenCalledTimes(2)
+        expect(f.stream).toHaveBeenCalledTimes(1)
+      }
+      expect(await f.persistence().get(asAssistantRunId(failed.runId))).toBeUndefined()
       expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
       expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
     } finally { await f.dispose() }

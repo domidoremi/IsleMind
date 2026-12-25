@@ -113,6 +113,18 @@ it('does not query observations for an empty page or disguise a failed first rea
   expect(fx.mocks.listLatestOccurrences).not.toHaveBeenCalled()
 })
 
+it('shows a failed unstarted occurrence without offering a nonexistent run', async () => {
+  const value = plan(), latest = snapshot(value, { state: 'failed', reason: 'preparation-failed' })
+  const fx = fixture([value], [latest]), open = jest.fn()
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  const observation = await view.findByTestId('agent-task-schedule-latest-plan-a')
+  expect(within(observation).getByText('agentTasks.status.failed')).toBeTruthy()
+  expect(within(observation).getByText('agentTasks.activityState.notExecuted')).toBeTruthy()
+  expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
+  expect(fx.mocks.setEnabled).not.toHaveBeenCalled()
+  expect(open).not.toHaveBeenCalled()
+})
+
 it.each([true, false])('shows consumed once intent separately from the actual outcome without a rerun toggle (enabled=%s)', async enabled => {
   const value = plan({ repeat: 'once', nextDueAt: null, enabled })
   const fx = fixture([value], [snapshot(value, { state: 'failed' })])

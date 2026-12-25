@@ -8,7 +8,8 @@ const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
-  instrumentQualificationStartupRoot } = require('./native-availability-qualification')
+  instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
+  instrumentQualificationUsageRoute } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const args = process.argv.slice(2)
@@ -188,6 +189,8 @@ edit('src/hooks/useBootstrap.ts', text => replaceOnce(text,
   "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {",
   "        ;(globalThis as any).__stage9BootstrapReady?.({ initialErrors })\n        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"))
 edit('app/_layout.tsx', instrumentQualificationStartupRoot)
+edit('src/components/settings/UsageStatisticsScreen.tsx', instrumentQualificationUsageScreen)
+edit('app/settings/usage.tsx', instrumentQualificationUsageRoute)
 edit('src/platform/storage/expoSqliteDatabase.ts', text => replaceOnce(text,
   '      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))',
   '      ;(globalThis as any).__stage9SqlRead?.(source)\n      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))'))
@@ -205,6 +208,7 @@ edit('src/bootstrap/knowledgeEmbeddingProvider.ts', text => {
 })
 
 for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-availability-qualification.js', 'app/_layout.tsx',
+  'src/components/settings/UsageStatisticsScreen.tsx', 'app/settings/usage.tsx',
   'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'scripts/NativeModelEvidenceScreen.tsx', 'scripts/useNativeModelEvidencePage.ts',
   'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts',

@@ -1,0 +1,376 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const test = require('node:test')
+const vm = require('node:vm')
+const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
+const { instrumentQualificationUsageScreen, instrumentQualificationUsageRoute } = require('./native-availability-qualification')
+
+const root = path.resolve(__dirname, '..')
+const filename = path.join(root, 'scripts/native-availability-entry.tsx')
+const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
+const screenFile = path.join(root, 'src/components/settings/UsageStatisticsScreen.tsx')
+const routeFile = path.join(root, 'app/settings/usage.tsx')
+const screenSource = fs.readFileSync(screenFile, 'utf8')
+const routeSource = fs.readFileSync(routeFile, 'utf8')
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app', packageName = 'com.islemind.stage9', initialState = 'active' } = {}) {
+  const presentations = [], routes = [], reads = [], writes = [], timers = new Map()
+  const lifecycleListeners = []
+  const appState = { currentState: initialState, addEventListener(name, work) { lifecycleListeners.push(work) } }
+  let clock = 10, timerId = 0
+  const native = {
+    packageName, mode, runId: 'synthetic-usage-run',
+    presented() { const reply = deferred(); presentations.push(reply); return reply.promise },
+  }
+  const imports = {
+    react: {}, 'react/jsx-runtime': {},
+    'react-native': { AppState: appState, NativeModules: { Stage9: native } },
+    expo: { registerRootComponent() {} },
+    'expo-file-system': {
+      Paths: { document: 'synthetic://disposable-not-a-real-directory' },
+      File: class { write(value) { writes.push(JSON.parse(value)) } },
+    },
+    'expo-router': { router: { replace(value) { routes.push(JSON.parse(JSON.stringify(value))) } } },
+    '../src/i18n': { initI18n() {} },
+    '../src/modules/diagnostics/adapters/sqliteUsageRecordRepository': {
+      createSqliteUsageRecordRepository() {
+        return {
+          async list(request) {
+            reads.push(request)
+            if (preflight) await preflight.promise
+            return { total: records.length, records: records.slice(0, request.limit), hasMore: records.length > request.limit }
+          },
+          async listAll() { reads.push('all'); if (preflight) await preflight.promise; return records },
+        }
+      },
+    },
+    '../src/platform/storage/expoSqliteDatabase': { createExpoSqliteDatabaseProvider() { return {} } },
+  }
+  const context = vm.createContext({
+    __DEV__: false, HermesInternal: {},
+    performance: { now: () => clock, memory: { usedJSHeapSize: 1024, totalJSHeapSize: 2048 } },
+    setTimeout(work, delay) { const id = ++timerId; timers.set(id, { work, delay }); return id },
+    clearTimeout(id) { timers.delete(id) },
+    require(name) { assert(Object.hasOwn(imports, name), `Unexpected qualification dependency: ${name}`); return imports[name] },
+  })
+  vm.runInContext(entry, context, { filename })
+  return {
+    context, presentations, routes, reads, writes, timers,
+    start(input = { sampleId: 'sample-1', expectedRecords: records.length }) {
+      context.testInput = input
+      return vm.runInContext("command('usage-ui-observe', testInput)", context)
+    },
+    commit(detail = {}) {
+      return context.__stage9UsageCommitted({
+        commandId: routes.at(-1)?.params.stage9CommandId, state: 'ready', pricingState: 'ready',
+        totalRecords: records.length, pageRecords: Math.min(records.length, 100), queryKey: 'synthetic-query', ...detail,
+      })
+    },
+    setClock(value) { clock = value },
+    transition(state) { appState.currentState = state; for (const work of lifecycleListeners) work(state) },
+    expire() {
+      const [id, timeout] = [...timers.entries()].find(([, value]) => value.delay === 30000)
+      timers.delete(id)
+      timeout.work()
+    },
+  }
+}
+
+const rendered = { uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
+async function flush() { for (let i = 0; i < 6; i++) await Promise.resolve() }
+
+test('Usage observation waits for data, pricing and the current native presentation reply', async () => {
+  const f = fixture(), pending = f.start()
+  await flush()
+  f.commit({ state: 'loading' })
+  f.commit({ pricingState: 'loading' })
+  f.commit({ commandId: 'another-command' })
+  assert.equal(f.presentations.length, 0)
+  assert.equal(f.routes.length, 1)
+  assert.equal(f.routes[0].pathname, '/settings/usage')
+  assert.equal(f.routes[0].params.range, 'all')
+  f.commit()
+  assert.equal(f.presentations.length, 1)
+  assert.equal(f.timers.size, 1)
+  f.setClock(45)
+  f.presentations[0].resolve(rendered)
+  const result = await pending
+  assert.equal(result.schema, 'islemind.native-usage-ui-observation.v1')
+  assert.equal(result.nativeQualified, false)
+  assert.equal(result.sampleId, 'sample-1')
+  assert.equal(result.runId, 'synthetic-usage-run')
+  assert.equal(result.startAtMs, 10)
+  assert.equal(result.endAtMs, 45)
+  assert.equal(result.totalRecords, 1)
+  assert.equal(result.pageRecords, 1)
+  assert.equal(result.queryKey, 'synthetic-query')
+  assert.equal(result.endPhase, 'usage-data-presented')
+  assert.match(result.memoryScope, /does not observe in-operation peaks/)
+  assert.equal(f.writes.length, 0, 'VM fixtures must never write a real file or qualification receipt')
+  assert.equal(f.timers.size, 0)
+})
+
+test('unmounted or superseded Usage commits cannot settle a later native reply', async () => {
+  const f = fixture(), pending = f.start()
+  await flush()
+  const dispose = f.commit()
+  dispose()
+  f.commit()
+  let settled = false
+  void pending.then(() => { settled = true })
+  f.presentations[0].resolve(rendered)
+  await flush()
+  assert.equal(settled, false)
+  f.presentations[1].resolve(rendered)
+  await pending
+})
+
+for (const detail of [{ state: 'error' }, { pricingState: 'error' }]) {
+  test(`Usage ${Object.keys(detail)[0]} errors reject instead of measuring successful presentation`, async () => {
+    const f = fixture(), pending = f.start()
+    const rejected = assert.rejects(pending, /failed to load/)
+    await flush()
+    f.commit(detail)
+    await rejected
+    assert.equal(f.presentations.length, 0)
+    assert.equal(f.timers.size, 0)
+  })
+}
+
+for (const detail of [{ totalRecords: 2 }, { pageRecords: 0 }, { pageRecords: 101 }]) {
+  test(`Usage rejects mismatched committed data ${JSON.stringify(detail)}`, async () => {
+    const f = fixture(), pending = f.start()
+    const rejected = assert.rejects(pending, /does not match the fixture/)
+    await flush()
+    f.commit(detail)
+    await rejected
+    assert.equal(f.presentations.length, 0)
+  })
+}
+
+test('native presentation failure rejects Usage and releases the observation slot', async () => {
+  const f = fixture(), pending = f.start()
+  const rejected = assert.rejects(pending, /synthetic presentation failure/)
+  await flush()
+  f.commit()
+  f.presentations[0].reject(new Error('synthetic presentation failure'))
+  await rejected
+  assert.equal(f.timers.size, 0)
+})
+
+test('timeout and repeated sample IDs cannot associate a late old commit with a new attempt', async () => {
+  const f = fixture(), first = f.start()
+  const rejected = assert.rejects(first, /timed out/)
+  await flush()
+  const oldCommandId = f.routes[0].params.stage9CommandId
+  f.commit()
+  f.expire()
+  await rejected
+  const second = f.start()
+  await flush()
+  const newCommandId = f.routes[1].params.stage9CommandId
+  assert.notEqual(newCommandId, oldCommandId, 'the staged screen key must remount even when a sample ID is reused')
+  f.commit({ commandId: oldCommandId })
+  f.presentations[0].resolve(rendered)
+  await flush()
+  assert.equal(f.presentations.length, 1, 'an old screen callback must not claim the new attempt')
+  f.commit()
+  f.presentations[1].resolve(rendered)
+  await second
+})
+
+test('the observation slot is reserved before asynchronous fixture reads', async () => {
+  const preflight = deferred(), f = fixture({ preflight }), first = f.start()
+  await flush()
+  const second = f.start({ sampleId: 'second', expectedRecords: 1 })
+  let secondError
+  void second.catch(error => { secondError = error })
+  preflight.resolve()
+  await flush()
+  assert.match(String(secondError), /already active/)
+  assert.equal(f.routes.length, 1)
+  f.commit()
+  f.presentations[0].resolve(rendered)
+  await first
+})
+
+test('fixture verification checks every record, not only the first synthetic ID', async () => {
+  const f = fixture({ records: [{ id: 'stage9-usage-0' }, { id: 'not-a-qualification-fixture' }] })
+  const rejected = assert.rejects(f.start(), /synthetic fixture/)
+  await flush()
+  if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
+  await rejected
+  assert.equal(f.routes.length, 0)
+  assert.equal(f.presentations.length, 0)
+  assert.equal(f.timers.size, 0)
+})
+
+test('fixture preflight is excluded from the UI duration and a failed preflight releases admission', async () => {
+  const preflight = deferred(), f = fixture({ preflight })
+  const rejected = assert.rejects(f.start({ sampleId: 'bad-count', expectedRecords: 2 }), /synthetic fixture/)
+  preflight.resolve()
+  await rejected
+  f.setClock(80)
+  const pending = f.start()
+  await flush()
+  f.commit()
+  f.setClock(100)
+  f.presentations[0].resolve(rendered)
+  const result = await pending
+  assert.equal(result.startAtMs, 80)
+  assert.equal(result.endAtMs, 100)
+})
+
+for (const initialState of ['inactive', 'background', null]) {
+  test(`Usage observations starting in ${initialState} do not read fixtures or navigate`, async () => {
+    const f = fixture({ initialState }), rejected = assert.rejects(f.start(), /foreground/)
+    await flush()
+    if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
+    await rejected
+    assert.equal(f.reads.length, 0)
+    assert.equal(f.routes.length, 0)
+  })
+}
+
+test('background and foreground during preflight invalidate the attempt before UI measurement starts', async () => {
+  const preflight = deferred(), f = fixture({ preflight }), rejected = assert.rejects(f.start(), /interrupted/)
+  await flush()
+  f.transition('background')
+  f.transition('active')
+  preflight.resolve()
+  await flush()
+  if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
+  await rejected
+  assert.equal(f.routes.length, 0)
+  assert.equal(f.presentations.length, 0)
+  assert.equal(f.timers.size, 0)
+})
+
+for (const state of ['inactive', 'background']) {
+  test(`${state} interrupts a pending native reply without treating it as ordinary Usage latency`, async () => {
+    const f = fixture(), first = f.start(), rejected = assert.rejects(first, /interrupted/)
+    await flush()
+    f.commit()
+    f.transition(state)
+    await flush()
+    f.presentations[0].resolve(rendered)
+    await rejected
+    assert.equal(f.timers.size, 0)
+    f.transition('active')
+    const second = f.start()
+    await flush()
+    f.commit()
+    f.presentations[1].resolve(rendered)
+    const result = await second
+    assert.equal(result.lifecycleScope, 'uninterrupted-active-app')
+  })
+}
+
+test('a duplicate active event does not invalidate an uninterrupted Usage observation', async () => {
+  const f = fixture(), pending = f.start()
+  await flush()
+  f.transition('active')
+  f.commit()
+  f.presentations[0].resolve(rendered)
+  await pending
+  assert.equal(f.timers.size, 0)
+})
+
+test('a late ready callback in the interruption turn cannot dispatch a native presentation', async () => {
+  const f = fixture(), rejected = assert.rejects(f.start(), /interrupted/)
+  await flush()
+  f.transition('background')
+  f.commit()
+  await rejected
+  assert.equal(f.presentations.length, 0)
+})
+
+for (const input of [{ sampleId: '', expectedRecords: 1 }, { sampleId: 'a'.repeat(161), expectedRecords: 1 },
+  { sampleId: 'sample', expectedRecords: 0 }, { sampleId: 'sample', expectedRecords: 10001 }]) {
+  test(`invalid bounded Usage input ${input.sampleId.length}/${input.expectedRecords} does not read or navigate`, async () => {
+    const f = fixture()
+    await assert.rejects(f.start(input), /sample ID|1-10000/)
+    assert.equal(f.reads.length, 0)
+    assert.equal(f.routes.length, 0)
+  })
+}
+
+test('qualification Usage refuses the production package and the non-app entry', async () => {
+  assert.throws(() => fixture({ packageName: 'com.islemind.app' }), /non-isolated package/)
+  const f = fixture({ mode: 'probe' })
+  await assert.rejects(f.start(), /isolated full ExpoRoot/)
+  assert.equal(f.reads.length, 0)
+})
+
+for (const [endAt, presented] of [[NaN, rendered], [9, rendered], [45, { ...rendered, activityElapsedMs: -1 }]]) {
+  test(`invalid Usage timing ${endAt}/${presented.activityElapsedMs} is not a successful observation`, async () => {
+    const f = fixture(), pending = f.start()
+    const rejected = assert.rejects(pending, /timing|clock/)
+    await flush()
+    f.commit()
+    f.setClock(endAt)
+    f.presentations[0].resolve(presented)
+    await rejected
+  })
+}
+
+function stagedUsageCommit() {
+  const ast = parseTypeScriptModule(instrumentQualificationUsageScreen(screenSource), screenFile)
+  const screen = ast.program.body.find(node => node.type === 'ExportNamedDeclaration' && node.declaration?.id?.name === 'UsageStatisticsScreen').declaration
+  const effect = screen.body.body.find(node => node.type === 'ExpressionStatement'
+    && node.expression?.callee?.name === 'useLayoutEffect'
+    && JSON.stringify(node).includes('__stage9UsageCommitted'))
+  const generate = require('@babel/generator').default
+  const body = transformTypeScriptModule(generate(effect).code, screenFile)
+  return new Function('useLayoutEffect', 'globalThis', 'stage9CommandId', 'screenState', 'pricingState', 'queryKey', 'snapshot', body)
+}
+
+test('the staged real Usage screen announces its committed query/data/pricing and returns synchronous cleanup', () => {
+  const execute = stagedUsageCommit(), effects = [], observations = []
+  const dispose = () => undefined
+  execute(work => effects.push(work), { __stage9UsageCommitted(detail) { observations.push(detail); return dispose } },
+    'command', 'ready', 'ready', 'actual-query', { summary: { requestCount: 123 }, requests: { requests: Array(100).fill({}) } })
+  assert.equal(observations.length, 0)
+  assert.equal(effects.length, 1)
+  assert.equal(effects[0](), dispose)
+  assert.deepEqual(observations[0], { commandId: 'command', state: 'ready', pricingState: 'ready',
+    queryKey: 'actual-query', totalRecords: 123, pageRecords: 100 })
+})
+
+test('the staged real Usage route binds the same current command ID to screen key and callback prop', () => {
+  const ast = parseTypeScriptModule(instrumentQualificationUsageRoute(routeSource), routeFile)
+  let element
+  require('@babel/traverse').default(ast, { JSXOpeningElement(node) {
+    if (node.node.name.name === 'UsageStatisticsScreen') element = node.node
+  } })
+  const generate = require('@babel/generator').default
+  for (const value of ['command', undefined, ['not-a-single-value']]) {
+    const props = Object.fromEntries(['key', 'stage9CommandId'].map(name => {
+      const expression = element.attributes.find(attribute => attribute.name.name === name).value.expression
+      return [name, new Function('params', `return ${generate(expression).code}`)({ stage9CommandId: value })]
+    }))
+    assert.deepEqual(props, { key: typeof value === 'string' ? value : undefined, stage9CommandId: typeof value === 'string' ? value : undefined })
+  }
+})
+
+test('Usage staging rejects changed, duplicated and already instrumented anchors without changing line endings', () => {
+  const screenAnchor = '  useEffect(() => { void refreshPricing() }, [refreshPricing])'
+  const routeAnchor = '<UsageStatisticsScreen initialFilters={initial.filters}'
+  for (const [source, anchor, instrument] of [[screenSource, screenAnchor, instrumentQualificationUsageScreen],
+    [routeSource, routeAnchor, instrumentQualificationUsageRoute]]) {
+    assert.throws(() => instrument(source.replace(anchor, '')), /anchor changed/)
+    assert.throws(() => instrument(source + '\n' + anchor), /anchor changed/)
+    assert.throws(() => instrument(instrument(source)), /uninstrumented source|anchor changed/)
+    const unix = instrument(source.replace(/\r\n/g, '\n'))
+    assert.equal(unix.includes('\r\n'), false)
+    const windows = instrument(source.replace(/\r?\n/g, '\r\n'))
+    assert.equal(/(?<!\r)\n/.test(windows), false)
+  }
+})
