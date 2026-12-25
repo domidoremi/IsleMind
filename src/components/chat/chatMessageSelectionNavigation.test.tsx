@@ -881,6 +881,7 @@ it.each([
     const staleFeedbackVisible = Boolean(view.queryByText(feedback))
     if (away || restored) expect(useChatStore.getState().error).toBe('New conversation error')
     else expect(useChatStore.getState().error).toBe(stopping ? st('chat.stopFailedMessage') : previous.error)
+    if (stopping && !away && !restored) expect(useChatStore.getState().errorOwner).toMatchObject({ conversationId: source.id })
     if (away) await act(() => router.setParams({ id: source.id }))
     await fireEvent.press(view.getByRole('button', { name: trigger }))
     await waitFor(() => expect(stopping ? runtime.getLatestResponseRun : runtime.resumePausedResponse).toHaveBeenCalledTimes(2))

@@ -242,12 +242,18 @@ interface ConversationModelSwitchOptions {
   skillUpdates?: ConversationSkillUpdates
 }
 
+export interface ChatErrorOwner {
+  readonly conversationId: string
+  readonly restoreRevision: number
+}
+
 interface ChatState {
   conversations: Conversation[]
   draftConversationIds: ReadonlySet<string>
   currentId: string | null
   isLoading: boolean
   error: string | null
+  errorOwner?: ChatErrorOwner
   historyRows: ConversationHistoryRow[]
   hasLoadedHistoryPage: boolean
   historyCursor: string | null
@@ -299,7 +305,7 @@ interface ChatState {
   ) => void
   persistStreamingContentSnapshot: (convId: string, msgId: string, content: string) => void
   flushStreamingMessage: (convId: string, msgId: string) => Promise<void>
-  setError: (error: string | null) => void
+  setError: (error: string | null, owner?: ChatErrorOwner) => void
   clearAll: (mode?: 'local-data-reset') => Promise<void>
   importData: (conversations: Conversation[]) => void
   getCurrent: () => Conversation | null
@@ -1101,8 +1107,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     await flushStreamingPersist(get, convId, msgId)
   },
 
-  setError: (error: string | null) => {
-    set({ error })
+  setError: (error, owner) => {
+    set({ error, errorOwner: error ? owner : undefined })
   },
 
   clearAll: async (mode) => {
@@ -1132,6 +1138,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         currentId: null,
         isLoading: false,
         error: null,
+        errorOwner: undefined,
         historyRows: emptyHistory,
         hasLoadedHistoryPage: true,
         historyCursor: null,
@@ -1182,6 +1189,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       draftConversationIds: new Set<string>(),
       currentId,
       error: null,
+      errorOwner: undefined,
       isLoading: false,
       historyRows: [],
       hasLoadedHistoryPage: true,

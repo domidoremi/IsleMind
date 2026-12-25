@@ -1,7 +1,7 @@
 import { act, fireEvent, render, within } from '@testing-library/react-native'
 import { View } from 'react-native'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { useChatStore } from '@/store/chatStore'
+import { useChatStore, type ChatErrorOwner } from '@/store/chatStore'
 import type { Conversation, Message } from '@/types/chatContracts'
 import { ChatActiveStatusLayer, type ChatActiveStatusLayerProps } from './ChatActiveStatusLayer'
 import { CompressionBanner } from './ChatStatusBanners'
@@ -29,7 +29,7 @@ jest.mock('@/components/ui/AppLoadingIndicator', () => ({ AppLoadingIndicator: (
 jest.mock('@/store/chatStore', () => ({
   useChatStore: require('zustand').create((set: (patch: object) => void) => ({
     error: null,
-    setError: jest.fn((error: string | null) => set({ error })),
+    setError: jest.fn((error: string | null, errorOwner?: ChatErrorOwner) => set({ error, errorOwner })),
   })),
 }))
 jest.mock('@/components/navigation/AnimatedNavigationIcon', () => ({ AnimatedNavigationIcon: () => null }))
@@ -60,7 +60,7 @@ const props: ChatActiveStatusLayerProps = {
 
 beforeEach(() => {
   mockTheme = 'minimal'
-  useChatStore.setState({ currentId: conversation.id, error: null })
+  useChatStore.setState({ currentId: conversation.id, error: null, errorOwner: undefined })
   jest.mocked(cancelConversationTask).mockReset()
   jest.clearAllMocks()
 })
@@ -315,6 +315,43 @@ it('keeps a failed cancellation visible and dismissible', async () => {
   expect(view.getByText('chat.stopFailedMessage')).toBeTruthy()
   await fireEvent.press(view.getByRole('button', { name: 'Dismiss' }))
   expect(view.queryByRole('alert')).toBeNull()
+})
+
+it.each(['switch', 'remount', 'local notice', 'restore'] as const)(
+  'keeps an undismissed stop failure off the next conversation task after %s', async change => {
+    jest.mocked(cancelConversationTask).mockResolvedValueOnce('failed').mockResolvedValueOnce('superseded')
+    const view = await render(<ChatActiveStatusLayer {...props} primaryConversationTask={task} />)
+    const cancel = () => view.getByRole('button', { name: 'Cancel task' })
+    await fireEvent.press(cancel())
+    expect(view.getByText('chat.stopFailedMessage')).toBeTruthy()
+
+    if (change === 'local notice') await act(() => useChatStore.getState().setError(null))
+    if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+    const next = change === 'restore' ? conversation : { ...conversation, id: 'other' }
+    const nextTask = { ...task, conversationId: next.id }
+    useChatStore.setState({ currentId: next.id })
+    await view.rerender(<ChatActiveStatusLayer {...props} key={change === 'remount' ? 'next' : undefined}
+      conversation={next} primaryConversationTask={nextTask} />)
+
+    expect(view.queryByText('chat.stopFailedMessage')).toBeNull()
+    expect(cancel()).toBeEnabled()
+    await fireEvent.press(cancel())
+    expect(cancelConversationTask).toHaveBeenCalledTimes(2)
+    expect(cancelConversationTask).toHaveBeenLastCalledWith(expect.objectContaining({ conversation: next, task: nextTask }))
+  },
+)
+
+it('does not clear a same-text application error with the previous stop notice', async () => {
+  jest.mocked(cancelConversationTask).mockResolvedValueOnce('failed')
+  const view = await render(<ChatActiveStatusLayer {...props} primaryConversationTask={task} />)
+  await fireEvent.press(view.getByRole('button', { name: 'Cancel task' }))
+  const dismiss = jest.mocked(ProgramErrorBanner).mock.calls[0][0].onDismiss
+  await act(() => {
+    useChatStore.getState().setError('chat.stopFailedMessage')
+    dismiss()
+  })
+  expect(useChatStore.getState().error).toBe('chat.stopFailedMessage')
+  expect(view.getByText('chat.stopFailedMessage')).toBeTruthy()
 })
 
 it('does not report a superseded activity cancellation as a failure', async () => {

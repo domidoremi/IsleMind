@@ -3,7 +3,7 @@ import type { TFunction } from 'i18next'
 
 import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
-import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
+import { captureConversationFeedbackGuard, reportConversationStopFailure } from '@/presentation/features/conversations/conversationFeedback'
 import { useChatStore } from '@/store/chatStore'
 import { isConversationLocked } from '@/services/conversationLock'
 import type { Attachment, CommandReference, Conversation, Message } from '@/types/chatContracts'
@@ -74,9 +74,7 @@ export function useChatActiveWorkspaceActions({
       if (isSupersededConversationStop(stopping)) {
         onSuperseded?.()
       } else if (canReport()) {
-        const message = t('chat.stopFailedMessage')
-        const chat = useChatStore.getState()
-        if (chat.error !== message) chat.setError(message)
+        reportConversationStopFailure(conversationId, t('chat.stopFailedMessage'))
       }
       return false
     }

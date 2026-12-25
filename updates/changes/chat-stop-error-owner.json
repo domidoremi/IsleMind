@@ -1,0 +1,28 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-stop-error-owner",
+  "createdAtMs": 1798236845657,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/chat/ChatActiveStatusLayer.tsx",
+    "src/components/chat/ChatActiveStatusLayer.test.tsx",
+    "src/store/chatStore.ts",
+    "src/components/chat/chatActiveWorkspaceActions.ts",
+    "src/components/chat/chatActiveWorkspaceActions.test.ts",
+    "src/presentation/features/conversations/conversationControlCommand.ts",
+    "src/presentation/features/conversations/conversationFeedback.ts",
+    "src/components/chat/chatMessageSelectionNavigation.test.tsx"
+  ],
+  "texts": {
+    "en": "A failed stop in one chat no longer hides the task controls in another chat or a restored conversation.",
+    "zh-CN": "在一个会话中停止任务失败后，提示不再遮挡其他会话或恢复后会话的任务按钮。",
+    "ja": "チャットでタスクの停止に失敗しても、別のチャットや復元後のチャットの操作ボタンに通知が重ならなくなりました。"
+  }
+}

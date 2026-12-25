@@ -8,3 +8,15 @@ export function captureConversationFeedbackGuard(conversationId: string, signal?
   return () => !signal?.aborted && isConversationStoreRevisionCurrent(revision)
     && useChatStore.getState().currentId === conversationId
 }
+
+// The command, workspace and task card can all observe the same failed Stop.
+export function reportConversationStopFailure(conversationId: string, message: string) {
+  const { error, errorOwner, setError } = useChatStore.getState()
+  const restoreRevision = getConversationStoreRestoreRevision()
+  if (error === message && errorOwner?.conversationId === conversationId && errorOwner.restoreRevision === restoreRevision) {
+    return errorOwner
+  }
+  const owner = { conversationId, restoreRevision }
+  setError(message, owner)
+  return owner
+}
