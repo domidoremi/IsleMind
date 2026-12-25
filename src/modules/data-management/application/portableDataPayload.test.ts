@@ -357,6 +357,46 @@ it.each(['added', 'removed'] as const)('requires a fresh review when a model set
   expect(target.importedPlans).toEqual([])
 })
 
+it.each([
+  { enabledModels: [] },
+  { modelAliases: [{ alias: 'local', model: 'current' }] },
+  { modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: { current: { maxTokens: 200 } } } },
+  { modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1', models: { current: { contextWindow: 65536 } } } },
+] satisfies Partial<AIProvider>[])('does not overwrite changed model preferences on a reviewed connection: %j', async edits => {
+  const live = [provider({ manualModels: ['current'] })]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [provider()]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['providers', 'models'] },
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    Object.assign(live[0], edits)
+    return true
+  } })
+  expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+  expect(target.importedPlans).toEqual([])
+})
+
+it.each(['models', 'providers'] as const)('merges unreviewed local changes when restoring only %s', async category => {
+  const live = [provider({ manualModels: ['current'] }), provider({ id: 'neighbor' })]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [provider({ manualModels: ['backup'] })]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: [category] },
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    live[0] = { ...live[0], models: ['catalog'], lastModelSyncStatus: 'ok', lastTestStatus: 'ok' }
+    if (category === 'providers') live[0].manualModels = ['local']
+    live[1].manualModels = ['other edit']
+    return true
+  } })
+  expect(result.ok).toBe(true)
+  expect(target.importedPlans[0].providerMetadata).toMatchObject([
+    { id: live[0].id, manualModels: [category === 'models' ? 'backup' : 'local'], models: ['catalog'], lastTestStatus: 'ok' },
+    { id: 'neighbor', manualModels: ['other edit'] },
+  ])
+})
+
 it('retains the catalog in a full legacy restore that supplies its own credentials', async () => {
   const source = provider({ models: ['old-only'], manualModels: [], credentialGroups: [
     { id: 'a', label: 'A', apiKey: 'synthetic-backup-credential', enabled: true, availableModels: ['old-only'], lastModelSyncStatus: 'ok' },

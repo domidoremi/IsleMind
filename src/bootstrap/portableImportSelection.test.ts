@@ -364,6 +364,42 @@ describe('persisted provider backoff during portable restore', () => {
     expect(remaining()).toEqual([119_000, 179_000])
   })
 
+  function modelRestoreRuntime(nowMs: number) {
+    const unused = async () => { throw new Error('Unexpected port call in model-only restore') }
+    return createPortableDataPayloadRuntime({
+      records: { loadSettings: unused, loadProviders: async () => JSON.parse(mockRecords.get(providersKey)!),
+        loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+      conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
+      usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+      now: () => nowMs, reportFailure: jest.fn(),
+    })
+  }
+
+  it.each(['reviewed', 'planned'] as const)('preserves model edits on the same connection after the backup is %s', async stage => {
+    const nowMs = Date.now()
+    const payload = modelRestoreRuntime(nowMs)
+    const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: nowMs,
+      conversations: [], settings: null, providers: [{ ...provider, manualModels: ['restored'] }],
+    }, { mode: 'selective', categories: ['models'] }, nowMs)
+    mockRecords.set(providersKey, JSON.stringify([{ ...provider, manualModels: ['current'] }]))
+    const edited = JSON.stringify([{ ...provider, manualModels: ['new local'] }])
+    const save = () => { mockRecords.set(providersKey, edited) }
+
+    const result = await payload.importJson(JSON.stringify(backup), { confirmRestore: () => {
+      if (stage === 'planned') mockBeforeEnvelopeWrite.mockImplementationOnce(save)
+      else save()
+      return true
+    } })
+
+    expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+    expect(mockRecords.get(providersKey)).toBe(edited)
+    expect(mockRawWrites).not.toHaveBeenCalledWith(providersKey)
+    expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+  })
+
   it.each(['normal commit', 'cleanup retry'] as const)('finishes a model-only restore with a malformed old provider row: %s', async completion => {
     const nowMs = Date.now()
     const records = await seedBackoff(nowMs)
@@ -377,17 +413,7 @@ describe('persisted provider backoff during portable restore', () => {
         }
       })
     }
-    const unused = async () => { throw new Error('Unexpected port call in model-only restore') }
-    const payload = createPortableDataPayloadRuntime({
-      records: { loadSettings: unused, loadProviders: async () => JSON.parse(mockRecords.get(providersKey)!),
-        loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
-      conversations: { loadAll: unused, loadReplacementSnapshot: unused },
-      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
-      workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
-      usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
-      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
-      now: () => nowMs, reportFailure: jest.fn(),
-    })
+    const payload = modelRestoreRuntime(nowMs)
     const manualModels = ['restored-model']
     const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: nowMs,
       conversations: [], settings: null, providers: [{ ...savedProvider, manualModels }],

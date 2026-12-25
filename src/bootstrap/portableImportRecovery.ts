@@ -128,6 +128,7 @@ export interface PortableApplicationImportPlan {
   readonly settings: Settings | null
   readonly languagePreferenceSource?: LanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
+  readonly providerMergeBase?: readonly AIProvider[] | null
   readonly credentialProviders: readonly AIProvider[]
   readonly skills: readonly SkillDefinition[]
   readonly skillMergeBase?: readonly SkillDefinition[] | null
@@ -815,6 +816,7 @@ function createApplicationRecordParticipant(
         [APPLICATION_RECORD_KEYS.providers, {
           selected: isPortableCategorySelected(plan, 'providers') || isPortableCategorySelected(plan, 'models'),
           value: JSON.stringify(plan.providerMetadata),
+          mergeBase: JSON.stringify(plan.providerMergeBase),
         }],
         [APPLICATION_RECORD_KEYS.skills, {
           selected: isPortableCategorySelected(plan, 'skills'),
