@@ -56,6 +56,8 @@ import {
   createResponseLifecycle,
   createConversationBranchDraft,
   applyConversationModelPreference,
+  isMessageResponseActive,
+  isTerminalResponseLifecycleStage,
   lifecycleStageForMessageStatus,
   lifecycleStageForTrace,
   normalizeResponseLifecycle,
@@ -1072,7 +1074,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   commitStreamingContent: (convId: string, msgId: string, content: string) => {
     if (!content || isConversationStoreRestoreBlocked()) return
     set((state) => {
-      const updated = buildStreamingContentSnapshot(state.conversations, convId, msgId, content)
+      const updated = buildStreamingContentSnapshot(state.conversations, convId, msgId, content, 'commit')
       if (!updated) return state
       scheduleStreamingPersist(get, convId, msgId)
       return { conversations: updated }
@@ -1091,9 +1093,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   persistStreamingContentSnapshot: (convId: string, msgId: string, content: string) => {
     if (isConversationStoreRestoreBlocked()) return
-    const snapshot = buildStreamingContentSnapshot(get().conversations, convId, msgId, content)
-    if (!snapshot) return
-    void persistStreamingConversationQueued(snapshot, convId)
+    set(state => {
+      const snapshot = buildStreamingContentSnapshot(state.conversations, convId, msgId, content, 'checkpoint')
+      if (!snapshot) return state
+      // Later metadata and trace saves use the canonical conversation too.
+      // Keep it in sync at checkpoint boundaries, not on every token.
+      cancelStreamingPersist(convId, msgId)
+      void persistStreamingConversationQueued(snapshot, convId)
+      return { conversations: snapshot }
+    })
   },
 
   flushStreamingMessage: async (convId: string, msgId: string) => {
@@ -1226,7 +1234,8 @@ function buildStreamingContentSnapshot(
   conversations: Conversation[],
   convId: string,
   msgId: string,
-  content: string
+  content: string,
+  mode: 'commit' | 'checkpoint',
 ): Conversation[] | null {
   if (!content) return null
   let changed = false
@@ -1236,7 +1245,11 @@ function buildStreamingContentSnapshot(
     const messages = conversation.messages.map((message) => {
       if (message.id !== msgId) return message
       const contentUnchanged = message.content === content && (message.responseText ?? message.content) === content
-      const nextLifecycle = message.role === 'assistant'
+      // A delayed snapshot is not a new provider event: preserve intervening
+      // tool stages and never overwrite an already paused or finished reply.
+      if (mode === 'checkpoint' && (!isMessageResponseActive(message) ||
+        (message.responseLifecycle && isTerminalResponseLifecycleStage(message.responseLifecycle.stage)))) return message
+      const nextLifecycle = mode === 'commit' && message.role === 'assistant'
         ? transitionResponseLifecycle(
             message.responseLifecycle,
             'generating',
@@ -1304,9 +1317,10 @@ function buildStreamingTraceSnapshot(
 function scheduleStreamingPersist(getState: () => ChatState, convId: string, msgId: string): void {
   const key = streamingPersistKey(convId, msgId)
   const existing = streamingPersistTimers.get(key)
-  if (existing) clearTimeout(existing)
+  if (existing !== undefined) clearTimeout(existing)
   const restoreRevision = getConversationStoreRestoreRevision()
   const timer = setTimeout(() => {
+    if (streamingPersistTimers.get(key) !== timer) return
     streamingPersistTimers.delete(key)
     if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return
     void persistStreamingConversationQueued(getState().conversations, convId)
@@ -1314,13 +1328,17 @@ function scheduleStreamingPersist(getState: () => ChatState, convId: string, msg
   streamingPersistTimers.set(key, timer)
 }
 
-async function flushStreamingPersist(getState: () => ChatState, convId: string, msgId: string): Promise<void> {
+function cancelStreamingPersist(convId: string, msgId: string): void {
   const key = streamingPersistKey(convId, msgId)
   const timer = streamingPersistTimers.get(key)
-  if (timer) {
+  if (timer !== undefined) {
     clearTimeout(timer)
     streamingPersistTimers.delete(key)
   }
+}
+
+async function flushStreamingPersist(getState: () => ChatState, convId: string, msgId: string): Promise<void> {
+  cancelStreamingPersist(convId, msgId)
   await persistConversationRecord(getState().conversations, convId)
 }
 

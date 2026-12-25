@@ -7,9 +7,11 @@ import {
   bindConversationStorePersistence,
   loadConversationRecord,
   releaseConversationStorePersistence,
+  withConversationStoreRestore,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Conversation } from '@/types/chatContracts'
 import { useChatStore } from './chatStore'
+import { useChatStreamingStore } from './chatStreamingStore'
 
 let mockRepository: ReturnType<typeof createSqliteConversationRepository>
 jest.mock('@/bootstrap/conversationPersistence', () => ({ get conversationPersistence() { return mockRepository } }))
@@ -17,7 +19,9 @@ jest.mock('@/bootstrap/portableImportRecovery', () => ({}))
 jest.mock('./settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {}, providers: [] }) } }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('yaml', () => ({ parseDocument: jest.fn() }))
-jest.mock('@/services/chatStreamLifecycle', () => ({ abortAllStreams: jest.fn(), abortStream: jest.fn(), hasActiveStream: () => false }))
+jest.mock('@/services/chatStreamLifecycle', () => ({
+  abortAllStreams: jest.fn(), abortStream: jest.fn(), hasActiveStream: () => false, registerStreamStateCleaner: jest.fn(),
+}))
 jest.mock('@/presentation/features/conversations/conversationMessageRuntimeBinding', () => ({
   captureConversationMessageAttachments: async () => [], dispatchConversationMessageRuntime: jest.fn(async () => undefined),
 }))
@@ -86,6 +90,79 @@ async function openSqliteFixture(rejectFirst: boolean) {
     native.close()
   } }
 }
+
+it('keeps the latest streaming checkpoint in SQLite across subsequent metadata saves without final flush', async () => {
+  const { chat, close } = await openSqliteFixture(false)
+  const streaming = useChatStreamingStore.getState(), store = useChatStore.getState()
+  jest.useFakeTimers()
+  try {
+    await store.addMessage(chat.id, { id: 'reply', role: 'assistant', status: 'streaming', content: '', timestamp: 2 })
+    const writes = jest.spyOn(mockRepository, 'save')
+    streaming.setStreaming(chat.id, 'reply')
+    for (const token of 'abcdef') {
+      streaming.appendContent(chat.id, 'reply', token)
+      jest.advanceTimersByTime(100)
+    }
+    const prefix = { content: 'abcde', responseText: 'abcde', status: 'streaming' }
+    expect((await loadConversationRecord(chat.id))?.messages).toMatchObject([prefix])
+    expect(writes).toHaveBeenCalledTimes(1)
+    store.updateConversation(chat.id, { systemPrompt: 'Changed during generation' })
+    expect(await loadConversationRecord(chat.id)).toMatchObject({ systemPrompt: 'Changed during generation', messages: [prefix] })
+    jest.advanceTimersByTime(420)
+    expect((await loadConversationRecord(chat.id))?.messages).toMatchObject([{ content: 'abcdef', status: 'streaming' }])
+  } finally {
+    streaming.clearAllStreaming()
+    jest.useRealTimers()
+    await loadConversationRecord(chat.id)
+    close()
+  }
+})
+
+it.each(['terminal', 'paused', 'cancelled', 'restore'])('ignores an earlier scheduled streaming snapshot after %s', async boundary => {
+  const { chat, close } = await openSqliteFixture(false)
+  const streaming = useChatStreamingStore.getState(), store = useChatStore.getState()
+  jest.useFakeTimers()
+  try {
+    await store.addMessage(chat.id, { id: 'reply', role: 'assistant', status: 'streaming', content: 'baseline', timestamp: 2 })
+    streaming.appendContent(chat.id, 'reply', 'obsolete')
+    if (boundary === 'terminal') store.updateMessage(chat.id, 'reply', { content: 'final', responseText: 'final', status: 'done' })
+    else if (boundary === 'restore') await withConversationStoreRestore(async () => undefined)
+    else store.transitionMessageLifecycle(chat.id, 'reply', boundary === 'paused' ? 'paused' : 'cancelled')
+    jest.advanceTimersByTime(500)
+    expect((await loadConversationRecord(chat.id))?.messages[0].content).toBe(boundary === 'terminal' ? 'final' : 'baseline')
+  } finally {
+    streaming.clearAllStreaming()
+    jest.useRealTimers()
+    await loadConversationRecord(chat.id)
+    close()
+  }
+})
+
+it('checkpoints the reply without moving a newer tool stage back to generating', async () => {
+  const { chat, close } = await openSqliteFixture(false)
+  const streaming = useChatStreamingStore.getState(), store = useChatStore.getState()
+  jest.useFakeTimers()
+  try {
+    await store.addMessage(chat.id, { id: 'reply', role: 'assistant', status: 'streaming', content: '', timestamp: 2 })
+    streaming.appendContent(chat.id, 'reply', 'partial')
+    jest.advanceTimersByTime(200)
+    store.transitionMessageLifecycle(chat.id, 'reply', 'tool_calling', { traceId: 'tool-1' })
+    jest.advanceTimersByTime(220)
+    expect((await loadConversationRecord(chat.id))?.messages[0]).toMatchObject({
+      content: 'partial', responseLifecycle: { stage: 'tool_calling' },
+    })
+    streaming.appendContent(chat.id, 'reply', ' continued')
+    await streaming.flushStreamingMessage(chat.id, 'reply')
+    expect((await loadConversationRecord(chat.id))?.messages[0]).toMatchObject({
+      content: 'partial continued', responseLifecycle: { stage: 'generating' },
+    })
+  } finally {
+    streaming.clearAllStreaming()
+    jest.useRealTimers()
+    await loadConversationRecord(chat.id)
+    close()
+  }
+})
 
 it.each([true, false])('keeps a queued configuration save consistent with the first Composer insert (reject first: %s)', async rejectFirst => {
   const { chat, firstId, started, resume, close } = await openSqliteFixture(rejectFirst)
