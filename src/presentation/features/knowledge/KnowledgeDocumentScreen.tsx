@@ -1,8 +1,8 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BackHandler, Platform, View, type GestureResponderEvent } from 'react-native'
 import { FlatList } from '@/components/ui/AppScrollView'
-import { router, useFocusEffect, useNavigation } from 'expo-router'
+import { router, useFocusEffect, useIsFocused, useNavigation } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { Text, type TextInput } from '@/components/ui/AppText'
@@ -111,13 +111,26 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
   }, [documentId, attempt, readLocalSource]))
 
   const { open, setQuery } = search
+  // Keep the query across visits, but never let a queued event from an old
+  // field or Back handler change a different document or search session.
+  const focused = useIsFocused()
+  const controls = useMemo(() => ({ documentId, focused, open }), [documentId, focused, open])
+  const currentControls = useRef<typeof controls | null>(null)
+  useLayoutEffect(() => {
+    currentControls.current = controls
+    return () => { currentControls.current = null }
+  }, [controls])
+  const canInteract = useCallback(() =>
+    currentControls.current === controls && controls.focused && navigation.isFocused(), [controls, navigation])
   const back = useCallback(() => {
-    if (open) { setQuery(undefined); return }
-    if (router.canGoBack()) router.back()
+    if (!canInteract()) return false
+    if (open) setQuery(undefined)
+    else if (router.canGoBack()) router.back()
     else router.replace('/settings/knowledge')
-  }, [open, setQuery])
+    return true
+  }, [canInteract, open, setQuery])
   useFocusEffect(useCallback(() => {
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true })
+    const subscription = BackHandler.addEventListener('hardwareBackPress', back)
     return () => subscription.remove()
   }, [back]))
 
@@ -136,19 +149,22 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
     contextLabel={t('settings.knowledge')} onBack={back} backLabel={t('common.back')}
     scrolled={!filtering && chrome.scrolled} readingProgress={filtering ? 0 : chrome.progress}
     actions={source?.chunks.length ? <IsleIconButton size="sm" label={t(open ? 'common.close' : 'common.search')}
-      onPress={() => setQuery(open ? undefined : '')}>
+      onPress={() => { if (canInteract()) setQuery(open ? undefined : '') }}>
       {foreground => <AppIcon name={open ? 'close' : 'search'} color={foreground} size={17} strokeWidth={appIconStroke.fine} />}
     </IsleIconButton> : null}>
     <View style={{ flex: 1, minHeight: 0, width: '100%', maxWidth: 960, alignSelf: 'center', padding: 12 }}>
       <WorkspaceSurface role="reading" style={{ flex: 1, minHeight: 0, padding: 16 }}>
         {open ? <IsleSearchField compact autoFocus autoCapitalize="none" autoComplete="off" autoCorrect={false} returnKeyType="search"
           inputRef={input} testID="knowledge-section-search" accessibilityLabel={t('common.search')} placeholder={t('common.search')}
-          value={search.query} onChangeText={setQuery} pending={search.pending} pendingAccessibilityLabel={t('common.loading')}
+          value={search.query} pending={search.pending} pendingAccessibilityLabel={t('common.loading')}
+          onChangeText={text => {
+            if (canInteract()) setQuery(previous => previous === undefined ? undefined : text)
+          }}
           clearAccessibilityLabel={t('common.clearSearch')} clearAccessibilityHint={t('common.clearSearchHint')}
-          onClear={() => input.current?.focus()} containerStyle={{ marginBottom: 8 }}
+          onClear={() => { if (canInteract()) input.current?.focus() }} containerStyle={{ marginBottom: 8 }}
           onKeyPress={event => {
             const key = event.nativeEvent
-            if (Platform.OS !== 'web' || key.key !== 'Escape' || ('isComposing' in key && key.isComposing)) return
+            if (Platform.OS !== 'web' || key.key !== 'Escape' || ('isComposing' in key && key.isComposing) || !canInteract()) return
             event.preventDefault()
             setQuery(undefined)
             const title = titleRef.current as unknown as HTMLElement | null

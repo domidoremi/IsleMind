@@ -14,9 +14,11 @@ let mockLanguage = 'en'
 const mockTranslate = (key: string, values?: { time?: string }) => values?.time ? `${key}: ${values.time}` : key
 let mockTitleTarget: { focus: (options?: unknown) => void } | undefined
 const mockBack = jest.fn()
+let mockReaderBack: () => void
 const mockReplace = jest.fn()
 const mockNavigation = { isFocused: () => mockFocused }
 jest.mock('expo-router', () => ({
+  useIsFocused: () => mockFocused,
   useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
   useNavigation: () => mockNavigation,
   router: { canGoBack: () => mockCanGoBack, back: () => mockBack(), replace: (route: string) => mockReplace(route) },
@@ -25,6 +27,7 @@ jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme), canonicalThemeId: mockTheme }) }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, onBack, titleRef, actions }: any) => {
   const { View, Pressable } = require('react-native')
+  mockReaderBack = onBack
   require('react').useImperativeHandle(titleRef, () => mockTitleTarget)
   return <View><Pressable accessibilityLabel="back" onPress={onBack} />{actions}{children}</View>
 } }))
@@ -454,6 +457,100 @@ it('rejects a mismatched reader result and makes no request for a missing route 
   expect(screen.queryByText('Saved text b')).toBeNull()
   await screen.rerender(<KnowledgeDocumentScreen documentId="" readLocalSource={read} />)
   expect(read).toHaveBeenCalledTimes(1)
+})
+
+it.each(['close', 'same batch', 'reopen', 'refocus', 'switch'] as const)(
+  'ignores late search input after %s and keeps the current field usable', async change => {
+    const read: Read = async reference => reference.type === 'knowledge' ? document(reference.documentId) : undefined
+    const page = (id = 'a') => <KnowledgeDocumentScreen documentId={id} readLocalSource={read} />
+    const view = await render(page())
+    const open = async () => fireEvent.press(await view.findByRole('button', { name: 'common.search' }))
+    const field = () => view.getByTestId('knowledge-section-search')
+    await open()
+    const late = field().props.onChangeText
+    if (change === 'same batch') await act(() => { mockReaderBack(); late('old') })
+    else {
+      if (change === 'refocus') {
+        mockFocused = false
+        await view.rerender(page())
+        mockFocused = true
+        await view.rerender(page())
+      } else {
+        await fireEvent.press(view.getByLabelText('back'))
+        if (change === 'switch') await view.rerender(page('b'))
+        if (change !== 'close') await open()
+      }
+      await act(() => late('old'))
+    }
+    if (change === 'close' || change === 'same batch') {
+      expect(view.queryByTestId('knowledge-section-search')).toBeNull()
+      await open()
+    }
+    expect(field().props.value).toBe('')
+    await fireEvent.changeText(field(), 'Saved')
+    expect(field().props.value).toBe('Saved')
+    expect(mockReplace).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['blur', 'refocus', 'document', 'unmount'] as const)(
+  'does not let obsolete Back handlers leave the active route after %s', async change => {
+    const add = jest.spyOn(BackHandler, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+    const read: Read = async () => document()
+    const page = (id = 'a') => <KnowledgeDocumentScreen documentId={id} readLocalSource={read} />
+    const view = await render(page())
+    const back = mockReaderBack
+    const systemBack = add.mock.calls[0][1]
+    if (change === 'unmount') await view.unmount()
+    else if (change === 'document') await view.rerender(page('b'))
+    else {
+      mockFocused = false
+      if (change === 'refocus') {
+        await view.rerender(page())
+        mockFocused = true
+        await view.rerender(page())
+      }
+    }
+    await act(() => { back() })
+    expect(mockReplace).not.toHaveBeenCalled()
+    mockCanGoBack = true
+    expect(systemBack({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(false)
+    expect(mockBack).not.toHaveBeenCalled()
+    if (change === 'unmount') return
+    mockFocused = true
+    await fireEvent.press(view.getByLabelText('back'))
+    expect(mockBack).toHaveBeenCalledTimes(1)
+  },
+)
+
+it('uses the active system Back handler to close search before leaving the document', async () => {
+  const add = jest.spyOn(BackHandler, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const read: Read = async () => document()
+  const view = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  const back = () => add.mock.calls[add.mock.calls.length - 1][1]({ type: 'hardwareBackPress', timeStamp: 1 })
+  await fireEvent.press(await view.findByRole('button', { name: 'common.search' }))
+  await act(() => { expect(back()).toBe(true) })
+  expect(view.queryByTestId('knowledge-section-search')).toBeNull()
+  expect(mockReplace).not.toHaveBeenCalled()
+  await act(() => { expect(back()).toBe(true) })
+  expect(mockReplace).toHaveBeenCalledWith('/settings/knowledge')
+})
+
+it('ignores Escape and input after blur without moving Web focus or discarding the query', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  mockTitleTarget = { focus: jest.fn() }
+  const read: Read = async () => document()
+  const view = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  await fireEvent.press(await view.findByRole('button', { name: 'common.search' }))
+  const field = view.getByTestId('knowledge-section-search')
+  await fireEvent.changeText(field, 'Saved')
+  mockFocused = false
+  const preventDefault = jest.fn()
+  await fireEvent.changeText(field, 'late')
+  await fireEvent(field, 'keyPress', { nativeEvent: { key: 'Escape' }, preventDefault })
+  expect(preventDefault).not.toHaveBeenCalled()
+  expect(mockTitleTarget.focus).not.toHaveBeenCalled()
+  expect(view.getByTestId('knowledge-section-search').props.value).toBe('Saved')
 })
 
 it('returns to the retained list or uses the collection fallback for a direct link', async () => {
