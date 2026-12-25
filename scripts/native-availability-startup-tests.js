@@ -4,6 +4,7 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
+const { collectColdStartup } = require('./native-startup-measurement')
 const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   assertQualificationAppStateTransition } = require('./native-availability-qualification')
 
@@ -11,12 +12,14 @@ const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
 const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
 
-function fixture(initialState = 'active', mode = 'app') {
+function fixture(initialState = 'active', mode = 'app', startupPssRequested = false) {
   const writes = [], presentations = []
   const listeners = []
   const appState = { currentState: initialState, addEventListener(name, work) { listeners.push(work) } }
   const native = {
     packageName: 'com.islemind.stage9', mode, runId: 'synthetic-startup', processStartUptimeMs: 70,
+    startupPssRequested, stops: 0,
+    stopStartupSampling() { this.stops++ },
     presented() {
       let resolve, reject
       const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -49,7 +52,7 @@ function fixture(initialState = 'active', mode = 'app') {
     },
   })
   vm.runInContext(entry, context, { filename })
-  return { context, writes, presentations,
+  return { context, writes, presentations, native,
     transition(state) { appState.currentState = state; for (const work of listeners) work(state) },
     receipts() { return writes.filter(item => item.uri.endsWith('/stage9-result.json')).map(item => item.value) },
   }
@@ -58,6 +61,111 @@ function fixture(initialState = 'active', mode = 'app') {
 const ready = { bootstrapReady: true, fontsReady: true }
 const rendered = { clock: 'android-uptime', pid: 42, startupInterrupted: false, uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
 async function flush() { await Promise.resolve(); await Promise.resolve() }
+
+const firstPoint = { clock: 'android-uptime', atMs: 85, bytes: 4096 }
+const sampled = { ...rendered, memorySampleIntervalMs: 100, memorySamples: [firstPoint] }
+async function coldReceipt(reply = sampled, requested = true) {
+  const f = fixture('active', 'app', requested)
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  f.context.__stage9AppReady(ready)
+  f.presentations[0].resolve(reply)
+  await flush()
+  assert.equal(f.native.stops, Number(requested))
+  return f.receipts()[0]
+}
+
+function coldHost(receipt, options = {}) {
+  const commands = [], raw = []
+  const collect = () => collectColdStartup({ runId: 'synthetic-startup',
+    shell(cmd) {
+      commands.push(cmd)
+      switch (cmd) {
+        case 'run-as com.islemind.stage9 pwd': return '/data/user/0/com.islemind.stage9'
+        case 'pidof com.islemind.stage9 2>&1; echo status=$?': return options.before ?? 'status=1'
+        case 'am start -W -n com.islemind.stage9/.MainActivity --es stage9Mode app --es stage9RunId synthetic-startup --es stage9StartupPss 1': return 'Status: ok'
+        case 'pidof com.islemind.stage9': return options.pid ?? '42'
+        case 'dumpsys activity activities | grep mResumedActivity': return options.resumed ?? 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
+        default: throw new Error('Unexpected device command: ' + cmd)
+      }
+    },
+    async waitForStartup(id) { assert.equal(id, 'synthetic-startup'); return receipt },
+    record(value) { raw.push(value) },
+  })
+  return { commands, raw, collect }
+}
+
+test('offline cold start uses process uptime, retaining the unsampled gap before the first PSS read', async () => {
+  const receipt = await coldReceipt()
+  const host = coldHost(receipt)
+  const result = await host.collect()
+  assert.equal(host.commands.filter(value => value.startsWith('am start')).length, 1)
+  assert.equal(host.raw[0].receipt, receipt)
+  assert.equal(result.nativeQualified, false)
+  assert.equal(result.sample.scenario, 'cold-start')
+  assert.equal(result.sample.pidBefore, null)
+  assert.equal(result.sample.pidAfter, 42)
+  assert.equal(result.sample.start.atMs, 70)
+  assert.equal(result.sample.end.atMs, 100)
+  assert.equal(result.sample.memorySampleIntervalMs, 100)
+  assert.deepEqual(result.sample.memorySamples, [firstPoint])
+  assert.equal(result.sample.workload, undefined)
+  assert.equal(result.latencyMs, 30)
+  assert.equal(result.firstSampleDelayMs, 15)
+  assert.equal(result.maxUnobservedGapMs, 15)
+  assert.equal(result.maxObservedMemoryBytes, 4096)
+})
+
+test('only an opted-in root requires PSS; old replies cannot stop its replacement', async () => {
+  assert.equal(assertQualificationStartupReady((await coldReceipt(rendered, false)).value), true)
+  for (const memorySamples of [undefined, []]) {
+    const failure = await coldReceipt({ ...sampled, memorySamples })
+    assert.match(failure.error, /Missing requested startup/)
+    assert.equal(failure.value, undefined)
+  }
+  const f = fixture('active', 'app', true)
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  const unmount = f.context.__stage9AppReady(ready)
+  unmount()
+  f.context.__stage9AppReady(ready)
+  f.presentations[0].resolve(sampled)
+  await flush()
+  assert.equal(f.native.stops, 0)
+  assert.equal(f.receipts().length, 0)
+  f.presentations[1].resolve(sampled)
+  await flush()
+  assert.equal(f.native.stops, 1)
+  assert.equal(f.receipts().length, 1)
+})
+
+test('cold launch never stops an existing process or treats a failed probe as absence', async () => {
+  for (const before of ['42\nstatus=0', '', 'status=127', 'unavailable\nstatus=1']) {
+    const host = coldHost(null, { before })
+    await assert.rejects(host.collect(), /absent offline process/)
+    assert.equal(host.commands.some(cmd => cmd.startsWith('am ')), false)
+  }
+})
+
+test('cold observations reject stale roots, changed foreground/PID and invalid or missing sample points', async () => {
+  const receipt = await coldReceipt()
+  await assert.rejects(coldHost(receipt, { pid: '43' }).collect(), /process changed/)
+  for (const resumed of ['u0 com.islemind.stage9.network/.MainActivity t1', 'u0 other.com.islemind.stage9/.MainActivity t1']) {
+    await assert.rejects(coldHost(receipt, { resumed }).collect(), /not in front/)
+  }
+  for (const change of [{ id: 'old' }, { name: 'other' }, { error: 'failed' }]) {
+    await assert.rejects(coldHost({ ...receipt, ...change }).collect(), /cold launch receipt/)
+  }
+  for (const change of [
+    { memorySampleIntervalMs: 0 }, { memorySampleIntervalMs: 1.5 }, { memorySampleIntervalMs: undefined },
+    { memorySamples: undefined }, { memorySamples: [] }, { initialErrors: 1 }, { startupInterrupted: true },
+    ...[{ atMs: 79 }, { atMs: 101 }, { atMs: 85.5 }, { bytes: 0 }, { clock: 'wall' }]
+      .map(point => ({ memorySamples: [{ ...firstPoint, ...point }] })),
+    { memorySamples: [firstPoint, { ...firstPoint, atMs: 84 }] },
+  ]) {
+    const host = coldHost({ ...receipt, value: { ...receipt.value, ...change } })
+    await assert.rejects(host.collect(), assert.AssertionError)
+    assert.equal(host.raw.length, 1)
+  }
+})
 
 test('each HOME requires new AppState evidence from the same launch, including after a foreground return', async () => {
   const f = fixture()

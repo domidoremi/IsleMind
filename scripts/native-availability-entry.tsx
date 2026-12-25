@@ -74,6 +74,10 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
     assert(typeof runId === 'string' && runId.trim() && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs
       && clock === 'android-uptime' && Number.isSafeInteger(pid) && pid > 0, 'Invalid startup launch or process')
     checkPresentationTiming(rendered, processStartUptimeMs, 'startup')
+    if (native.startupPssRequested) {
+      assert(Array.isArray(rendered.memorySamples) && rendered.memorySamples.length > 0,
+        'Missing requested startup process memory observations')
+    }
     const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
     const jsElapsedMs = performance.now() - started, hermes = Boolean(global.HermesInternal)
     save(resultFile, { id: runId, name: 'startup', value: { ...bootstrap, ...rendered,
@@ -86,6 +90,9 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
     startupReceiptWritten = true
   } catch (error) {
     if (startupRoot === root) failStartup(error instanceof Error ? error.message : String(error))
+  } finally {
+    // A provisional commit may be replaced while its frame callback is in flight.
+    if (native.startupPssRequested && startupRoot === root && startupReceiptWritten) native.stopStartupSampling()
   }
 }
 global.__stage9BootstrapReady = (detail: Input) => {

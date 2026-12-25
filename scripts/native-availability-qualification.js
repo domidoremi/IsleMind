@@ -65,13 +65,22 @@ function instrumentQualificationStartupActivity(source) {
   return source.replace(activity, [activity,
     '  override fun onPause() {',
     '    Stage9Environment.startupInterrupted = true',
+    '    Stage9StartupPss.stop()',
     '    super.onPause()',
     '  }', '',
   ].join(newline)).replace(create, [
-    'if (Stage9Environment.startedAt >= 0L) Stage9Environment.startupInterrupted = true',
+    'if (Stage9Environment.startedAt >= 0L) {',
+    '      Stage9Environment.startupInterrupted = true',
+    '      Stage9StartupPss.stop()',
+    '    }',
     '    Stage9Environment.startedAt = android.os.SystemClock.uptimeMillis()',
     '    Stage9Environment.mode = intent.getStringExtra("stage9Mode") ?: "bench"',
     '    Stage9Environment.runId = intent.getStringExtra("stage9RunId") ?: "manual"',
+    '    if (!Stage9Environment.startupInterrupted && packageName == "com.islemind.stage9" &&',
+    '        Stage9Environment.mode == "app" && intent.getStringExtra("stage9StartupPss") == "1") {',
+    '      Stage9Environment.startupPssRequested = true',
+    '      window?.let { Stage9StartupPss.start(it) }',
+    '    }',
     '    super.onCreate(null)',
   ].join(newline))
 }

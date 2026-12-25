@@ -16,9 +16,9 @@ const pkg = profile.package, production = 'com.islemind.app'
 const serial = option('--serial'), out = option('--out') && path.resolve(option('--out'))
 const adb = option('--adb'), sdk = process.env.ANDROID_HOME
 assert(serial && /^[a-zA-Z0-9_-]+$/.test(serial) && adb && path.isAbsolute(adb) && out, 'Explicit serial, resolved --adb and --out are required')
-if (option('--mode') === 'usage-batch') {
-  assert(!profile.internet && option('--apk'), 'Usage needs the offline qualification APK for identity verification')
-  assert(!fs.existsSync(out) || fs.readdirSync(out).length === 0, 'Preserve previous results: use an empty Usage output directory')
+if (['usage-batch', 'cold-start'].includes(option('--mode'))) {
+  assert(!profile.internet && option('--apk'), 'Measurements need the offline qualification APK for identity verification')
+  assert(!fs.existsSync(out) || fs.readdirSync(out).length === 0, 'Preserve previous results: use an empty measurement output directory')
 }
 fs.mkdirSync(out, { recursive: true })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -129,13 +129,16 @@ async function waitForAppState(previous, target) {
   assertQualificationAppStateTransition(runId, previous, events, target)
   return events
 }
+function waitForStartup(id) {
+  return until(() => { const value = read('stage9-result.json'); return value?.id === id && value }, 'fonts-ready production navigation root')
+}
 async function launch(mode = 'bench') {
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Qualification package private storage is not inspectable')
   runId = crypto.randomUUID()
   shell(`am force-stop ${pkg}`)
   const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode ${mode} --es stage9RunId ${runId}`)
   if (mode === 'app') {
-    const result = await until(() => { const value = read('stage9-result.json'); return value?.id === runId && value }, 'fonts-ready production navigation root')
+    const result = await waitForStartup(runId)
     assert.equal(result.name, 'startup', 'Expected the current root-startup receipt')
     assert(!result.error, `Root startup failed: ${result.error || ''}`)
     assertQualificationStartupReady(result.value)
@@ -482,6 +485,15 @@ async function lifecycleQualification() {
 
 async function main() {
   const mode = option('--mode', 'inspect')
+  if (mode === 'cold-start') {
+    const { collectColdStartup } = require('./native-startup-measurement')
+    environment()
+    installedIdentity()
+    const result = await collectColdStartup({ runId: crypto.randomUUID(), shell, waitForStartup,
+      record: raw => save('cold-start-receipt.json', raw) })
+    save('cold-start-summary.json', result)
+    return
+  }
   if (mode === 'usage-batch') { await usageBatch(); return }
   if (mode === 'qualification') { await qualification(); return }
   if (mode === 'lifecycle') { await lifecycleQualification(); return }

@@ -11,7 +11,7 @@ internal class Stage9ProcessSampler(
 ) {
   companion object {
     const val INTERVAL_MS = 100L
-    private const val TIMEOUT_MS = 30_000L
+    const val TIMEOUT_MS = 30_000L
   }
 
   data class Point(val atMs: Long, val bytes: Long)
