@@ -155,3 +155,57 @@ test('a late startup failure after cleanup does not report into a replacement li
   expect(report).not.toHaveBeenCalled()
   expect(stop).toHaveBeenCalledTimes(1)
 })
+
+test('a failed initial start retries only on the next real foreground return, not duplicate active events', async () => {
+  const error = new Error('Synthetic initial schedule read failed')
+  start.mockRejectedValueOnce(error)
+  await renderHook(() => useAgentTaskScheduling(true))
+  expect(report).toHaveBeenCalledTimes(1)
+  expect(report).toHaveBeenCalledWith(error)
+  await emit('active')
+  expect(start).toHaveBeenCalledTimes(1)
+  await emit('background')
+  expect(start).toHaveBeenCalledTimes(1)
+  await emit('active')
+  expect(start.mock.calls).toEqual([[true], [true]])
+  await emit('background')
+  await emit('active')
+  expect(start).toHaveBeenCalledTimes(2)
+  expect(setForeground).toHaveBeenLastCalledWith(true)
+})
+
+test('a failed background initialization can retry when the hydrated root first becomes visible', async () => {
+  appState.currentState = 'background'
+  start.mockRejectedValueOnce(new Error('Synthetic background initialization failed'))
+  await renderHook(() => useAgentTaskScheduling(true))
+  await emit('inactive')
+  expect(start.mock.calls).toEqual([[false]])
+  await emit('active')
+  expect(start.mock.calls).toEqual([[false], [true]])
+})
+
+test('foreground events do not overlap a pending start or replay a start automatically after its failure', async () => {
+  const pending = deferred()
+  start.mockReturnValueOnce(pending.promise)
+  await renderHook(() => useAgentTaskScheduling(true))
+  await emit('background')
+  await emit('active')
+  expect(start).toHaveBeenCalledTimes(1)
+  await act(async () => { pending.reject(new Error('Synthetic late startup failure')) })
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(report).toHaveBeenCalledTimes(1)
+  await emit('background')
+  await emit('active')
+  expect(start).toHaveBeenCalledTimes(2)
+})
+
+test('a failed root cannot restart through its queued foreground callback after unmount', async () => {
+  start.mockRejectedValueOnce(new Error('Synthetic failed retired root'))
+  const retired = await renderHook(() => useAgentTaskScheduling(true))
+  const callback = [...listeners][0]
+  await emit('background')
+  await retired.unmount()
+  await act(async () => { callback('active') })
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(stop).toHaveBeenCalledTimes(1)
+})

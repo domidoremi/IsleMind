@@ -579,6 +579,60 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
   }, 10_000,
 )
 
+test.each(['once', 'daily', 'weekly'] as const)(
+  'real %s Harness admission survives a failed initial schedule acknowledgement and re-arm without replay', async repeat => {
+    const f = await fixture('succeeded', false, repeat)
+    const error = new Error('Controlled schedule acknowledgement storage failure')
+    let failScheduleRead = false, now = dueAt
+    const application = createAgentTaskScheduling({ provider: { async get() {
+      if (failScheduleRead) { failScheduleRead = false; throw error }
+      return mockDatabase
+    } }, tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: () => now }, ids: { next: prefix => `${prefix}-rearm-${repeat}` }, leaseMs: 100, onError: jest.fn() })
+    f.start.mockImplementationOnce(async (...args) => {
+      const accepted = await agentTaskRuntime.start(...args)
+      // Only the schedule's next storage observation fails. The real Harness
+      // remains live with its persisted run/journal and synthetic provider.
+      failScheduleRead = true
+      return accepted
+    })
+    try {
+      await expect(application.start(true)).rejects.toBe(error)
+      await f.entered.promise
+      const [claim] = await f.claims()
+      expect(claim.state).toBe('dispatching')
+      expect((await f.persistence().get(asAssistantRunId(claim.runId)))?.status).toBe('running')
+      expect(f.start).toHaveBeenCalledTimes(1)
+      await application.setForeground(false)
+      await application.setForeground(true)
+      expect((await f.claims())[0].state).toBe('dispatching')
+
+      now += 101
+      await application.start(true)
+      expect((await f.claims())[0]).toMatchObject({ runId: claim.runId, state: 'running' })
+      f.release.resolve(undefined)
+      await f.waitForTerminal(claim.runId)
+      await f.waitForExecution(0)
+      await application.refresh()
+      expect((await f.claims())[0]).toMatchObject({ runId: claim.runId, state: 'succeeded' })
+      application.stop()
+      f.setNow(now)
+      await f.reopen()
+      const reopened = await f.coordinator(`rearm-reopened-${repeat}`)
+      expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect((await f.persistence().list(asAssistantRunId(claim.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).toHaveBeenCalledTimes(1)
+      expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+      expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    } finally {
+      application.stop()
+      f.release.resolve(undefined)
+      await f.dispose()
+    }
+  }, 10_000,
+)
+
 // Opt-in host measurements reuse the real integration fixture. The normal
 // functional suite is unchanged; run scripts/agent-task-schedule-host-performance.js.
 if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
