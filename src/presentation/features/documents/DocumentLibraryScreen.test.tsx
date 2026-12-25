@@ -79,6 +79,13 @@ jest.mock('@/components/ui/isle', () => {
 const mockActualSearch = jest.requireActual('@/components/ui/isle/SearchField') as typeof import('@/components/ui/isle/SearchField')
 
 function repository(list: jest.Mock) { return { list } as unknown as DocumentRepository }
+function catalogScroll(offset: number, contentHeight = 600, viewportHeight = 360) {
+  return { nativeEvent: {
+    contentOffset: { x: 0, y: offset },
+    contentSize: { width: 390, height: contentHeight },
+    layoutMeasurement: { width: 390, height: viewportHeight },
+  } }
+}
 function summaries(): DocumentSummary[] {
   return [{ id: 'first', title: 'First idea', updatedAt: 10 }, { id: 'second', title: 'Second idea', updatedAt: 20 }] as DocumentSummary[]
 }
@@ -119,6 +126,39 @@ afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); AppState.current
 it('explicitly centers the empty-catalog action across theme button implementations', async () => {
   const view = await render(<DocumentLibraryScreen repository={repository(jest.fn().mockResolvedValue([]))} />)
   expect(view.getByTestId('document-library-create')).toHaveStyle({ alignSelf: 'center' })
+})
+
+it.each([
+  { contentHeight: 2400, viewportHeight: 0 },
+  { contentHeight: 0, viewportHeight: 400 },
+])('keeps the catalog position after a hidden scroll with content $contentHeight and viewport $viewportHeight', async ({ contentHeight, viewportHeight }) => {
+  const repo = repository(jest.fn().mockResolvedValue(summaries()))
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined)
+  let view: LibraryRender | undefined = await render(<DocumentLibraryScreen repository={repo} />)
+  const close = async () => { const current = view; view = undefined; await current?.unmount() }
+  try {
+    await fireEvent.scroll(view.getByTestId('document-library-list'), catalogScroll(900, 2400, 400))
+    await fireEvent.scroll(view.getByTestId('document-library-list'), catalogScroll(0, contentHeight, viewportHeight))
+    await close()
+
+    view = await render(<DocumentLibraryScreen repository={repo} />)
+    let list = view.getByTestId('document-library-list')
+    scroll.mockClear()
+    await fireEvent(list, 'layout', { nativeEvent: { layout: { height: 400 } } })
+    await fireEvent(list, 'contentSizeChange', 390, 2400)
+    expect(scroll).toHaveBeenLastCalledWith({ offset: 900, animated: false })
+
+    // A measured list can acknowledge restoration and save a real return to the top.
+    await fireEvent.scroll(list, catalogScroll(900, 2400, 400))
+    await fireEvent.scroll(list, catalogScroll(0, 2400, 400))
+    await close()
+    view = await render(<DocumentLibraryScreen repository={repo} />)
+    list = view.getByTestId('document-library-list')
+    scroll.mockClear()
+    await fireEvent(list, 'layout', { nativeEvent: { layout: { height: 400 } } })
+    await fireEvent(list, 'contentSizeChange', 390, 2400)
+    expect(scroll).toHaveBeenLastCalledWith({ offset: 0, animated: false })
+  } finally { await close() }
 })
 
 it('opens the exact same-title document by its distinct accessible name even after sorting', async () => {
@@ -402,7 +442,7 @@ it.each(['web', 'android'] as const)('updates catalog recency at midnight while 
   const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
   const search = view.getByLabelText('documents.search')
   await fireEvent.changeText(search, 'Plan')
-  await fireEvent.scroll(view.getByTestId('document-library-list'), { nativeEvent: { contentOffset: { x: 0, y: 240 } } })
+  await fireEvent.scroll(view.getByTestId('document-library-list'), catalogScroll(240))
   const row = view.getByTestId('document-row-plan')
   scroll.mockClear()
   expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
@@ -1055,7 +1095,7 @@ it('pins catalog commands outside the virtualized reading list and adds summary-
   expect(within(commands).getByLabelText('documents.search')).toBe(search)
   expect(reading.getAllByTestId(/^document-catalog-group:/)).toHaveLength(1)
   expect(reading.getAllByTestId(/^document-row-/)).toHaveLength(2)
-  await fireEvent.scroll(view.getByTestId('document-library-list'), { nativeEvent: { contentOffset: { x: 0, y: 400 } } })
+  await fireEvent.scroll(view.getByTestId('document-library-list'), catalogScroll(400, 1000, 100))
   await fireEvent.press(view.getByTestId('document-sort-toggle'))
   await fireEvent.press(view.getByTestId('document-sort-title'))
   expect(view.getByTestId('document-library-commands')).toBe(commands)
@@ -1075,7 +1115,7 @@ it.each(['viewport-first', 'content-first'] as const)('restores repository scrol
     const list = cached.getByTestId('document-library-list')
     await fireEvent(list, 'layout', { nativeEvent: { layout: { width: 390, height: 100, x: 0, y: 0 } } })
     await fireEvent(list, 'contentSizeChange', 390, 600)
-    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 240 } } })
+    await fireEvent.scroll(list, catalogScroll(240, 600, 100))
   } finally { await cached.unmount() }
   const previousRows = Array.from({ length: order === 'viewport-first' ? 1 : 8 }, (_, index) => ({ ...summaries()[0], id: `previous-${index}`, title: `Previous note ${index}`, createdAt: index + 1, updatedAt: index + 1 }))
   const previous = repository(jest.fn().mockResolvedValue(previousRows))
@@ -1084,7 +1124,7 @@ it.each(['viewport-first', 'content-first'] as const)('restores repository scrol
     const list = view.getByTestId('document-library-list')
     await fireEvent(list, 'layout', { nativeEvent: { layout: { width: 390, height: order === 'viewport-first' ? 100 : 700, x: 0, y: 0 } } })
     await fireEvent(list, 'contentSizeChange', 390, order === 'viewport-first' ? 180 : 900)
-    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 20 } } })
+    await fireEvent.scroll(list, catalogScroll(20, order === 'viewport-first' ? 180 : 900, order === 'viewport-first' ? 100 : 700))
     await view.rerender(<DocumentLibraryScreen repository={next} />)
     const restored = view.getByTestId('document-library-list')
     expect(restored).not.toBe(list)
@@ -1152,7 +1192,7 @@ it.each(['viewport-first', 'content-first'] as const)('restores cached scroll wi
     const list = view.getByTestId('document-library-list')
     await fireEvent(list, 'layout', { nativeEvent: { layout: { width: 390, height: 100, x: 0, y: 0 } } })
     await fireEvent(list, 'contentSizeChange', 390, 600)
-    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 240 } } })
+    await fireEvent.scroll(list, catalogScroll(240, 600, 100))
     await view.unmount()
     scroll.mockClear()
     const returned = await render(<DocumentLibraryScreen repository={repo} />)
@@ -1181,7 +1221,7 @@ it.each(['drag', 'wheel', 'keyboard'] as const)('lets %s take over while the lib
     const first = view.getByTestId('document-library-list')
     await fireEvent(first, 'layout', { nativeEvent: { layout: { width: 390, height: 400, x: 0, y: 0 } } })
     await fireEvent(first, 'contentSizeChange', 390, 2400)
-    await fireEvent.scroll(first, { nativeEvent: { contentOffset: { x: 0, y: 900 } } })
+    await fireEvent.scroll(first, catalogScroll(900, 2400, 400))
     await view.unmount()
 
     view = await render(<DocumentLibraryScreen repository={repo} />)
@@ -1189,14 +1229,14 @@ it.each(['drag', 'wheel', 'keyboard'] as const)('lets %s take over while the lib
     await fireEvent(list, 'layout', { nativeEvent: { layout: { width: 390, height: 400, x: 0, y: 0 } } })
     await fireEvent(list, 'contentSizeChange', 390, 650)
     expect(scroll).toHaveBeenLastCalledWith({ offset: 250, animated: false })
-    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 250 } } })
+    await fireEvent.scroll(list, catalogScroll(250, 650, 400))
     if (intent === 'drag') await fireEvent(list, 'scrollBeginDrag', { nativeEvent: { contentOffset: { x: 0, y: 250 } } })
     if (intent === 'wheel') await fireEvent(list, 'wheel', { defaultPrevented: false, deltaY: 100 })
     if (intent === 'keyboard') await fireEvent(list, 'keyDown', { defaultPrevented: false, key: 'PageDown', target: null })
     scroll.mockClear()
     await fireEvent(list, 'contentSizeChange', 390, 2400)
     expect(scroll).not.toHaveBeenCalled()
-    await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 300 } } })
+    await fireEvent.scroll(list, catalogScroll(300, 2400, 400))
     await view.unmount()
 
     view = await render(<DocumentLibraryScreen repository={repo} />)

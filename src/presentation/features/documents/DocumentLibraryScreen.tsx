@@ -91,7 +91,12 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
           {...controller.scrollIntentProps}
           onLayout={event => controller.onViewport(event.nativeEvent.layout.height)}
           onContentSizeChange={(_width, height) => controller.onContent(height)}
-          onScroll={event => controller.onScroll(event.nativeEvent.contentOffset.y)} scrollEventThrottle={64}
+          onScroll={event => {
+            const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
+            // A hidden list's zero geometry cannot replace its saved reading position.
+            if (contentSize.height <= 0 || layoutMeasurement.height <= 0) return
+            controller.onScroll(contentOffset.y)
+          }} scrollEventThrottle={64}
           ListEmptyComponent={<View>
             {status === 'loading' && !retainingRows ? <View testID="document-library-loading"
               accessibilityLabel={t('common.loading')} accessibilityState={{ busy: true }} style={styles.loading}>

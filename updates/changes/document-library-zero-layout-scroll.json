@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "document-library-zero-layout-scroll",
+  "createdAtMs": 1798172598492,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/presentation/features/documents/DocumentLibraryScreen.tsx",
+    "src/presentation/features/documents/DocumentLibraryScreen.test.tsx"
+  ],
+  "texts": {
+    "en": "Keep the document library's saved reading position when a scroll event has zero content or viewport measurements. Returning to the library restores the previous position, while a measured scroll back to the top still saves normally. Controlled component and route-remount checks do not replace device acceptance.",
+    "zh-CN": "文档库的滚动事件在内容或可视区域尺寸为零时不覆盖已保存的阅读位置，返回文档库后仍恢复原位置。正常测量后的滚回顶部仍可保存。受控组件与路由重挂载检查不替代设备验收。",
+    "ja": "文書ライブラリで内容または表示領域の寸法がゼロのスクロール通知は、保存済みの読書位置を上書きしません。戻ると以前の位置を復元し、正しく計測された一覧を先頭へ戻した場合は通常どおり保存します。制御されたコンポーネントとルート再マウントの検証は端末での検証に代わるものではありません。"
+  }
+}
