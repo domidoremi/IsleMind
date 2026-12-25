@@ -42,7 +42,7 @@ const receipt = { schema: 'islemind.native-availability-build.v1', package: pkg,
   createdAt: new Date().toISOString(), node: process.execPath, javaHome, toolchain,
   instrumentation: [profile.internet ? 'explicit network qualification permission' : 'offline permission overlay', 'separate package, scheme and label', 'backup disabled',
     'optimized JS/Hermes with dev support disabled; dedicated debuggable qualification build',
-    'native frame metrics and startup clock', 'staged bootstrap/root-ready/page-commit/SQL-read callbacks'], files: {} }
+    'native frame metrics and startup clock', 'Usage process PSS and uptime', 'staged bootstrap/root-ready/page-commit/SQL-read callbacks'], files: {} }
 fs.writeFileSync(marker, JSON.stringify(receipt, null, 2))
 
 function copy(relative) {
@@ -100,8 +100,11 @@ edit(`${javaDir}/MainApplication.kt`, text => text
   .replace('PackageList(this).packages.apply {', 'PackageList(this).packages.apply {\n          add(Stage9Package())'))
 edit(`${javaDir}/MainActivity.kt`, text => text.replace('super.onCreate(null)',
   'Stage9Environment.startedAt = android.os.SystemClock.uptimeMillis()\n    Stage9Environment.mode = intent.getStringExtra("stage9Mode") ?: "bench"\n    Stage9Environment.runId = intent.getStringExtra("stage9RunId") ?: "manual"\n    super.onCreate(null)'))
+fs.writeFileSync(path.join(stage, javaDir, 'Stage9ProcessSampler.kt'), replaceOnce(
+  fs.readFileSync(path.join(stage, 'scripts/Stage9ProcessSampler.kt'), 'utf8'), 'package com.islemind.stage9', `package ${pkg}`))
 fs.writeFileSync(path.join(stage, javaDir, 'Stage9Module.kt'), `package ${pkg}
 
+import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
@@ -111,6 +114,7 @@ import android.view.FrameMetrics
 import android.view.Window
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.*
+import com.facebook.react.common.LifecycleState
 import com.facebook.react.uimanager.ViewManager
 
 object Stage9Environment {
@@ -122,9 +126,13 @@ class Stage9Package : ReactPackage {
   override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(Stage9Module(context))
   override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
 }
-class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModule(context), LifecycleEventListener {
   private val frames = mutableListOf<WritableMap>()
   private val worker = HandlerThread("Stage9FrameMetrics").apply { start() }
+  private val handler = Handler(worker.looper)
+  private val sampler = Stage9ProcessSampler(SystemClock::uptimeMillis, Debug::getPss, handler::postDelayed, handler::removeCallbacks)
+  @Volatile private var closed = false
+  private var frameWindow: Window? = null
   private var listener: Window.OnFrameMetricsAvailableListener? = null
   private var dropped = 0
   override fun getName() = "Stage9"
@@ -133,27 +141,98 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
     "mode" to Stage9Environment.mode, "runId" to Stage9Environment.runId,
     "activityStartUptimeMs" to Stage9Environment.startedAt.toDouble(),
     "processStartUptimeMs" to Process.getStartUptimeMillis().toDouble())
-  @ReactMethod fun presented(promise: Promise) {
+  override fun initialize() {
+    super.initialize()
+    reactApplicationContext.addLifecycleEventListener(this)
+  }
+  override fun onHostResume() = Unit
+  override fun onHostPause() = sampler.stop()
+  override fun onHostDestroy() {
+    sampler.stop()
+    detachFrames()
+  }
+  override fun invalidate() {
+    closed = true
+    reactApplicationContext.removeLifecycleEventListener(this)
     UiThreadUtil.runOnUiThread {
+      sampler.stop()
+      detachFrames()
+      worker.quitSafely()
+    }
+    super.invalidate()
+  }
+  private fun activeWindow(): Window? {
+    val activity = reactApplicationContext.currentActivity ?: return null
+    if (closed || activity.isFinishing || activity.isDestroyed || reactApplicationContext.lifecycleState != LifecycleState.RESUMED) return null
+    return activity.window?.takeIf { it.decorView.isAttachedToWindow }
+  }
+  @ReactMethod fun startUsageSampling(commandId: String, promise: Promise) {
+    UiThreadUtil.runOnUiThread {
+      val window = activeWindow()
+      val start = window?.let { sampler.start(commandId, it) }
+      if (start == null) { promise.reject("NO_SAMPLE", "Usage sampling requires an idle foreground window"); return@runOnUiThread }
+      promise.resolve(Arguments.createMap().apply {
+        putString("commandId", commandId)
+        putString("clock", "android-uptime")
+        putDouble("uptimeMs", start.toDouble())
+        putInt("pid", Process.myPid())
+        putDouble("memorySampleIntervalMs", Stage9ProcessSampler.INTERVAL_MS.toDouble())
+      })
+    }
+  }
+  @ReactMethod fun stopUsageSampling(commandId: String) {
+    UiThreadUtil.runOnUiThread { sampler.stop(commandId) }
+  }
+  @ReactMethod fun usagePresented(commandId: String, promise: Promise) = present(commandId, promise)
+  @ReactMethod fun presented(promise: Promise) = present(null, promise)
+  private fun present(commandId: String?, promise: Promise) {
+    UiThreadUtil.runOnUiThread {
+      val window = activeWindow()
+      if (window == null) { promise.reject("NO_WINDOW", "An active isolated test window is required"); return@runOnUiThread }
       Choreographer.getInstance().postFrameCallback {
-        Choreographer.getInstance().postFrameCallback {
-          reactApplicationContext.currentActivity?.reportFullyDrawn()
+        Choreographer.getInstance().postFrameCallback frame@{
+          if (activeWindow() !== window) { promise.reject("NO_WINDOW", "The isolated window changed"); return@frame }
+          val end = SystemClock.uptimeMillis()
+          val points = commandId?.let { sampler.snapshot(it, window, end) }
+          if (commandId != null && points == null) {
+            promise.reject("NO_SAMPLE", "Missing foreground process memory observations")
+            return@frame
+          }
+          if (commandId == null) reactApplicationContext.currentActivity?.reportFullyDrawn()
           promise.resolve(Arguments.createMap().apply {
-            putDouble("uptimeMs", SystemClock.uptimeMillis().toDouble())
-            putDouble("activityElapsedMs", (SystemClock.uptimeMillis() - Stage9Environment.startedAt).toDouble())
-            putDouble("processElapsedMs", (SystemClock.uptimeMillis() - Process.getStartUptimeMillis()).toDouble())
+            putString("clock", "android-uptime")
+            putDouble("uptimeMs", end.toDouble())
+            putDouble("activityElapsedMs", (end - Stage9Environment.startedAt).toDouble())
+            putDouble("processElapsedMs", (end - Process.getStartUptimeMillis()).toDouble())
+            putInt("pid", Process.myPid())
+            if (points != null) {
+              putString("commandId", commandId)
+              putArray("memorySamples", Arguments.createArray().apply {
+                points.forEach { point -> pushMap(Arguments.createMap().apply {
+                  putString("clock", "android-uptime")
+                  putDouble("atMs", point.atMs.toDouble())
+                  putDouble("bytes", point.bytes.toDouble())
+                }) }
+              })
+            }
           })
         }
       }
     }
   }
+  private fun detachFrames() {
+    listener?.let { frameWindow?.removeOnFrameMetricsAvailableListener(it) }
+    listener = null
+    frameWindow = null
+  }
   @ReactMethod fun startFrames(promise: Promise) {
     UiThreadUtil.runOnUiThread {
-      val window = reactApplicationContext.currentActivity?.window
+      val window = activeWindow()
       if (window == null) { promise.reject("NO_WINDOW", "An active isolated test window is required"); return@runOnUiThread }
-      listener?.let { window.removeOnFrameMetricsAvailableListener(it) }
+      detachFrames()
+      frameWindow = window
       synchronized(frames) { frames.clear(); dropped = 0 }
-      listener = Window.OnFrameMetricsAvailableListener { _, metrics, lost ->
+      val frameListener = Window.OnFrameMetricsAvailableListener { _, metrics, lost ->
         synchronized(frames) {
           dropped += lost
           if (frames.size < 20000) frames.add(Arguments.createMap().apply {
@@ -165,14 +244,14 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
           }) else dropped++
         }
       }
-      window.addOnFrameMetricsAvailableListener(listener!!, Handler(worker.looper))
+      listener = frameListener
+      window.addOnFrameMetricsAvailableListener(frameListener, handler)
       promise.resolve(null)
     }
   }
   @ReactMethod fun stopFrames(promise: Promise) {
     UiThreadUtil.runOnUiThread {
-      listener?.let { reactApplicationContext.currentActivity?.window?.removeOnFrameMetricsAvailableListener(it) }
-      listener = null
+      detachFrames()
       synchronized(frames) {
         promise.resolve(Arguments.createMap().apply {
           putArray("frames", Arguments.createArray().apply { frames.forEach { pushMap(it) } })
@@ -208,7 +287,7 @@ edit('src/bootstrap/knowledgeEmbeddingProvider.ts', text => {
 })
 
 for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-availability-qualification.js', 'app/_layout.tsx',
-  'scripts/native-usage-fixture.ts', 'src/bootstrap/usageStatisticsRuntime.ts',
+  'scripts/native-usage-fixture.ts', 'scripts/Stage9ProcessSampler.kt', `${javaDir}/Stage9ProcessSampler.kt`, 'src/bootstrap/usageStatisticsRuntime.ts',
   'src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts', 'src/modules/diagnostics/application/usageStatistics.ts',
   'src/components/settings/UsageStatisticsScreen.tsx', 'app/settings/usage.tsx',
   'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
