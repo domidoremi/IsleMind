@@ -68,6 +68,79 @@ global.__stage9AppReady = (detail: Input) => {
   return () => { if (startupRoot === root) startupRoot = undefined }
 }
 
+let usageCommandActive = false, usageSequence = 0
+let usageSample: { id: string; commandId: string; expectedRecords: number; startAtMs: number; memoryBefore: ReturnType<typeof memory>;
+  resolve(value: Input): void; reject(error: Error): void; commit?: object } | undefined
+global.__stage9UsageCommitted = (detail: Input) => {
+  const sample = usageSample
+  if (!sample || detail.commandId !== sample.commandId) return
+  const commit = {}
+  sample.commit = commit
+  const current = () => usageSample === sample && sample.commit === commit
+  if (detail.state === 'error' || detail.pricingState === 'error') {
+    sample.reject(new Error('The isolated Usage page failed to load'))
+  } else if (detail.state === 'ready' && detail.pricingState === 'ready') {
+    void (async () => {
+      try {
+        assert(detail.totalRecords === sample.expectedRecords && Number.isSafeInteger(detail.pageRecords)
+          && detail.pageRecords > 0 && detail.pageRecords <= 100, 'Presented Usage data does not match the fixture')
+        const presented = await native.presented()
+        if (!current()) return
+        for (const field of ['uptimeMs', 'activityElapsedMs', 'processElapsedMs']) {
+          assert(Number.isFinite(presented?.[field]) && presented[field] >= 0, `Missing native Usage presentation timing: ${field}`)
+        }
+        const endAtMs = performance.now()
+        assert(Number.isFinite(endAtMs) && endAtMs >= sample.startAtMs, 'Usage observation clock must be finite and monotonic')
+        sample.resolve({ schema: 'islemind.native-usage-ui-observation.v1', nativeQualified: false,
+          runId: native.runId, sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
+          clock: 'hermes-performance-now', startAtMs: sample.startAtMs, endAtMs,
+          startPhase: 'usage-load-start', endPhase: 'usage-data-presented', presented,
+          totalRecords: detail.totalRecords, pageRecords: detail.pageRecords, queryKey: detail.queryKey,
+          fixturePreflightExcluded: true, fixtureVerification: 'all-record-ids-have-stage9-usage-prefix',
+          memoryBefore: sample.memoryBefore, memoryAfter: memory(),
+          memoryScope: 'Hermes heap at operation endpoints; does not observe in-operation peaks',
+          pricingState: detail.pricingState, hermes: Boolean(global.HermesInternal), dev: __DEV__ })
+      } catch (error) { if (current()) sample.reject(error instanceof Error ? error : new Error(String(error))) }
+    })()
+  }
+  return () => { if (current()) sample.commit = undefined }
+}
+
+async function collectUsageUi(input: Input) {
+  assert(native.mode === 'app', 'Usage UI observation requires the isolated full ExpoRoot')
+  assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'A bounded Usage sample ID is required')
+  assert(Number.isSafeInteger(input.expectedRecords) && input.expectedRecords > 0 && input.expectedRecords <= 10000,
+    'Usage UI observation needs 1-10000 existing synthetic records')
+  assert(!usageCommandActive, 'A Usage UI observation is already active')
+  usageCommandActive = true
+  let sample: NonNullable<typeof usageSample> | undefined, timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    const { createSqliteUsageRecordRepository } = require('../src/modules/diagnostics/adapters/sqliteUsageRecordRepository')
+    const { createExpoSqliteDatabaseProvider } = require('../src/platform/storage/expoSqliteDatabase')
+    const repository = createSqliteUsageRecordRepository(createExpoSqliteDatabaseProvider())
+    const records = await repository.listAll()
+    assert(records.length === input.expectedRecords && records.every((record: { id: string }) => record.id.startsWith('stage9-usage-')),
+      'Usage observation requires a matching isolated synthetic fixture')
+    let resolve!: (value: Input) => void, reject!: (error: Error) => void
+    const result = new Promise<Input>((yes, no) => { resolve = yes; reject = no })
+    const startAtMs = performance.now()
+    assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
+    sample = { id: input.sampleId as string, commandId: `${input.sampleId}-${++usageSequence}`,
+      expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
+    usageSample = sample
+    timeout = setTimeout(() => reject(new Error('Isolated Usage presentation timed out')), 30000)
+    const { router } = require('expo-router')
+    // A distinct attempt key remounts only the staged Usage screen, including
+    // after a timeout or a repeated sample ID, without growing the route stack.
+    router.replace({ pathname: '/settings/usage', params: { range: 'all', view: 'overview', stage9CommandId: sample.commandId } })
+    return await result
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout)
+    if (usageSample === sample) usageSample = undefined
+    usageCommandActive = false
+  }
+}
+
 let provider: SqliteDatabaseProvider
 let repo: ProviderModelAvailabilityRepository
 let runtime: ReturnType<typeof import('../src/modules/providers/providerModelAvailabilityRuntime').createProviderModelAvailabilityRuntime>
@@ -419,6 +492,7 @@ async function prepareStartup() {
 }
 
 async function command(name: string, input: Input) {
+  if (name === 'usage-ui-observe') return collectUsageUi(input)
   if (name.startsWith('references-')) return require('./native-connection-references-evidence').nativeConnectionReferencesEvidence(name, input)
   if (name.startsWith('scene-')) return require('./native-scene-plans-evidence').nativeScenePlansEvidence(name, input)
   if (name.startsWith('tool-discovery-')) return require('./native-tool-discovery-evidence').nativeToolDiscoveryEvidence(name, input)
