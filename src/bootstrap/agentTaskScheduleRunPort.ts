@@ -48,22 +48,33 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
       return run ? { runId: run.id, status: run.status } : null
     },
     async launch(input, { signal }) {
-      const captured = await readBinding(input, signal)
-      const run = await dependencies.tasks.start({ conversationId: captured.plan.conversationId,
-        agentId: captured.plan.agentId, text: captured.plan.text }, {
-        runId: asAssistantRunId(input.runId), agentRevision: captured.plan.agentRevision,
-        analysisOnly: captured.plan.analysisOnly, signal,
-        async assertCurrent() {
-          const current = await readBinding(input, signal)
-          if (current.recorded.claim.revision !== captured.recorded.claim.revision
-            || current.plan.revision !== captured.plan.revision) {
-            throw new Error('The scheduled preparation binding has changed')
-          }
-        },
-      })
-      // Public start returns durable admission, not final success. Preserve the
-      // returned identity so the coordinator can detect a mismatched run.
-      return { runId: run.id }
+      let admissionStarted = false
+      try {
+        const captured = await readBinding(input, signal)
+        const run = await dependencies.tasks.start({ conversationId: captured.plan.conversationId,
+          agentId: captured.plan.agentId, text: captured.plan.text }, {
+          runId: asAssistantRunId(input.runId), agentRevision: captured.plan.agentRevision,
+          analysisOnly: captured.plan.analysisOnly, signal,
+          onAdmissionStarted() { admissionStarted = true },
+          async assertCurrent() {
+            const current = await readBinding(input, signal)
+            if (current.recorded.claim.revision !== captured.recorded.claim.revision
+              || current.plan.revision !== captured.plan.revision) {
+              throw new Error('The scheduled preparation binding has changed')
+            }
+          },
+        })
+        // Public start returns durable admission, not final success. Preserve the
+        // returned identity so the coordinator can detect a mismatched run.
+        return { runId: run.id }
+      } catch (error) {
+        // Only this invocation's observed boundary can prove preparation was
+        // interrupted before Harness. A lost reply after it remains uncertain.
+        if (!admissionStarted && (signal?.aborted || !dependencies.isActive() || !dependencies.isForeground())) {
+          return { runId: input.runId, kind: 'not-started' }
+        }
+        throw error
+      }
     },
   }
 }

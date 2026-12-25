@@ -349,6 +349,66 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { fx.native.close() }
   })
 
+  it.each(['running', 'paused', 'cancelled'] as const)(
+    'does not recreate a cleared %s run from an already-dispatched synthetic operation receipt', async status => {
+      const fx = fixture()
+      const runId = asAssistantRunId('cleared-operation')
+      const entered = deferred(); const release = deferred()
+      let providerCalls = 0
+      const runtime = fx.runtime({ describe: () => undefined, async *stream() {
+        providerCalls++
+        yield { type: 'text-delta', text: 'Synthetic output before the operation' }
+      } })
+      const operations = session(async input => {
+        await input.onOperationStarted?.({ callId: 'synthetic', operationId: 'qa.synthetic', inputSummary: 'No external effects' })
+        entered.resolve(); await release.promise
+        const receipt = { schema: 'islemind.model-operation-receipt.v1' as const, turnId: runId,
+          stepIndex: input.stepIndex, catalogRevision: 'synthetic-catalog', callId: 'synthetic',
+          operationId: 'qa.synthetic', terminal: true,
+          status: status === 'cancelled' ? 'cancelled' as const : 'succeeded' as const,
+          code: status === 'cancelled' ? 'cancelled' as const : 'ok' as const,
+          output: 'Synthetic late receipt, not a user file operation' }
+        return status === 'cancelled' ? { kind: 'cancelled', receipt }
+          : { kind: 'continue', receipt, request: continuationRequest() }
+      })
+      const execution = runtime.execute({ runId, request, context, modelOperationSession: operations })
+      try {
+        expect(await Promise.race([entered.promise.then(() => 'entered'), execution])).toBe('entered')
+        if (status === 'paused') expect((await runtime.pause(runId)).ok).toBe(true)
+        if (status === 'cancelled') expect((await runtime.cancel(runId)).ok).toBe(true)
+        expect((await fx.persistence.get(runId))?.status).toBe(status)
+
+        await fx.persistence.clear!()
+        const reopened = createSqliteAssistantRunPersistence(fx.provider)
+        expect(await reopened.get(runId)).toBeUndefined()
+        expect(await reopened.list(runId)).toEqual([])
+        expect((await reopened.listOperationActivities!(runId)).entries).toEqual([])
+
+        release.resolve()
+        expect((await execution).ok).toBe(false)
+        expect(providerCalls).toBe(1)
+        expect(await reopened.get(runId)).toBeUndefined()
+        expect(await reopened.list(runId)).toEqual([])
+        expect((await reopened.listOperationActivities!(runId)).entries).toEqual([])
+        expect(await reopened.listRecoverable()).toEqual([])
+        expect(await reopened.listRuns!({ limit: 20 })).toEqual([])
+
+        // Clearing persisted data is not a global admission disable. Once the
+        // old physical worker has settled, a fresh owner can use the same ID.
+        const fresh = fx.runtime(finalGateway())
+        expect(await fresh.recoverInterruptedRuns()).toEqual({ ok: true, value: [] })
+        expect((await fresh.execute({ runId, request, context })).ok).toBe(true)
+        const journal = await reopened.list(runId)
+        expect(journal.filter(entry => entry.type === 'run.created')).toHaveLength(1)
+        expect(journal.some(entry => entry.type === 'model-operation.selected')).toBe(false)
+      } finally {
+        release.resolve()
+        await execution
+        fx.native.close()
+      }
+    },
+  )
+
   it('recreates a paused batch from SQLite and dispatches only its unexecuted tail before the next model turn', async () => {
     const fx = fixture()
     const runId = asAssistantRunId('paused-batch')

@@ -380,3 +380,136 @@ test('feedback observer failure cannot fail durable admission or create a retry 
     unsubscribe()
   } finally { await f.close() }
 })
+
+test('manual start forwards the complete public input and admission receipt without starting the scheduler', async () => {
+  const f = fixture()
+  const input: Parameters<AgentTaskRuntime['start']>[0] = {
+    conversationId: plan.conversationId, agentId: plan.agentId, text: ' Synthetic manual request ',
+    background: true, taskKind: 'artifact',
+  }
+  const accepted = run('manual-forwarded', 'running')
+  f.start.mockResolvedValueOnce(accepted)
+  try {
+    await expect(f.runtime.startTask(input)).resolves.toBe(accepted)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.start.mock.calls[0]).toEqual([input])
+    expect(f.start.mock.calls[0][0]).toBe(input)
+    expect(f.provider.get).not.toHaveBeenCalled()
+    expect(f.timers).toEqual([])
+  } finally { await f.close() }
+})
+
+test('a same-turn manual admission is registered before reset and rejects new starts throughout drain and clear', async () => {
+  const f = fixture(), admission = deferred(), clearEntered = deferred(), finishClear = deferred()
+  const input: Parameters<AgentTaskRuntime['start']>[0] = {
+    conversationId: plan.conversationId, agentId: plan.agentId, text: 'Synthetic pending preparation',
+    background: false, taskKind: 'research',
+  }
+  const accepted = run('manual-pending', 'running')
+  let clearing = false
+  f.start.mockImplementationOnce(async () => { await admission.promise; return accepted })
+  // No await between these calls: registration must precede the queued public start.
+  const starting = f.runtime.startTask(input)
+  const reset = f.runtime.withSuspended(async () => {
+    clearing = true
+    clearEntered.resolve()
+    await finishClear.promise
+    await f.runtime.clearData()
+    return 'reset-finished'
+  })
+  try {
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(clearing).toBe(false)
+    await expect(f.runtime.startTask({ ...input, text: 'Must not start during drain' })).rejects.toThrow('suspended')
+    expect(f.start).toHaveBeenCalledTimes(1)
+
+    admission.resolve()
+    await expect(starting).resolves.toBe(accepted)
+    expect(await Promise.race([clearEntered.promise.then(() => 'clearing'), reset.then(() => 'finished')])).toBe('clearing')
+    await expect(f.runtime.startTask({ ...input, text: 'Must not start during clear' })).rejects.toThrow('suspended')
+    expect(f.start).toHaveBeenCalledTimes(1)
+
+    finishClear.resolve()
+    await expect(reset).resolves.toBe('reset-finished')
+    const freshInput = { ...input, text: 'Fresh explicit request after reset' }
+    const fresh = run('manual-after-reset', 'running')
+    f.start.mockResolvedValueOnce(fresh)
+    await expect(f.runtime.startTask(freshInput)).resolves.toBe(fresh)
+    expect(f.start).toHaveBeenCalledTimes(2)
+    expect(f.start).toHaveBeenLastCalledWith(freshInput)
+  } finally {
+    admission.resolve(); finishClear.resolve()
+    await Promise.allSettled([starting, reset])
+    await f.close()
+  }
+})
+
+test('reset waits for public manual admission but not the already accepted synthetic model lifetime', async () => {
+  const f = fixture(), finishModel = deferred()
+  const input: Parameters<AgentTaskRuntime['start']>[0] = {
+    conversationId: plan.conversationId, agentId: plan.agentId, text: 'Synthetic accepted manual task',
+  }
+  const accepted = run('manual-with-running-model', 'running')
+  let modelFinished = false, modelWork: Promise<void> | undefined
+  f.start.mockImplementationOnce(async () => {
+    f.runs.set(accepted.id, accepted)
+    // Public start acknowledges admission; this independent worker is not a new executor.
+    modelWork = finishModel.promise.then(() => {
+      modelFinished = true
+      f.runs.set(accepted.id, run(accepted.id, 'succeeded'))
+    })
+    return accepted
+  })
+  try {
+    await expect(f.runtime.startTask(input)).resolves.toBe(accepted)
+    let clearing = false
+    await expect(f.runtime.withSuspended(async () => {
+      clearing = true
+      await f.runtime.clearData()
+      return 'cleared-after-admission'
+    })).resolves.toBe('cleared-after-admission')
+    expect(clearing).toBe(true)
+    expect(modelFinished).toBe(false)
+    expect(f.runs.get(accepted.id)?.status).toBe('running')
+    expect(f.start).toHaveBeenCalledTimes(1)
+  } finally {
+    finishModel.resolve()
+    await modelWork
+    await f.close()
+  }
+})
+
+test('a refused manual start releases the reset drain, preserves its failure and permits a later explicit start', async () => {
+  const f = fixture(), admission = deferred()
+  const input: Parameters<AgentTaskRuntime['start']>[0] = {
+    conversationId: plan.conversationId, agentId: plan.agentId, text: 'Synthetic refused preparation',
+  }
+  const failure = new Error('Synthetic manual preparation refusal')
+  let clearing = false
+  f.start.mockImplementationOnce(async () => { await admission.promise; throw failure })
+  const starting = f.runtime.startTask(input)
+  const reset = f.runtime.withSuspended(async () => {
+    clearing = true
+    await f.runtime.clearData()
+  })
+  try {
+    await flush()
+    expect(clearing).toBe(false)
+    admission.resolve()
+    await expect(starting).rejects.toBe(failure)
+    await expect(reset).resolves.toBeUndefined()
+    expect(clearing).toBe(true)
+    expect(f.onError).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+
+    const fresh = run('manual-after-refusal', 'running')
+    f.start.mockResolvedValueOnce(fresh)
+    await expect(f.runtime.startTask(input)).resolves.toBe(fresh)
+    expect(f.start).toHaveBeenCalledTimes(2)
+  } finally {
+    admission.resolve()
+    await Promise.allSettled([starting, reset])
+    await f.close()
+  }
+})

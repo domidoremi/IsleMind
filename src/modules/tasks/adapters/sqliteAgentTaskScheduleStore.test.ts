@@ -32,7 +32,7 @@ function fixture() {
   )`)
   let runFailure: ((sql: string) => Error | undefined) | undefined
   let execFailure: ((sql: string) => Error | undefined) | undefined
-  let readFailure: ((sql: string) => Error | undefined) | undefined
+  let readFailure: ((sql: string, values: readonly SqliteValue[]) => Error | undefined) | undefined
   const executor: SqliteExecutor = {
     async exec(sql) { native.exec(sql); const failure = execFailure?.(sql); if (failure) throw failure },
     async run(sql, values = []) {
@@ -41,11 +41,11 @@ function fixture() {
       return { changes: result.changes, lastInsertRowId: Number(result.lastInsertRowid) }
     },
     async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
-      const failure = readFailure?.(sql); if (failure) throw failure
+      const failure = readFailure?.(sql, values); if (failure) throw failure
       return native.query(sql).get(...values) as Row | null
     },
     async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
-      const failure = readFailure?.(sql); if (failure) throw failure
+      const failure = readFailure?.(sql, values); if (failure) throw failure
       return native.query(sql).all(...values) as readonly Row[]
     },
   }
@@ -846,6 +846,49 @@ test('latest observation accepts the complete 100-plan bound without truncation 
     expect(result.map(row => row.occurrence.planId)).toEqual(planIds)
     expect(new Set(result.map(row => row.claim.id)).size).toBe(100)
     expect(await f.rows()).toEqual(before)
+  } finally { f.dispose() }
+})
+
+test('allocation and recovery remain indexed with retained terminal history', async () => {
+  const f = fixture()
+  try {
+    const store = f.store()
+    await store.readOccurrence('initialize')
+    await f.database.transaction(async transaction => {
+      for (let index = 0; index < 1_000; index++) {
+        await insertLatestOccurrenceFixture(transaction, {
+          id: `terminal-${index}`, planId: 'historical-plan', dueAt: index, recoveryOrder: index + 1,
+        })
+      }
+    })
+    await f.seed('current-plan', 1_000, null)
+    const queries: { sql: string; values: readonly SqliteValue[] }[] = []
+    f.failRead((sql, values) => { queries.push({ sql, values: [...values] }); return undefined })
+    const [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await f.database.getFirst('SELECT recoveryOrder FROM agent_task_schedule_claims WHERE id = ?', [claim.id]))
+      .toEqual({ recoveryOrder: 1_001 })
+    expect(await store.readRecoveryClaimIds({ now: 1_000 })).toEqual([claim.id])
+    expect((await store.claimUnsettled({ now: 1_100, limit: 1 })).map(row => row.id)).toEqual([claim.id])
+    f.failRead()
+
+    const allocation = queries.find(query => query.sql.includes('COALESCE(MAX(recoveryOrder)'))
+    const recovery = queries.find(query => /SELECT \* FROM agent_task_schedule_claims\s+WHERE state NOT IN/.test(query.sql)
+      && !query.sql.includes('ORDER BY'))
+    const reclaim = queries.find(query => query.sql.includes('ORDER BY recoveryOrder LIMIT'))
+    if (!allocation || !recovery || !reclaim) throw new Error('Expected the owning allocation and recovery queries')
+    const explain = (query: typeof allocation) => f.database.getAll<{ detail: string }>(
+      `EXPLAIN QUERY PLAN ${query.sql}`, query.values,
+    )
+    const allocationPlan = await explain(allocation)
+    expect(allocationPlan.some(row => row.detail.startsWith('SEARCH agent_task_schedule_claims USING COVERING INDEX'))).toBe(true)
+    const partialIndexes = (await f.database.getAll<{ name: string; partial: number }>(
+      'PRAGMA index_list(agent_task_schedule_claims)',
+    )).filter(row => row.partial === 1).map(row => row.name)
+    for (const query of [recovery, reclaim]) {
+      const details = (await explain(query)).map(row => row.detail).join('\n')
+      expect(partialIndexes.some(name => details.includes(`USING INDEX ${name}`))).toBe(true)
+      expect(details).not.toContain('USE TEMP B-TREE')
+    }
   } finally { f.dispose() }
 })
 

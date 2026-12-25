@@ -32,6 +32,9 @@ export interface AgentTaskScheduledStartOptions {
   /** Recheck persisted plan/claim identity and foreground ownership after the
    * asynchronous preparation. It grants no background or resume permission. */
   readonly assertCurrent: () => Promise<void>
+  /** Synchronous observation immediately before Harness start is invoked, after
+   * all preparation and cancellation fences. It grants no execution authority. */
+  readonly onAdmissionStarted?: () => void
 }
 
 async function taskSources(id: string) {
@@ -129,6 +132,7 @@ export const agentTaskRuntime = {
     }
     const runId = scheduled?.runId ?? asAssistantRunId(`run-${Crypto.randomUUID()}`)
     if (input.background) await assistantExecutionHost.enableBackground(runId, true)
+    scheduled?.onAdmissionStarted?.()
     const result = await runtime.start({ runId, agentDefinition: definition, request, context, modelOperationSession: session,
       taskKind: input.taskKind ?? 'chat', agentResolver: agentResolver(input.conversationId) })
     if (!result.ok) { if (input.background) await assistantExecutionHost.enableBackground(runId, false); throw new Error(result.error.message) }

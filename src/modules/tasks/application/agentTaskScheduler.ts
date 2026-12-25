@@ -61,7 +61,8 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
  * unsettled occurrence (including paused, approval-waiting and unknown runs).
  * CAS must reject stale/expired claims; dispatching additionally rechecks plan
  * admission. A non-dispatching update releases the claim's scheduling lease.
- * A valid dispatching claim may return to claimed only before launch is called.
+ * A valid dispatching claim may return to claimed only before launch is called
+ * or after a matching, authoritative not-started receipt from the run adapter.
  * Recovery may retire expired/unowned claimed work with revoked admission;
  * dispatching and later states require observation of the fixed durable run.
  */
@@ -86,7 +87,11 @@ export interface AgentTaskSchedulerRunsPort {
   launch(
     input: Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenceId' | 'runId'>,
     options: { readonly signal?: AbortSignal },
-  ): Promise<{ readonly runId: string }>
+  ): Promise<
+    | { readonly runId: string; readonly kind?: 'accepted' }
+    /** Preparation was cancelled before the adapter invoked Harness start. */
+    | { readonly runId: string; readonly kind: 'not-started' }
+  >
 }
 
 export interface AgentTaskSchedulerDependencies {
@@ -169,7 +174,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             return blocked(signal) ?? stop
           }
 
-          let acknowledgement: { readonly runId: string } | undefined
+          let acknowledgement: Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>> | undefined
           counts.dispatched += 1
           try {
             acknowledgement = await dependencies.runs.launch({
@@ -178,6 +183,15 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           } catch {
             // Dispatch may have been accepted before the error. Persist unknown
             // status and reconcile this exact run later; never retry launch.
+          }
+          if (acknowledgement?.kind === 'not-started' && acknowledgement.runId === claim.runId) {
+            // Only this explicit receipt proves launch did not reach the executor.
+            // Restore even after cancellation, but never bypass lease/revision CAS.
+            const restored = await dependencies.claims.compareAndSet(
+              dispatching, { state: 'claimed' }, { now: dependencies.clock.now() },
+            )
+            if (!restored) counts.conflicts += 1
+            return blocked(signal)
           }
           stop = blocked(signal)
           if (stop) return stop

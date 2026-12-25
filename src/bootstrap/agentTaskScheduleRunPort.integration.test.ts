@@ -11,12 +11,14 @@ import type { ProviderGateway } from '@/modules/providers'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
+import { createAgentTaskScheduling } from './agentTaskScheduling'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 
 let mockRuntime: AssistantRuntime
 let mockPersistence: AssistantRunPersistence
 let mockDatabase: SqliteDatabase
 let mockDefinition: AgentDefinition
+let mockDefinitionRead: () => Promise<AgentDefinition> = async () => mockDefinition
 let mockGateway: ProviderGateway
 const mockContext = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('integration-context'), createdAt: 1000,
   conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
@@ -37,9 +39,10 @@ jest.mock('@/platform/storage', () => ({
   createExpoSqliteDatabaseProvider: () => ({ get: async () => mockDatabase }),
 }))
 jest.mock('@/types/modelCatalog', () => ({ getModelConfig: () => ({ id: 'integration-model', contextWindow: 8192, defaultMaxTokens: 128 }) }))
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'integration-manual' }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {},
   hydrateProviderKey: async () => ({ id: 'integration-provider', name: 'Synthetic', enabled: true, type: 'openai' }) }) } }))
-jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: async () => mockDefinition } }))
+jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: () => mockDefinitionRead() } }))
 jest.mock('./agentModelBinding', () => ({ assertAgentModelBinding: () => undefined }))
 jest.mock('./applicationAssistantRuntime', () => ({
   applicationAssistantRuntime: {
@@ -59,6 +62,7 @@ jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {
   prepareUserResume: jest.fn(() => { throw new Error('Unexpected resume side effect') }),
 } }))
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: {} }))
+jest.mock('./agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
 jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: async () => undefined }))
 jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: () => ({}) }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
@@ -93,6 +97,7 @@ const plan: AgentTaskExecutionPlanInput = { id: 'integration-plan', agentId: 'in
 async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmissionReply = false,
   repeat: AgentTaskExecutionPlanInput['repeat'] = 'once') {
   jest.clearAllMocks()
+  mockDefinitionRead = async () => mockDefinition
   // Node's built-in SQLite keeps this test compatible with the ordinary Jest
   // entry point; transaction serialization matches the existing Bun fixtures.
   const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (path: string) => NativeDatabase }
@@ -150,12 +155,19 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   mockGateway = { describe: () => undefined, stream }
   let runtimeTime = dueAt
   const terminals = new Map<string, ReturnType<typeof deferred<AssistantRun>>>()
+  const executions: ReturnType<AssistantRuntime['execute']>[] = []
   let unsubscribe = () => undefined as void
   function newRuntime() {
     unsubscribe()
     mockPersistence = createSqliteAssistantRunPersistence(provider)
     mockRuntime = createAssistantRuntime({ persistence: mockPersistence, providerGateway: mockGateway,
       clock: { now: () => runtimeTime++ }, ids: { next: prefix => `${prefix}-unexpected-fallback` } })
+    const execute = mockRuntime.execute
+    mockRuntime.execute = input => {
+      const pending = execute(input)
+      executions.push(pending)
+      return pending
+    }
     unsubscribe = mockRuntime.subscribe(({ run }) => {
       let terminal = terminals.get(run.id)
       if (!terminal) { terminal = deferred<AssistantRun>(); terminals.set(run.id, terminal) }
@@ -172,13 +184,13 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   })
   let sequence = 0
   const time = { now: dueAt }
-  async function coordinator(ownerId = 'integration-owner') {
+  async function coordinator(ownerId = 'integration-owner', state = { active: true, foreground: true }) {
     const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
       { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
-    const runs = createAgentTaskScheduleRunPort({ plans, claims, tasks: { start, get: agentTaskRuntime.get },
-      isActive: () => true, isForeground: () => true })
+    const lifecycle = { isActive: () => state.active, isForeground: () => state.foreground }
+    const runs = createAgentTaskScheduleRunPort({ plans, claims, tasks: { start, get: agentTaskRuntime.get }, ...lifecycle })
     const scheduler = createAgentTaskScheduler({ clock: { now: () => time.now }, claims, runs,
-      isActive: () => true, isForeground: () => true })
+      ...lifecycle })
     return { claims, runs, scheduler }
   }
   return {
@@ -189,6 +201,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     plans: () => plans,
     persistence: () => mockPersistence,
     waitForTerminal: (runId: string) => terminals.get(runId)!.promise,
+    waitForExecution: (index: number) => executions[index],
     async reopen() {
       await tail
       native.close()
@@ -198,7 +211,9 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     },
     async dispose() {
       release.resolve(undefined)
-      await Promise.all([...terminals.values()].map(terminal => terminal.promise))
+      // A reset deliberately removes the journal: a failed late write cannot
+      // publish a terminal projection. Drain physical executions instead.
+      await Promise.all(executions)
       await tail
       unsubscribe()
       native.close()
@@ -217,6 +232,150 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     },
   }
 }
+
+test.each(['once', 'daily', 'weekly'] as const)(
+  'backgrounded %s preparation preserves its unstarted occurrence for one real foreground launch', async repeat => {
+    const f = await fixture('succeeded', false, repeat)
+    const preparing = deferred<void>(), prepare = deferred<void>()
+    mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
+    const state = { active: true, foreground: true }, controller = new AbortController()
+    const first = await f.coordinator('integration-before-background', state)
+    const tick = first.scheduler.tick({ signal: controller.signal })
+    try {
+      await preparing.promise
+      const [original] = await f.claims()
+      expect(original.state).toBe('dispatching')
+      state.foreground = false
+      controller.abort()
+      prepare.resolve(undefined)
+      expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
+      expect(await f.persistence().get(asAssistantRunId(original.runId))).toBeUndefined()
+      expect(f.stream).not.toHaveBeenCalled()
+      expect((await f.claims())[0]).toMatchObject({ id: original.id, runId: original.runId, state: 'claimed' })
+
+      state.foreground = true
+      f.setNow(dueAt + 101)
+      const foreground = await f.coordinator('integration-after-background', state)
+      expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1, reconciled: 1 })
+      await f.entered.promise
+      f.release.resolve(undefined)
+      await f.waitForTerminal(original.runId)
+      expect(await foreground.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+      expect(await f.claims()).toEqual([expect.objectContaining({ id: original.id, runId: original.runId, state: 'succeeded' })])
+      expect(f.start).toHaveBeenCalledTimes(2)
+      expect(f.stream).toHaveBeenCalledTimes(1)
+      expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+      await f.reopen()
+      const reopened = await f.coordinator('integration-background-reopened', state)
+      expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(f.start).toHaveBeenCalledTimes(2)
+      expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+    } finally {
+      prepare.resolve(undefined)
+      f.release.resolve(undefined)
+      await tick
+      await f.dispose()
+    }
+  }, 10_000,
+)
+
+test('background loss of a real admission reply remains uncertain and never restores or replays its running Harness', async () => {
+  const f = await fixture(), admitted = deferred<void>(), reply = deferred<void>()
+  const state = { active: true, foreground: true }, controller = new AbortController()
+  f.start.mockImplementationOnce(async (...args) => {
+    await agentTaskRuntime.start(...args)
+    await f.entered.promise
+    admitted.resolve(undefined)
+    await reply.promise
+    throw new Error('Controlled lost reply after actual Harness admission')
+  })
+  const first = await f.coordinator('integration-accepted-background', state)
+  const tick = first.scheduler.tick({ signal: controller.signal })
+  try {
+    await admitted.promise
+    const [original] = await f.claims()
+    state.foreground = false
+    controller.abort()
+    reply.resolve(undefined)
+    expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
+    expect((await f.claims())[0].state).toBe('dispatching')
+    expect((await f.persistence().get(asAssistantRunId(original.runId)))?.status).toBe('running')
+    state.foreground = true
+    f.setNow(dueAt + 101)
+    const foreground = await f.coordinator('integration-accepted-foreground', state)
+    expect(await foreground.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect((await f.claims())[0]).toMatchObject({ runId: original.runId, state: 'running' })
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    await foreground.scheduler.tick()
+    await f.reopen()
+    const reopened = await f.coordinator('integration-accepted-reopened', state)
+    expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+  } finally {
+    reply.resolve(undefined)
+    f.release.resolve(undefined)
+    await tick
+    await f.dispose()
+  }
+}, 10_000)
+
+test('manual preparation drains before real SQLite reset without waiting for the accepted Harness completion', async () => {
+  const f = await fixture()
+  const preparing = deferred<void>(), prepare = deferred<void>()
+  mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: () => dueAt }, ids: { next: prefix => `${prefix}-manual-integration` }, onError: jest.fn() })
+  // Hold only the external launch reply until the real Harness reaches its
+  // synthetic provider. Clearing immediately after run.started may instead
+  // stop safely before the first provider request; this case needs live work.
+  f.start.mockImplementationOnce(async (...args) => {
+    const accepted = await agentTaskRuntime.start(...args)
+    await f.entered.promise
+    return accepted
+  })
+  const clear = jest.fn(async () => { await f.persistence().clear!(); await application.clearData() })
+  const starting = application.startTask({ conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text })
+  let resetting: Promise<void> | undefined
+  try {
+    await preparing.promise
+    resetting = application.withSuspended(clear)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(clear).not.toHaveBeenCalled()
+    expect(f.stream).not.toHaveBeenCalled()
+    await expect(application.startTask({ conversationId: plan.conversationId, agentId: plan.agentId, text: 'New synthetic request' }))
+      .rejects.toThrow('agent_task_schedule_mutation_suspended')
+
+    prepare.resolve(undefined)
+    const accepted = await starting
+    await f.entered.promise
+    expect(accepted.id).toBe('run-integration-manual')
+    await resetting
+    expect(clear).toHaveBeenCalledTimes(1)
+    expect(await f.persistence().get(accepted.id)).toBeUndefined()
+    expect(await f.plans().get(plan.id)).toBeNull()
+
+    f.release.resolve(undefined)
+    expect((await f.waitForExecution(0)).ok).toBe(false)
+    expect(await f.persistence().list(accepted.id)).toEqual([])
+    expect(await f.persistence().listRecoverable()).toEqual([])
+    await f.reopen()
+    expect(await f.persistence().get(accepted.id)).toBeUndefined()
+    expect(await f.plans().get(plan.id)).toBeNull()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+  } finally {
+    prepare.resolve(undefined)
+    f.release.resolve(undefined)
+    await Promise.allSettled([starting, resetting])
+    application.stop()
+    await f.dispose()
+  }
+}, 10_000)
 
 test.each(['succeeded', 'failed'] as const)(
   'real scheduled Harness admission is not completion and reconciles durable %s without replay after reopen', async outcome => {

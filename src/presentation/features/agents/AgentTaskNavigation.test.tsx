@@ -55,7 +55,7 @@ jest.mock('@/components/ui/isle', () => ({
 }))
 
 jest.mock('@/bootstrap/agentTaskRuntime', () => ({ agentTaskRuntime: mockRuntime }))
-jest.mock('@/bootstrap/agentTaskScheduling', () => ({ agentTaskScheduling: mockScheduling }))
+jest.mock('@/bootstrap/agentTaskScheduling', () => ({ agentTaskScheduling: { ...mockScheduling, startTask: mockRuntime.start } }))
 jest.mock('@/bootstrap/workspaceEditReview', () => ({ loadWorkspaceEditReview: jest.fn() }))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
   loadRecord: mockLoadRecord, loadSummaryPage: async () => ({ summaries: mockConversations, hasMore: false }),

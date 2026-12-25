@@ -13,6 +13,7 @@ const Content = createLazyComponent(async () => {
     import('@/presentation/features/agents/AgentTaskSourcePicker'), import('@/bootstrap/conversationPersistence'),
     import('@/bootstrap/agentTaskScheduling'),
   ])
+  const taskCommands = { ...agentTaskRuntime, start: agentTaskScheduling.startTask }
   return { default: function AgentTasksContent({ conversationId, titleRef }: { conversationId?: string; titleRef: RefObject<View | null> }) {
     const [choosingSource, setChoosingSource] = useState(false)
     const [source, setSource] = useState<{ id: string; value: AgentTaskSource }>()
@@ -28,7 +29,7 @@ const Content = createLazyComponent(async () => {
     }, [conversationId, retry]))
     const sourceState = conversationId ? source?.id === conversationId ? source?.value : { phase: 'loading' as const } : undefined
     return <>
-      <AgentTasksScreen runtime={agentTaskRuntime} scheduling={agentTaskScheduling} conversationId={conversationId} pageHeadingRef={titleRef}
+      <AgentTasksScreen runtime={taskCommands} scheduling={agentTaskScheduling} conversationId={conversationId} pageHeadingRef={titleRef}
         source={sourceState} onRetrySource={() => setRetry(value => value + 1)}
         onNewTask={!conversationId ? () => setChoosingSource(true) : undefined}
         onOpenConversation={conversationId ? () => router.push({ pathname: '/chat/[id]', params: { id: encodeDynamicRouteParam(conversationId), returnTo: 'tasks' } }) : undefined}
