@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.367.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.368.md)
 
 ### What’s new in the source
 
+- On Android, keep your next draft when switching chats right after sending or queuing a message.
+- Streaming replies save periodically and keep emoji intact as text appears.
+- Pending schedules recover when you return to the app after a startup failure.
 - Create once, daily or weekly task plans with read-only analysis enabled by default.
 - Check each plan’s latest execution status, pause its schedule and open the task result.
-- Generated speech responses are capped at 16 MiB to limit memory use.
-- Late provider-probe responses are discarded after timeout or cancellation.
-- Canceling a file import stops waiting on a pending file metadata lookup.
 
 ## Documentation
 

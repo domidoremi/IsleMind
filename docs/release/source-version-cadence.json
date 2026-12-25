@@ -17,20 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.367",
-  "sourceAndroidVersionCode": 492,
-  "includedThroughCommit": "a9b113eb1775cfa82d55feb67150e3dcb1d7fda2",
+  "sourceVersion": "1.1.368",
+  "sourceAndroidVersionCode": 493,
+  "includedThroughCommit": "6becaaf5b3742befbe9aafa81dfe820d9e917cbd",
   "lastUpdate": {
-    "date": "2026-12-25",
-    "previousVersion": "1.1.366",
-    "previousVersionCommit": "050a71c5e7530b0775fa06bef2ae92ad292587b9",
-    "previousIncludedThroughCommit": "05b474bd417893fc36784d34476fca96692111ca",
+    "date": "2026-12-26",
+    "previousVersion": "1.1.367",
+    "previousVersionCommit": "e0b3798885b2a6e88ff3f6ae8f135db5432a98ea",
+    "previousIncludedThroughCommit": "a9b113eb1775cfa82d55feb67150e3dcb1d7fda2",
     "verifiedLatestPushes": [
-      "9908695d524544a076d273269720103054fd3d10",
-      "1ee924c55784ed35f350a42a916f9be2823a3f12",
-      "a9b113eb1775cfa82d55feb67150e3dcb1d7fda2"
+      "1cd08eb47b55ae9c000189cfdd43d002da539d17",
+      "e6ba12a0cdadd0f5e40a3d6143aa746e725e1b1b",
+      "eaa3665a14d86064c1a0f7e3e41fca6fd9e6bf80",
+      "5174567ac6ca9feddc9ed79b2f3b7b113d081cb4",
+      "40913f7a345571f23facf387c146c868605ce905",
+      "6becaaf5b3742befbe9aafa81dfe820d9e917cbd"
     ],
-    "checkpointReason": "本次增量形成用户可操作的定时任务入口：从来源对话明确创建一次、每天、每周计划，绑定保存的 Agent 修订并默认只读分析；查看最近持久化执行状态和失败原因、停用计划及打开任务结果。保存回复未确认时使用原计划 ID 核对，不重置已消耗的一次性游标。仅在前台启动，不唤醒应用、不自动继续暂停或待确认任务，也不将旧文字提醒自动升级为执行计划。计划读取纳入数据重置等待屏障，成功后通知列表刷新。任务界面、离页保护、日期解析、SQLite 调度接线与重置共 278 项定向测试通过。真实公共启动链路、Harness 与 Node SQLite 集成 7/7 通过，覆盖一次性成功/失败及丢失启动回复、每天/每周等待结算与跳过漏期、数据库重开后不重放已完成运行；Provider 与应用准备绑定使用合成替代，不是原生进程中断验收。TypeScript、14 项当前架构契约、模块边界和依赖环检查通过，源码/Expo/版本检查点与三语说明同步及版本契约 22/22 通过。这些检查不等于全仓功能、原生或真实模型验收。当前真机与模拟器均未取得应用 APK 路径或 PID，默认 debug APK 不存在；新的原生恢复、真实模型/RAG 与设备性能还没验证。此可见功能按渐进补丁策略从 1.1.366 / 491 升至 1.1.367 / 492，仅更新源码身份与说明，不构建或发布 APK，不创建 Tag 或 Release，APK 候选及既有发布身份保持不变。"
+    "checkpointReason": "Android 发送或排队后立即编辑下一条并离页，旧回执可能导致新草稿丢失。已覆盖回执先后顺序、等待存储锁、失败重试、保留独立修改及不沿用已发文档。该数据丢失修复值得独立升补丁版本；同时纳入流式回复显示与持久化、计划调度恢复等主线改动。草稿相关 6 套件 412 项通过，流式存储和 Node SQLite 回归 17 项通过，调度、原生验收脚本和流式展示已做定向回归。TypeScript、架构契约、14 项边界检查、模块边界和依赖环检查通过。真机、真实进程中断、模型与硬件性能还没验证。仅更新源码身份和三语说明，APK 候选不变。"
   },
   "lastPublication": {
     "date": "2026-12-21",
