@@ -307,7 +307,7 @@ test.each(['tool', 'arguments', 'run', 'confirmation', 'permission', 'changed-du
 // confirmations, Tasks, Android service and native-port parser run together;
 // these are not ART/SAF, SQLite or production-app execution claims.
 const nativeFiles = { fileOperationVersion: 1, executeFileOperation: jest.fn(), cancelFileOperation: jest.fn(async () => true) }
-test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'pause-resume'] as const)(
+test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'conflict', 'invalid-receipt', 'pause-resume'] as const)(
   'Harness → authorization → Tasks → Android port → receipts: %s (host)', async scenario => {
     const previousOS = Platform.OS
     const previousNativeFiles = NativeModules.AndroidDeviceTools
@@ -330,6 +330,10 @@ test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'pause-resum
         && (entry.data?.intent as { id?: string })?.id === requestId)).toBe(true)
       enter()
       if (scenario === 'cancelled') await released
+      if (scenario === 'conflict' || scenario === 'invalid-receipt') {
+        return { requestId, action, status: 'succeeded', effect: 'none', bytesCopied: 0,
+          data: { ok: false, status: scenario === 'conflict' ? 'skipped' : ['skipped'], reason: 'target_exists' } }
+      }
       const failed = scenario === 'failed' || scenario === 'cancelled'
       const targetUri = `${root}/document/${input.targetName}`
       return { requestId, action, status: scenario === 'cancelled' ? 'cancelled' : failed ? 'failed' : 'succeeded',
@@ -433,6 +437,14 @@ test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'pause-resum
       if (scenario === 'declined' || scenario === 'expired') {
         expect(receipts).toEqual([expect.objectContaining({ status: 'rejected', code: `confirmation_${scenario}` }), expect.objectContaining({ code: 'batch_stopped' })])
         expect(effects).toHaveLength(0); expect(taskIds.size).toBe(0)
+      } else if (scenario === 'conflict' || scenario === 'invalid-receipt') {
+        const conflict = scenario === 'conflict'
+        expect(effects).toEqual([expect.objectContaining(conflict
+          ? { status: 'skipped', effect: 'none', reason: 'target_exists' }
+          : { status: 'failed', effect: 'uncertain', reason: 'invalid_receipt' })])
+        expect(receipts[0]).toMatchObject({ status: 'failed', output: expect.stringContaining(conflict ? '"skipped":1' : '"uncertain":1') })
+        expect(receipts[1]).toMatchObject({ code: 'batch_stopped' })
+        expect(nativeFiles.executeFileOperation).toHaveBeenCalledTimes(1)
       } else if (scenario === 'failed' || scenario === 'cancelled') {
         expect(effects).toEqual([expect.objectContaining({ status: scenario, effect: 'partial', bytesCopied: 4096 })])
         expect(receipts[0]).toMatchObject({ status: scenario, output: expect.stringContaining('"partial":1') })

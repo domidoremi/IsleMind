@@ -566,11 +566,14 @@ async function applyOperationsTool(
   for (const operation of operations) {
     throwIfAndroidToolCancelled(options.signal, progress())
     const recordReceipt = async (receipt: AndroidFileOperationReceipt, admitted: boolean) => {
-      receipts.push({ ...receipt, operationId: operation.id })
+      const skipped = receipt.status === 'succeeded' && receipt.data?.status === 'skipped'
+      // SAF reports a name conflict inside data, which compact receipts omit.
+      const reason = receipt.reason ?? (skipped && receipt.data?.reason === 'target_exists' ? 'target_exists' : undefined)
+      receipts.push({ ...receipt, operationId: operation.id, reason })
       if (admitted) await options.effects!.settle({ id: receipt.requestId,
-        status: receipt.status === 'succeeded' && receipt.data?.status === 'skipped' ? 'skipped' : receipt.status, effect: receipt.effect,
+        status: skipped ? 'skipped' : receipt.status, effect: receipt.effect,
         bytesCopied: receipt.bytesCopied, ...(receipt.targetUri ? { targetUri: receipt.targetUri } : {}),
-        ...(receipt.completedSteps ? { completedSteps: receipt.completedSteps } : {}), ...(receipt.reason ? { reason: receipt.reason } : {}) })
+        ...(receipt.completedSteps ? { completedSteps: receipt.completedSteps } : {}), ...(reason ? { reason } : {}) })
       // Retain the just-completed effect, but do not dispatch more I/O when receipts grow large.
       if (JSON.stringify(progress().fileOperationReceipts).length > 24_000) {
         throw androidToolError('step_limit_reached', 'File receipt budget reached. Review recorded effects before continuing.')
