@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.370.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.371.md)
 
 ### What’s new in the source
 
+- Agent exports now show the name and revision. If the definition changes before confirmation, the export stops and the list refreshes.
+- If an export fails before sharing can start, IsleMind cleans up the temporary copy it created.
+- If scheduled task results fail to sync, refresh the schedule list to retry the sync and resume future wake-ups.
 - IsleMind does less repeated work on chat history while a reply streams in.
 - Cancelling an attachment or a voice transcription no longer waits for the file size check to finish.
-- If a backup exceeds 64 MiB, IsleMind warns that you cannot restore it directly and reminds you to keep the original data.
-- On Android, replies in progress are saved when the app goes into the background, and later text can still be saved.
-- On Android, keep your next draft when switching chats right after sending or queuing a message.
 
 ## Documentation
 

@@ -17,21 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.370",
-  "sourceAndroidVersionCode": 495,
-  "includedThroughCommit": "5e98253f4c033cc90c0de5d7dbcdb47b167da191",
+  "sourceVersion": "1.1.371",
+  "sourceAndroidVersionCode": 496,
+  "includedThroughCommit": "870b6d9b543c662a3b73e1f4292151b9b3c93740",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.369",
-    "previousVersionCommit": "f04264bb16610485f7e79746961b03eb41d00b42",
-    "previousIncludedThroughCommit": "c564fc644aa201284fabcfa212d8bd82591791c8",
+    "previousVersion": "1.1.370",
+    "previousVersionCommit": "9ae6199933394d8f9179d7e411209dc1f2f3b61f",
+    "previousIncludedThroughCommit": "5e98253f4c033cc90c0de5d7dbcdb47b167da191",
     "verifiedLatestPushes": [
-      "8ea46a2848239ca7fda720ee473b4b533a133582",
-      "cb80b41fe0a2387af4903e5fe1f9c697cd342f1d",
-      "f95f5d5b25b0dd7162bd07577ae16e1cf3fce54c",
-      "5e98253f4c033cc90c0de5d7dbcdb47b167da191"
+      "78a4f9f6501d39a6596b7f588986bd554e7998a0",
+      "9f7358d437f68877404976974bec56d690af5422",
+      "9beaebe22a4487a5647d25828dfecbe529fe2ee5",
+      "d7c19f894459adea538da25d3f687f3c63f92dcb",
+      "870b6d9b543c662a3b73e1f4292151b9b3c93740"
     ],
-    "checkpointReason": "附件与录音转写在文件大小查询挂起时无法及时结束取消操作，影响聊天输入和重试，值得升补丁版本。两条路径均停止等待元数据，保留内容读取和转换的文件使用边界，不承诺中止原生查询。14 项新增回归在旧实现超时，修复后附件、压缩与导入 245 项、语音和根布局 216 项、聊天存储 20 项通过。并纳入流式回复重复阶段处理优化。TypeScript、架构契约、14 项边界、模块和依赖环检查通过。实际相机、录音、文件系统和真机连续生成还没验证。只更新源码身份，不更改 APK 候选。"
+    "checkpointReason": "导出涉及私人信息。智能体定义在确认期间被更改或删除时停止导出并刷新列表；没有下载回执且未能启动分享时，清理本次失败的应用内副本，保留可能仍被读取的文件。两项修复在旧实现分别有 4 项和 3 项回归失败。修复后导出相关 385 项、Kotlin 主机夹具 13 项、定义相关 Jest 148 项和 Bun SQLite 9 项通过，含按原时限单独复跑的界面组合套件。同期纳入计划刷新恢复及原生验收脚本修复，计划 77 项、性能采样 227 项及生命周期 20 项主机测试通过。TypeScript、架构契约、14 项边界、模块和依赖环检查通过。真机下载、分享、计划唤醒和性能还没验证。仅升源码版本，不更改 APK 候选。"
   },
   "lastPublication": {
     "date": "2026-12-26",
