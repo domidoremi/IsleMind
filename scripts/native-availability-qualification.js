@@ -104,6 +104,54 @@ function assertQualificationStartupReady(value) {
   return true
 }
 
+// These two isolated activities emit one text delta and never call a provider.
+// Only the second is cancelled; the first must still be in flight at death.
+function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text }, rows) {
+  const prefix = ['run.created', 'run.started', 'stream.event']
+  assert.equal(rows.length, 2)
+  assert.notEqual(runIds[0], runIds[1])
+  assert(typeof text === 'string' && text.length > 0)
+  for (const [index, { run, journal }] of rows.entries()) {
+    const start = started[index], id = runIds[index]
+    assert.equal(start.id, id)
+    assert.equal(start.status, 'running')
+    assert.equal(start.cancellationRequestedAt, undefined)
+    assert.equal(start.journalSequence, prefix.length)
+    assert.equal(start.checkpoint.outputText, text)
+    assert.equal(start.checkpoint.streamEventCount, 1)
+    assert.deepEqual(run, index === 0 ? start : cancelled, 'Acknowledged activity changed before process death')
+    assert.equal(run.id, id)
+    assert.deepEqual(run.checkpoint, start.checkpoint)
+    assert.equal(run.journalSequence, journal.length)
+    assert.deepEqual(journal.map(entry => entry.type), index === 0 ? prefix : [...prefix, 'run.cancellation-requested', 'run.cancelled'])
+    for (const [position, entry] of journal.entries()) {
+      assert.equal(entry.runId, id)
+      assert.equal(entry.sequence, position + 1)
+    }
+    assert.equal(journal[2].data.eventType, 'text-delta')
+    assert.equal(journal[2].data.text, text)
+  }
+  assert.equal(cancelled.status, 'cancelled')
+  assert(Number.isSafeInteger(cancelled.cancellationRequestedAt) && Number.isSafeInteger(cancelled.completedAt))
+}
+
+function assertQualificationLifecycleRecovery(before, after) {
+  assert.equal(after.length, 2)
+  assert.deepEqual(after[1], before[1], 'Restart changed the acknowledged cancellation')
+  const { run, journal } = after[0], previous = before[0]
+  assert.equal(journal.length, previous.journal.length + 1)
+  assert.deepEqual(journal.slice(0, -1), previous.journal, 'Restart rewrote the pre-kill journal')
+  const terminal = journal.at(-1)
+  assert.equal(terminal.runId, previous.run.id)
+  assert.equal(terminal.sequence, journal.length)
+  assert.equal(terminal.type, 'run.failed')
+  assert.equal(terminal.data?.recovery, 'interrupted_after_restart')
+  assert.equal(run.failure?.code, 'interrupted')
+  assert(Number.isSafeInteger(run.completedAt))
+  assert.deepEqual(run, { ...previous.run, status: 'failed', completedAt: run.completedAt,
+    failure: run.failure, journalSequence: terminal.sequence }, 'Restart must only terminalize the interrupted activity')
+}
+
 function instrumentQualificationUsageScreen(source) {
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   const replace = (before, after) => {
@@ -228,5 +276,6 @@ function validateQualificationProbe(receipt) {
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }

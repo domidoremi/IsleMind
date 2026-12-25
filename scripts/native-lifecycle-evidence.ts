@@ -65,8 +65,14 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   if (name === 'lifecycle-cancel-run') {
     const instance = pending.get(input.id)
     if (!instance) throw new Error('No owned qualification run')
-    await instance.cancel(asAssistantRunId(input.id))
-    return runs.get(asAssistantRunId(input.id))
+    const id = asAssistantRunId(input.id)
+    const result = await instance.cancel(id)
+    if (!result.ok) throw new Error(result.error.message)
+    const saved = await runs.get(id)
+    if (result.value.status !== 'cancelled' || saved?.status !== 'cancelled' || saved.cancellationRequestedAt === undefined
+      || saved.journalSequence !== result.value.journalSequence) throw new Error('Cancellation was not durably acknowledged')
+    pending.delete(input.id)
+    return saved
   }
   if (name === 'lifecycle-inspect') {
     const db = await database.get()

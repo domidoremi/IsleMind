@@ -7,7 +7,8 @@ const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
-  assertQualificationStartupReady } = require('./native-availability-qualification')
+  assertQualificationStartupReady, assertQualificationLifecycleBaseline,
+  assertQualificationLifecycleRecovery } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
 const profile = qualificationProfile(cli.includes('--network'))
@@ -387,11 +388,13 @@ async function lifecycleQualification() {
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assert(seed.document.id && seed.compact.previousResponseId === 'qualification-response')
     const runIds = [`local-qualification-interrupted-${Date.now()}`, `local-qualification-cancelled-${Date.now()}`]
-    for (const id of runIds) record(id, await command('lifecycle-start-run', { id }))
+    const started = []
+    for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
-    assert(cancelled.cancellationRequestedAt !== undefined)
     const input = { documentId: seed.document.id, runIds }
-    assertData(seed, record('before-background', await command('lifecycle-inspect', input)))
+    const before = record('before-background', await command('lifecycle-inspect', input))
+    assertData(seed, before)
+    assertQualificationLifecycleBaseline({ runIds, started, cancelled, text: seed.conversation.messages[0].content }, before.runs)
     const beforePid = shell(`pidof ${pkg}`)
     shell('input keyevent KEYCODE_HOME')
     await sleep(1500)
@@ -400,7 +403,9 @@ async function lifecycleQualification() {
     shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId}`)
     assert.equal(shell(`pidof ${pkg}`), beforePid, 'Foreground/background test unexpectedly recreated the process')
     await until(() => read('stage9-lifecycle.json')?.at(-1)?.state === 'active', 'full-app foreground AppState')
-    assertData(seed, record('foreground-read', await command('lifecycle-inspect', input)))
+    const foreground = record('foreground-read', await command('lifecycle-inspect', input))
+    assertData(seed, foreground)
+    assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
     shell('input keyevent KEYCODE_HOME')
     await sleep(500)
     // Force-stop dispatches process death without an application SQLite close.
@@ -411,10 +416,7 @@ async function lifecycleQualification() {
     assert.notEqual(shell(`pidof ${pkg}`), beforePid)
     const recovered = record('after-kill-recovery', await command('lifecycle-inspect', input))
     assertData(seed, recovered)
-    assert.equal(recovered.runs[0].run.status, 'failed')
-    assert.equal(recovered.runs[0].run.failure.code, 'interrupted')
-    assert.equal(recovered.runs[1].run.status, 'cancelled')
-    for (const row of recovered.runs) assert.equal(row.run.checkpoint.outputText, seed.conversation.messages[0].content)
+    assertQualificationLifecycleRecovery(foreground.runs, recovered.runs)
     for (let index = 0; index < 3; index++) {
       await launchApp(`repeat-startup-${index}`)
       const next = record(`repeat-read-${index}`, await command('lifecycle-inspect', input))
