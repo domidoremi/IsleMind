@@ -77,6 +77,8 @@
     "test:provider-maintenance-contracts": "jest --runInBand --runTestsByPath scripts/provider-maintenance-contracts.test.js",
     "test:provider-official-docs-review": "node --require ./scripts/offline-provider-test-guard.js ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath scripts/provider-official-docs-review.test.js src/modules/providers/providerOfficialApiRegression.test.ts src/bootstrap/providerOfficialRequestRegression.test.ts src/bootstrap/providerContextCapacity.test.ts src/modules/providers/providerDashScopePolicy.test.ts src/types/modelCatalog.current.test.ts",
     "test:provider-performance-baseline": "node --expose-gc scripts/provider-performance-baseline.js",
+    "test:agent-task-schedule-host-performance": "node scripts/agent-task-schedule-host-performance.js",
+    "test:agent-task-schedule-host-performance:contract": "node --require ./scripts/offline-provider-test-guard.js --test scripts/agent-task-schedule-host-performance-tests.js",
     "test:product-mobile-web-render-evidence": "node scripts/product-mobile-web-render-evidence-tests.js",
     "test:product-mobile-native-evidence": "node scripts/product-mobile-native-evidence-tests.js",
     "test:product-mobile-native-evidence:collect": "node scripts/collect-product-mobile-native-adb-evidence.js",

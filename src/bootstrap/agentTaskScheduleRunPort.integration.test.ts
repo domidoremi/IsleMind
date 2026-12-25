@@ -2,6 +2,7 @@ import { expect, jest, test } from '@jest/globals'
 import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRunPersistence,
   type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunPersistence } from '@/modules/assistant-runtime'
@@ -502,3 +503,70 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
     } finally { await f.dispose() }
   }, 10_000,
 )
+
+// Opt-in host measurements reuse the real integration fixture. The normal
+// functional suite is unchanged; run scripts/agent-task-schedule-host-performance.js.
+if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
+  const { SCHEMA, REPORT_PREFIX } = require('../../scripts/agent-task-schedule-host-performance')
+  const { summarize } = require('../../scripts/provider-performance-baseline')
+  test.each(['once', 'daily', 'weekly'] as const)('host-only durable schedule %s baseline', async repeat => {
+    const samples = 30, warmups = 5, retainedTerminalClaims = 1000
+    const admission: number[] = [], settlement: number[] = [], recoveryObservation: number[] = []
+    const memorySamples: { rssBefore: number; rssAfter: number; heapUsedBefore: number; heapUsedAfter: number }[] = []
+    for (let index = 0; index < samples + warmups; index++) {
+      const f = await fixture('succeeded', false, repeat)
+      try {
+        const first = await f.coordinator('host-baseline-owner')
+        await first.claims.readRecoveryClaimIds({ now: dueAt })
+        await f.persistence().get(asAssistantRunId('host-baseline-initialize'))
+        await mockDatabase.transaction(async transaction => {
+          for (let history = 0; history < retainedTerminalClaims; history++) {
+            const id = `host-history-${history}`
+            await transaction.run(`INSERT INTO agent_task_schedule_claims
+              (id, planId, planRevision, occurrenceId, runId, dueAt, revision, recoveryOrder, state, leaseOwner, leaseExpiresAt, reason)
+              VALUES (?, ?, 1, ?, ?, ?, 1, ?, 'succeeded', NULL, NULL, NULL)`,
+            [id, `host-old-plan-${history % 10}`, `${id}:occurrence`, `run-${id}`, dueAt - retainedTerminalClaims + history, history + 1])
+          }
+        })
+        f.release.resolve(undefined)
+        global.gc?.()
+        const before = process.memoryUsage(), started = performance.now()
+        const admitted = await first.scheduler.tick()
+        const admissionMs = performance.now() - started
+        const [latest] = await first.claims.listLatestOccurrences({ planIds: [plan.id] })
+        if (!latest) throw new Error('Host schedule measurement did not admit its expected occurrence')
+        await f.entered.promise
+        await f.waitForTerminal(latest.claim.runId)
+        await f.waitForExecution(0)
+        const reconciled = await first.scheduler.tick()
+        const [settled] = await first.claims.listLatestOccurrences({ planIds: [plan.id] })
+        const settlementMs = performance.now() - started
+        await f.reopen()
+        const reopened = await f.coordinator('host-baseline-reopened-owner')
+        const recoveryStarted = performance.now()
+        const recovered = await reopened.scheduler.tick()
+        const [observed] = await reopened.claims.listLatestOccurrences({ planIds: [plan.id] })
+        const recoveryMs = performance.now() - recoveryStarted, after = process.memoryUsage()
+        expect(admitted).toMatchObject({ dispatched: 1, accepted: 1, claimed: 1 })
+        expect(reconciled).toMatchObject({ dispatched: 0, reconciled: 1 })
+        expect(settled.claim).toMatchObject({ runId: latest.claim.runId, state: 'succeeded' })
+        expect(recovered).toMatchObject({ dispatched: 0, claimed: 0 })
+        expect(observed.claim).toMatchObject({ runId: latest.claim.runId, state: 'succeeded' })
+        expect(f.start).toHaveBeenCalledTimes(1)
+        expect(f.stream).toHaveBeenCalledTimes(1)
+        expect((await f.persistence().list(asAssistantRunId(latest.claim.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+        expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+        if (index >= warmups) {
+          admission.push(admissionMs); settlement.push(settlementMs); recoveryObservation.push(recoveryMs)
+          memorySamples.push({ rssBefore: before.rss, rssAfter: after.rss, heapUsedBefore: before.heapUsed, heapUsedAfter: after.heapUsed })
+        }
+      } finally { await f.dispose() }
+    }
+    console.log(`${REPORT_PREFIX}${JSON.stringify({ schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
+      repeat, samples, warmups, retainedTerminalClaims, gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
+      metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation })
+        .map(([name, latencySamplesMs]) => [name, { latencySamplesMs, ...summarize(latencySamplesMs) }])), memorySamples,
+      maxObservedRssBytes: Math.max(...memorySamples.flatMap(value => [value.rssBefore, value.rssAfter])),
+      maxObservedHeapUsedBytes: Math.max(...memorySamples.flatMap(value => [value.heapUsedBefore, value.heapUsedAfter])) })}`)
+  }, 30_000)
+}
