@@ -675,7 +675,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
 
   async function mutateAssets(operation: (signal: AbortSignal) => Promise<void>, modelStateRecovery = false) {
     const signal = lifetime.current?.signal
-    if (!signal || signal.aborted || assetLock.current || assetReadbackRequiredRef.current || selfTestReadbackRequiredRef.current ||
+    if (!signal || signal.aborted || !modelPanelFocusedRef.current || assetLock.current || assetReadbackRequiredRef.current || selfTestReadbackRequiredRef.current ||
       importReadbackRequiredRef.current || rebuildReadbackRequiredRef.current || diagnosticReadbackRequiredRef.current ||
       (modelReadbackRequiredRef.current && !modelStateRecovery) || modelSelectionSaveRequiredRef.current ||
       (modelStateRecovery && (!modelStateInvalidRef.current || localModelCatalogReadyRef.current))) return

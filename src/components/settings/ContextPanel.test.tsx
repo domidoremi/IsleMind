@@ -2683,6 +2683,39 @@ describe('memory review focus lifetime', () => {
   }
 
   describe.each(['replace', 'confirm', 'reject'] as const)('%s', kind => {
+    it('rejects retained review actions after idle blur and accepts fresh consent after refocus', async () => {
+      const confirmation = deferredModel<boolean>()
+      mockConfirm.mockReturnValueOnce(confirmation.promise)
+      const { screen, reviewed, press, focus, adapter } = await memoryReviewScreen(kind)
+      const retained = { ...mockMemoryProps }
+      const retainedAction = () => kind === 'replace' ? retained.onToggleMemory(reviewed)
+        : kind === 'confirm' ? retained.onConfirmPendingMemories([reviewed], true)
+          : retained.onRejectPendingMemories([reviewed])
+      try {
+        await focus(false)
+        await act(async () => { retainedAction() })
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockMemoryUpdate).not.toHaveBeenCalled()
+        expect(mockMemoryClear).not.toHaveBeenCalled()
+        expect(mockMemoryProps.confirmingMemories).toBe(false)
+        expect(mockDocuments).toHaveBeenCalledTimes(1)
+
+        await focus(true)
+        await act(async () => { press() })
+        expect(mockConfirm).toHaveBeenCalledTimes(1)
+        expect(mockConfirm.mock.calls[0][0].signal.aborted).toBe(false)
+        expect(adapter).not.toHaveBeenCalled()
+        await act(async () => { confirmation.resolve(true); await confirmation.promise })
+        await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
+        expect(mockConfirm).toHaveBeenCalledTimes(1)
+        expect(mockDocuments).toHaveBeenCalledTimes(2)
+      } finally {
+        await act(async () => { confirmation.resolve(false); await confirmation.promise })
+        await screen.unmount()
+      }
+    })
+
     it.each(['approval', 'error'] as const)('retires stale %s after blur, retains the pending lock, and accepts fresh consent', async settlement => {
       const confirmation = deferredModel<boolean>()
       mockConfirm.mockReturnValueOnce(confirmation.promise)
