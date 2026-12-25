@@ -1,8 +1,16 @@
+import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { conversationStorePersistence } from '@/bootstrap/conversationStorePersistence'
 import { createSqliteConversationRepository } from '@/modules/conversations'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { sendConversationMessage } from '@/presentation/features/conversations/conversationMessageCommand'
-import { dispatchConversationMessageRuntime } from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
+import { recoverStaleConversationMessages } from '@/presentation/features/conversations/conversationControlCommand'
+import {
+  dispatchConversationMessageRuntime,
+  getLatestConversationResponseRunRuntime,
+  startConversationReplyAfterHistoryProjectionRuntime,
+} from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
 import {
   bindConversationStorePersistence,
   loadConversationRecord,
@@ -24,7 +32,9 @@ jest.mock('@/services/chatStreamLifecycle', () => ({
 }))
 jest.mock('@/presentation/features/conversations/conversationMessageRuntimeBinding', () => ({
   captureConversationMessageAttachments: async () => [], dispatchConversationMessageRuntime: jest.fn(async () => undefined),
+  getLatestConversationResponseRunRuntime: jest.fn(), startConversationReplyAfterHistoryProjectionRuntime: jest.fn(),
 }))
+jest.mock('@/presentation/features/conversations/plainChatProjection', () => ({ recoverChatProjection: jest.fn() }))
 jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({
   cancelAllConversationAssistantDetachedWork: jest.fn(), cancelConversationAssistantDetachedWork: jest.fn(),
 }))
@@ -35,9 +45,9 @@ function signal() {
   return { promise, resolve }
 }
 
-async function openSqliteFixture(rejectFirst: boolean) {
+async function openSqliteFixture(rejectFirst: boolean, databasePath = ':memory:') {
   const { DatabaseSync } = require('node:sqlite')
-  const native = new DatabaseSync(':memory:')
+  const native = new DatabaseSync(databasePath)
   const firstId = 'composer-first'
   const started = signal()
   const resume = signal()
@@ -77,19 +87,73 @@ async function openSqliteFixture(rejectFirst: boolean) {
     rejectionRemaining = false
     return 1
   })
-  native.exec(`CREATE TRIGGER fixture_reject_first_user BEFORE INSERT ON conversation_message_records
+  native.exec(`CREATE TEMP TRIGGER fixture_reject_first_user BEFORE INSERT ON conversation_message_records
     WHEN NEW.id = 'composer-first' AND reject_fixture_first_insert()
     BEGIN SELECT RAISE(ABORT, 'fixture: first user insert failed'); END;`)
   bindConversationStorePersistence(conversationStorePersistence)
   const previous = useChatStore.getState()
   useChatStore.setState({ conversations: [chat], draftConversationIds: new Set(), currentId: chat.id, error: null })
   jest.mocked(dispatchConversationMessageRuntime).mockClear()
-  return { chat, firstId, started: started.promise, resume: resume.resolve, close() {
-    releaseConversationStorePersistence(conversationStorePersistence)
-    useChatStore.setState(previous, true)
-    native.close()
-  } }
+  return {
+    chat, firstId, started: started.promise, resume: resume.resolve,
+    async reopen() {
+      useChatStreamingStore.getState().clearAllStreaming()
+      useChatStore.setState({ conversations: [], currentId: null })
+      native.close()
+      native.open()
+      mockRepository = createSqliteConversationRepository({ get: async () => database })
+      expect(await useChatStore.getState().ensureLoaded(chat.id)).toBe(true)
+    },
+    close() {
+      releaseConversationStorePersistence(conversationStorePersistence)
+      useChatStore.setState(previous, true)
+      if (native.isOpen) native.close()
+    },
+  }
 }
+
+it('recovers a checkpoint without restarting the reply after reopening SQLite twice', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'islemind-reply-recovery-'))
+  const path = join(directory, 'reply.db')
+  const { chat, reopen, close } = await openSqliteFixture(false, path)
+  const streaming = useChatStreamingStore.getState(), store = useChatStore.getState()
+  const lookup = jest.mocked(getLatestConversationResponseRunRuntime)
+  jest.useFakeTimers()
+  try {
+    await store.addMessage(chat.id, { id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+    await store.addMessage(chat.id, { id: 'reply', role: 'assistant', status: 'streaming', content: '', timestamp: 2 })
+    streaming.setStreaming(chat.id, 'reply')
+    streaming.appendContent(chat.id, 'reply', '已保存 🚀')
+    jest.advanceTimersByTime(420)
+    await loadConversationRecord(chat.id)
+    streaming.appendContent(chat.id, 'reply', ' not yet saved')
+    await reopen()
+    const checkpoint = { id: 'reply', content: '已保存 🚀', responseText: '已保存 🚀' }
+    expect(useChatStore.getState().conversations[0].messages[1]).toMatchObject({ ...checkpoint, status: 'streaming' })
+
+    // An unavailable runtime is not evidence that the message has no owner.
+    lookup.mockRejectedValueOnce(new Error('journal unavailable')).mockResolvedValueOnce(undefined)
+    await expect(recoverStaleConversationMessages(chat.id)).rejects.toThrow('journal unavailable')
+    expect((await loadConversationRecord(chat.id))?.messages[1]).toMatchObject({ ...checkpoint, status: 'streaming' })
+    await recoverStaleConversationMessages(chat.id)
+    await reopen()
+    await recoverStaleConversationMessages(chat.id)
+    expect((await loadConversationRecord(chat.id))?.messages).toMatchObject([
+      { id: 'question', status: 'done' },
+      { ...checkpoint, status: 'cancelled', responseLifecycle: { stage: 'cancelled' },
+        retrievalTrace: [{ id: expect.stringMatching(/^recovered-stream-/), status: 'done' }] },
+    ])
+    expect(lookup.mock.calls).toEqual([[chat.id, 'reply'], [chat.id, 'reply']])
+    expect(dispatchConversationMessageRuntime).not.toHaveBeenCalled()
+    expect(startConversationReplyAfterHistoryProjectionRuntime).not.toHaveBeenCalled()
+  } finally {
+    streaming.clearAllStreaming()
+    jest.useRealTimers()
+    close()
+    unlinkSync(path)
+    rmdirSync(directory)
+  }
+})
 
 it('keeps the latest streaming checkpoint in SQLite across subsequent metadata saves without final flush', async () => {
   const { chat, close } = await openSqliteFixture(false)
