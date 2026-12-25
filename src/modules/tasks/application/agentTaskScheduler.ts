@@ -19,7 +19,7 @@ export interface AgentTaskSchedulerClaim {
 
 export interface AgentTaskSchedulerClaimUpdate {
   readonly state: AgentTaskSchedulerClaimState
-  readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed' | 'plan-unavailable'
+  readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed' | 'plan-unavailable' | 'preparation-failed'
 }
 
 export interface AgentTaskSchedulerOccurrence {
@@ -63,6 +63,8 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
  * admission. A non-dispatching update releases the claim's scheduling lease.
  * A valid dispatching claim may return to claimed only before launch is called
  * or after a matching, authoritative not-started receipt from the run adapter.
+ * An authoritative preparation-failed receipt settles only this occurrence;
+ * it never retries the fixed run or treats an unknown launch error as absence.
  * Recovery may retire expired/unowned claimed work with revoked admission;
  * dispatching and later states require observation of the fixed durable run.
  */
@@ -91,6 +93,8 @@ export interface AgentTaskSchedulerRunsPort {
     | { readonly runId: string; readonly kind?: 'accepted' }
     /** Preparation was cancelled before the adapter invoked Harness start. */
     | { readonly runId: string; readonly kind: 'not-started' }
+    /** This invocation failed before the adapter invoked Harness start. */
+    | { readonly runId: string; readonly kind: 'preparation-failed' }
   >
 }
 
@@ -185,12 +189,23 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             // status and reconcile this exact run later; never retry launch.
           }
           if (acknowledgement?.kind === 'not-started' && acknowledgement.runId === claim.runId) {
-            // Only this explicit receipt proves launch did not reach the executor.
+            // Only this explicit cancellation receipt permits a later launch.
             // Restore even after cancellation, but never bypass lease/revision CAS.
             const restored = await dependencies.claims.compareAndSet(
               dispatching, { state: 'claimed' }, { now: dependencies.clock.now() },
             )
             if (!restored) counts.conflicts += 1
+            return blocked(signal)
+          }
+          if (acknowledgement?.kind === 'preparation-failed' && acknowledgement.runId === claim.runId) {
+            // The adapter observed that Harness was never invoked. Settle this
+            // occurrence, including a transient preparation error, without
+            // replaying it or blocking a later independent periodic occurrence.
+            const failed = await dependencies.claims.compareAndSet(
+              dispatching, { state: 'failed', reason: 'preparation-failed' }, { now: dependencies.clock.now() },
+            )
+            if (!failed) counts.conflicts += 1
+            else if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
             return blocked(signal)
           }
           stop = blocked(signal)

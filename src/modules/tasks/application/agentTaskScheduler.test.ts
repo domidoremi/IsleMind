@@ -341,6 +341,65 @@ describe('agent task scheduler failure and recovery', () => {
     expect(h.launch).toHaveBeenCalledTimes(1)
   })
 
+  it('settles an authoritative preparation failure without an accepted run or a retry', async () => {
+    const h = harness()
+    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
+    expect(await h.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 0, needsReview: 0, conflicts: 0 })
+    expect(h.claims.current()).toMatchObject({ state: 'failed', reason: 'preparation-failed', runId: occurrence.runId })
+    expect(h.snapshots.size).toBe(0)
+    await h.another().tick()
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('finishes a recovered claimed preparation failure in the recovery cohort', async () => {
+    const h = harness()
+    h.claims.seed('claimed')
+    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
+    expect(await h.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 0, reconciled: 1,
+      reconciledClaimIds: [occurrence.id] })
+    expect(h.claims.current().state).toBe('failed')
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not terminalize a preparation-failed receipt for another run', async () => {
+    const h = harness()
+    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: 'another-run' })
+    expect(await h.scheduler.tick()).toMatchObject({ accepted: 0, needsReview: 1 })
+    expect(h.claims.current()).toMatchObject({ state: 'needs-review', reason: 'run-id-mismatch', runId: occurrence.runId })
+  })
+
+  it.each(['expired', 'replaced'] as const)('cannot terminalize preparation-failed work with an %s claim', async kind => {
+    const h = harness(), starting = deferred<void>()
+    const acknowledgement = deferred<Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>>>()
+    h.launch.mockImplementationOnce(async () => { starting.resolve(); return acknowledgement.promise })
+    const tick = h.scheduler.tick()
+    await starting.promise
+    if (kind === 'expired') h.environment.now += 1001
+    else {
+      const current = h.claims.current()
+      h.claims.records.set(current.id, { ...current, revision: current.revision + 1, state: 'accepted' })
+    }
+    acknowledgement.resolve({ kind: 'preparation-failed', runId: occurrence.runId })
+    expect(await tick).toMatchObject({ conflicts: 1, accepted: 0 })
+    expect(h.claims.current().state).toBe(kind === 'expired' ? 'dispatching' : 'accepted')
+    h.environment.now += 1001
+    await h.another().tick()
+    expect(h.claims.current().state).toBe('needs-review')
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed preparation receipt write remains uncertain after recovery rather than replaying the run', async () => {
+    const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
+    h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(new Error('preparation receipt write failed'))
+    await expect(h.scheduler.tick()).rejects.toThrow('preparation receipt write failed')
+    expect(h.claims.current().state).toBe('dispatching')
+    h.environment.now += 1001
+    await h.another().tick()
+    expect(h.claims.current()).toMatchObject({ state: 'needs-review', reason: 'missing-run' })
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['acknowledgement', 'snapshot'] as const)('does not accept another run from the %s', async source => {
     const h = harness()
     if (source === 'acknowledgement') h.launch.mockResolvedValueOnce({ runId: 'another-run' })

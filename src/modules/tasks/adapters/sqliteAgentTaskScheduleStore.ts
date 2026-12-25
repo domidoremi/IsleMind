@@ -55,7 +55,7 @@ const rowSchema = v.object({
   runId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/)),
   planRevision: positiveInteger, dueAt: timestamp, revision: positiveInteger, recoveryOrder: positiveInteger,
   state: v.picklist(states), leaseOwner: v.nullable(identifier), leaseExpiresAt: v.nullable(timestamp),
-  reason: v.nullable(v.picklist(['missing-run', 'run-id-mismatch', 'launch-unconfirmed', 'plan-unavailable'])),
+  reason: v.nullable(v.picklist(['missing-run', 'run-id-mismatch', 'launch-unconfirmed', 'plan-unavailable', 'preparation-failed'])),
 })
 type ClaimRow = v.InferOutput<typeof rowSchema>
 

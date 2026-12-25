@@ -56,7 +56,7 @@ test.each([
 ])('does not launch an absent, replaced or already admitted claim (%j)', async value => {
   const f = fixture()
   f.readOccurrence.mockResolvedValueOnce(value)
-  await expect(f.port.launch(identity, {})).rejects.toThrow('dispatch identity is no longer current')
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
   expect(f.getPlan).not.toHaveBeenCalled()
   expect(f.start).not.toHaveBeenCalled()
 })
@@ -65,7 +65,7 @@ test.each([null, { ...plan, enabled: false }, { ...plan, revision: 2 }])(
   'does not launch an absent, disabled or revised plan (%j)', async value => {
     const f = fixture()
     f.getPlan.mockResolvedValueOnce(value)
-    await expect(f.port.launch(identity, {})).rejects.toThrow('execution plan is no longer enabled or current')
+    await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
     expect(f.start).not.toHaveBeenCalled()
   },
 )
@@ -74,22 +74,22 @@ test('rejects a changed claim revision before the shared starter can call Harnes
   const f = fixture()
   f.readOccurrence.mockResolvedValueOnce(recorded).mockResolvedValueOnce({ ...recorded,
     claim: { ...recorded.claim, revision: recorded.claim.revision + 1 } })
-  await expect(f.port.launch(identity, {})).rejects.toThrow('preparation binding has changed')
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
   expect(f.start).toHaveBeenCalledTimes(1)
 })
 
 test.each([{ ...plan, enabled: false }, { ...plan, revision: 2 }])('rechecks an edited plan after preparation (%j)', async value => {
   const f = fixture()
   f.getPlan.mockResolvedValueOnce(plan).mockResolvedValueOnce(value)
-  await expect(f.port.launch(identity, {})).rejects.toThrow('execution plan is no longer enabled or current')
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
   expect(f.start).toHaveBeenCalledTimes(1)
 })
 
-test.each(['claim', 'plan'] as const)('preserves a %s read failure without starting or fabricating absence', async stage => {
+test.each(['claim', 'plan'] as const)('reports a %s preparation read failure without starting or fabricating run absence', async stage => {
   const f = fixture(), error = new Error('Synthetic binding read failure')
   if (stage === 'claim') f.readOccurrence.mockRejectedValueOnce(error)
   else f.getPlan.mockRejectedValueOnce(error)
-  await expect(f.port.launch(identity, {})).rejects.toBe(error)
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
   expect(f.start).not.toHaveBeenCalled()
 })
 
@@ -120,21 +120,21 @@ test('returns an unstarted receipt when preparation loses foreground before the 
   expect(f.readOccurrence).toHaveBeenCalledTimes(1)
 })
 
-test('does not hide or retry a rejected shared task start', async () => {
+test('reports a rejected preparation before the Harness boundary without retrying it', async () => {
   const f = fixture(), error = new Error('Synthetic start rejection')
   f.start.mockRejectedValueOnce(error)
-  await expect(f.port.launch(identity, {})).rejects.toBe(error)
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'preparation-failed' })
   expect(f.start).toHaveBeenCalledTimes(1)
 })
 
-test.each(['active', 'foreground', 'cancelled'] as const)(
+test.each(['active', 'foreground', 'cancelled', 'none'] as const)(
   'never reports unstarted after the Harness invocation boundary even when %s interrupts a lost reply', async interruption => {
     const f = fixture(), controller = new AbortController(), error = new Error('Synthetic lost admission reply')
     f.start.mockImplementationOnce(async (_input, scheduled) => {
       await scheduled?.assertCurrent()
       scheduled?.onAdmissionStarted?.()
       if (interruption === 'cancelled') controller.abort(error)
-      else f.state[interruption] = false
+      else if (interruption !== 'none') f.state[interruption] = false
       throw error
     })
     await expect(f.port.launch(identity, { signal: controller.signal })).rejects.toBe(error)
