@@ -226,12 +226,15 @@ function c4EvidenceFixture(elapsedMs = 1) {
       jsElapsedMs: elapsedMs, startupPhase: 'root-navigation-presented', bootstrapReady: true, fontsReady: true,
       hermes: true, dev: false, availabilityHistoryReads: [], initialErrors: 0,
       fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } }))))
+  const runId = 'recovery-background'
+  const lifecycle = [null, 'active', 'background', 'active'].map((state, at) => ({ state, at, runId, processStartUptimeMs: 70 }))
   const recovery = receipt([
     ...['between', 'transaction'].map(kind => observation(`recovery-${kind}`, { completed: true, orderAdvanced: true,
       trustedEvidencePreserved: true, falseSuccessPrevented: true })),
-    observation('background-result', { storage: { current: { count: 201 }, history: { count: 204 } } }),
-    observation('actual-background', [{ state: 'background' }]),
-    observation('actual-foreground', { events: [{ state: 'active' }] }),
+    observation('pause-background', { state: 'paused', kind: 'background', runId, lifecycle: lifecycle.slice(0, 2) }),
+    observation('actual-background', lifecycle.slice(0, 3)),
+    observation('actual-foreground', { events: lifecycle }),
+    observation('background-result', { lifecycle, storage: { current: { count: 201 }, history: { count: 204 } } }),
     ...Array.from({ length: 5 }, (_, index) => observation(`restart-${index}`, {
       storage: { current: { count: 201 }, history: { count: 204 } },
       integrity: { integrity: [{ integrity_check: 'ok' }], foreignKeyViolations: [] },
@@ -304,6 +307,26 @@ test('C4 CLI accepts a complete positive synthetic baseline', () => {
     for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
       expect(verdict.metrics[name]).toMatchObject({ n: 100, min: 1, p95: 1, max: 1, over50MsFraction: 0 })
     }
+  })
+})
+
+test.each([
+  ['old background followed by active before HOME', values => { values['actual-background'] = values['actual-foreground'].events }],
+  ['unrelated launch', values => { values['pause-background'].runId = 'another-launch' }],
+  ['process replacement', values => { values['actual-foreground'].events.at(-1).processStartUptimeMs++ }],
+  ['rewritten history', values => { values['actual-background'][0].at++ }],
+  ['old active snapshot', values => { values['actual-foreground'].events = values['pause-background'].lifecycle }],
+  ['unrelated refresh completion', values => { values['background-result'].lifecycle = values['pause-background'].lifecycle }],
+])('C4 CLI rejects a background round trip with %s', (_, mutate) => {
+  const inputs = c4EvidenceFixture()
+  const rows = inputs['recovery/measurements.json'].observations
+  const values = Object.fromEntries(rows.map(({ name, value }) => [name, structuredClone(value)]))
+  mutate(values)
+  for (const row of rows) row.value = values[row.name]
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('AppState')
+    expect(verdict).toBeUndefined()
   })
 })
 

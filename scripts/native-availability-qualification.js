@@ -104,6 +104,19 @@ function assertQualificationStartupReady(value) {
   return true
 }
 
+// The previous file can survive a process restart. Compare the ordered history,
+// not Date.now() values: wall-clock corrections must not imply a transition.
+function assertQualificationAppStateTransition(runId, previous, current, target) {
+  assert(typeof runId === 'string' && runId.length > 0 && Array.isArray(previous) && previous.length > 0
+    && Array.isArray(current) && current.length > previous.length, 'Missing new AppState events')
+  const start = previous[0]?.processStartUptimeMs
+  assert(Number.isSafeInteger(start) && start >= 0 && current.every(event => event?.runId === runId
+    && event.processStartUptimeMs === start && Number.isSafeInteger(event.at)), 'AppState launch or process changed')
+  assert.deepEqual(current.slice(0, previous.length), previous, 'AppState history changed')
+  assert.equal(previous.at(-1).state, target === 'active' ? 'background' : 'active', 'Unexpected previous AppState')
+  assert.equal(current.at(-1).state, target, 'Missing target AppState')
+}
+
 // These two isolated activities emit one text delta and never call a provider.
 // Only the second is cancelled; the first must still be in flight at death.
 function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text }, rows) {
@@ -276,6 +289,6 @@ function validateQualificationProbe(receipt) {
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
-  assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
+  assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }

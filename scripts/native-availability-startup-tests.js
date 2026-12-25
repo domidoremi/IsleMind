@@ -4,7 +4,8 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
-const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady } = require('./native-availability-qualification')
+const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  assertQualificationAppStateTransition } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
@@ -15,7 +16,7 @@ function fixture(initialState = 'active', mode = 'app') {
   const listeners = []
   const appState = { currentState: initialState, addEventListener(name, work) { listeners.push(work) } }
   const native = {
-    packageName: 'com.islemind.stage9', mode, runId: 'synthetic-startup',
+    packageName: 'com.islemind.stage9', mode, runId: 'synthetic-startup', processStartUptimeMs: 70,
     presented() {
       let resolve, reject
       const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -57,6 +58,27 @@ function fixture(initialState = 'active', mode = 'app') {
 const ready = { bootstrapReady: true, fontsReady: true }
 const rendered = { clock: 'android-uptime', pid: 42, startupInterrupted: false, uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
 async function flush() { await Promise.resolve(); await Promise.resolve() }
+
+test('each HOME requires new AppState evidence from the same launch, including after a foreground return', async () => {
+  const f = fixture()
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  f.context.__stage9AppReady(ready)
+  f.presentations[0].resolve(rendered)
+  await flush()
+  const runId = f.receipts()[0].id
+  function change(state) {
+    f.transition(state)
+    assert.match(f.writes.at(-1).uri, /stage9-lifecycle[.]json$/)
+    return f.writes.at(-1).value
+  }
+  const first = change('background'), active = change('active'), second = change('background')
+  assert.equal(first[0].processStartUptimeMs, rendered.uptimeMs - rendered.processElapsedMs)
+  assertQualificationAppStateTransition(runId, first.slice(0, 1), first, 'background')
+  assertQualificationAppStateTransition(runId, first, active, 'active')
+  assertQualificationAppStateTransition(runId, active, second, 'background')
+  assert.throws(() => assertQualificationAppStateTransition(runId, active, first, 'background'), /AppState/)
+  assert.throws(() => assertQualificationAppStateTransition(runId, active, active, 'background'), /AppState/)
+})
 
 test('bootstrap completion cannot present or write startup while the root still waits for fonts', () => {
   const { context, writes, presentations } = fixture()

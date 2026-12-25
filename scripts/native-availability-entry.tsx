@@ -19,7 +19,10 @@ const checkpointFile = new File(Paths.document, 'stage9-checkpoint.json')
 const releaseFile = new File(Paths.document, 'stage9-release.json')
 const lifecycleFile = new File(Paths.document, 'stage9-lifecycle.json')
 const startupReads: string[] = []
-const lifecycle: { state: string; at: number }[] = [{ state: AppState.currentState, at: Date.now() }]
+function appStateEvent(state: string) {
+  return { state, at: Date.now(), runId: native.runId, processStartUptimeMs: native.processStartUptimeMs }
+}
+const lifecycle = [appStateEvent(AppState.currentState)]
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message) }
 function save(file: File, value: unknown) { file.write(JSON.stringify(value)) }
@@ -41,7 +44,7 @@ AppState.addEventListener('change', state => {
     interruptUsageCommand?.()
     if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
   }
-  lifecycle.push({ state, at: Date.now() }); save(lifecycleFile, lifecycle)
+  lifecycle.push(appStateEvent(state)); save(lifecycleFile, lifecycle)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 let startupBootstrapDetail: Input | undefined
@@ -508,7 +511,8 @@ async function cleanup() {
 async function paused() {
   const value = pause!
   pause = undefined
-  save(statusFile, { state: 'paused', kind: value.kind, runId: native.runId, at: Date.now() })
+  save(statusFile, { state: 'paused', kind: value.kind, runId: native.runId, at: Date.now(),
+    ...(value.kind === 'background' ? { lifecycle } : {}) })
   if (value.kind !== 'background') await new Promise(() => undefined)
   else {
     const deadline = Date.now() + 90000
@@ -615,7 +619,10 @@ async function command(name: string, input: Input) {
   if (name.startsWith('references-')) return require('./native-connection-references-evidence').nativeConnectionReferencesEvidence(name, input)
   if (name.startsWith('scene-')) return require('./native-scene-plans-evidence').nativeScenePlansEvidence(name, input)
   if (name.startsWith('tool-discovery-')) return require('./native-tool-discovery-evidence').nativeToolDiscoveryEvidence(name, input)
-  if (name.startsWith('lifecycle-')) return require('./native-lifecycle-evidence').nativeLifecycleEvidence(name, input)
+  if (name.startsWith('lifecycle-')) {
+    const result = await require('./native-lifecycle-evidence').nativeLifecycleEvidence(name, input)
+    return name === 'lifecycle-inspect' ? { ...result, lifecycle } : result
+  }
   if (name === 'cold-admission-profile') return require('./native-embedding-evidence').collectNativeColdAdmissionProfile(input)
   switch (name) {
     case 'configure': return configure(input)

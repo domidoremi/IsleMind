@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
   assertQualificationStartupReady, assertQualificationLifecycleBaseline,
-  assertQualificationLifecycleRecovery } = require('./native-availability-qualification')
+  assertQualificationLifecycleRecovery, assertQualificationAppStateTransition } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
 const profile = qualificationProfile(cli.includes('--network'))
@@ -116,6 +116,15 @@ async function until(work, label, timeout = 60000) {
   while (Date.now() < deadline) { const value = work(); if (value) return value; await sleep(350) }
   throw new Error(`Timed out: ${label}`)
 }
+async function waitForAppState(previous, target) {
+  const events = await until(() => {
+    const current = read('stage9-lifecycle.json')
+    return Array.isArray(current) && current.length > previous.length
+      && current.at(-1)?.runId === runId && current.at(-1).state === target && current
+  }, `new ${target} AppState`)
+  assertQualificationAppStateTransition(runId, previous, events, target)
+  return events
+}
 async function launch(mode = 'bench') {
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Qualification package private storage is not inspectable')
   runId = crypto.randomUUID()
@@ -126,7 +135,7 @@ async function launch(mode = 'bench') {
     assert.equal(result.name, 'startup', 'Expected the current root-startup receipt')
     assert(!result.error, `Root startup failed: ${result.error || ''}`)
     assertQualificationStartupReady(result.value)
-    return { launch, ...result.value }
+    return { launch, ...result.value, runId }
   }
   const ready = await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'ready' && value }, 'isolated benchmark readiness')
   assert(ready.hermes && ready.dev === false, 'Measurements require optimized Hermes, not a dev bundle')
@@ -235,19 +244,21 @@ async function matrix() {
       await launch()
       await command('configure', { database: `stage9-${kind}.db`, writeBatchSize: 8, cleanupBatchSize: 8, pageSize: 50, autoCleanup: true })
       send('arm', { kind, models: 200 })
-      record(`pause-${kind}`, await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'paused' && value }, 'interruption barrier'))
+      const pause = record(`pause-${kind}`, await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'paused' && value }, 'interruption barrier'))
       if (kind === 'background') {
+        assert.equal(pause.kind, kind)
         front(); shell('input keyevent KEYCODE_HOME')
         await sleep(3000)
-        record('actual-background', read('stage9-lifecycle.json'))
+        const hidden = record('actual-background', await waitForAppState(pause.lifecycle, 'background'))
         write('stage9-release.json', runId)
         await sleep(3000)
         const at = Date.now()
         const resumed = shell(`am start -W -n ${pkg}/.MainActivity`)
-        await until(() => read('stage9-lifecycle.json')?.at(-1)?.state === 'active', 'foreground AppState')
-        record('actual-foreground', { hostElapsedMs: Date.now() - at, resumed, events: read('stage9-lifecycle.json') })
+        const events = await waitForAppState(hidden, 'active')
+        record('actual-foreground', { hostElapsedMs: Date.now() - at, resumed, events })
         await command('configure', { database: `stage9-${kind}.db`, writeBatchSize: 8, cleanupBatchSize: 8, pageSize: 50, autoCleanup: true })
-        record('background-result', await command('storage'))
+        const result = record('background-result', await command('storage'))
+        assert.deepEqual(result.lifecycle, events, 'AppState changed again before reading refresh results')
       } else {
         // Abrupt process termination is limited to the new test UID/package.
         await launch()
@@ -384,7 +395,7 @@ async function lifecycleQualification() {
   try {
     await launch()
     record('offline-preferences', await command('prepare-startup'))
-    await launchApp('full-app-launch')
+    const startup = await launchApp('full-app-launch')
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assert(seed.document.id && seed.compact.previousResponseId === 'qualification-response')
     const runIds = [`local-qualification-interrupted-${Date.now()}`, `local-qualification-cancelled-${Date.now()}`]
@@ -395,19 +406,26 @@ async function lifecycleQualification() {
     const before = record('before-background', await command('lifecycle-inspect', input))
     assertData(seed, before)
     assertQualificationLifecycleBaseline({ runIds, started, cancelled, text: seed.conversation.messages[0].content }, before.runs)
-    const beforePid = shell(`pidof ${pkg}`)
+    const beforePid = String(startup.pid)
+    assert.equal(shell(`pidof ${pkg}`), beforePid)
+    assert.equal(before.lifecycle[0].processStartUptimeMs, startup.uptimeMs - startup.processElapsedMs)
     shell('input keyevent KEYCODE_HOME')
     await sleep(1500)
-    const background = record('background', { pid: shell(`pidof ${pkg}`), lifecycle: read('stage9-lifecycle.json') })
-    assert.equal(background.lifecycle?.at(-1)?.state, 'background', 'App did not enter the background')
+    const hidden = await waitForAppState(before.lifecycle, 'background')
+    const background = record('background', { pid: shell(`pidof ${pkg}`), lifecycle: hidden })
+    assert.equal(background.pid, beforePid)
     shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId}`)
     assert.equal(shell(`pidof ${pkg}`), beforePid, 'Foreground/background test unexpectedly recreated the process')
-    await until(() => read('stage9-lifecycle.json')?.at(-1)?.state === 'active', 'full-app foreground AppState')
+    const active = await waitForAppState(hidden, 'active')
     const foreground = record('foreground-read', await command('lifecycle-inspect', input))
+    assert.deepEqual(foreground.lifecycle, active, 'AppState changed again before the foreground read')
     assertData(seed, foreground)
     assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
     shell('input keyevent KEYCODE_HOME')
     await sleep(500)
+    const beforeKill = await waitForAppState(active, 'background')
+    const stopped = record('background-before-kill', { pid: shell(`pidof ${pkg}`), lifecycle: beforeKill })
+    assert.equal(stopped.pid, beforePid, 'The process exited or changed before the requested stop')
     // Force-stop dispatches process death without an application SQLite close.
     // am kill is advisory and may leave the process alive on an OEM build.
     record('background-process-kill', shell(`am force-stop ${pkg}`))
