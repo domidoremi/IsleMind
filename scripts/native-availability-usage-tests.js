@@ -20,8 +20,10 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
-function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app', packageName = 'com.islemind.stage9' } = {}) {
+function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app', packageName = 'com.islemind.stage9', initialState = 'active' } = {}) {
   const presentations = [], routes = [], reads = [], writes = [], timers = new Map()
+  const lifecycleListeners = []
+  const appState = { currentState: initialState, addEventListener(name, work) { lifecycleListeners.push(work) } }
   let clock = 10, timerId = 0
   const native = {
     packageName, mode, runId: 'synthetic-usage-run',
@@ -29,7 +31,7 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
   }
   const imports = {
     react: {}, 'react/jsx-runtime': {},
-    'react-native': { AppState: { currentState: 'active', addEventListener() {} }, NativeModules: { Stage9: native } },
+    'react-native': { AppState: appState, NativeModules: { Stage9: native } },
     expo: { registerRootComponent() {} },
     'expo-file-system': {
       Paths: { document: 'synthetic://disposable-not-a-real-directory' },
@@ -72,6 +74,7 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
       })
     },
     setClock(value) { clock = value },
+    transition(state) { appState.currentState = state; for (const work of lifecycleListeners) work(state) },
     expire() {
       const [id, timeout] = [...timers.entries()].find(([, value]) => value.delay === 30000)
       timers.delete(id)
@@ -223,6 +226,70 @@ test('fixture preflight is excluded from the UI duration and a failed preflight 
   const result = await pending
   assert.equal(result.startAtMs, 80)
   assert.equal(result.endAtMs, 100)
+})
+
+for (const initialState of ['inactive', 'background', null]) {
+  test(`Usage observations starting in ${initialState} do not read fixtures or navigate`, async () => {
+    const f = fixture({ initialState }), rejected = assert.rejects(f.start(), /foreground/)
+    await flush()
+    if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
+    await rejected
+    assert.equal(f.reads.length, 0)
+    assert.equal(f.routes.length, 0)
+  })
+}
+
+test('background and foreground during preflight invalidate the attempt before UI measurement starts', async () => {
+  const preflight = deferred(), f = fixture({ preflight }), rejected = assert.rejects(f.start(), /interrupted/)
+  await flush()
+  f.transition('background')
+  f.transition('active')
+  preflight.resolve()
+  await flush()
+  if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
+  await rejected
+  assert.equal(f.routes.length, 0)
+  assert.equal(f.presentations.length, 0)
+  assert.equal(f.timers.size, 0)
+})
+
+for (const state of ['inactive', 'background']) {
+  test(`${state} interrupts a pending native reply without treating it as ordinary Usage latency`, async () => {
+    const f = fixture(), first = f.start(), rejected = assert.rejects(first, /interrupted/)
+    await flush()
+    f.commit()
+    f.transition(state)
+    await flush()
+    f.presentations[0].resolve(rendered)
+    await rejected
+    assert.equal(f.timers.size, 0)
+    f.transition('active')
+    const second = f.start()
+    await flush()
+    f.commit()
+    f.presentations[1].resolve(rendered)
+    const result = await second
+    assert.equal(result.lifecycleScope, 'uninterrupted-active-app')
+  })
+}
+
+test('a duplicate active event does not invalidate an uninterrupted Usage observation', async () => {
+  const f = fixture(), pending = f.start()
+  await flush()
+  f.transition('active')
+  f.commit()
+  f.presentations[0].resolve(rendered)
+  await pending
+  assert.equal(f.timers.size, 0)
+})
+
+test('a late ready callback in the interruption turn cannot dispatch a native presentation', async () => {
+  const f = fixture(), rejected = assert.rejects(f.start(), /interrupted/)
+  await flush()
+  f.transition('background')
+  f.commit()
+  await rejected
+  assert.equal(f.presentations.length, 0)
 })
 
 for (const input of [{ sampleId: '', expectedRecords: 1 }, { sampleId: 'a'.repeat(161), expectedRecords: 1 },
