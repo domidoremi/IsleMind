@@ -246,6 +246,32 @@ test('filters stream fragments, provider events, ordinary Chat and child runs bu
   } finally { await f.close() }
 })
 
+test('a missed foreground observation notifies the mounted page and cannot be retried behind the root', async () => {
+  const f = fixture(), failure = new Error('Synthetic foreground schedule read failed')
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(false)
+    const recovery = f.runtime.observationRecovery
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(recovery.needed()) })
+    f.time.now = firstDueAt
+    f.provider.get.mockRejectedValueOnce(failure)
+    await expect(f.runtime.setForeground(true)).rejects.toBe(failure)
+    await flush()
+    expect(changes).toEqual([true])
+    expect(f.onError).not.toHaveBeenCalled()
+    await f.runtime.setForeground(false)
+    await recovery.retry()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.timers).toHaveLength(0)
+    await f.runtime.setForeground(true)
+    await flush()
+    expect(changes).toEqual([true, false])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    unsubscribe()
+  } finally { await f.close() }
+})
+
 test('a durable plan edit returns its committed result even if the scheduling refresh fails', async () => {
   const f = fixture()
   try {

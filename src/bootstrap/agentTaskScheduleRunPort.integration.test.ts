@@ -343,6 +343,54 @@ test('background loss of a real admission reply remains uncertain and never rest
   }
 }, 10_000)
 
+test.each(['once', 'daily', 'weekly'] as const)(
+  'explicit refresh recovers a missed %s Harness failure and the next deadline without replay', async repeat => {
+    const f = await fixture('failed', false, repeat)
+    const failure = new Error('Synthetic schedule observation unavailable')
+    const reported = deferred<unknown>()
+    const provider = { get: jest.fn(async () => mockDatabase) }
+    const deadlines = new Set<number>()
+    const application = createAgentTaskScheduling({ provider,
+      tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: listener => agentTaskRuntime.subscribe(event => {
+        if (event.journalEntry.type === 'run.failed') provider.get.mockRejectedValueOnce(failure)
+        return listener(event)
+      }) },
+      clock: { now: () => dueAt }, ids: { next: prefix => prefix + '-observation' }, onError: reported.resolve,
+      setTimer(_callback, delay) { deadlines.add(delay); return { cancel() { deadlines.delete(delay) } } },
+    })
+    const recovery = application.observationRecovery
+    try {
+      await application.start(true)
+      await f.entered.promise
+      await application.refresh()
+      const [claim] = await f.claims()
+      expect(claim.state).toBe('running')
+      f.release.resolve(undefined)
+      expect((await f.waitForTerminal(claim.runId)).status).toBe('failed')
+      expect(await reported.promise).toBe(failure)
+      expect(recovery.needed()).toBe(true)
+      expect((await application.listLatestOccurrences({ planIds: [plan.id] }))[0].claim.state).toBe('running')
+      expect(deadlines.size).toBe(0)
+
+      await recovery.retry()
+      expect(recovery.needed()).toBe(false)
+      expect((await application.listLatestOccurrences({ planIds: [plan.id] }))[0].claim)
+        .toMatchObject({ id: claim.id, runId: claim.runId, state: 'failed' })
+      expect([...deadlines]).toEqual(repeat === 'once' ? [] : [86_400_000 * (repeat === 'daily' ? 1 : 7)])
+      provider.get.mockClear()
+      await recovery.retry()
+      await application.setForeground(false)
+      await recovery.retry()
+      application.stop()
+      await recovery.retry()
+      expect(provider.get).not.toHaveBeenCalled()
+      expect(deadlines.size).toBe(0)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).toHaveBeenCalledTimes(1)
+    } finally { application.stop(); await f.dispose() }
+  }, 10_000,
+)
+
 test('manual preparation drains before real SQLite reset without waiting for the accepted Harness completion', async () => {
   const f = await fixture()
   const preparing = deferred<void>(), prepare = deferred<void>()
