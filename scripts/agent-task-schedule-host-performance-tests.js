@@ -1,0 +1,60 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { SCHEMA, REPORT_PREFIX, collectScenarios } = require('./agent-task-schedule-host-performance')
+const { summarize } = require('./provider-performance-baseline')
+
+function fixture() {
+  return ['once', 'daily', 'weekly'].map(repeat => ({ schema: SCHEMA, repeat,
+    scope: 'host-synthetic-not-android', nativeQualified: false, samples: 30, warmups: 5, retainedTerminalClaims: 1000,
+    metrics: Object.fromEntries(['admission', 'settlement', 'recoveryObservation'].map(name => {
+      const latencySamplesMs = Array.from({ length: 30 }, (_, index) => index + 1)
+      return [name, { latencySamplesMs, ...summarize(latencySamplesMs) }]
+    })), memorySamples: Array.from({ length: 30 }, () => ({ rssBefore: 200, rssAfter: 220, heapUsedBefore: 100, heapUsedAfter: 120 })),
+    maxObservedRssBytes: 220, maxObservedHeapUsedBytes: 120,
+  }))
+}
+
+const output = scenarios => ['unrelated Jest output', ...scenarios.map(value => `    ${REPORT_PREFIX}${JSON.stringify(value)}`),
+  'Tests: 3 passed'].join('\n')
+
+test('extracts only explicit host records, preserves raw samples and returns a stable repeat order', () => {
+  const scenarios = fixture()
+  assert.deepEqual(collectScenarios(output([...scenarios].reverse())), scenarios)
+  assert.equal(collectScenarios(output(scenarios))[0].nativeQualified, false)
+})
+
+for (const name of ['missing', 'duplicate', 'unknown']) {
+  test(`rejects ${name} scenario inventory`, () => {
+    const scenarios = fixture()
+    if (name === 'missing') scenarios.pop()
+    else if (name === 'duplicate') scenarios[2] = scenarios[0]
+    else scenarios[2].repeat = 'monthly'
+    assert.throws(() => collectScenarios(output(scenarios)), /Missing or duplicate/)
+  })
+}
+
+for (const field of ['nativeQualified', 'samples', 'warmups', 'retainedTerminalClaims']) {
+  test(`rejects a forged or different ${field} condition`, () => {
+    const scenarios = fixture()
+    scenarios[0][field] = field === 'nativeQualified' ? true : 1
+    assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
+  })
+}
+
+for (const name of ['admission', 'settlement', 'recoveryObservation']) {
+  test(`rejects ${name} statistics that disagree with the raw samples`, () => {
+    const scenarios = fixture()
+    scenarios[0].metrics[name].p95Ms = 0
+    assert.throws(() => collectScenarios(output(scenarios)), /statistics do not match/)
+  })
+}
+
+for (const name of ['negative', 'missing sample', 'wrong maximum']) {
+  test(`rejects ${name} observed-memory records without treating endpoints as peaks`, () => {
+    const scenarios = fixture()
+    if (name === 'negative') scenarios[0].memorySamples[0].rssAfter = -1
+    else if (name === 'missing sample') scenarios[0].memorySamples.pop()
+    else scenarios[0].maxObservedHeapUsedBytes++
+    assert.throws(() => collectScenarios(output(scenarios)), /observed memory does not match/)
+  })
+}

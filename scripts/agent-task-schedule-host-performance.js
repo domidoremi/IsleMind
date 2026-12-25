@@ -1,0 +1,93 @@
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { createHash } = require('node:crypto')
+const { spawnSync } = require('node:child_process')
+const { summarize } = require('./provider-performance-baseline')
+
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v1'
+const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
+const repeats = ['once', 'daily', 'weekly']
+const root = path.resolve(__dirname, '..')
+const inputFiles = ['package.json', 'bun.lock', 'scripts/agent-task-schedule-host-performance.js',
+  'scripts/provider-performance-baseline.js', 'scripts/offline-provider-test-guard.js',
+  'src/bootstrap/agentTaskScheduleRunPort.integration.test.ts', 'src/bootstrap/agentTaskRuntime.ts',
+  'src/bootstrap/agentTaskScheduleRunPort.ts', 'src/modules/tasks/application/agentTaskScheduler.ts',
+  'src/modules/tasks/adapters/sqliteAgentTaskExecutionPlanRepository.ts',
+  'src/modules/tasks/adapters/sqliteAgentTaskScheduleStore.ts', 'src/modules/assistant-runtime/runtime.ts',
+  'src/modules/assistant-runtime/agentDefinition.ts', 'src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts',
+  'src/platform/storage/expoSqliteDatabase.ts']
+
+function collectScenarios(output) {
+  const scenarios = output.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith(REPORT_PREFIX))
+    .map(line => JSON.parse(line.slice(REPORT_PREFIX.length)))
+  if (scenarios.length !== repeats.length || new Set(scenarios.map(value => value.repeat)).size !== repeats.length
+    || repeats.some(repeat => !scenarios.some(value => value.repeat === repeat))) throw new Error('Missing or duplicate schedule host scenarios')
+  for (const scenario of scenarios) {
+    if (scenario.schema !== SCHEMA || scenario.scope !== 'host-synthetic-not-android' || scenario.nativeQualified !== false
+      || scenario.samples !== 30 || scenario.warmups !== 5 || scenario.retainedTerminalClaims !== 1000) {
+      throw new Error('Unknown schedule host measurement conditions')
+    }
+    for (const name of ['admission', 'settlement', 'recoveryObservation']) {
+      const metric = scenario.metrics?.[name], measured = summarize(metric?.latencySamplesMs)
+      if (measured.count !== scenario.samples || metric.count !== measured.count || metric.p50Ms !== measured.p50Ms
+        || metric.p95Ms !== measured.p95Ms) throw new Error('Schedule host statistics do not match raw samples')
+    }
+    if (!Array.isArray(scenario.memorySamples) || scenario.memorySamples.length !== scenario.samples
+      || scenario.memorySamples.some(value => ['rssBefore', 'rssAfter', 'heapUsedBefore', 'heapUsedAfter']
+        .some(field => !Number.isFinite(value?.[field]) || value[field] < 0))
+      || scenario.maxObservedRssBytes !== Math.max(...scenario.memorySamples.flatMap(value => [value.rssBefore, value.rssAfter]))
+      || scenario.maxObservedHeapUsedBytes !== Math.max(...scenario.memorySamples.flatMap(value => [value.heapUsedBefore, value.heapUsedAfter]))) {
+      throw new Error('Schedule host observed memory does not match raw samples')
+    }
+  }
+  return repeats.map(repeat => scenarios.find(value => value.repeat === repeat))
+}
+
+function fingerprints() {
+  return Object.fromEntries(inputFiles.map(file => [file,
+    createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex')]))
+}
+
+function runHostBenchmark() {
+  require('./offline-provider-test-guard')
+  const before = fingerprints()
+  const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true })
+  if (revision.error || revision.status !== 0) throw revision.error ?? new Error(revision.stderr)
+  const mapper = { ...require('../package.json').jest.moduleNameMapper,
+    '^animal-island-ui-rn$': require.resolve('animal-island-ui-rn'),
+    '^animal-island-ui-rn/theme$': require.resolve('animal-island-ui-rn/theme') }
+  const child = spawnSync(process.execPath, ['--expose-gc', '--require', './scripts/offline-provider-test-guard.js',
+    './node_modules/jest/bin/jest.js', '--runInBand', '--runTestsByPath',
+    'src/bootstrap/agentTaskScheduleRunPort.integration.test.ts', '--testNamePattern', 'host-only durable schedule',
+    '--moduleNameMapper', JSON.stringify(mapper), '--colors=false'], {
+    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, ISLEMIND_SCHEDULE_HOST_PERFORMANCE: '1', FORCE_COLOR: '0' },
+  })
+  if (child.error || child.status !== 0) throw child.error ?? new Error(`Schedule host benchmark failed (${child.status}):\n${child.stderr}`)
+  const scenarios = collectScenarios(`${child.stdout}\n${child.stderr}`)
+  if (JSON.stringify(before) !== JSON.stringify(fingerprints())) throw new Error('Schedule benchmark inputs changed during measurement')
+  return { schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
+    measuredAt: new Date().toISOString(), sourceRevision: revision.stdout.trim(), inputFingerprints: before,
+    environment: { platform: process.platform, arch: process.arch, osRelease: os.release(), nodeVersion: process.version,
+      sqliteVersion: process.versions.sqlite, cpuModel: os.cpus()[0]?.model, cpuCount: os.cpus().length },
+    conditions: { timer: 'performance.now', samples: 30, excludedWarmups: 5, retainedTerminalClaims: 1000,
+      repository: { driver: 'node:sqlite', journalMode: 'WAL', synchronous: 'FULL', fixture: 'fresh disposable database per sample' },
+      preparation: 'synthetic conversation, settings, context and one immediate provider turn; no user data or network',
+      admission: 'scheduler tick through the public launcher and durable Harness admission',
+      settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',
+      recoveryObservation: 'terminal occurrence observation after SQLite reopen; reopen/coordinator creation excluded, first claim-store initialization checks included',
+      setup: 'module load, initial migrations/history seeding and fixture cleanup excluded from initial admission/settlement; scheduling clock fixed at dueAt',
+      memorySampling: 'Node/Jest process.memoryUsage before admission and after recovery, including intervening reopen/initialization; endpoints, not stage memory or peaks',
+      sourceIdentity: 'HEAD and listed input digests; not a complete dependency graph or whole-worktree identity',
+      hostLoad: 'uncontrolled; no historical comparison, Android/Hermes/frame/thermal or native qualification' }, scenarios }
+}
+
+if (require.main === module) {
+  try {
+    if (process.argv.length !== 2) throw new Error('Schedule host benchmark takes no arguments and writes no report files')
+    console.log(JSON.stringify(runHostBenchmark()))
+  } catch (error) { console.error(error); process.exitCode = 1 }
+}
+
+module.exports = { SCHEMA, REPORT_PREFIX, collectScenarios, runHostBenchmark }
