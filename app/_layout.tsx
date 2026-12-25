@@ -7,7 +7,7 @@ import type { ErrorBoundaryProps, NativeStackNavigationOptions } from 'expo-rout
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { router, Stack, useGlobalSearchParams } from 'expo-router'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
-import { AppState, Platform, View } from 'react-native'
+import { Platform, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useTranslation } from 'react-i18next'
@@ -18,6 +18,7 @@ import { AppStatusSurface } from '@/components/ui/AppStatusSurface'
 import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import { useBootstrap } from '@/hooks/useBootstrap'
 import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
+import { useAssistantExecutionVisibility } from '@/hooks/useAssistantExecutionVisibility'
 import { useActionFeedback } from '@/hooks/useActionFeedback'
 import { useModelsDevSync } from '@/hooks/useModelsDevSync'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -61,13 +62,7 @@ export default function RootLayout() {
   const fontsReady = useAppFontsReady()
   const appReady = boot.ready && fontsReady
   const updateActivityTouchHandlers = useAppUpdateActivityBridge({ ready: appReady, execution: assistantExecutionHost })
-  useEffect(() => {
-    if (!boot.ready || Platform.OS !== 'android') return
-    assistantExecutionHost.start()
-    assistantExecutionHost.setVisible(AppState.currentState === 'active')
-    const listener = AppState.addEventListener('change', (state) => assistantExecutionHost.setVisible(state === 'active'))
-    return () => { listener.remove(); assistantExecutionHost.stop() }
-  }, [boot.ready])
+  useAssistantExecutionVisibility(boot.ready)
   const { canonicalThemeId, colors, design, mode, themeMode, themeAccent, backgroundEnvironment } = useAppTheme()
   const { t } = useTranslation()
   const params = useGlobalSearchParams<{ qaUpdateNotice?: string | string[] }>()

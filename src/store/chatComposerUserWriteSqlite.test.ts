@@ -94,6 +94,8 @@ async function openSqliteFixture(rejectFirst: boolean, databasePath = ':memory:'
   const previous = useChatStore.getState()
   useChatStore.setState({ conversations: [chat], draftConversationIds: new Set(), currentId: chat.id, error: null })
   jest.mocked(dispatchConversationMessageRuntime).mockClear()
+  jest.mocked(getLatestConversationResponseRunRuntime).mockClear()
+  jest.mocked(startConversationReplyAfterHistoryProjectionRuntime).mockClear()
   return {
     chat, firstId, started: started.promise, resume: resume.resolve,
     async reopen() {
@@ -112,7 +114,7 @@ async function openSqliteFixture(rejectFirst: boolean, databasePath = ':memory:'
   }
 }
 
-it('recovers a checkpoint without restarting the reply after reopening SQLite twice', async () => {
+it.each([false, true])('recovers the last checkpoint without restarting the reply after reopening SQLite twice (background: %s)', async background => {
   const directory = mkdtempSync(join(tmpdir(), 'islemind-reply-recovery-'))
   const path = join(directory, 'reply.db')
   const { chat, reopen, close } = await openSqliteFixture(false, path)
@@ -126,9 +128,14 @@ it('recovers a checkpoint without restarting the reply after reopening SQLite tw
     streaming.appendContent(chat.id, 'reply', '已保存 🚀')
     jest.advanceTimersByTime(420)
     await loadConversationRecord(chat.id)
-    streaming.appendContent(chat.id, 'reply', ' not yet saved')
+    streaming.appendContent(chat.id, 'reply', '尾段')
+    if (background) {
+      streaming.checkpointStreamingText(chat.id, 'reply')
+      await loadConversationRecord(chat.id)
+    }
     await reopen()
-    const checkpoint = { id: 'reply', content: '已保存 🚀', responseText: '已保存 🚀' }
+    const content = background ? '已保存 🚀尾段' : '已保存 🚀'
+    const checkpoint = { id: 'reply', content, responseText: content }
     expect(useChatStore.getState().conversations[0].messages[1]).toMatchObject({ ...checkpoint, status: 'streaming' })
 
     // An unavailable runtime is not evidence that the message has no owner.
