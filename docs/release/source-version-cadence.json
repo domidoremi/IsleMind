@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.369",
-  "sourceAndroidVersionCode": 494,
-  "includedThroughCommit": "c564fc644aa201284fabcfa212d8bd82591791c8",
+  "sourceVersion": "1.1.370",
+  "sourceAndroidVersionCode": 495,
+  "includedThroughCommit": "5e98253f4c033cc90c0de5d7dbcdb47b167da191",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.368",
-    "previousVersionCommit": "3d2ea92e35120846e4537be247ab5b4fac61ac37",
-    "previousIncludedThroughCommit": "6becaaf5b3742befbe9aafa81dfe820d9e917cbd",
+    "previousVersion": "1.1.369",
+    "previousVersionCommit": "f04264bb16610485f7e79746961b03eb41d00b42",
+    "previousIncludedThroughCommit": "c564fc644aa201284fabcfa212d8bd82591791c8",
     "verifiedLatestPushes": [
-      "1f071edf8a93e82a463d5d0c72052823d4676709",
-      "9d703ae0542bd6ac4bfc7a4a9befc1123af571b2",
-      "c564fc644aa201284fabcfa212d8bd82591791c8"
+      "8ea46a2848239ca7fda720ee473b4b533a133582",
+      "cb80b41fe0a2387af4903e5fe1f9c697cd342f1d",
+      "f95f5d5b25b0dd7162bd07577ae16e1cf3fce54c",
+      "5e98253f4c033cc90c0de5d7dbcdb47b167da191"
     ],
-    "checkpointReason": "用户可能在备份导出成功后清除原数据，直到恢复才发现文件过大。以最终 JSON 的 UTF-8 大小判断，超限时保留原文并提示仅供存档，区分可分批导出的分类与私密酒馆，保留下载、分享失败和隐私审计提示。该数据恢复风险值得独立升补丁版本；同时纳入 Android 切后台时的流式回复保存。导入与传输 62 项、设置界面 223 项、投影与重置 47 项、后台回复与 SQLite 23 项通过，另已验证导入恢复、负载和 Agent 传输。64 MiB 前后各 1 字节及等值、三语插值、TypeScript、架构契约、14 项边界、模块和依赖环检查通过。真机、实际浏览器下载与进程被系统终止还没验证。只更新源码身份，不更改 APK 候选。"
+    "checkpointReason": "附件与录音转写在文件大小查询挂起时无法及时结束取消操作，影响聊天输入和重试，值得升补丁版本。两条路径均停止等待元数据，保留内容读取和转换的文件使用边界，不承诺中止原生查询。14 项新增回归在旧实现超时，修复后附件、压缩与导入 245 项、语音和根布局 216 项、聊天存储 20 项通过。并纳入流式回复重复阶段处理优化。TypeScript、架构契约、14 项边界、模块和依赖环检查通过。实际相机、录音、文件系统和真机连续生成还没验证。只更新源码身份，不更改 APK 候选。"
   },
   "lastPublication": {
     "date": "2026-12-26",

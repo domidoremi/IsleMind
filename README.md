@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.369.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.370.md)
 
 ### What’s new in the source
 
+- IsleMind does less repeated work on chat history while a reply streams in.
+- Cancelling an attachment or a voice transcription no longer waits for the file size check to finish.
 - If a backup exceeds 64 MiB, IsleMind warns that you cannot restore it directly and reminds you to keep the original data.
 - On Android, replies in progress are saved when the app goes into the background, and later text can still be saved.
 - On Android, keep your next draft when switching chats right after sending or queuing a message.
-- Streaming replies save periodically and keep emoji intact as text appears.
-- Pending schedules recover when you return to the app after a startup failure.
 
 ## Documentation
 
