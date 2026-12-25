@@ -195,7 +195,7 @@ async function restoreLocalAudioMode(recorder: LocalAudioRecorder): Promise<void
 export async function transcribeLocalAudio(uri: string, provider?: AIProvider | null, signal?: AbortSignal): Promise<string> {
   if (Platform.OS === 'web') throw new Error('Web audio transcription is unsupported')
   throwIfTranscriptionAborted(signal)
-  await assertImportFileSizeByUri(uri, { limitBytes: MAX_IMPORT_TEXT_FILE_BYTES })
+  await assertImportFileSizeByUri(uri, { limitBytes: MAX_IMPORT_TEXT_FILE_BYTES, signal })
   throwIfTranscriptionAborted(signal)
   const settings = useSettingsStore.getState().settings
   const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider({ signal })

@@ -6,6 +6,7 @@ const mockFiles = new Set<string>()
 const mockDelete = jest.fn(async (uri: string) => { mockFiles.delete(uri) })
 const mockSetAudioMode = jest.fn(async (_mode: unknown): Promise<void> => undefined)
 const mockRead = jest.fn(async () => 'AQID')
+const mockGetInfo = jest.fn(async () => ({ exists: true, size: 3 }))
 const mockTranscribe = jest.fn(async () => 'Offline transcript')
 let mockPrepareResult: Promise<void> | undefined
 let mockStopResult: Promise<unknown> | undefined
@@ -23,7 +24,7 @@ jest.mock('expo-audio', () => ({
 jest.mock('expo-file-system/legacy', () => ({
   EncodingType: { Base64: 'base64' },
   deleteAsync: (uri: string) => mockDelete(uri),
-  getInfoAsync: async () => ({ exists: true, size: 3 }),
+  getInfoAsync: () => mockGetInfo(),
   readAsStringAsync: (...args: unknown[]) => mockRead(...args as []),
 }))
 jest.mock('expo-speech', () => ({}))
@@ -145,6 +146,34 @@ it('keeps an Android stop failure out of transcription and allows a new recordin
     expect(view.result.current.state.phase).toBe('success')
     expect(onTranscript).toHaveBeenCalledWith('Offline transcript')
   } finally {
+    await view.unmount()
+  }
+})
+
+it('settles a cancelled stop before recording metadata returns and leaves the retry intact', async () => {
+  const metadata = deferred()
+  mockGetInfo.mockImplementationOnce(async () => { await metadata.promise; return { exists: true, size: 3 } })
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  await act(() => view.result.current.begin())
+  let stopping!: Promise<void>
+  await act(() => { stopping = view.result.current.stop() })
+  expect(mockGetInfo).toHaveBeenCalledTimes(1)
+
+  try {
+    await act(() => view.result.current.cancel())
+    await stopping
+    expect(mockFiles.has(recordingUri)).toBe(false)
+    await act(() => view.result.current.retry())
+    await act(async () => { metadata.resolve(); await metadata.promise })
+    expect(view.result.current.state.phase).toBe('recording')
+    expect(mockFiles.has(recordingUri)).toBe(true)
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockTranscribe).not.toHaveBeenCalled()
+    expect(onTranscript).not.toHaveBeenCalled()
+  } finally {
+    metadata.resolve()
     await view.unmount()
   }
 })
