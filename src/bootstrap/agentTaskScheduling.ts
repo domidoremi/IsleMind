@@ -111,6 +111,16 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now() })
     },
     list: plans.list,
+    observationRecovery: {
+      needed: lifecycle.hasFailedObservation,
+      async retry() {
+        // The mounted root still owns admission. Never create a driver here or
+        // turn routine page reads into scheduling events.
+        if (!lifecycle.hasFailedObservation()) return
+        try { await lifecycle.refresh() }
+        catch (error) { report(error); throw error }
+      },
+    },
     listLatestOccurrences: ((input) => input.planIds.length === 0 ? Promise.resolve([]) : lifecycle.trackMutation(async () => {
       // A first read may initialize the schema; reset must wait for that physical
       // work too. Inspection never starts the driver or acquires a dispatch lease.
@@ -125,7 +135,15 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       return lifecycle.start(foreground)
     },
     shouldRetryStart: lifecycle.shouldRetryStart,
-    setForeground: lifecycle.setForeground,
+    async setForeground(value: boolean) {
+      try { await lifecycle.setForeground(value) }
+      catch (error) {
+        // The root reports the error. A still-focused list also needs to know
+        // that returning to foreground failed to refresh its observations.
+        if (lifecycle.hasFailedObservation()) publish()
+        throw error
+      }
+    },
     refresh: lifecycle.refresh,
     stop() {
       lifecycle.stop()

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { assertQualificationStartupReady, assertQualificationAppStateTransition,
   qualificationProfile } = require('./native-availability-qualification')
-const { measureNativeInterval } = require('./provider-native-performance-measurements')
+const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
 const WARM_START_TIMEOUT_MS = 30_000
 
 function assertForeground(shell, pkg) {
@@ -35,15 +35,13 @@ async function collectColdStartup({ runId, shell, waitForStartup, record }) {
   const { clock, pid, uptimeMs, processElapsedMs, activityElapsedMs, memorySampleIntervalMs, memorySamples } = value
   assert.equal(shell(`pidof ${pkg}`), String(pid), 'Cold launch process changed')
   assertForeground(shell, pkg)
-  assert(Number.isSafeInteger(memorySampleIntervalMs) && memorySampleIntervalMs > 0, 'Missing startup PSS interval')
+  assert.equal(memorySampleIntervalMs, androidPss.memorySampleIntervalMs, 'Unexpected startup PSS interval')
   const sample = { scenario: 'cold-start', runId, sampleId: 'cold-' + runId, pidBefore: null, pidAfter: pid,
     start: { clock, phase: 'process-start', atMs: uptimeMs - processElapsedMs },
     end: { clock, phase: value.startupPhase, atMs: uptimeMs },
-    memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
-    memorySampleIntervalMs, memorySamples }
+    ...androidPss, memorySamples }
   const result = summarizeStartup(sample)
-  assert(memorySamples.every(point => Number.isSafeInteger(point.atMs) && point.atMs >= uptimeMs - activityElapsedMs),
-    'Startup PSS sampling cannot precede activity creation or use fractional uptime')
+  assert(memorySamples[0].atMs >= uptimeMs - activityElapsedMs, 'Startup PSS sampling cannot precede activity creation')
   return result
 }
 
@@ -96,14 +94,12 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
     && uptimeMs - activityElapsedMs <= startup.uptimeMs
     && armed.armedAtMs <= resumeUptimeMs && resumeUptimeMs <= uptimeMs
     && uptimeMs - armed.armedAtMs < WARM_START_TIMEOUT_MS, 'Invalid or expired warm-start native timing')
-  assert(Number.isSafeInteger(memorySampleIntervalMs) && memorySampleIntervalMs > 0, 'Missing warm-start PSS interval')
+  assert.equal(memorySampleIntervalMs, androidPss.memorySampleIntervalMs, 'Unexpected warm-start PSS interval')
   const sample = { scenario: 'warm-start', runId, sampleId, pidBefore: Number(before), pidAfter: pid,
     start: { clock, phase: 'foreground-resume', atMs: resumeUptimeMs },
     end: { clock, phase: 'root-navigation-presented', atMs: uptimeMs },
-    memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
-    memorySampleIntervalMs, memorySamples }
+    ...androidPss, memorySamples }
   const result = summarizeStartup(sample)
-  assert(memorySamples.every(point => Number.isSafeInteger(point.atMs)), 'Warm-start PSS needs integer native uptime')
   assert.equal(shell(`pidof ${pkg}`), before, 'Warm start process changed after presentation')
   assertForeground(shell, pkg)
   return result

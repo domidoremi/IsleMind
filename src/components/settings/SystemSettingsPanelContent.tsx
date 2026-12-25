@@ -47,14 +47,14 @@ import { encodeConversationRouteParam } from '@/presentation/app-shell/conversat
 import { useSettingsStore } from '@/store/settingsStore'
 import { ConversationRepositoryDataError } from '@/modules/conversations'
 import { UsageRecordRepositoryDataError } from '@/modules/diagnostics'
-import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
+import { MAX_PORTABLE_DATA_IMPORT_BYTES, PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
 import { MAX_TAVERN_WORKSPACE_LINKS, MAX_TAVERN_WORKSPACE_SCOPES } from '@/modules/workspaces'
 import {
   clearPortableApplicationData,
   exportPortableDataToJsonFile,
   importPortableDataFromJsonFile,
 } from '@/presentation/features/settings/portableDataCommand'
-import { formatImportSizeLimit, MAX_IMPORT_JSON_FILE_BYTES } from '@/platform/native/boundedImportFile'
+import { formatImportSizeLimit } from '@/platform/native/boundedImportFile'
 import { isGooglePlayDistribution, openGooglePlayListing } from '@/platform/native/appDistribution'
 import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { useIsleDialog } from '@/components/ui/isle'
@@ -556,21 +556,27 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       return
     }
     if (signal.aborted) return
-    const tavernAudit = summarizeTavernExportAudit(result)
-    const tavernAuditMessage = tavernAudit.hidden || tavernAudit.privatePending || tavernAudit.pending
-      ? `\n\n${t('settings.exportTavernAuditNotice', tavernAudit)}`
-      : ''
+    const messages: string[] = []
+    if (result.importLimitExceeded) {
+      messages.push(backupOverImportLimitMessage(t))
+      const canSplit = options.selection?.mode !== 'selective' || (options.selection.categories?.length ?? 0) > 1
+      if (!options.tavern && canSplit) messages.push(t('settings.exportFewerCategories'))
+    }
     const uri = result.publicUri ?? result.uri
     const browserDownload = uri.startsWith('blob:')
-    const message = browserDownload
+    messages.push(browserDownload
       ? t('settings.exportBrowserReadyMessage')
       : result.sharingFailed
         ? t('settings.exportDownloadsWithoutSharing')
-        : t('settings.exportDoneMessage', { uri })
+        : t('settings.exportDoneMessage', { uri }))
+    const tavernAudit = summarizeTavernExportAudit(result)
+    if (tavernAudit.hidden || tavernAudit.privatePending || tavernAudit.pending) {
+      messages.push(t('settings.exportTavernAuditNotice', tavernAudit))
+    }
     dialog.notice({
-      title: t(browserDownload ? 'settings.exportReady' : 'settings.exportDone'),
-      message: `${message}${tavernAuditMessage}`,
-      tone: result.sharingFailed ? 'amber' : 'mint',
+      title: t(result.importLimitExceeded ? 'settings.exportArchiveOnly' : browserDownload ? 'settings.exportReady' : 'settings.exportDone'),
+      message: messages.join('\n\n'),
+      tone: result.importLimitExceeded || result.sharingFailed ? 'amber' : 'mint',
     })
   }
 
@@ -2558,13 +2564,15 @@ function runtimeRepairTaskIconName(kind: RuntimeRepairTask['target']['kind']) {
   }
 }
 
+function backupOverImportLimitMessage(t: ReturnType<typeof useTranslation>['t']): string {
+  return t('settings.backupOverImportLimit', { limit: formatImportSizeLimit(MAX_PORTABLE_DATA_IMPORT_BYTES) })
+}
+
 function importResultMessage(
   result: Awaited<ReturnType<typeof importPortableDataFromJsonFile>>,
   t: ReturnType<typeof useTranslation>['t']
 ): string {
-  if (!result.ok && result.reason === 'file_too_large') {
-    return `${t('error.fileTooLarge')} (${formatImportSizeLimit(MAX_IMPORT_JSON_FILE_BYTES)})`
-  }
+  if (!result.ok && result.reason === 'file_too_large') return backupOverImportLimitMessage(t)
   if (!result.ok && result.reason === 'picker_failed') return t('settings.importPickerFailedMessage')
   if (!result.ok && result.reason === 'read_failed') return t('settings.importReadFailedMessage')
   if (!result.ok && result.reason === 'invalid_json') return t('settings.importInvalidJsonMessage')

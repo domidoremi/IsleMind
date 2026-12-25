@@ -55,6 +55,7 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
   const unsubscribe = jest.fn()
   const mocks = {
     newPlanId: jest.fn(() => 'must-not-create'),
+    observationRecovery: { needed: jest.fn(() => false), retry: jest.fn(async () => {}) },
     create: jest.fn(async (): Promise<AgentTaskExecutionPlan> => { throw new Error('Not a creation surface') }),
     list: jest.fn(async (options: Parameters<AgentTaskSchedulePort['list']>[0]): Promise<readonly AgentTaskExecutionPlan[]> => plans
       .filter(row => row.conversationId === options.conversationId && (!options.afterId || row.id > options.afterId))
@@ -164,6 +165,61 @@ it.each([
   await view.findByText('Saved research request')
   expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
   if (reason) expect(view.getByText(`agentSchedules.reason.${reason}`)).toBeTruthy()
+})
+
+it('keeps failed observations stale across reads until explicit refresh reconciles the same run', async () => {
+  const fx = fixture(), open = jest.fn(), applying = deferred<void>()
+  const recovery = fx.mocks.observationRecovery
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  await view.findByText('agentSchedules.state.accepted')
+  recovery.needed.mockReturnValue(true)
+  await act(async () => fx.emit())
+  await view.findByText('agentSchedules.stale')
+  expect(view.getByTestId('agent-task-schedule-toggle-plan-a')).toBeEnabled()
+  expect(recovery.retry).not.toHaveBeenCalled()
+
+  recovery.retry.mockImplementationOnce(async () => {
+    await applying.promise
+    fx.replace([plan()], [snapshot(plan(), { state: 'failed' })])
+    recovery.needed.mockReturnValue(false)
+    fx.emit()
+  })
+  const press = view.getByTestId('agent-task-schedules-refresh').props.onPress
+  await act(async () => { press(); press() })
+  expect(recovery.retry).toHaveBeenCalledTimes(1)
+  expect(fx.mocks.list).toHaveBeenCalledTimes(2)
+  expect(view.getByText('agentSchedules.state.accepted')).toBeTruthy()
+  await act(async () => applying.resolve())
+  await view.findByText('agentTasks.status.failed')
+  expect(view.queryByText('agentSchedules.stale')).toBeNull()
+  expect(fx.mocks.list).toHaveBeenCalledTimes(3)
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
+  expect(open).toHaveBeenCalledWith('run-plan-a')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(recovery.retry).toHaveBeenCalledTimes(1)
+})
+
+it('does not loop on another observation failure or publish a late retry into a different conversation', async () => {
+  const fx = fixture(), recovery = fx.mocks.observationRecovery
+  const late = deferred<void>()
+  recovery.needed.mockReturnValue(true)
+  recovery.retry.mockImplementationOnce(async () => { fx.emit(); throw new Error('Still unavailable') })
+    .mockImplementationOnce(() => late.promise)
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={() => {}} />)
+  await view.findByText('agentSchedules.stale')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(view.getByText('agentSchedules.stale')).toBeTruthy()
+  expect(view.getByText('agentSchedules.state.accepted')).toBeTruthy()
+  expect(recovery.retry).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(recovery.retry).toHaveBeenCalledTimes(2)
+  const current = fixture([plan({ id: 'other', conversationId: 'chat-b', text: 'Other plan' })], [])
+  await view.rerender(<AgentTaskSchedules port={current.port} conversationId="chat-b" onOpenRun={() => {}} />)
+  await view.findByText('Other plan')
+  await act(async () => late.resolve())
+  expect(fx.mocks.list).toHaveBeenCalledTimes(2)
+  expect(view.queryByText('agentSchedules.stale')).toBeNull()
+  expect(view.queryByText('agentSchedules.state.accepted')).toBeNull()
 })
 
 it.each(['list', 'latest'] as const)('retains the whole last page after a failed %s refresh, then recovers explicitly', async stage => {

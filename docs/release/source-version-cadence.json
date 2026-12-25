@@ -17,27 +17,28 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.367",
-  "sourceAndroidVersionCode": 492,
-  "includedThroughCommit": "a9b113eb1775cfa82d55feb67150e3dcb1d7fda2",
+  "sourceVersion": "1.1.370",
+  "sourceAndroidVersionCode": 495,
+  "includedThroughCommit": "5e98253f4c033cc90c0de5d7dbcdb47b167da191",
   "lastUpdate": {
-    "date": "2026-12-25",
-    "previousVersion": "1.1.366",
-    "previousVersionCommit": "050a71c5e7530b0775fa06bef2ae92ad292587b9",
-    "previousIncludedThroughCommit": "05b474bd417893fc36784d34476fca96692111ca",
+    "date": "2026-12-26",
+    "previousVersion": "1.1.369",
+    "previousVersionCommit": "f04264bb16610485f7e79746961b03eb41d00b42",
+    "previousIncludedThroughCommit": "c564fc644aa201284fabcfa212d8bd82591791c8",
     "verifiedLatestPushes": [
-      "9908695d524544a076d273269720103054fd3d10",
-      "1ee924c55784ed35f350a42a916f9be2823a3f12",
-      "a9b113eb1775cfa82d55feb67150e3dcb1d7fda2"
+      "8ea46a2848239ca7fda720ee473b4b533a133582",
+      "cb80b41fe0a2387af4903e5fe1f9c697cd342f1d",
+      "f95f5d5b25b0dd7162bd07577ae16e1cf3fce54c",
+      "5e98253f4c033cc90c0de5d7dbcdb47b167da191"
     ],
-    "checkpointReason": "本次增量形成用户可操作的定时任务入口：从来源对话明确创建一次、每天、每周计划，绑定保存的 Agent 修订并默认只读分析；查看最近持久化执行状态和失败原因、停用计划及打开任务结果。保存回复未确认时使用原计划 ID 核对，不重置已消耗的一次性游标。仅在前台启动，不唤醒应用、不自动继续暂停或待确认任务，也不将旧文字提醒自动升级为执行计划。计划读取纳入数据重置等待屏障，成功后通知列表刷新。任务界面、离页保护、日期解析、SQLite 调度接线与重置共 278 项定向测试通过。真实公共启动链路、Harness 与 Node SQLite 集成 7/7 通过，覆盖一次性成功/失败及丢失启动回复、每天/每周等待结算与跳过漏期、数据库重开后不重放已完成运行；Provider 与应用准备绑定使用合成替代，不是原生进程中断验收。TypeScript、14 项当前架构契约、模块边界和依赖环检查通过，源码/Expo/版本检查点与三语说明同步及版本契约 22/22 通过。这些检查不等于全仓功能、原生或真实模型验收。当前真机与模拟器均未取得应用 APK 路径或 PID，默认 debug APK 不存在；新的原生恢复、真实模型/RAG 与设备性能还没验证。此可见功能按渐进补丁策略从 1.1.366 / 491 升至 1.1.367 / 492，仅更新源码身份与说明，不构建或发布 APK，不创建 Tag 或 Release，APK 候选及既有发布身份保持不变。"
+    "checkpointReason": "附件与录音转写在文件大小查询挂起时无法及时结束取消操作，影响聊天输入和重试，值得升补丁版本。两条路径均停止等待元数据，保留内容读取和转换的文件使用边界，不承诺中止原生查询。14 项新增回归在旧实现超时，修复后附件、压缩与导入 245 项、语音和根布局 216 项、聊天存储 20 项通过。并纳入流式回复重复阶段处理优化。TypeScript、架构契约、14 项边界、模块和依赖环检查通过。实际相机、录音、文件系统和真机连续生成还没验证。只更新源码身份，不更改 APK 候选。"
   },
   "lastPublication": {
-    "date": "2026-12-21",
-    "tag": "v1.1.355",
-    "sourceCommit": "4b40fc82c2b09c0fb8d1a55361fc6964d508d5a6",
-    "publishedAt": "2026-12-21T14:22:39Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.355"
+    "date": "2026-12-26",
+    "tag": "v1.1.370",
+    "sourceCommit": "9ae6199933394d8f9179d7e411209dc1f2f3b61f",
+    "publishedAt": "2026-12-25T23:20:29Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.370"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",

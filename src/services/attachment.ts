@@ -21,8 +21,8 @@ function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-async function assertFileSize(uri: string, size?: number): Promise<number> {
-  return (await assertImportFileSizeByUri(uri, { size, limitBytes: MAX_IMPORT_TEXT_FILE_BYTES })) ?? 0
+function assertFileSize(uri: string, size: number | undefined, signal?: AbortSignal) {
+  return assertImportFileSizeByUri(uri, { size, limitBytes: MAX_IMPORT_TEXT_FILE_BYTES, signal })
 }
 
 function getAttachmentType(mimeType: string): AttachmentType {
@@ -34,7 +34,7 @@ function getAttachmentType(mimeType: string): AttachmentType {
 
 async function readNativeAttachmentFile(uri: string, declaredSize?: number, signal?: AbortSignal): Promise<{ size: number; base64: string }> {
   throwIfAborted(signal)
-  await assertFileSize(uri, declaredSize)
+  await assertFileSize(uri, declaredSize, signal)
   throwIfAborted(signal)
   const base64 = await FileSystem.readAsStringAsync(uri, {
     encoding: FileSystem.EncodingType.Base64,
@@ -186,7 +186,7 @@ async function buildCompressedImageAttachment(
   let compressedUri: string | undefined
   try {
     throwIfAborted(signal)
-    await assertFileSize(asset.uri, asset.fileSize ?? undefined)
+    await assertFileSize(asset.uri, asset.fileSize ?? undefined, signal)
     throwIfAborted(signal)
 
     // 自动压缩图片

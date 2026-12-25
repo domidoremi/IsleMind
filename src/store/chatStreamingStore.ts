@@ -15,7 +15,10 @@ import {
   safeResponseLifecycleTraceSummary,
 } from '@/modules/conversations'
 
-type StreamingPersistHandle = ReturnType<typeof setTimeout>
+interface StreamingPersistHandle {
+  timer: ReturnType<typeof setTimeout>
+  checkpoint: () => void
+}
 
 const STREAMING_PERSIST_DELAY_MS = 420
 
@@ -29,6 +32,7 @@ interface StreamingState {
 
   setStreaming: (convId: string, msgId: string) => void
   appendContent: (convId: string, msgId: string, content: string) => void
+  checkpointStreamingText: (convId: string, msgId: string) => void
   resetContent: (convId: string, msgId: string, content?: string) => void
   upsertTrace: (convId: string, msgId: string, trace: ProcessTrace) => void
   getStreamingText: (convId: string, msgId: string) => string
@@ -74,9 +78,9 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
       // Keep the first deadline even if the provider never pauses between chunks.
       if (s.persistTimers.has(key)) return { streamingText }
       const revision = getConversationStoreRestoreRevision()
-      const timer = setTimeout(() => {
+      const checkpoint = () => {
         const current = get()
-        if (current.persistTimers.get(key) !== timer) return
+        if (current.persistTimers.get(key) !== handle) return
         const text = current.streamingText.get(key)
         const pending = new Map(current.persistTimers)
         pending.delete(key)
@@ -84,9 +88,10 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
         if (text && isConversationStoreRevisionCurrent(revision) && get().streamingText.get(key) === text) {
           useChatStore.getState().persistStreamingContentSnapshot(convId, msgId, text)
         }
-      }, STREAMING_PERSIST_DELAY_MS)
+      }
+      const handle = { timer: setTimeout(checkpoint, STREAMING_PERSIST_DELAY_MS), checkpoint }
       const persistTimers = new Map(s.persistTimers)
-      persistTimers.set(key, timer)
+      persistTimers.set(key, handle)
       return { streamingText, persistTimers }
     })
     // The first chunk immediately promotes the lifecycle. Its pending save can
@@ -94,9 +99,17 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
     useChatStore.getState().transitionMessageLifecycle(convId, msgId, 'generating')
   },
 
+  // Backgrounding can suspend JS timers, but a leased stream can keep appending.
+  checkpointStreamingText: (convId, msgId) => {
+    const handle = get().persistTimers.get(streamingKey(convId, msgId))
+    if (!handle) return
+    clearTimeout(handle.timer)
+    handle.checkpoint()
+  },
+
   resetContent: (convId: string, msgId: string, content = '') => {
     const key = streamingKey(convId, msgId)
-    const timer = get().persistTimers.get(key)
+    const timer = get().persistTimers.get(key)?.timer
     if (timer !== undefined) clearTimeout(timer)
     set((state) => {
       const streamingText = new Map(state.streamingText)
@@ -157,7 +170,7 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
     if (isCurrent && !isCurrent()) return
     const key = streamingKey(convId, msgId)
     const state = get()
-    const timer = state.persistTimers.get(key)
+    const timer = state.persistTimers.get(key)?.timer
     const text = state.streamingText.get(key)
     const traces = state.streamingTraces.get(key)
 
@@ -191,7 +204,7 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
   clearStreaming: (convId: string, msgId: string) => {
     const key = streamingKey(convId, msgId)
     const state = get()
-    const timer = state.persistTimers.get(key)
+    const timer = state.persistTimers.get(key)?.timer
 
     if (timer !== undefined) {
       clearTimeout(timer)
@@ -235,7 +248,7 @@ function clearStreamingEntriesMatching(
   const streamingTraces = new Map(state.streamingTraces)
   const persistTimers = new Map(state.persistTimers)
 
-  for (const [key, timer] of persistTimers) {
+  for (const [key, { timer }] of persistTimers) {
     if (!matches(key)) continue
     clearTimeout(timer)
     persistTimers.delete(key)

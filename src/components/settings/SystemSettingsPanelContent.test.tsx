@@ -66,7 +66,10 @@ jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ De
 const mockAppLanguageContext = createContext('zh-CN')
 const mockFocusContext = createContext(true)
 let mockShowLocalizedTime = false
-const mockTranslate = (key: string, values?: { time?: string }) => mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
+const mockTranslate = (key: string, values?: { time?: string; limit?: string }) => {
+  if (key === 'settings.backupOverImportLimit') return `${key}: ${values?.limit}`
+  return mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
+}
 const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilitySinkApiKey: mockReadObservabilityKey, setObservabilitySinkApiKey: mockWriteObservabilityKey, settings: {
   theme: 'dark', themeId: 'material', language: 'zh-CN', backgroundMotion: undefined as ThemeBackgroundMotion | undefined,
   neverRemindUpdates: false, ignoredApkUpdate: undefined as ApkUpdateIgnoreState | undefined, autoUpdateCheckEnabled: true,
@@ -1317,6 +1320,7 @@ it.each([
   ['selection_cancelled', 'settings.importCancelledMessage'],
   ['operation_cancelled', 'settings.importCancelledMessage'],
   ['invalid_json', 'settings.importInvalidJsonMessage'],
+  ['file_too_large', 'settings.backupOverImportLimit: 64 MiB'],
   ['preview_changed', 'settings.importPreviewChangedMessage'],
   ['workspace_limit_exceeded', 'settings.importWorkspaceLimitMessage'],
   ['workspace_link_limit_exceeded', 'settings.importWorkspaceLinkLimitMessage'],
@@ -1381,6 +1385,23 @@ it('reports a browser backup as generated without presenting an expiring blob UR
   expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeEnabled()
 })
 
+it.each([
+  [{ uri: 'blob:http://localhost/oversized' }, 'settings.exportBrowserReadyMessage'],
+  [{ uri: 'file:///app/backups.json', publicUri: 'content://media/downloads/42', sharingFailed: true }, 'settings.exportDownloadsWithoutSharing'],
+] as const)('warns before reporting delivery and privacy details for an oversized backup: %j', async (file, message) => {
+  mockExportData.mockResolvedValueOnce({ ...file, importLimitExceeded: true,
+    tavernSnapshotAudits: { review: { hiddenRelationshipMemoryOmitted: 1 } },
+  })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  const exportButton = screen.getByRole('button', { name: 'settings.exportJson' })
+  await fireEvent.press(exportButton)
+  expect(mockDialog.notice).toHaveBeenCalledWith({
+    title: 'settings.exportArchiveOnly', tone: 'amber',
+    message: ['settings.backupOverImportLimit: 64 MiB', 'settings.exportFewerCategories', message, 'settings.exportTavernAuditNotice'].join('\n\n'),
+  })
+  expect(exportButton).toBeEnabled()
+})
+
 it('returns keyboard focus to the browser export action after its result closes', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   const pendingDialogs = jest.spyOn(mockDialog, 'hasPendingDialogs').mockReturnValue(true)
@@ -1416,7 +1437,7 @@ it('returns keyboard focus to the browser export action after its result closes'
 })
 
 it('presents independently checked backup categories and exports only the checked categories', async () => {
-  mockExportData.mockResolvedValueOnce({ uri: 'blob:http://localhost/selected-backup' })
+  mockExportData.mockResolvedValueOnce({ uri: 'blob:http://localhost/selected-backup', importLimitExceeded: true })
   const screen = await render(<SystemSettingsPanelContent panel="data" />)
   await fireEvent.press(screen.getByTestId('settings-task-selected-export'))
   const editor = within(screen.getByTestId('settings-task-editor-selected-export'))
@@ -1432,6 +1453,10 @@ it('presents independently checked backup categories and exports only the checke
   expect(editor.getAllByRole('checkbox', { checked: true })).toHaveLength(1)
   await fireEvent.press(exportButton)
   expect(mockExportData).toHaveBeenCalledWith(expect.objectContaining({ selection: { mode: 'selective', categories: ['documents'] } }))
+  expect(mockDialog.notice).toHaveBeenCalledWith({
+    title: 'settings.exportArchiveOnly', tone: 'amber',
+    message: 'settings.backupOverImportLimit: 64 MiB\n\nsettings.exportBrowserReadyMessage',
+  })
 })
 
 it('reports the saved Downloads backup even when the system share sheet did not open', async () => {
@@ -1771,6 +1796,17 @@ describe('private export confirmation focus lifetime', () => {
     expect(mockDialog.toast).not.toHaveBeenCalled()
     expect(mockDialog.notice).not.toHaveBeenCalled()
   }
+
+  it('does not suggest a category backup as a substitute for an oversized private export', async () => {
+    mockDialog.confirm.mockResolvedValueOnce(true)
+    mockExportData.mockResolvedValueOnce({ ...exported, importLimitExceeded: true })
+    const { press } = await privateExportScreen()
+    await press()
+    expect(mockDialog.notice).toHaveBeenCalledWith({
+      title: 'settings.exportArchiveOnly', tone: 'amber',
+      message: 'settings.backupOverImportLimit: 64 MiB\n\nsettings.exportDoneMessage',
+    })
+  })
 
   it('aborts a pending review on blur and keeps the command locked until its promise settles', async () => {
     const review = deferred<boolean>()

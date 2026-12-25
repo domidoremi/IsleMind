@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const { randomBytes } = require('node:crypto')
 const { qualificationProfile } = require('./native-availability-qualification')
-const { measureNativeInterval } = require('./provider-native-performance-measurements')
+const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
 const { summarize } = require('./provider-performance-baseline')
 
 async function collectStreamBatch({ status, pid, command, record }) {
@@ -14,7 +14,7 @@ async function collectStreamBatch({ status, pid, command, record }) {
   const scope = { schema: 'islemind.native-stream-batch.v1', nativeQualified: false, scenario: 'stream-refresh',
     scope: 'isolated-streaming-message-bubble', runId, processStartUptimeMs, pid, batchId: randomBytes(16).toString('hex'),
     fixture: 'island-text-v1', samples: 30, batches: 25, eventsPerBatch: 40, batchDelayMs: 16,
-    memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)', memorySampleIntervalMs: 100 }
+    ...androidPss }
   record({ stage: 'begin', ...scope })
   const metrics = []
   let previousEnd = processStartUptimeMs, sequence = 0, activityStart

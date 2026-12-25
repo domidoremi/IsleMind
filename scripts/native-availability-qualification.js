@@ -133,6 +133,15 @@ function assertQualificationAppStateTransition(runId, previous, current, target)
   assert.equal(current.at(-1).state, target, 'Missing target AppState')
 }
 
+function assertQualificationLifecycleSeed(runId, seed) {
+  assert(typeof runId === 'string' && runId.trim() && runId !== 'manual', 'Missing qualification launch ID')
+  assert(seed?.document?.id, 'Missing qualification document')
+  assert.deepEqual(seed.compact, {
+    previousResponseId: 'qualification-response-' + runId,
+    previousFragments: [{ id: 'fragment', sourceId: 'source', sourceHash: 'qualification-hash-' + runId }],
+  }, 'Missing or stale continuation for this launch')
+}
+
 // These two isolated activities emit one text delta and never call a provider.
 // Only the second is cancelled; the first must still be in flight at death.
 function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text }, rows) {
@@ -313,6 +322,6 @@ function validateQualificationProbe(receipt) {
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
-  assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
+  assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }

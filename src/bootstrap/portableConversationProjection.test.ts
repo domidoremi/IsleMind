@@ -82,6 +82,10 @@ jest.mock('./usageStatisticsRuntime', () => ({
 }))
 jest.mock('./documentLibrary', () => ({ documentLibrary: { clear: () => mockClearDocuments(), loadSnapshot: async () => [] } }))
 jest.mock('./agentDefinitionRepository', () => ({ agentDefinitionRepository: { loadSnapshot: async () => [] } }))
+jest.mock('./agentTaskScheduling', () => ({ agentTaskScheduling: {
+  withSuspended: (work: () => Promise<unknown>) => work(),
+  clearData: jest.fn(),
+} }))
 jest.mock('./tavernWorkspace', () => ({
   clearTavernSnapshot: jest.fn(),
   listTavernScopeIds: async () => [],
@@ -161,6 +165,15 @@ it('forwards the backup signal to knowledge and skips file transfer if the snaps
   await expect(result).rejects.toBe(reason)
   expect(mockExportKnowledge).toHaveBeenCalledWith({ signal: controller.signal })
   expect(mockExportFile).not.toHaveBeenCalled()
+})
+
+it('returns both restore and delivery warnings for the same exported backup', async () => {
+  const archive = { uri: 'file:///backup.json', publicUri: 'content://media/downloads/42', sharingFailed: true, importLimitExceeded: true }
+  mockExportFile.mockResolvedValueOnce(archive)
+  await expect(portableDataApplication.exportToJsonFileDetailed({
+    selection: { mode: 'selective', categories: ['conversations'] },
+  })).resolves.toMatchObject(archive)
+  expect(mockExportFile).toHaveBeenCalledTimes(1)
 })
 
 it('exports selected data without reading the language source when settings were omitted', async () => {

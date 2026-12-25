@@ -185,7 +185,7 @@ for (const presented of [{ commandId: 'old' }, { clock: 'host' }, { pid: 43 },
   { processElapsedMs: 199 }, { activityElapsedMs: 201 }, { activityElapsedMs: -1 }, { activityElapsedMs: 169 },
   { uptimeMs: 30120, processElapsedMs: 30050, activityElapsedMs: 30040 },
   { memorySampleIntervalMs: 0 }, { memorySampleIntervalMs: 1.5 }, { memorySampleIntervalMs: undefined },
-  { memorySampleIntervalMs: '100' }, { memorySamples: undefined }, { memorySamples: [] }]) {
+  { memorySampleIntervalMs: 99 }, { memorySampleIntervalMs: '100' }, { memorySamples: undefined }, { memorySamples: [] }]) {
   test('warm native timing, identity and sampling method are checked: ' + JSON.stringify(presented), async () => {
     const f = host({ receipt: receipt => ({ ...receipt, presented: { ...receipt.presented, ...presented } }) })
     await assert.rejects(f.collect(), assert.AssertionError)

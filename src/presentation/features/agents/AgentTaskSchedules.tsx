@@ -20,13 +20,14 @@ type Page = {
   loaded: boolean
   loading: boolean
   loadFailed: boolean
+  observationFailed: boolean
   changeFailed: boolean
 }
-type Owner = { scope: Scope; active: boolean; current(): boolean; refresh(): void; invalidate(): void }
+type Owner = { scope: Scope; active: boolean; current(): boolean; refresh(): void; retry(): void; invalidate(): void }
 type Pending = { owner: Owner; id: string }
 function pageFor(page: Page | undefined, scope: Scope): Page {
   return page?.scope === scope ? page : { scope, plans: [], latest: new Map(), hasNext: false,
-    loaded: false, loading: true, loadFailed: false, changeFailed: false }
+    loaded: false, loading: true, loadFailed: false, observationFailed: false, changeFailed: false }
 }
 
 /** A disposable view of saved intent and persisted observations, never an executor. */
@@ -56,7 +57,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
   useFocusEffect(useCallback(() => {
     if (disabled) return
     const controller = new AbortController()
-    let generation = 0, reading = false, again = false, queued = false
+    let generation = 0, reading = false, again = false, queued = false, retryRequested = false
     const current = () => owner.active && ownerRef.current === owner
       && committed.current?.scope === scope && !committed.current.disabled
     const update = (patch: Partial<Omit<Page, 'scope'>>) => {
@@ -71,6 +72,11 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         again = false
         const version = generation
         try {
+          if (retryRequested) {
+            retryRequested = false
+            await scope.port.observationRecovery?.retry()
+            if (!current() || version !== generation) continue
+          }
           const rows = await scope.port.list({ conversationId: scope.conversationId, afterId: scope.afterId,
             limit: PAGE_SIZE + 1, signal: controller.signal })
           if (!current() || version !== generation) continue
@@ -80,7 +86,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
           }) : []
           // Plans and their observations replace the page together; partial reads retain old records.
           if (version === generation) update({ plans, latest: new Map(snapshots.map(snapshot => [snapshot.occurrence.planId, snapshot])),
-            hasNext: rows.length > PAGE_SIZE, loaded: true, loadFailed: false, changeFailed: false })
+            hasNext: rows.length > PAGE_SIZE, loaded: true, loadFailed: false, changeFailed: false,
+            observationFailed: scope.port.observationRecovery?.needed() ?? false })
         } catch { if (version === generation) update({ loadFailed: true }) }
       } while (again && current())
       reading = false
@@ -96,7 +103,12 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         void load()
       })
     }
-    const owner: Owner = { scope, active: true, current, refresh, invalidate: () => { generation++ } }
+    const retry = () => {
+      if (!current() || reading) return
+      retryRequested = scope.port.observationRecovery?.needed() ?? false
+      refresh()
+    }
+    const owner: Owner = { scope, active: true, current, refresh, retry, invalidate: () => { generation++ } }
     ownerRef.current = owner
     void load()
     const unsubscribe = scope.port.subscribe(refresh)
@@ -158,14 +170,14 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
   return <View testID="agent-task-schedules-list" style={{ gap: 12, minWidth: 0 }}>
     <View style={styles.commands}>
       <IsleButton compact testID="agent-task-schedules-refresh" label={t('agentTasks.refresh')}
-        onPress={() => withOwner(() => ownerRef.current?.refresh())} busy={!disabled && read.loading} disabled={disabled || pendingId !== undefined} />
+        onPress={() => withOwner(() => ownerRef.current?.retry())} busy={!disabled && read.loading} disabled={disabled || pendingId !== undefined} />
       {afterId ? <IsleButton compact testID="agent-task-schedules-first" label={t('agentTasks.firstPage')}
         onPress={() => withOwner(() => setCursor({ port, conversationId }))} disabled={disabled || pendingId !== undefined || read.loading} /> : null}
       {nextAfterId ? <IsleButton compact testID="agent-task-schedules-next" label={t('agentTasks.nextPage')}
         onPress={() => withOwner(() => setCursor({ port, conversationId, afterId: nextAfterId }))} disabled={commandDisabled} /> : null}
     </View>
     {!disabled && read.loading ? <Text testID="agent-task-schedules-loading" style={caption}>{t('agentTasks.loading')}</Text> : null}
-    {read.loadFailed ? <View accessibilityRole="alert" style={{ gap: 4 }}>
+    {read.loadFailed || read.observationFailed ? <View accessibilityRole="alert" style={{ gap: 4 }}>
       <Text style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.loadFailed')}</Text>
       {read.loaded ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
     </View> : null}

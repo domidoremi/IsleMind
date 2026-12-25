@@ -84,6 +84,7 @@ const imports: Record<string, unknown> = {
   '@/components/ui/AppLoadingIndicator': { AppLoadingIndicator: Empty },
   '@/hooks/useBootstrap': { useBootstrap: () => ({ ready: true, status: 'ready' }) },
   '@/hooks/useAgentTaskScheduling': { useAgentTaskScheduling: () => undefined },
+  '@/hooks/useAssistantExecutionVisibility': { useAssistantExecutionVisibility: () => undefined },
   '@/hooks/useModelsDevSync': { useModelsDevSync: () => undefined },
   '@/hooks/useAppTheme': { useAppTheme },
   '@/hooks/useActionFeedback': require('@/hooks/useActionFeedback'),

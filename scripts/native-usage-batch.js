@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const { randomBytes } = require('node:crypto')
 const { assertQualificationStartupReady, qualificationProfile } = require('./native-availability-qualification')
-const { measureNativeInterval } = require('./provider-native-performance-measurements')
+const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
 const { summarize } = require('./provider-performance-baseline')
 
 function checkFixture(receipt, fixture, state) {
@@ -28,7 +28,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
     samples, fixture, startupReference }
   // Preserve the cleanup identity even when a seed commits but its reply is lost.
   record({ stage: 'begin', ...scope })
-  let stage = 'seed', seed, previousEnd = uptimeMs, sampler
+  let stage = 'seed', seed, previousEnd = uptimeMs
   function failed(error) {
     errors.push(error)
     try { record({ stage, error: String(error) }) } catch (writeError) { errors.push(writeError) }
@@ -55,10 +55,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
         && observation.end?.atMs === receipt.presented?.uptimeMs && receipt.presented?.pid === pid,
       'Wrong or overlapping Android Usage observation')
       const { memorySampler, memorySampleIntervalMs } = observation
-      assert(typeof memorySampler === 'string' && memorySampler.trim()
-        && Number.isSafeInteger(memorySampleIntervalMs) && memorySampleIntervalMs > 0, 'Missing Usage sampler')
-      sampler ??= { memorySampler, memorySampleIntervalMs }
-      assert.deepEqual({ memorySampler, memorySampleIntervalMs }, sampler, 'Usage sampler changed')
+      assert.deepEqual({ memorySampler, memorySampleIntervalMs }, androidPss, 'Unexpected Usage PSS sampler')
       metrics.push(measureNativeInterval({ ...observation, runId, sampleId }))
       previousEnd = observation.end.atMs
     }
@@ -75,7 +72,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   }
   if (errors.length === 1) throw errors[0]
   if (errors.length) throw new AggregateError(errors, 'Usage collection or cleanup failed: ' + errors.map(String).join('; '))
-  return { ...scope, ...sampler, latency: summarize(metrics.map(value => value.latencyMs)),
+  return { ...scope, ...androidPss, latency: summarize(metrics.map(value => value.latencyMs)),
     maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
     maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)) }
 }

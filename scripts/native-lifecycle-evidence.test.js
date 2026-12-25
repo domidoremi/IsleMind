@@ -1,9 +1,11 @@
 const { DatabaseSync } = require('node:sqlite')
 const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
-const { assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery } = require('./native-availability-qualification')
+const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
+const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
+const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery } = require('./native-availability-qualification')
 
-// Use the isolated entry's actual start, cancel and inspect commands. Only the
-// device bindings and non-run stores are replaced. No provider or file access.
+// Run the isolated commands against real run and continuation persistence.
+// No provider, native file or user data access.
 const native = new DatabaseSync(':memory:')
 let tail = Promise.resolve()
 const db = {
@@ -26,14 +28,25 @@ const db = {
   },
 }
 const provider = { get: async () => db }
+const compactDb = new DatabaseSync(':memory:')
+const compactStore = createProviderCompactStateRepository({ openDatabase: async () => ({
+  execAsync: async sql => compactDb.exec(sql),
+  runAsync: async (sql, ...args) => compactDb.prepare(sql).run(...args),
+  getAllAsync: async (sql, ...args) => compactDb.prepare(sql).all(...args),
+}) })
+const compactLifecycle = createProviderRemoteCompactLifecycle({
+  saveCompactState: compactStore.saveCompactState, listActiveCompactStates: compactStore.listActiveCompactStates,
+  now: Date.now, recordCompactUsage: input => ({ id: 'usage', createdAt: Date.now(), ...input }),
+  emitRuntimeEvent: async () => {},
+})
 const { NativeModules } = require('react-native')
 beforeAll(() => { NativeModules.Stage9 = { packageName: 'com.islemind.stage9' } })
 afterAll(() => { delete NativeModules.Stage9 })
 jest.doMock('../src/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => provider }))
-jest.doMock('../src/bootstrap/conversationPersistence', () => ({ conversationPersistence: { loadRecord: async () => undefined } }))
-jest.doMock('../src/bootstrap/documentLibrary', () => ({}))
-jest.doMock('../src/bootstrap/providerRemoteCompactLifecycle', () => ({ providerRemoteCompactLifecycle: { resolvePreviousState: async () => undefined } }))
-jest.doMock('../src/bootstrap/providerCompactStateRepository', () => ({ providerCompactStateRepository: { listActiveCompactStates: async () => [] } }))
+jest.doMock('../src/bootstrap/conversationPersistence', () => ({ conversationPersistence: { save: async () => {}, loadRecord: async () => undefined } }))
+jest.doMock('../src/bootstrap/documentLibrary', () => ({ documentLibrary: { create: async () => ({ id: 'document' }) } }))
+jest.doMock('../src/bootstrap/providerRemoteCompactLifecycle', () => ({ providerRemoteCompactLifecycle: compactLifecycle }))
+jest.doMock('../src/bootstrap/providerCompactStateRepository', () => ({ providerCompactStateRepository: compactStore }))
 const { nativeLifecycleEvidence: command } = require('./native-lifecycle-evidence')
 const copy = value => JSON.parse(JSON.stringify(value))
 const runIds = ['local-qualification-interrupted', 'local-qualification-cancelled']
@@ -55,7 +68,31 @@ beforeAll(async () => {
   expect(await recover()).toMatchObject({ ok: true, value: [{ id: runIds[0], status: 'failed', failure: { code: 'interrupted' } }] })
   after = await inspect()
 })
-afterAll(() => native.close())
+afterAll(() => { native.close(); compactDb.close() })
+
+test.each([undefined, 'manual', '  '])('a launch without a unique identity (%s) cannot seed recovery', async runId => {
+  NativeModules.Stage9.runId = runId
+  await expect(command('lifecycle-seed', {})).rejects.toThrow(/launch ID/)
+})
+
+test('a failed continuation write cannot acknowledge an earlier launch, even if its active row survives', async () => {
+  NativeModules.Stage9.runId = 'first-launch'
+  const first = copy(await command('lifecycle-seed', {}))
+  NativeModules.Stage9.runId = 'second-launch'
+  compactDb.exec(`CREATE TRIGGER reject_continuation BEFORE INSERT ON compact_states
+    BEGIN SELECT RAISE(ABORT, 'synthetic continuation write failure'); END`)
+  try { await expect(command('lifecycle-seed', {})).rejects.toThrow(/continuation/) }
+  finally { compactDb.exec('DROP TRIGGER reject_continuation') }
+  expect(copy(await command('lifecycle-inspect', {})).compact).toEqual(first.compact)
+  const second = copy(await command('lifecycle-seed', {}))
+  assertQualificationLifecycleSeed('second-launch', second)
+  expect(() => assertQualificationLifecycleSeed('second-launch', first)).toThrow(/continuation/)
+  const mixed = copy(second)
+  mixed.compact.previousFragments = first.compact.previousFragments
+  expect(() => assertQualificationLifecycleSeed('second-launch', mixed)).toThrow(/continuation/)
+  NativeModules.Stage9.runId = 'after-restart'
+  expect(copy(await command('lifecycle-inspect', {})).compact).toEqual(second.compact)
+})
 
 test('the isolated Harness preserves cancellation and appends only one interruption on fresh recovery', async () => {
   assertQualificationLifecycleBaseline(baseline, before)

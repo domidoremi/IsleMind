@@ -114,7 +114,7 @@ export async function deleteTemporaryImportCopy(
 
 export function formatImportSizeLimit(limitBytes: number): string {
   const megabytes = limitBytes / 1024 / 1024
-  return Number.isInteger(megabytes) ? `${megabytes}MB` : `${megabytes.toFixed(1)}MB`
+  return `${Number.isInteger(megabytes) ? megabytes : megabytes.toFixed(1)} MiB`
 }
 
 async function resolveImportFileSize(
@@ -126,7 +126,7 @@ async function resolveImportFileSize(
     return declaredSize
   }
   try {
-    const info = await awaitWithAbort(FileSystem.getInfoAsync(uri), signal)
+    const info = await getImportFileInfo(uri, signal)
     if (!info.exists) return undefined
     return typeof info.size === 'number' && Number.isFinite(info.size) && info.size >= 0
       ? info.size
@@ -137,7 +137,10 @@ async function resolveImportFileSize(
   }
 }
 
-function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+/** Only metadata can be abandoned: finish content reads and transforms before removing their files. */
+export function getImportFileInfo(uri: string, signal?: AbortSignal): Promise<FileSystem.FileInfo> {
+  throwIfAborted(signal)
+  const promise = FileSystem.getInfoAsync(uri)
   if (!signal) return promise
   // The legacy Expo metadata API cannot be cancelled, so stop waiting when the caller aborts.
   let onAbort: (() => void) | undefined
@@ -190,8 +193,21 @@ async function readUtf8ContentUri(
   return text
 }
 
-function assertUtf8TextSize(text: string, limitBytes: number): void {
-  if (new TextEncoder().encode(text).byteLength > limitBytes) {
-    throw new Error('error.fileTooLarge')
+/** Check the final file without allocating a second, UTF-8 encoded copy of a large backup. */
+export function exceedsUtf8ByteLimit(text: string, limitBytes: number): boolean {
+  // Each UTF-16 code unit takes 1–3 bytes, including replacements for lone surrogates.
+  if (text.length > limitBytes) return true
+  if (text.length * 3 <= limitBytes) return false
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const point = text.codePointAt(i)!
+    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4
+    if (bytes > limitBytes) return true
+    if (point > 0xffff) i++
   }
+  return false
+}
+
+function assertUtf8TextSize(text: string, limitBytes: number): void {
+  if (exceedsUtf8ByteLimit(text, limitBytes)) throw new Error('error.fileTooLarge')
 }

@@ -30,6 +30,9 @@ function runtime() {
 export async function nativeLifecycleEvidence(name: string, input: Record<string, any>) {
   assertIsolated()
   if (name === 'lifecycle-seed') {
+    const runId = NativeModules.Stage9.runId
+    if (typeof runId !== 'string' || !runId.trim() || runId === 'manual') throw new Error('A qualification launch ID is required')
+    const responseId = 'qualification-response-' + runId
     const now = Date.now()
     const conversation = { id: compact.conversationId, title: 'Local qualification', providerId: null, model: null,
       systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: now, updatedAt: now,
@@ -37,8 +40,12 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
     await conversationPersistence.save(conversation)
     const document = await documentLibrary.create({ title: 'Local qualification document', body: text })
     await providerRemoteCompactLifecycle.recordCompleted({ ...compact, mode: 'auto', messageCount: 1,
-      responseId: 'qualification-response', contextFragments: [{ id: 'fragment', sourceId: 'source', sourceHash: 'qualification-hash' }] })
-    return { conversation, document, compact: await providerRemoteCompactLifecycle.resolvePreviousState(compact) }
+      responseId, contextFragments: [{ id: 'fragment', sourceId: 'source', sourceHash: 'qualification-hash-' + runId }] })
+    // The production lifecycle tolerates persistence failure. A previous active
+    // row is not evidence that this launch durably saved its continuation.
+    const saved = await providerRemoteCompactLifecycle.resolvePreviousState(compact)
+    if (saved.previousResponseId !== responseId) throw new Error('Current continuation was not durably acknowledged')
+    return { conversation, document, compact: saved }
   }
   if (name === 'lifecycle-start-run') {
     if (typeof input.id !== 'string' || !input.id.startsWith(prefix)) throw new Error('A qualification run ID is required')

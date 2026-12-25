@@ -16,5 +16,7 @@ export interface AgentTaskSchedulePort {
   list: AgentTaskExecutionPlansPort['list']
   setEnabled(id: string, revision: number, enabled: boolean): Promise<AgentTaskExecutionPlan>
   listLatestOccurrences: AgentTaskScheduleReadPort['listLatestOccurrences']
+  /** Only a live application owner offers recovery of a failed observation. */
+  readonly observationRecovery?: { needed(): boolean; retry(): Promise<void> }
   subscribe(listener: () => void | Promise<void>): () => void
 }

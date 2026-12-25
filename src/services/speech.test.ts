@@ -936,6 +936,23 @@ describe('transcription audio size limit', () => {
     expect(mockTranscribe).not.toHaveBeenCalled()
   })
 
+  it.each(['oversized', 'rejected'] as const)('stops waiting for cancelled recording metadata before a late %s result', async outcome => {
+    const controller = new NativeAbortController()
+    const metadata = deferred<{ exists: true; size: number }>()
+    mockGetInfo.mockReturnValueOnce(metadata.promise)
+    const pending = transcribeLocalAudio(uri, undefined, controller.signal as unknown as AbortSignal)
+    expect(mockGetInfo).toHaveBeenCalledWith(uri)
+    controller.abort()
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    if (outcome === 'oversized') metadata.resolve({ exists: true, size: MAX_IMPORT_TEXT_FILE_BYTES + 1 })
+    else metadata.reject(new Error('Recording already removed'))
+    await Promise.resolve()
+    expect(mockGetPrimaryConfiguredProvider).not.toHaveBeenCalled()
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockTranscribe).not.toHaveBeenCalled()
+  })
+
   it('preserves cancellation when an oversized read finishes after the owner leaves', async () => {
     const controller = new AbortController()
     mockRead.mockImplementationOnce(async () => {

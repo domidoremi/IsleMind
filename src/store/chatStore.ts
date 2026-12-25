@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { applyConversationResourceSelectionUpdates, normalizeConversationGenerationPreferences } from '@/modules/conversations'
 import type { ConversationHistoryRow } from '@/modules/conversations'
-import type { Conversation, ConversationGenerationParameterKey, ConversationGenerationParameterOverrides, ConversationSkillUpdates, Message, ResponseLifecycleStage } from '@/types/chatContracts'
+import type { Conversation, ConversationGenerationParameterKey, ConversationGenerationParameterOverrides, ConversationSkillUpdates, Message, MessageResponseLifecycle, ResponseLifecycleStage } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import { getModelConfig } from '@/types/modelCatalog'
 import {
@@ -327,6 +327,9 @@ let userTurnProjectionRevision = 0
 const pendingConversationProjectionWrites = new Set<Promise<Conversation | boolean>>()
 const pendingConversationRemovals = new Map<string, Promise<boolean>>()
 let pendingConversationClear: Promise<void> | undefined
+// Only trust immutable lifecycle snapshots already normalized by a transition.
+// An initial assistant message can supply its own, as yet unnormalized, history.
+const normalizedGeneratingLifecycles = new WeakSet<MessageResponseLifecycle>()
 
 export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
@@ -974,6 +977,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   transitionMessageLifecycle: (convId, msgId, stage, options = {}) => {
     if (isConversationStoreRestoreBlocked()) return
+    if (stage === 'generating' && options.summary === undefined && options.traceId === undefined) {
+      const tail = get().conversations.find(conversation => conversation.id === convId)?.messages.at(-1)
+      if (tail?.id === msgId && tail.role === 'assistant' && tail.status === 'streaming'
+        && tail.responseLifecycle?.stage === 'generating' && normalizedGeneratingLifecycles.has(tail.responseLifecycle)) return
+    }
     let shouldDebouncePersist = false
     set((state) => {
       let changed = false
@@ -991,7 +999,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
               traceId: options.traceId,
             },
           )
-          if (areResponseLifecyclesEquivalent(message.responseLifecycle, nextLifecycle)) return message
+          const equivalent = areResponseLifecyclesEquivalent(message.responseLifecycle, nextLifecycle)
+          const lifecycle = equivalent ? message.responseLifecycle : nextLifecycle
+          if (lifecycle?.stage === 'generating') normalizedGeneratingLifecycles.add(lifecycle)
+          if (equivalent) return message
           changed = true
           return { ...message, responseLifecycle: nextLifecycle }
         })

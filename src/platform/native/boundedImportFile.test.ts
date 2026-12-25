@@ -200,6 +200,13 @@ it('preserves the original error for a non-content file without trying the fallb
   expect(readContentUriUtf8).not.toHaveBeenCalled()
 })
 
+it.each(['aé中😀', 'a\ud800b', 'a\udc00b', '𐀀😀', '\u007f\u0080\u07ff\u0800'])('checks the exact UTF-8 byte boundary after reading %j', async text => {
+  const bytes = new TextEncoder().encode(text).byteLength
+  const file = { size: 1, text: async () => text }
+  await expect(readUtf8ImportFile('', { file, limitBytes: bytes })).resolves.toBe(text)
+  await expect(readUtf8ImportFile('', { file, limitBytes: bytes - 1 })).rejects.toThrow('error.fileTooLarge')
+})
+
 it('rejects oversized metadata before either reader runs', async () => {
   await expect(readUtf8ImportFile(uri, { size: 9, limitBytes: 8 })).rejects.toThrow('error.fileTooLarge')
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()

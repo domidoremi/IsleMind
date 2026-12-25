@@ -7,7 +7,7 @@ const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
-  assertQualificationStartupReady, assertQualificationLifecycleBaseline,
+  assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
@@ -427,7 +427,7 @@ async function lifecycleQualification() {
     record('offline-preferences', await command('prepare-startup'))
     const startup = await launchApp('full-app-launch')
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
-    assert(seed.document.id && seed.compact.previousResponseId === 'qualification-response')
+    assertQualificationLifecycleSeed(startup.runId, seed)
     const runIds = [`local-qualification-interrupted-${Date.now()}`, `local-qualification-cancelled-${Date.now()}`]
     const started = []
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
