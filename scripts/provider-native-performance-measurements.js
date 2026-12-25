@@ -10,6 +10,10 @@ const { NATIVE_SCHEMA, nativeScenarioIds, summarize, validateNativeReceipt,
 
 const RAW_SCHEMA = 'islemind.provider-native-performance-samples.v1'
 const MEASUREMENT_SCOPE = 'native-latency-and-sampled-memory-association'
+const androidPss = Object.freeze({
+  memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
+  memorySampleIntervalMs: 100,
+})
 const boundaries = Object.freeze({
   'cold-start': ['process-start', 'root-navigation-presented'],
   'warm-start': ['foreground-resume', 'root-navigation-presented'],
@@ -22,7 +26,7 @@ const time = value => Number.isFinite(value) && value >= 0
 
 // Shared with isolated single-scenario collectors. This checks only the
 // observation, not workload coverage or association with the full run.
-function measureNativeInterval(sample) {
+function measureNativeInterval(sample, sampler = sample) {
   assert(sample && nativeScenarioIds.includes(sample.scenario), 'Unknown native sample scenario')
   for (const field of ['sampleId', 'runId']) {
     assert(typeof sample[field] === 'string' && sample[field].trim(), `Missing sample ${field}`)
@@ -44,11 +48,25 @@ function measureNativeInterval(sample) {
   } else assert(processId(sample.pidBefore) && sample.pidBefore === sample.pidAfter,
     `${sample.sampleId}: warm/operation samples need the same observed PID`)
   assert(Array.isArray(sample.memorySamples) && sample.memorySamples.length, `${sample.sampleId}: missing raw memory observations`)
+  const fixedPss = sampler?.memorySampler === androidPss.memorySampler
+  if (fixedPss) {
+    assert(clock === 'android-uptime' && Number.isSafeInteger(sample.start.atMs)
+      && Number.isSafeInteger(sample.end.atMs) && Number.isSafeInteger(sampler.memorySampleIntervalMs)
+      && sampler.memorySampleIntervalMs > 0, `${sample.sampleId}: invalid PSS clock or fixed delay`)
+  }
   let lastAtMs = sample.start.atMs, maxObservedMemoryBytes = 0, maxUnobservedGapMs = 0
-  for (const memory of sample.memorySamples) {
+  for (const [index, memory] of sample.memorySamples.entries()) {
     assert(memory && memory.clock === clock && time(memory.atMs) && memory.atMs >= lastAtMs
       && memory.atMs <= sample.end.atMs && Number.isSafeInteger(memory.bytes) && memory.bytes > 0,
     `${sample.sampleId}: invalid, unordered or differently clocked memory observation`)
+    if (fixedPss) {
+      assert(Number.isSafeInteger(memory.atMs) && memory.bytes % 1024 === 0,
+        `${sample.sampleId}: expected PSS in whole KiB and integer uptime`)
+      // Stage9ProcessSampler posts the first read immediately and delays only
+      // between completed reads. Neither edge of the window is a sample.
+      assert(index === 0 || memory.atMs - lastAtMs >= sampler.memorySampleIntervalMs,
+        `${sample.sampleId}: PSS reads violate the fixed delay`)
+    }
     maxObservedMemoryBytes = Math.max(maxObservedMemoryBytes, memory.bytes)
     maxUnobservedGapMs = Math.max(maxUnobservedGapMs, memory.atMs - lastAtMs)
     lastAtMs = memory.atMs
@@ -58,7 +76,7 @@ function measureNativeInterval(sample) {
 }
 
 function validateSample(sample, conditions) {
-  const metrics = measureNativeInterval(sample)
+  const metrics = measureNativeInterval(sample, conditions)
   for (const field of workloadFields) {
     assert(Number.isSafeInteger(sample.workload?.[field]) && sample.workload[field] > 0
       && sample.workload[field] === conditions?.[field], `${sample.sampleId}: actual workload does not match ${field}`)
@@ -150,4 +168,4 @@ if (require.main === module) {
   try { process.exitCode = main() } catch (error) { console.error(error.message); process.exitCode = 1 }
 }
 
-module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, boundaries, measureNativeInterval, buildNativeMeasurementReceipt, validateNativeMeasurements, main }
+module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, androidPss, boundaries, measureNativeInterval, buildNativeMeasurementReceipt, validateNativeMeasurements, main }

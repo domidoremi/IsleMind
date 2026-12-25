@@ -208,6 +208,10 @@ for (const [fault, change] of Object.entries({
   activity: r => { r.presented.activityElapsedMs-- },
   overlap: r => { r.androidObservation.start.atMs-- }, sampler: r => { r.androidObservation.memorySampleIntervalMs++ },
   memory: r => { r.androidObservation.memorySamples[0].atMs = 0 },
+  'early PSS read': r => {
+    const [first] = r.androidObservation.memorySamples
+    r.androidObservation.memorySamples.push({ ...first, atMs: first.atMs + 99, bytes: 4096 })
+  },
 })) {
   test('host records and stops at first inconsistent stream receipt: ' + fault, async () => {
     const h = host(), log = []

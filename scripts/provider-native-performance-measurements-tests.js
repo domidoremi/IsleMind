@@ -62,6 +62,35 @@ test('computes all four latency/memory scenarios from 120 raw records without ce
   })
 })
 
+test('fixed-delay PSS validates adjacent completed reads, not leading or trailing gaps, even on run-only metadata', () => {
+  const raw = fixture()
+  raw.conditions.memorySampler = 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)'
+  const clock = 'android-uptime'
+  for (const sample of raw.samples) {
+    sample.start.clock = sample.end.clock = clock
+    sample.memorySamples = [{ clock, atMs: sample.start.atMs, bytes: 1024 }]
+  }
+  const sample = raw.samples.findLast(value => value.scenario === 'stream-refresh')
+  const start = sample.start.atMs
+  sample.end.atMs = start + 110
+  const second = { clock, atMs: start + 100, bytes: 4096 }
+  sample.memorySamples.push(second)
+  const stream = prepare(raw).receipt.scenarios.find(value => value.id === 'stream-refresh')
+  assert.equal(stream.peakMemoryBytes, 4096)
+  assert.deepEqual(stream.memoryObservation, { sampleCount: 31, maxUnobservedGapMs: 100 })
+  for (const offset of [0, 99]) {
+    second.atMs = start + offset
+    assert.throws(() => prepare(raw), /PSS.*delay/)
+  }
+  second.atMs = start + 101
+  assert.equal(prepare(raw).receipt.nativeQualified, false)
+  sample.end.atMs += 0.5
+  assert.throws(() => prepare(raw), /PSS clock/)
+  sample.end.atMs -= 0.5
+  second.bytes++
+  assert.throws(() => prepare(raw), /PSS.*KiB/)
+})
+
 test('an Android Usage fragment needs observed companion workloads and a consistent sampler before association', () => {
   const raw = fixture(), sample = raw.samples.find(value => value.scenario === 'usage-load')
   sample.start.clock = sample.end.clock = 'android-uptime'

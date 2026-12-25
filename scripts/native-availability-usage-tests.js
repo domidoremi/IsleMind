@@ -282,6 +282,18 @@ for (const [reason, mutate] of [
   })
 }
 
+test('Usage rejects an incorrect fixed delay even on the first receipt and restores the fixture', async () => {
+  const { store, original, options, commands } = await batchFixture()
+  await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
+    const receipt = await options.command(name, args)
+    if (name === 'usage-ui-observe') receipt.androidObservation.memorySampleIntervalMs = 1
+    return receipt
+  } }), /Usage PSS sampler/)
+  assert.equal(commands.length, 3)
+  assert.equal(commands.at(-1).name, 'usage-fixture-remove')
+  assert.deepEqual(structuredClone(store.current), original)
+})
+
 test('Usage batch can restore an acknowledged write even when its seed reply is lost', async () => {
   const { store, original, options, commands, events } = await batchFixture()
   const lost = new Error('seed reply lost')

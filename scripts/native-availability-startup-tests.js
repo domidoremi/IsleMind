@@ -316,7 +316,7 @@ test('cold observations reject stale roots, changed foreground/PID and invalid o
     await assert.rejects(coldHost({ ...receipt, ...change }).collect(), /cold launch receipt/)
   }
   for (const change of [
-    { memorySampleIntervalMs: 0 }, { memorySampleIntervalMs: 1.5 }, { memorySampleIntervalMs: undefined },
+    { memorySampleIntervalMs: 0 }, { memorySampleIntervalMs: 1.5 }, { memorySampleIntervalMs: 99 }, { memorySampleIntervalMs: undefined },
     { memorySamples: undefined }, { memorySamples: [] }, { initialErrors: 1 }, { startupInterrupted: true },
     ...[{ atMs: 79 }, { atMs: 101 }, { atMs: 85.5 }, { bytes: 0 }, { clock: 'wall' }]
       .map(point => ({ memorySamples: [{ ...firstPoint, ...point }] })),
