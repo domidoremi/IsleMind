@@ -114,7 +114,7 @@ export async function deleteTemporaryImportCopy(
 
 export function formatImportSizeLimit(limitBytes: number): string {
   const megabytes = limitBytes / 1024 / 1024
-  return Number.isInteger(megabytes) ? `${megabytes}MB` : `${megabytes.toFixed(1)}MB`
+  return `${Number.isInteger(megabytes) ? megabytes : megabytes.toFixed(1)} MiB`
 }
 
 async function resolveImportFileSize(
@@ -190,8 +190,21 @@ async function readUtf8ContentUri(
   return text
 }
 
-function assertUtf8TextSize(text: string, limitBytes: number): void {
-  if (new TextEncoder().encode(text).byteLength > limitBytes) {
-    throw new Error('error.fileTooLarge')
+/** Check the final file without allocating a second, UTF-8 encoded copy of a large backup. */
+export function exceedsUtf8ByteLimit(text: string, limitBytes: number): boolean {
+  // Each UTF-16 code unit takes 1–3 bytes, including replacements for lone surrogates.
+  if (text.length > limitBytes) return true
+  if (text.length * 3 <= limitBytes) return false
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const point = text.codePointAt(i)!
+    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4
+    if (bytes > limitBytes) return true
+    if (point > 0xffff) i++
   }
+  return false
+}
+
+function assertUtf8TextSize(text: string, limitBytes: number): void {
+  if (exceedsUtf8ByteLimit(text, limitBytes)) throw new Error('error.fileTooLarge')
 }

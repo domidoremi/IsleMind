@@ -140,6 +140,8 @@ export interface PortableDataTransferExportResult {
   publicUri?: string
   /** A Downloads copy exists, but the optional system share sheet was unavailable or rejected. */
   sharingFailed?: true
+  /** The complete file was exported, but exceeds this app's restore size limit. */
+  importLimitExceeded?: true
 }
 
 export class PortableImportRecoveryPendingError extends Error {

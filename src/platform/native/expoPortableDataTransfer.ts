@@ -7,6 +7,7 @@ import { Platform } from 'react-native'
 import { throwIfAborted } from '@/core/abortSignal'
 import {
   deleteTemporaryImportCopy,
+  exceedsUtf8ByteLimit,
   isFileTooLargeError,
   readUtf8ImportFile,
 } from './boundedImportFile'
@@ -35,7 +36,7 @@ export interface ExpoPortableDataTransferPort {
   exportJsonFile(
     json: string,
     options?: { signal?: AbortSignal },
-  ): Promise<{ uri: string; publicUri?: string; sharingFailed?: true }>
+  ): Promise<{ uri: string; publicUri?: string; sharingFailed?: true; importLimitExceeded?: true }>
   selectJsonFile(options?: { signal?: AbortSignal }): Promise<ExpoPortableDataTransferSelectionResult>
 }
 
@@ -50,8 +51,9 @@ export function createExpoPortableDataTransferPort(
     async exportJsonFile(json: string, { signal }: { signal?: AbortSignal } = {}) {
       throwIfAborted(signal)
       const filename = createPortableExportFilename(options.now?.() ?? new Date())
+      const warning = exceedsUtf8ByteLimit(json, options.maxImportBytes) ? { importLimitExceeded: true as const } : {}
       if (Platform.OS === 'web') {
-        return { uri: downloadBrowserJsonFile(json, filename) }
+        return { uri: downloadBrowserJsonFile(json, filename), ...warning }
       }
       const rootDirectory = FileSystem.documentDirectory ?? FileSystem.cacheDirectory
       if (!rootDirectory) throw new Error('File storage is unavailable.')
@@ -90,7 +92,7 @@ export function createExpoPortableDataTransferPort(
         sharingFailed = true
       }
       throwIfAborted(signal)
-      return { uri, ...(publicUri ? { publicUri } : {}), ...(sharingFailed ? { sharingFailed: true as const } : {}) }
+      return { uri, ...(publicUri ? { publicUri } : {}), ...(sharingFailed ? { sharingFailed: true as const } : {}), ...warning }
     },
 
     async selectJsonFile(
