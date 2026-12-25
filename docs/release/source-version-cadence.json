@@ -17,23 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.368",
-  "sourceAndroidVersionCode": 493,
-  "includedThroughCommit": "6becaaf5b3742befbe9aafa81dfe820d9e917cbd",
+  "sourceVersion": "1.1.369",
+  "sourceAndroidVersionCode": 494,
+  "includedThroughCommit": "c564fc644aa201284fabcfa212d8bd82591791c8",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.367",
-    "previousVersionCommit": "e0b3798885b2a6e88ff3f6ae8f135db5432a98ea",
-    "previousIncludedThroughCommit": "a9b113eb1775cfa82d55feb67150e3dcb1d7fda2",
+    "previousVersion": "1.1.368",
+    "previousVersionCommit": "3d2ea92e35120846e4537be247ab5b4fac61ac37",
+    "previousIncludedThroughCommit": "6becaaf5b3742befbe9aafa81dfe820d9e917cbd",
     "verifiedLatestPushes": [
-      "1cd08eb47b55ae9c000189cfdd43d002da539d17",
-      "e6ba12a0cdadd0f5e40a3d6143aa746e725e1b1b",
-      "eaa3665a14d86064c1a0f7e3e41fca6fd9e6bf80",
-      "5174567ac6ca9feddc9ed79b2f3b7b113d081cb4",
-      "40913f7a345571f23facf387c146c868605ce905",
-      "6becaaf5b3742befbe9aafa81dfe820d9e917cbd"
+      "1f071edf8a93e82a463d5d0c72052823d4676709",
+      "9d703ae0542bd6ac4bfc7a4a9befc1123af571b2",
+      "c564fc644aa201284fabcfa212d8bd82591791c8"
     ],
-    "checkpointReason": "Android 发送或排队后立即编辑下一条并离页，旧回执可能导致新草稿丢失。已覆盖回执先后顺序、等待存储锁、失败重试、保留独立修改及不沿用已发文档。该数据丢失修复值得独立升补丁版本；同时纳入流式回复显示与持久化、计划调度恢复等主线改动。草稿相关 6 套件 412 项通过，流式存储和 Node SQLite 回归 17 项通过，调度、原生验收脚本和流式展示已做定向回归。TypeScript、架构契约、14 项边界检查、模块边界和依赖环检查通过。真机、真实进程中断、模型与硬件性能还没验证。仅更新源码身份和三语说明，APK 候选不变。"
+    "checkpointReason": "用户可能在备份导出成功后清除原数据，直到恢复才发现文件过大。以最终 JSON 的 UTF-8 大小判断，超限时保留原文并提示仅供存档，区分可分批导出的分类与私密酒馆，保留下载、分享失败和隐私审计提示。该数据恢复风险值得独立升补丁版本；同时纳入 Android 切后台时的流式回复保存。导入与传输 62 项、设置界面 223 项、投影与重置 47 项、后台回复与 SQLite 23 项通过，另已验证导入恢复、负载和 Agent 传输。64 MiB 前后各 1 字节及等值、三语插值、TypeScript、架构契约、14 项边界、模块和依赖环检查通过。真机、实际浏览器下载与进程被系统终止还没验证。只更新源码身份，不更改 APK 候选。"
   },
   "lastPublication": {
     "date": "2026-12-26",
