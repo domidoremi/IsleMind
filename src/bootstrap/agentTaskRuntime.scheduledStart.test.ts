@@ -130,12 +130,15 @@ test('manual background start retains explicit opt-in before Harness admission',
 })
 
 test('scheduled start uses the pinned revision and fixed run ID without UUID or background opt-in', async () => {
-  const scheduled = scheduledOptions()
+  const onAdmissionStarted = jest.fn(), scheduled = scheduledOptions({ onAdmissionStarted })
   const result = await agentTaskRuntime.start(input, scheduled)
   expect(result.id).toBe(fixedRunId)
   expect(agentDefinitionManagement.get).toHaveBeenCalledWith(input.agentId)
   expect(scheduled.assertCurrent).toHaveBeenCalledTimes(1)
   expect(mockAssemble.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(scheduled.assertCurrent).mock.invocationCallOrder[0])
+  expect(onAdmissionStarted).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(scheduled.assertCurrent).mock.invocationCallOrder[0]).toBeLessThan(onAdmissionStarted.mock.invocationCallOrder[0])
+  expect(onAdmissionStarted.mock.invocationCallOrder[0]).toBeLessThan(mockHarnessStart.mock.invocationCallOrder[0])
   expect(mockHarnessStart).toHaveBeenCalledWith(expect.objectContaining({ runId: fixedRunId, agentDefinition: definition, taskKind: 'chat' }))
   expect(Crypto.randomUUID).not.toHaveBeenCalled()
   expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
@@ -153,13 +156,15 @@ test('a changed pinned Agent revision rejects before task preparation', async ()
 })
 
 test('analysis-only start forwards the restricted session selected by independentReadOnly binding', async () => {
-  await agentTaskRuntime.start(input, scheduledOptions({ analysisOnly: true }))
+  const onAdmissionStarted = jest.fn()
+  await agentTaskRuntime.start(input, scheduledOptions({ analysisOnly: true, onAdmissionStarted }))
   expect(mockForAgent).toHaveBeenCalledTimes(1)
   expect(mockForAgent).toHaveBeenCalledWith(definition, { independentReadOnly: true })
   const frozenDefinition = mockForAgent.mock.calls[0][0]
   expect(frozenDefinition).not.toBe(definition)
   expect(Object.isFrozen(frozenDefinition)).toBe(true)
   expect(mockHarnessStart.mock.calls[0][0].modelOperationSession).toBe(readOnlySession)
+  expect(mockForAgent.mock.invocationCallOrder[0]).toBeLessThan(onAdmissionStarted.mock.invocationCallOrder[0])
 })
 
 test('analysisOnly false keeps the original session without an independent binding', async () => {
@@ -188,7 +193,7 @@ test('an already aborted scheduled start does not begin preparation', async () =
 
 test.each(['agent lookup', 'context preparation', 'scoped session'] as const)(
   'abort during %s prevents late Harness dispatch', async stage => {
-    const controller = new AbortController()
+    const controller = new AbortController(), onAdmissionStarted = jest.fn()
     const entered = deferred<void>()
     const release = deferred<void>()
     if (stage === 'agent lookup') {
@@ -204,40 +209,53 @@ test.each(['agent lookup', 'context preparation', 'scoped session'] as const)(
         entered.resolve(undefined); await release.promise; return readOnlySession
       })
     }
-    const started = agentTaskRuntime.start(input, scheduledOptions({ analysisOnly: true, signal: controller.signal }))
+    const started = agentTaskRuntime.start(input, scheduledOptions({ analysisOnly: true, signal: controller.signal, onAdmissionStarted }))
     await entered.promise
     controller.abort()
     release.resolve(undefined)
     await expect(started).rejects.toMatchObject({ name: 'AbortError' })
+    expect(onAdmissionStarted).not.toHaveBeenCalled()
     expect(mockHarnessStart).not.toHaveBeenCalled()
     expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
   },
 )
 
 test('abort while assertCurrent is pending prevents dispatch even when the recheck later resolves', async () => {
-  const controller = new AbortController()
+  const controller = new AbortController(), onAdmissionStarted = jest.fn()
   const entered = deferred<void>()
   const release = deferred<void>()
   const assertCurrent = jest.fn(async () => { entered.resolve(undefined); await release.promise })
-  const started = agentTaskRuntime.start(input, scheduledOptions({ signal: controller.signal, assertCurrent }))
+  const started = agentTaskRuntime.start(input, scheduledOptions({ signal: controller.signal, assertCurrent, onAdmissionStarted }))
   await entered.promise
   controller.abort()
   release.resolve(undefined)
   await expect(started).rejects.toMatchObject({ name: 'AbortError' })
+  expect(onAdmissionStarted).not.toHaveBeenCalled()
   expect(mockHarnessStart).not.toHaveBeenCalled()
   expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
 })
 
 test.each(['foreground ownership lost', 'execution plan changed'])(
   'a post-preparation recheck rejecting %s prevents dispatch', async reason => {
-    const assertCurrent = jest.fn(async () => { throw new Error(reason) })
-    await expect(agentTaskRuntime.start(input, scheduledOptions({ assertCurrent }))).rejects.toThrow(reason)
+    const assertCurrent = jest.fn(async () => { throw new Error(reason) }), onAdmissionStarted = jest.fn()
+    await expect(agentTaskRuntime.start(input, scheduledOptions({ assertCurrent, onAdmissionStarted }))).rejects.toThrow(reason)
     expect(mockAssemble).toHaveBeenCalledTimes(1)
     expect(assertCurrent).toHaveBeenCalledTimes(1)
+    expect(onAdmissionStarted).not.toHaveBeenCalled()
     expect(mockHarnessStart).not.toHaveBeenCalled()
     expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
   },
 )
+
+test.each(['refusal', 'lost reply'] as const)('observes the Harness invocation before a %s, without claiming successful admission', async failure => {
+  const onAdmissionStarted = jest.fn(), error = new Error('Synthetic Harness admission uncertainty')
+  if (failure === 'refusal') mockHarnessStart.mockResolvedValueOnce(err('run_not_active', error.message))
+  else mockHarnessStart.mockRejectedValueOnce(error)
+  await expect(agentTaskRuntime.start(input, scheduledOptions({ onAdmissionStarted }))).rejects.toThrow(error.message)
+  expect(onAdmissionStarted).toHaveBeenCalledTimes(1)
+  expect(mockHarnessStart).toHaveBeenCalledTimes(1)
+  expect(onAdmissionStarted.mock.invocationCallOrder[0]).toBeLessThan(mockHarnessStart.mock.invocationCallOrder[0])
+})
 
 test.each(['during admission', 'after acceptance'] as const)(
   'driver abort %s never becomes Harness cancellation', async stage => {

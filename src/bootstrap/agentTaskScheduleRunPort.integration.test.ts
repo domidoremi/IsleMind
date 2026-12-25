@@ -184,13 +184,13 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   })
   let sequence = 0
   const time = { now: dueAt }
-  async function coordinator(ownerId = 'integration-owner') {
+  async function coordinator(ownerId = 'integration-owner', state = { active: true, foreground: true }) {
     const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
       { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
-    const runs = createAgentTaskScheduleRunPort({ plans, claims, tasks: { start, get: agentTaskRuntime.get },
-      isActive: () => true, isForeground: () => true })
+    const lifecycle = { isActive: () => state.active, isForeground: () => state.foreground }
+    const runs = createAgentTaskScheduleRunPort({ plans, claims, tasks: { start, get: agentTaskRuntime.get }, ...lifecycle })
     const scheduler = createAgentTaskScheduler({ clock: { now: () => time.now }, claims, runs,
-      isActive: () => true, isForeground: () => true })
+      ...lifecycle })
     return { claims, runs, scheduler }
   }
   return {
@@ -232,6 +232,95 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     },
   }
 }
+
+test.each(['once', 'daily', 'weekly'] as const)(
+  'backgrounded %s preparation preserves its unstarted occurrence for one real foreground launch', async repeat => {
+    const f = await fixture('succeeded', false, repeat)
+    const preparing = deferred<void>(), prepare = deferred<void>()
+    mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
+    const state = { active: true, foreground: true }, controller = new AbortController()
+    const first = await f.coordinator('integration-before-background', state)
+    const tick = first.scheduler.tick({ signal: controller.signal })
+    try {
+      await preparing.promise
+      const [original] = await f.claims()
+      expect(original.state).toBe('dispatching')
+      state.foreground = false
+      controller.abort()
+      prepare.resolve(undefined)
+      expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
+      expect(await f.persistence().get(asAssistantRunId(original.runId))).toBeUndefined()
+      expect(f.stream).not.toHaveBeenCalled()
+      expect((await f.claims())[0]).toMatchObject({ id: original.id, runId: original.runId, state: 'claimed' })
+
+      state.foreground = true
+      f.setNow(dueAt + 101)
+      const foreground = await f.coordinator('integration-after-background', state)
+      expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1, reconciled: 1 })
+      await f.entered.promise
+      f.release.resolve(undefined)
+      await f.waitForTerminal(original.runId)
+      expect(await foreground.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+      expect(await f.claims()).toEqual([expect.objectContaining({ id: original.id, runId: original.runId, state: 'succeeded' })])
+      expect(f.start).toHaveBeenCalledTimes(2)
+      expect(f.stream).toHaveBeenCalledTimes(1)
+      expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+      await f.reopen()
+      const reopened = await f.coordinator('integration-background-reopened', state)
+      expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(f.start).toHaveBeenCalledTimes(2)
+      expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+    } finally {
+      prepare.resolve(undefined)
+      f.release.resolve(undefined)
+      await tick
+      await f.dispose()
+    }
+  }, 10_000,
+)
+
+test('background loss of a real admission reply remains uncertain and never restores or replays its running Harness', async () => {
+  const f = await fixture(), admitted = deferred<void>(), reply = deferred<void>()
+  const state = { active: true, foreground: true }, controller = new AbortController()
+  f.start.mockImplementationOnce(async (...args) => {
+    await agentTaskRuntime.start(...args)
+    await f.entered.promise
+    admitted.resolve(undefined)
+    await reply.promise
+    throw new Error('Controlled lost reply after actual Harness admission')
+  })
+  const first = await f.coordinator('integration-accepted-background', state)
+  const tick = first.scheduler.tick({ signal: controller.signal })
+  try {
+    await admitted.promise
+    const [original] = await f.claims()
+    state.foreground = false
+    controller.abort()
+    reply.resolve(undefined)
+    expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
+    expect((await f.claims())[0].state).toBe('dispatching')
+    expect((await f.persistence().get(asAssistantRunId(original.runId)))?.status).toBe('running')
+    state.foreground = true
+    f.setNow(dueAt + 101)
+    const foreground = await f.coordinator('integration-accepted-foreground', state)
+    expect(await foreground.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect((await f.claims())[0]).toMatchObject({ runId: original.runId, state: 'running' })
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    await foreground.scheduler.tick()
+    await f.reopen()
+    const reopened = await f.coordinator('integration-accepted-reopened', state)
+    expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+  } finally {
+    reply.resolve(undefined)
+    f.release.resolve(undefined)
+    await tick
+    await f.dispose()
+  }
+}, 10_000)
 
 test('manual preparation drains before real SQLite reset without waiting for the accepted Harness completion', async () => {
   const f = await fixture()

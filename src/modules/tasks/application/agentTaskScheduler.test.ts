@@ -95,7 +95,7 @@ function harness(batchSize?: number) {
   const claims = new MemoryClaims()
   const snapshots = new Map<string, AgentTaskSchedulerRunSnapshot>()
   const read = jest.fn(async (runId: string): Promise<AgentTaskSchedulerRunSnapshot | null> => snapshots.get(runId) ?? null)
-  const launch = jest.fn(async (input: Parameters<AgentTaskSchedulerRunsPort['launch']>[0]) => {
+  const launch = jest.fn(async (input: Parameters<AgentTaskSchedulerRunsPort['launch']>[0]): ReturnType<AgentTaskSchedulerRunsPort['launch']> => {
     snapshots.set(input.runId, { runId: input.runId, status: 'queued' })
     return { runId: input.runId }
   })
@@ -505,6 +505,97 @@ describe('agent task scheduler foreground and late results', () => {
     controller.abort()
     acknowledgement.resolve({ runId: occurrence.runId })
     expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
+    expect(h.claims.current().state).toBe('dispatching')
+    expect(h.claims.compareAndSet.mock.calls.map(call => call[1])).toEqual([{ state: 'dispatching' }])
+    h.environment.now += 1001
+    await h.another().tick()
+    expect(h.claims.current().state).toBe('needs-review')
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['inactive', 'background', 'cancelled'] as const)('restores a matching not-started receipt after losing %s admission', async kind => {
+    const h = harness(), controller = new AbortController(), starting = deferred<void>()
+    const acknowledgement = deferred<Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>>>()
+    h.launch.mockImplementationOnce(async () => { starting.resolve(); return acknowledgement.promise })
+    const tick = h.scheduler.tick({ signal: controller.signal })
+    await starting.promise
+    if (kind === 'inactive') h.environment.active = false
+    else if (kind === 'background') h.environment.foreground = false
+    else controller.abort()
+    acknowledgement.resolve({ kind: 'not-started', runId: occurrence.runId })
+    expect(await tick).toMatchObject({ kind, dispatched: 1, accepted: 0, needsReview: 0, conflicts: 0 })
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', runId: occurrence.runId, occurrenceId: occurrence.occurrenceId })
+    expect(h.claims.compareAndSet.mock.calls[1][2]).toEqual({ now: h.environment.now })
+    expect(h.snapshots.size).toBe(0)
+
+    h.environment.active = true
+    h.environment.foreground = true
+    expect(await h.another().tick()).toMatchObject({ dispatched: 1, accepted: 1 })
+    await h.scheduler.tick()
+    expect(h.launch).toHaveBeenCalledTimes(2)
+    expect(h.launch.mock.calls.map(call => call[0].runId)).toEqual([occurrence.runId, occurrence.runId])
+    expect(h.snapshots.size).toBe(1)
+    expect(h.claims.current().state).toBe('accepted')
+  })
+
+  it('does not accept a matching not-started receipt while still in the foreground', async () => {
+    const h = harness()
+    h.launch.mockResolvedValueOnce({ kind: 'not-started', runId: occurrence.runId })
+    expect(await h.scheduler.tick()).toMatchObject({ kind: 'processed', dispatched: 1, accepted: 0, needsReview: 0 })
+    expect(h.claims.current().state).toBe('claimed')
+    expect(h.snapshots.size).toBe(0)
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['foreground', 'cancelled'] as const)('does not restore a not-started receipt for another run while %s', async state => {
+    const h = harness(), controller = new AbortController()
+    h.launch.mockImplementationOnce(async () => {
+      if (state === 'cancelled') controller.abort()
+      return { kind: 'not-started', runId: 'another-run' }
+    })
+    expect(await h.scheduler.tick({ signal: controller.signal })).toMatchObject({
+      kind: state === 'cancelled' ? 'cancelled' : 'processed', accepted: 0,
+    })
+    expect(h.claims.current()).toMatchObject({
+      state: state === 'cancelled' ? 'dispatching' : 'needs-review', runId: occurrence.runId,
+    })
+    expect(h.claims.compareAndSet.mock.calls.some(call => call[1].state === 'claimed')).toBe(false)
+    h.environment.now += 1001
+    await h.another().tick()
+    expect(h.claims.current().state).toBe('needs-review')
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['expired', 'replaced'] as const)('does not restore or replay a not-started receipt with an %s claim', async kind => {
+    const h = harness(), starting = deferred<void>()
+    const acknowledgement = deferred<Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>>>()
+    h.launch.mockImplementationOnce(async () => { starting.resolve(); return acknowledgement.promise })
+    const tick = h.scheduler.tick()
+    await starting.promise
+    h.environment.foreground = false
+    if (kind === 'expired') h.environment.now += 1001
+    else {
+      const current = h.claims.current()
+      h.claims.records.set(current.id, { ...current, revision: current.revision + 1, state: 'accepted' })
+    }
+    acknowledgement.resolve({ kind: 'not-started', runId: occurrence.runId })
+    expect(await tick).toMatchObject({ kind: 'background', conflicts: 1, accepted: 0 })
+    expect(h.claims.current().state).toBe(kind === 'expired' ? 'dispatching' : 'accepted')
+    expect(h.claims.compareAndSet.mock.calls[1][2]).toEqual({ now: h.environment.now })
+    h.environment.foreground = true
+    h.environment.now += 1001
+    await h.another().tick()
+    expect(h.claims.current().state).toBe('needs-review')
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not treat an unknown cancelled launch failure as a not-started receipt', async () => {
+    const h = harness(), controller = new AbortController()
+    h.launch.mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error('synthetic launch acknowledgement failure')
+    })
+    expect(await h.scheduler.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
     expect(h.claims.current().state).toBe('dispatching')
     expect(h.claims.compareAndSet.mock.calls.map(call => call[1])).toEqual([{ state: 'dispatching' }])
     h.environment.now += 1001

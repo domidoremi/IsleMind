@@ -21,6 +21,7 @@ function fixture() {
   const get = jest.fn<ReturnType<AgentTaskRuntime['get']>, [string]>(async () => run)
   const start = jest.fn<ReturnType<AgentTaskRuntime['start']>, Parameters<AgentTaskRuntime['start']>>(async (_input, scheduled) => {
     await scheduled?.assertCurrent()
+    scheduled?.onAdmissionStarted?.()
     return run
   })
   const port = createAgentTaskScheduleRunPort({ claims: { readOccurrence }, plans: { get: getPlan }, tasks: { get, start },
@@ -33,7 +34,8 @@ test('launches the persisted explicit binding with its fixed run ID and rechecks
   expect(await f.port.launch(identity, { signal })).toEqual({ runId: identity.runId })
   expect(f.start).toHaveBeenCalledTimes(1)
   expect(f.start).toHaveBeenCalledWith({ conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text },
-    { runId: identity.runId, agentRevision: 3, analysisOnly: true, signal, assertCurrent: expect.any(Function) })
+    { runId: identity.runId, agentRevision: 3, analysisOnly: true, signal,
+      assertCurrent: expect.any(Function), onAdmissionStarted: expect.any(Function) })
   expect(f.readOccurrence).toHaveBeenCalledTimes(2)
   expect(f.getPlan).toHaveBeenNthCalledWith(2, plan.id, signal)
 })
@@ -91,10 +93,10 @@ test.each(['claim', 'plan'] as const)('preserves a %s read failure without start
   expect(f.start).not.toHaveBeenCalled()
 })
 
-test.each(['active', 'foreground'] as const)('requires %s ownership before reading a launch binding', async field => {
+test.each(['active', 'foreground'] as const)('returns an unstarted receipt without reading when %s ownership is absent', async field => {
   const f = fixture()
   f.state[field] = false
-  await expect(f.port.launch(identity, {})).rejects.toThrow('requires foreground ownership')
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'not-started' })
   expect(f.readOccurrence).not.toHaveBeenCalled()
   expect(f.start).not.toHaveBeenCalled()
 })
@@ -103,18 +105,18 @@ test.each(['claim', 'plan'] as const)('does not start after cancellation while r
   const f = fixture(), controller = new AbortController(), error = new Error('Synthetic admission cancellation')
   if (stage === 'claim') f.readOccurrence.mockImplementationOnce(async () => { controller.abort(error); return recorded })
   else f.getPlan.mockImplementationOnce(async () => { controller.abort(error); return plan })
-  await expect(f.port.launch(identity, { signal: controller.signal })).rejects.toBe(error)
+  await expect(f.port.launch(identity, { signal: controller.signal })).resolves.toEqual({ runId: identity.runId, kind: 'not-started' })
   expect(f.start).not.toHaveBeenCalled()
 })
 
-test('rejects preparation that loses foreground before the final binding check', async () => {
+test('returns an unstarted receipt when preparation loses foreground before the final binding check', async () => {
   const f = fixture()
   f.start.mockImplementationOnce(async (_input, scheduled) => {
     f.state.foreground = false
     await scheduled?.assertCurrent()
     return run
   })
-  await expect(f.port.launch(identity, {})).rejects.toThrow('requires foreground ownership')
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'not-started' })
   expect(f.readOccurrence).toHaveBeenCalledTimes(1)
 })
 
@@ -123,6 +125,35 @@ test('does not hide or retry a rejected shared task start', async () => {
   f.start.mockRejectedValueOnce(error)
   await expect(f.port.launch(identity, {})).rejects.toBe(error)
   expect(f.start).toHaveBeenCalledTimes(1)
+})
+
+test.each(['active', 'foreground', 'cancelled'] as const)(
+  'never reports unstarted after the Harness invocation boundary even when %s interrupts a lost reply', async interruption => {
+    const f = fixture(), controller = new AbortController(), error = new Error('Synthetic lost admission reply')
+    f.start.mockImplementationOnce(async (_input, scheduled) => {
+      await scheduled?.assertCurrent()
+      scheduled?.onAdmissionStarted?.()
+      if (interruption === 'cancelled') controller.abort(error)
+      else f.state[interruption] = false
+      throw error
+    })
+    await expect(f.port.launch(identity, { signal: controller.signal })).rejects.toBe(error)
+    expect(f.start).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('tracks admission per invocation rather than attaching proof to a reused error', async () => {
+  const f = fixture(), controller = new AbortController(), error = new Error('Synthetic reused interruption')
+  f.start.mockImplementationOnce(async (_input, scheduled) => {
+    scheduled?.onAdmissionStarted?.()
+    f.state.foreground = false
+    throw error
+  })
+  await expect(f.port.launch(identity, {})).rejects.toBe(error)
+  f.state.foreground = true
+  f.start.mockImplementationOnce(async () => { controller.abort(error); throw error })
+  await expect(f.port.launch(identity, { signal: controller.signal })).resolves.toEqual({ runId: identity.runId, kind: 'not-started' })
+  expect(f.start).toHaveBeenCalledTimes(2)
 })
 
 test('reads durable status without granting launch authority and only maps successful absence to null', async () => {
@@ -149,7 +180,7 @@ test('propagates an unreadable durable run and cancellation during observation',
 test('pre-cancellation prevents both lookup and preparation', async () => {
   const f = fixture(), controller = new AbortController(), error = new Error('Synthetic pre-cancellation')
   controller.abort(error)
-  await expect(f.port.launch(identity, { signal: controller.signal })).rejects.toBe(error)
+  await expect(f.port.launch(identity, { signal: controller.signal })).resolves.toEqual({ runId: identity.runId, kind: 'not-started' })
   await expect(f.port.read(identity.runId, { signal: controller.signal })).rejects.toBe(error)
   expect(f.get).not.toHaveBeenCalled()
   expect(f.readOccurrence).not.toHaveBeenCalled()
