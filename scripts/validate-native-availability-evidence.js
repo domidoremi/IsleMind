@@ -3,7 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
-const { C4_ACCEPTANCE, assertC4Preservation } = require('./native-availability-qualification')
+const { C4_ACCEPTANCE, assertC4Preservation, assertQualificationStartupReady } = require('./native-availability-qualification')
 const base = path.resolve(process.argv[2])
 const load = name => JSON.parse(fs.readFileSync(path.join(base, name), 'utf8').replace(/^\uFEFF/, ''))
 if (process.argv.includes('--qualification')) {
@@ -54,6 +54,7 @@ for (const [field, limit] of [['first', policy.detailSqlP95Ms], ['detail', polic
 metrics.renderedFirstPage = stats(get(final, 'ui').samples.map(sample => sample.elapsedMs))
 check('rendered first page', metrics.renderedFirstPage.n >= 10 && metrics.renderedFirstPage.p95 <= policy.uiFirstPageP95Ms, metrics.renderedFirstPage)
 const starts = startup.observations.filter(o => /^startup-/.test(o.name))
+for (const observation of starts) assertQualificationStartupReady(observation.value)
 const empty = starts.filter(o => o.name.startsWith('startup-0-')).map(o => o.value.activityElapsedMs)
 const full = starts.filter(o => o.name.startsWith('startup-500-')).map(o => o.value.activityElapsedMs)
 metrics.startup = { empty: stats(empty), populated: stats(full) }

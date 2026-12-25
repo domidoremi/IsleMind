@@ -221,7 +221,9 @@ function c4EvidenceFixture(elapsedMs = 1) {
   ])
   final.protocol = { acceptance: { ...C4_ACCEPTANCE }, uiScope: 'isolated-model-evidence-inspector' }
   const startup = receipt([0, 500].flatMap(count => Array.from({ length: 10 }, (_, index) =>
-    observation(`startup-${count}-${index}`, { activityElapsedMs: elapsedMs, availabilityHistoryReads: [], initialErrors: 0,
+    observation(`startup-${count}-${index}`, { activityElapsedMs: elapsedMs, processElapsedMs: elapsedMs, uptimeMs: elapsedMs,
+      jsElapsedMs: elapsedMs, startupPhase: 'root-navigation-presented', bootstrapReady: true, fontsReady: true,
+      hermes: true, dev: false, availabilityHistoryReads: [], initialErrors: 0,
       fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } }))))
   const recovery = receipt([
     ...['between', 'transaction'].map(kind => observation(`recovery-${kind}`, { completed: true, orderAdvanced: true,
@@ -360,6 +362,12 @@ test.each(['scroll-frames', 'refresh-scroll-frames'].flatMap(name => [[name, 1, 
 )
 
 test.each([
+  ['bootstrap-only startup', inputs => {
+    delete inputs['startup-qualified/measurements.json'].observations[0].value.startupPhase
+  }, 'Startup needs a committed fonts-ready navigation root'],
+  ['fonts-pending startup', inputs => {
+    inputs['startup-qualified/measurements.json'].observations[0].value.fontsReady = false
+  }, 'Startup needs a committed fonts-ready navigation root'],
   ['relaxed latency budget', inputs => { inputs['final/measurements.json'].protocol.acceptance.uiFirstPageP95Ms = 999999 },
     'Receipt acceptance budgets do not match the C4 policy'],
   ['matching empty snapshots', inputs => {

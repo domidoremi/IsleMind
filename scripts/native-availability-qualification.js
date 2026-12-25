@@ -52,6 +52,30 @@ function qualificationProfile(network = false) {
   }
 }
 
+function instrumentQualificationStartupRoot(source) {
+  const anchor = '  const appReady = boot.ready && fontsReady'
+  assert.equal(source.split(anchor).length, 2, 'Qualification root readiness anchor changed')
+  assert(!source.includes('__stage9AppReady'), 'Qualification root must start from uninstrumented source')
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  return source.replace(anchor, [anchor,
+    '  useLayoutEffect(() => {',
+    '    if (!appReady) return',
+    '    return (globalThis as any).__stage9AppReady?.({ bootstrapReady: boot.ready, fontsReady })',
+    '  }, [appReady, boot.ready, fontsReady])',
+  ].join(newline))
+}
+
+function assertQualificationStartupReady(value) {
+  assert(value?.startupPhase === 'root-navigation-presented' && value.bootstrapReady === true && value.fontsReady === true,
+    'Startup needs a committed fonts-ready navigation root, not bootstrap completion alone')
+  assert(value.hermes === true && value.dev === false && value.initialErrors === 0,
+    'Root startup must succeed on optimized Hermes')
+  for (const field of ['uptimeMs', 'activityElapsedMs', 'processElapsedMs', 'jsElapsedMs']) {
+    assert(Number.isFinite(value[field]) && value[field] >= 0, `Missing native root-startup timing: ${field}`)
+  }
+  return true
+}
+
 function configureQualificationGradle(source, profile) {
   const marker = '// Isolated qualification build type'
   assert(!source.includes(marker), 'Qualification instrumentation must start from a fresh native project')
@@ -146,4 +170,6 @@ function validateQualificationProbe(receipt) {
   return { scope: receipt.scope, passed: true, productionPrivatePreservation: receipt.productionPrivatePreservation, fullC4: receipt.fullC4 }
 }
 
-module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile, configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }
+module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
+  instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }
