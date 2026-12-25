@@ -120,6 +120,7 @@ object Stage9Environment {
   var startedAt = -1L
   var startupInterrupted = false
   var startupPssRequested = false
+  var activityRecreated = false
   var mode = "bench"
   var runId = "manual"
 }
@@ -146,6 +147,51 @@ internal object Stage9StartupPss {
     sampler = null
     worker?.quitSafely()
     worker = null
+  }
+}
+// Arm only for an explicit command. Start at Activity.onResume, before React
+// can emit AppState.active. A second pause/resume or a new window invalidates it.
+internal object Stage9WarmStart {
+  private class Attempt(val key: String, owner: Any, val sampler: Stage9ProcessSampler, val handler: Handler) : Runnable {
+    val window = java.lang.ref.WeakReference(owner)
+    val armedAt = SystemClock.uptimeMillis()
+    var paused = false
+    var resumedAt: Long? = null
+    override fun run() = expire(this)
+  }
+  private var active: Attempt? = null
+
+  @Synchronized fun arm(key: String, window: Any, sampler: Stage9ProcessSampler, handler: Handler): Long? {
+    if (active != null || Stage9Environment.activityRecreated) return null
+    val attempt = Attempt(key, window, sampler, handler)
+    if (!handler.postDelayed(attempt, Stage9ProcessSampler.TIMEOUT_MS)) return null
+    active = attempt
+    return attempt.armedAt
+  }
+  @Synchronized fun pause(window: Any?) {
+    val attempt = active ?: return
+    if (window == null || attempt.window.get() !== window || attempt.paused) return stop()
+    attempt.paused = true
+  }
+  @Synchronized fun resume(window: Any?) {
+    val attempt = active ?: return
+    val now = SystemClock.uptimeMillis()
+    if (!attempt.paused || window == null || attempt.window.get() !== window || attempt.resumedAt != null ||
+        now - attempt.armedAt !in 0 until Stage9ProcessSampler.TIMEOUT_MS || attempt.sampler.start(attempt.key, window) == null) return stop()
+    attempt.resumedAt = now
+  }
+  @Synchronized fun resumeTime(key: String, window: Any, end: Long): Long? {
+    val attempt = active ?: return null
+    if (attempt.key != key || attempt.window.get() !== window || end - attempt.armedAt !in 0 until Stage9ProcessSampler.TIMEOUT_MS) return null
+    return attempt.resumedAt?.takeIf { it <= end }
+  }
+  @Synchronized private fun expire(attempt: Attempt) { if (active === attempt) stop() }
+  @Synchronized fun stop(key: String? = null) {
+    val attempt = active ?: return
+    if (key != null && key != attempt.key) return
+    active = null
+    attempt.handler.removeCallbacks(attempt)
+    attempt.sampler.stop(attempt.key)
   }
 }
 class Stage9Package : ReactPackage {
@@ -175,6 +221,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
   override fun onHostResume() = Unit
   override fun onHostPause() = sampler.stop()
   override fun onHostDestroy() {
+    Stage9WarmStart.stop()
     sampler.stop()
     detachFrames()
   }
@@ -184,6 +231,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
     UiThreadUtil.runOnUiThread {
       sampler.stop()
       Stage9StartupPss.stop()
+      Stage9WarmStart.stop()
       detachFrames()
       worker.quitSafely()
     }
@@ -212,9 +260,26 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
     UiThreadUtil.runOnUiThread { sampler.stop(commandId) }
   }
   @ReactMethod fun stopStartupSampling() = Stage9StartupPss.stop()
+  @ReactMethod fun armWarmStart(commandId: String, promise: Promise) {
+    UiThreadUtil.runOnUiThread {
+      val window = activeWindow()
+      val armedAt = if (window != null && reactApplicationContext.packageName == "com.islemind.stage9" && Stage9Environment.mode == "app")
+        Stage9WarmStart.arm(commandId, window, sampler, handler) else null
+      if (armedAt == null) { promise.reject("NO_ARM", "Warm start requires the original offline foreground window"); return@runOnUiThread }
+      promise.resolve(Arguments.createMap().apply {
+        putString("commandId", commandId)
+        putDouble("armedAtMs", armedAt.toDouble())
+        putInt("pid", Process.myPid())
+      })
+    }
+  }
+  @ReactMethod fun stopWarmStart(commandId: String) {
+    UiThreadUtil.runOnUiThread { Stage9WarmStart.stop(commandId) }
+  }
+  @ReactMethod fun warmPresented(commandId: String, promise: Promise) = present(commandId, promise, warm = true)
   @ReactMethod fun usagePresented(commandId: String, promise: Promise) = present(commandId, promise)
   @ReactMethod fun presented(promise: Promise) = present(null, promise)
-  private fun present(commandId: String?, promise: Promise) {
+  private fun present(commandId: String?, promise: Promise, warm: Boolean = false) {
     UiThreadUtil.runOnUiThread {
       val window = activeWindow()
       if (window == null) { promise.reject("NO_WINDOW", "An active isolated test window is required"); return@runOnUiThread }
@@ -222,6 +287,11 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
         Choreographer.getInstance().postFrameCallback frame@{
           if (activeWindow() !== window) { promise.reject("NO_WINDOW", "The isolated window changed"); return@frame }
           val end = SystemClock.uptimeMillis()
+          val resume = if (warm && commandId != null) Stage9WarmStart.resumeTime(commandId, window, end) else null
+          if (warm && resume == null) {
+            promise.reject("NO_RESUME", "Missing uninterrupted foreground resume")
+            return@frame
+          }
           val points = if (commandId == null) Stage9StartupPss.snapshot(window, end) else sampler.snapshot(commandId, window, end)
           if (commandId != null && points == null) {
             promise.reject("NO_SAMPLE", "Missing foreground process memory observations")
@@ -237,7 +307,8 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
             if (commandId == null) putBoolean("startupInterrupted", Stage9Environment.startupInterrupted)
             if (points != null) {
               if (commandId != null) putString("commandId", commandId)
-              else putDouble("memorySampleIntervalMs", Stage9ProcessSampler.INTERVAL_MS.toDouble())
+              if (resume != null) putDouble("resumeUptimeMs", resume.toDouble())
+              if (commandId == null || warm) putDouble("memorySampleIntervalMs", Stage9ProcessSampler.INTERVAL_MS.toDouble())
               putArray("memorySamples", Arguments.createArray().apply {
                 points.forEach { point -> pushMap(Arguments.createMap().apply {
                   putString("clock", "android-uptime")

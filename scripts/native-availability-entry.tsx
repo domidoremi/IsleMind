@@ -18,6 +18,7 @@ const statusFile = new File(Paths.document, 'stage9-status.json')
 const checkpointFile = new File(Paths.document, 'stage9-checkpoint.json')
 const releaseFile = new File(Paths.document, 'stage9-release.json')
 const lifecycleFile = new File(Paths.document, 'stage9-lifecycle.json')
+const warmStartFile = new File(Paths.document, 'stage9-warm-start.json')
 const startupReads: string[] = []
 function appStateEvent(state: string) {
   return { state, at: Date.now(), runId: native.runId, processStartUptimeMs: native.processStartUptimeMs }
@@ -45,6 +46,7 @@ AppState.addEventListener('change', state => {
     if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
   }
   lifecycle.push(appStateEvent(state)); save(lifecycleFile, lifecycle)
+  if (warmStart) observeWarmTransition(warmStart, state)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 let startupBootstrapDetail: Input | undefined
@@ -101,6 +103,7 @@ global.__stage9BootstrapReady = (detail: Input) => {
 }
 global.__stage9AppReady = (detail: Input) => {
   assert(detail.bootstrapReady === true && detail.fontsReady === true, 'Startup root is not ready')
+  if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
   const root = { detail: { ...detail }, pending: false }
   startupRoot = root
   presentStartupIfReady()
@@ -108,6 +111,7 @@ global.__stage9AppReady = (detail: Input) => {
   return () => {
     if (startupRoot !== root) return
     startupRoot = undefined
+    if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
     usageLifecycleGeneration += 1
     interruptUsageCommand?.()
   }
@@ -115,11 +119,80 @@ global.__stage9AppReady = (detail: Input) => {
 
 let usageCommandActive = false, usageSequence = 0
 type UsageStart = { commandId: string; clock: 'android-uptime'; uptimeMs: number; pid: number; memorySampleIntervalMs: number }
-function requireUsageStartup() {
+function requireForegroundStartup(operation = 'Usage') {
   assert(startupReference && startupRoot && AppState.currentState === 'active'
     && startupReference.runId === native.runId && startupReference.processStartUptimeMs === native.processStartUptimeMs,
-  'Usage requires a ready foreground app from this launch')
+  operation + ' requires a ready foreground app from this launch')
   return startupReference
+}
+type WarmStart = {
+  commandId: string; sampleId: string; startup: StartupReference; armedAtMs: number
+  initialEvents: number; timer: ReturnType<typeof setTimeout>
+}
+let warmStart: WarmStart | undefined, warmSequence = 0
+function finishWarmStart(sample: WarmStart, result: { error: string } | { presented: Input }) {
+  if (warmStart !== sample) return
+  warmStart = undefined
+  clearTimeout(sample.timer)
+  native.stopWarmStart(sample.commandId)
+  save(warmStartFile, { runId: sample.startup.runId, sampleId: sample.sampleId, commandId: sample.commandId, lifecycle, ...result })
+}
+function observeWarmTransition(sample: WarmStart, state: string) {
+  const events = lifecycle.length - sample.initialEvents
+  if (events === 1 && state === 'background') return
+  if (events !== 2 || state !== 'active') {
+    finishWarmStart(sample, { error: 'Expected one background and one active event' })
+    return
+  }
+  void presentWarmStart(sample)
+}
+async function presentWarmStart(sample: WarmStart) {
+  let reply: Input
+  try {
+    reply = await native.warmPresented(sample.commandId)
+    if (warmStart !== sample) return
+    const startup = requireForegroundStartup('Warm start')
+    assert(startup === sample.startup && reply?.commandId === sample.commandId && reply.pid === startup.pid
+      && reply.clock === startup.clock, 'Warm start resumed a different command or process')
+    checkPresentationTiming(reply, startup.processStartUptimeMs, 'warm start')
+    assert(Number.isSafeInteger(reply.resumeUptimeMs) && sample.armedAtMs <= reply.resumeUptimeMs
+      && reply.resumeUptimeMs <= reply.uptimeMs && reply.uptimeMs - sample.armedAtMs < 30000
+      && reply.uptimeMs - reply.activityElapsedMs <= startup.uptimeMs
+      && Number.isSafeInteger(reply.memorySampleIntervalMs) && reply.memorySampleIntervalMs > 0, 'Invalid warm resume timing')
+    checkMemorySamples(reply.memorySamples, startup.clock, reply.resumeUptimeMs, reply.uptimeMs, 'warm start')
+  } catch (error) {
+    finishWarmStart(sample, { error: String(error) })
+    return
+  }
+  finishWarmStart(sample, { presented: reply })
+}
+async function armWarmStart(input: Input) {
+  assert(native.mode === 'app' && native.packageName === 'com.islemind.stage9' && native.runId !== 'manual',
+    'Warm start requires the offline app and a unique launch')
+  const startup = requireForegroundStartup('Warm start'), root = startupRoot
+  assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'Invalid warm sample ID')
+  assert(!usageCommandActive && !warmStart, 'A measurement is already active')
+  const sampleId = input.sampleId, commandId = 'warm-' + sampleId + '-' + ++warmSequence
+  const before = lifecycle.slice()
+  assert(before[before.length - 1]?.state === 'active', 'Expected a foreground event before arming')
+  assert(typeof native.armWarmStart === 'function' && typeof native.stopWarmStart === 'function'
+    && typeof native.warmPresented === 'function', 'Missing native warm start support')
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    const armed = await Promise.race([native.armWarmStart(commandId), new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Warm start arm timed out')), 30000)
+    })])
+    assert(requireForegroundStartup('Warm start') === startup && root === startupRoot && lifecycle.length === before.length
+      && armed?.commandId === commandId && armed.pid === startup.pid && Number.isSafeInteger(armed.armedAtMs)
+      && armed.armedAtMs >= startup.uptimeMs, 'Warm start changed during preparation')
+    const sample: WarmStart = { commandId, sampleId, startup, initialEvents: before.length, armedAtMs: armed.armedAtMs,
+      timer: setTimeout(() => finishWarmStart(sample, { error: 'Warm start timed out' }), 30000) }
+    warmStart = sample
+    return { runId: startup.runId, sampleId, commandId, armedAtMs: armed.armedAtMs, startupReference: startup, lifecycle: before }
+  } catch (error) {
+    native.stopWarmStart(commandId)
+    throw error
+  } finally { if (timeout !== undefined) clearTimeout(timeout) }
 }
 function checkUsageStart(start: Input, commandId: string, startup: StartupReference): asserts start is UsageStart {
   assert(start?.commandId === commandId && start.clock === startup.clock && start.pid === startup.pid
@@ -139,17 +212,20 @@ function checkUsageQuery(detail: Input) {
     && 'includeEstimated' in filter && filter.includeEstimated === false
     && 'endAt' in filter && typeof filter.endAt === 'number' && Number.isSafeInteger(filter.endAt) && filter.endAt > 0, message)
 }
+function checkMemorySamples(memorySamples: unknown, clock: string, uptimeMs: number, end: number, operation: string) {
+  assert(Array.isArray(memorySamples) && memorySamples.length > 0, 'Missing native ' + operation + ' memory observations')
+  let previous = uptimeMs
+  for (const point of memorySamples) {
+    assert(point?.clock === clock && Number.isSafeInteger(point.atMs) && point.atMs >= previous && point.atMs <= end
+      && Number.isSafeInteger(point.bytes) && point.bytes > 0, 'Invalid native ' + operation + ' memory observation')
+    previous = point.atMs
+  }
+}
 function usageProcessObservation(start: UsageStart, presented: Input, memorySamples: unknown, usageRecords: number) {
   const { clock, uptimeMs, pid } = start
   assert(presented.commandId === start.commandId && presented.pid === pid && presented.clock === clock
     && Number.isSafeInteger(presented.uptimeMs) && presented.uptimeMs >= uptimeMs, 'Mismatched native Usage presentation')
-  assert(Array.isArray(memorySamples) && memorySamples.length > 0, 'Missing native Usage memory observations')
-  let previous = uptimeMs
-  for (const point of memorySamples) {
-    assert(point?.clock === clock && Number.isSafeInteger(point.atMs) && point.atMs >= previous && point.atMs <= presented.uptimeMs
-      && Number.isSafeInteger(point.bytes) && point.bytes > 0, 'Invalid native Usage memory observation')
-    previous = point.atMs
-  }
+  checkMemorySamples(memorySamples, clock, uptimeMs, presented.uptimeMs, 'Usage')
   return { scenario: 'usage-load', pidBefore: pid, pidAfter: presented.pid,
     workload: { usageRecords },
     start: { clock, atMs: uptimeMs, phase: 'usage-load-start' },
@@ -186,7 +262,7 @@ global.__stage9UsageCommitted = (detail: Input) => {
         if (!current()) return
         const endAtMs = performance.now()
         const { memorySamples, ...presented } = reply ?? {}
-        requireUsageStartup()
+        requireForegroundStartup()
         checkPresentationTiming(presented, sample.startupReference.processStartUptimeMs, 'Usage')
         assert(Number.isFinite(endAtMs) && endAtMs >= sample.startAtMs, 'Usage observation clock must be finite and monotonic')
         sample.resolve({ schema: 'islemind.native-usage-ui-observation.v1', nativeQualified: false,
@@ -212,7 +288,7 @@ global.__stage9UsageCommitted = (detail: Input) => {
 
 async function updateUsageFixture(action: 'seed' | 'remove', input: Input) {
   assert(native.packageName === 'com.islemind.stage9' && native.mode === 'app', 'Usage fixtures require the offline isolated app')
-  requireUsageStartup()
+  requireForegroundStartup()
   assert(!usageCommandActive, 'A Usage command is already active')
   const controller = new AbortController()
   usageCommandActive = true
@@ -245,7 +321,7 @@ async function preflightUsageUi(expectedRecords: number, fixtureId?: string) {
 
 async function collectUsageUi(input: Input) {
   assert(native.mode === 'app', 'Usage UI observation requires the isolated full ExpoRoot')
-  const startup = requireUsageStartup()
+  const startup = requireForegroundStartup()
   assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'A bounded Usage sample ID is required')
   assert(Number.isSafeInteger(input.expectedRecords) && input.expectedRecords > 0 && input.expectedRecords <= 10000,
     'Usage UI observation needs 1-10000 existing synthetic records')
@@ -640,6 +716,8 @@ async function prepareStartup() {
 }
 
 async function command(name: string, input: Input) {
+  assert(!warmStart, 'A warm start measurement is already active')
+  if (name === 'warm-start-arm') return armWarmStart(input)
   if (name === 'usage-fixture-seed') return updateUsageFixture('seed', input)
   if (name === 'usage-fixture-remove') return updateUsageFixture('remove', input)
   if (name === 'usage-ui-observe') return collectUsageUi(input)

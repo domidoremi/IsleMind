@@ -16,7 +16,7 @@ const pkg = profile.package, production = 'com.islemind.app'
 const serial = option('--serial'), out = option('--out') && path.resolve(option('--out'))
 const adb = option('--adb'), sdk = process.env.ANDROID_HOME
 assert(serial && /^[a-zA-Z0-9_-]+$/.test(serial) && adb && path.isAbsolute(adb) && out, 'Explicit serial, resolved --adb and --out are required')
-if (['usage-batch', 'cold-start'].includes(option('--mode'))) {
+if (['usage-batch', 'cold-start', 'warm-start'].includes(option('--mode'))) {
   assert(!profile.internet && option('--apk'), 'Measurements need the offline qualification APK for identity verification')
   assert(!fs.existsSync(out) || fs.readdirSync(out).length === 0, 'Preserve previous results: use an empty measurement output directory')
 }
@@ -492,6 +492,22 @@ async function main() {
     const result = await collectColdStartup({ runId: crypto.randomUUID(), shell, waitForStartup,
       record: raw => save('cold-start-receipt.json', raw) })
     save('cold-start-summary.json', result)
+    return
+  }
+  if (mode === 'warm-start') {
+    const { collectWarmStartup } = require('./native-startup-measurement')
+    environment()
+    installedIdentity()
+    const status = read('stage9-status.json')
+    runId = status?.runId
+    const result = await collectWarmStartup({ status, shell, command,
+      waitForWarmStartup(id, sampleId, timeout) {
+        return until(() => { const value = read('stage9-warm-start.json'); return value?.runId === id
+          && value.sampleId === sampleId && value }, 'manual offline background/foreground presentation', timeout)
+      },
+      prompt({ sampleId }) { console.log(`Warm-start sample ${sampleId} is armed. Within 30 seconds, manually put the offline app in the background and return once. No keys, launch or stop will be sent.`) },
+      record: raw => save('warm-start-receipt.json', raw) })
+    save('warm-start-summary.json', result)
     return
   }
   if (mode === 'usage-batch') { await usageBatch(); return }

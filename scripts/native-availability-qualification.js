@@ -57,19 +57,26 @@ function instrumentQualificationStartupActivity(source) {
   const create = 'super.onCreate(null)'
   assert.equal(source.split(activity).length, 2, 'Qualification activity anchor changed')
   assert.equal(source.split(create).length, 2, 'Qualification activity creation anchor changed')
-  assert(!source.includes('Stage9Environment') && !/\bfun\s+onPause\s*\(/.test(source),
-    'Qualification requires an uninstrumented activity without an existing pause handler')
+  assert(!source.includes('Stage9Environment') && !/\bfun\s+on(?:Pause|Resume)\s*\(/.test(source),
+    'Qualification requires an uninstrumented activity without an existing pause handler or resume handler')
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   // React may not have registered any AppState listeners when Android pauses.
   // Remember interruptions for the process lifetime, including activity recreation.
   return source.replace(activity, [activity,
+    '  override fun onResume() {',
+    '    Stage9WarmStart.resume(window)',
+    '    super.onResume()',
+    '  }', '',
     '  override fun onPause() {',
+    '    Stage9WarmStart.pause(window)',
     '    Stage9Environment.startupInterrupted = true',
     '    Stage9StartupPss.stop()',
     '    super.onPause()',
     '  }', '',
   ].join(newline)).replace(create, [
     'if (Stage9Environment.startedAt >= 0L) {',
+    '      Stage9Environment.activityRecreated = true',
+    '      Stage9WarmStart.stop()',
     '      Stage9Environment.startupInterrupted = true',
     '      Stage9StartupPss.stop()',
     '    }',

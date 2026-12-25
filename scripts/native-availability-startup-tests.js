@@ -4,7 +4,7 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
-const { collectColdStartup } = require('./native-startup-measurement')
+const { collectColdStartup, collectWarmStartup } = require('./native-startup-measurement')
 const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   assertQualificationAppStateTransition } = require('./native-availability-qualification')
 
@@ -15,11 +15,15 @@ const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filen
 function fixture(initialState = 'active', mode = 'app', startupPssRequested = false) {
   const writes = [], presentations = []
   const listeners = []
+  const timers = new Set(), stops = []
   const appState = { currentState: initialState, addEventListener(name, work) { listeners.push(work) } }
   const native = {
     packageName: 'com.islemind.stage9', mode, runId: 'synthetic-startup', processStartUptimeMs: 70,
     startupPssRequested, stops: 0,
     stopStartupSampling() { this.stops++ },
+    armWarmStart(commandId) { return { commandId, pid: 42, armedAtMs: 110 } },
+    stopWarmStart(commandId) { stops.push(commandId) },
+    warmPresented(commandId) { return this.presented().then(value => ({ commandId, ...value })) },
     presented() {
       let resolve, reject
       const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -45,6 +49,8 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
   }
   const context = vm.createContext({
     __DEV__: false, HermesInternal: {},
+    setTimeout(fn, delay) { assert.equal(delay, 30000); timers.add(fn); return fn },
+    clearTimeout(fn) { timers.delete(fn) },
     performance: { now: () => 12, memory: { usedJSHeapSize: 1024, totalJSHeapSize: 2048 } },
     require(name) {
       assert(Object.hasOwn(imports, name), `Unexpected qualification dependency: ${name}`)
@@ -52,7 +58,12 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
     },
   })
   vm.runInContext(entry, context, { filename })
-  return { context, writes, presentations, native,
+  return { context, writes, presentations, native, stops, timers,
+    arm(sampleId = 'warm-sample') {
+      context.input = { sampleId }
+      return vm.runInContext("command('warm-start-arm', input)", context)
+    },
+    warmReceipts() { return writes.filter(item => item.uri.endsWith('/stage9-warm-start.json')).map(item => item.value) },
     transition(state) { appState.currentState = state; for (const work of listeners) work(state) },
     receipts() { return writes.filter(item => item.uri.endsWith('/stage9-result.json')).map(item => item.value) },
   }
@@ -64,6 +75,156 @@ async function flush() { await Promise.resolve(); await Promise.resolve() }
 
 const firstPoint = { clock: 'android-uptime', atMs: 85, bytes: 4096 }
 const sampled = { ...rendered, memorySampleIntervalMs: 100, memorySamples: [firstPoint] }
+const resumed = { ...sampled, uptimeMs: 180, activityElapsedMs: 100, processElapsedMs: 110, resumeUptimeMs: 155,
+  memorySamples: [{ ...firstPoint, atMs: 160 }] }
+
+async function warmFixture(initialState = 'active') {
+  const f = fixture(initialState)
+  if (initialState !== 'active') f.transition('active')
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  f.dispose = f.context.__stage9AppReady(ready)
+  f.presentations.shift().resolve(rendered)
+  await flush()
+  return f
+}
+
+test('the actual warm arm and presentation replies feed two successive host measurements, without reusing startup', async () => {
+  const f = await warmFixture(null)
+  const cold = f.receipts()[0]
+  for (let index = 0; index < 2; index++) {
+    let arm
+    const summary = await collectWarmStartup({
+      status: { runId: f.native.runId, state: 'ready', dev: false, hermes: true, package: f.native.packageName },
+      shell(cmd) {
+        if (cmd === 'run-as com.islemind.stage9 pwd') return '/data/user/0/com.islemind.stage9'
+        if (cmd === 'pidof com.islemind.stage9') return '42'
+        if (cmd === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+        throw new Error('Unexpected warm command ' + cmd)
+      },
+      async command(name, args) {
+        assert.equal(name, 'warm-start-arm')
+        arm = JSON.parse(JSON.stringify(await f.arm(args.sampleId)))
+        return arm
+      },
+      record() {},
+      prompt() {
+        assert.equal(f.presentations.length, 0)
+        f.transition('background')
+        assert.equal(f.presentations.length, 0)
+        f.transition('active')
+      },
+      async waitForWarmStartup() {
+        f.presentations.shift().resolve(resumed)
+        await flush()
+        return f.warmReceipts().at(-1)
+      },
+    })
+    assert.equal(summary.nativeQualified, false)
+    assert.equal(summary.sample.start.atMs, 155)
+    assert.equal(summary.latencyMs, 25)
+    assert.equal(summary.firstSampleDelayMs, 5)
+    assert.equal(f.stops[index], arm.commandId)
+    assert.equal(f.timers.size, 0)
+    assert.equal(f.warmReceipts().length, index + 1)
+    assert.deepEqual(f.receipts(), [cold])
+  }
+})
+
+test('warm start rejects unready, network, stale and interrupted arming without leaving an observer', async () => {
+  await assert.rejects(fixture().arm(), /ready foreground/)
+  const network = await warmFixture()
+  network.native.packageName += '.network'
+  await assert.rejects(network.arm(), /offline app/)
+  for (const invalid of [{ commandId: 'old' }, { pid: 41 }, { armedAtMs: 99 }]) {
+    const f = await warmFixture()
+    const arm = f.native.armWarmStart
+    f.native.armWarmStart = key => ({ ...arm(key), ...invalid })
+    await assert.rejects(f.arm(), /during preparation/)
+    assert.equal(f.timers.size, 0)
+    assert.equal(f.stops.length, 1)
+  }
+  const f = await warmFixture()
+  const arming = f.arm()
+  f.transition('background'); f.transition('active')
+  await assert.rejects(arming, /during preparation/)
+  assert.equal(f.stops.length, 1)
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.presentations.length, 0)
+})
+
+test('a stuck native arm expires and a failed presentation cannot leak into another command', async () => {
+  const f = await warmFixture()
+  const arm = f.native.armWarmStart
+  f.native.armWarmStart = () => new Promise(() => {})
+  const pending = f.arm()
+  ;[...f.timers][0]()
+  await assert.rejects(pending, /arm timed out/)
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.stops.length, 1)
+  f.native.armWarmStart = arm
+  const next = await f.arm()
+  f.transition('background'); f.transition('active')
+  f.presentations.shift().reject(new Error('lost window'))
+  await flush()
+  assert.equal(f.warmReceipts()[0].commandId, next.commandId)
+  assert.match(f.warmReceipts()[0].error, /lost window/)
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.stops.length, 2)
+})
+
+test('one fresh active after background is required; interruption, timeout or unmount cannot settle the next warm attempt', async () => {
+  for (const action of ['active', 'background twice', 'timeout', 'unmount', 'second resume']) {
+    const f = await warmFixture()
+    const first = await f.arm()
+    await assert.rejects(f.arm('busy'), /already active/)
+    if (action === 'active') f.transition('active')
+    else if (action === 'background twice') { f.transition('background'); f.transition('background'); f.transition('active') }
+    else {
+      f.transition('background'); f.transition('active')
+      if (action === 'timeout') [...f.timers][0]()
+      if (action === 'unmount') f.dispose()
+      if (action === 'second resume') { f.transition('background'); f.transition('active') }
+    }
+    assert.match(f.warmReceipts()[0].error, /Expected|timed out|lost/)
+    assert.deepEqual(f.stops, [first.commandId])
+    assert.equal(f.timers.size, 0)
+    if (action === 'unmount') {
+      f.presentations.shift().resolve(resumed)
+      await flush()
+      await assert.rejects(f.arm(), /ready foreground/)
+      assert.equal(f.warmReceipts().length, 1)
+      continue
+    }
+    const second = await f.arm()
+    assert.notEqual(first.commandId, second.commandId)
+    f.presentations.shift()?.resolve(resumed)
+    await flush()
+    assert.equal(f.warmReceipts().length, 1)
+    assert.equal(f.stops.length, 1)
+    f.transition('background'); f.transition('active')
+    f.presentations.shift().resolve(resumed)
+    await flush()
+    assert.equal(f.warmReceipts()[1].presented.commandId, second.commandId)
+    assert.deepEqual(f.stops, [first.commandId, second.commandId])
+  }
+})
+
+test('warm presentation rejects changed root timing, process, unavailable or out-of-window memory', async () => {
+  for (const change of [{ commandId: 'other' }, { pid: 43 }, { clock: 'wall' }, { processElapsedMs: 109 },
+    { activityElapsedMs: 10 }, { resumeUptimeMs: 109 }, { resumeUptimeMs: 181 }, { memorySamples: [] },
+    { memorySamples: [firstPoint] }, { memorySampleIntervalMs: 0 },
+    { uptimeMs: 30110, activityElapsedMs: 30030, processElapsedMs: 30040 }]) {
+    const f = await warmFixture()
+    await f.arm()
+    f.transition('background'); f.transition('active')
+    f.presentations.shift().resolve({ ...resumed, ...change })
+    await flush()
+    assert.match(f.warmReceipts()[0].error, /Invalid|different|Missing/)
+    assert.equal(f.warmReceipts()[0].presented, undefined)
+    assert.equal(f.stops.length, 1)
+    assert.equal(f.timers.size, 0)
+  }
+})
 async function coldReceipt(reply = sampled, requested = true) {
   const f = fixture('active', 'app', requested)
   f.context.__stage9BootstrapReady({ initialErrors: 0 })
@@ -375,6 +536,7 @@ test('staging refuses ambiguous activity creation or an existing pause handler',
   assert.throws(() => instrumentQualificationStartupActivity(source.replace('super.onCreate(null)', '')), /anchor changed/)
   assert.throws(() => instrumentQualificationStartupActivity(source + source), /anchor changed/)
   assert.throws(() => instrumentQualificationStartupActivity(source.replace('{ override', '{ override fun onPause() {} override')), /pause handler/)
+  assert.throws(() => instrumentQualificationStartupActivity(source.replace('{ override', '{ override fun onResume() {} override')), /resume handler/)
   assert.throws(() => instrumentQualificationStartupActivity(instrumentQualificationStartupActivity(source)), /uninstrumented/)
 })
 
