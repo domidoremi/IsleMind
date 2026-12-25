@@ -587,10 +587,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   useEffect(() => {
     return () => {
       clearScrollToIndexRetry()
-      clearActiveConversationScrollFrame()
       clearCurrentConversationVisibilityFrame()
       clearSearchResetFrame()
-      clearRenameFocusFrame()
       clearListInteractionReleaseTimer()
       clearListInteractionFailsafeTimer()
       clearListTouchPagerGestureReleaseTimer()
@@ -599,7 +597,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
       persistentPagerGestureLockRef.current = false
       releasePagerGestureForHistory()
     }
-  }, [clearActiveConversationScrollFrame, clearCurrentConversationActionLock, clearCurrentConversationVisibilityFrame, clearListInteractionFailsafeTimer, clearListInteractionReleaseTimer, clearListTouchPagerGestureReleaseTimer, clearScrollToIndexRetry, clearRenameFocusFrame, clearScrollTopActionLock, clearSearchResetFrame, releasePagerGestureForHistory])
+  }, [clearCurrentConversationActionLock, clearCurrentConversationVisibilityFrame, clearListInteractionFailsafeTimer, clearListInteractionReleaseTimer, clearListTouchPagerGestureReleaseTimer, clearScrollToIndexRetry, clearScrollTopActionLock, clearSearchResetFrame, releasePagerGestureForHistory])
 
   useEffect(() => {
     const conversationIds = new Set(conversations.map((conversation) => conversation.id))
@@ -674,14 +672,34 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     navigateToChat(id, match?.messageId)
   }, [navigateToChat, searchResults, select])
 
-  const keepRenameInputVisible = useCallback((index: number) => {
+  // A row can move between the press (or rename focus) and the next frame.
+  // Match against the rows committed to FlashList, not a newer store snapshot.
+  const scrollRowsRef = useRef<readonly ConversationRowData[]>([])
+  useLayoutEffect(() => {
+    scrollRowsRef.current = active && !searchPending && !useOrderedWebResults ? filteredConversations : []
+  }, [active, filteredConversations, searchPending, useOrderedWebResults])
+
+  const scrollToHistoryRow = useCallback((id: string, hint: number, viewPosition: number) => {
+    if (!listRef.current || latestQueryRef.current.trim() !== trimmedQuery) return
+    const rows = scrollRowsRef.current
+    const index = rows[hint]?.id === id ? hint : rows.findIndex(row => row.id === id)
+    if (index < 0) return
+    guardProgrammaticListScroll()
+    listRef.current.scrollToIndex({ index, viewPosition, animated: true })
+  }, [guardProgrammaticListScroll, trimmedQuery])
+
+  const clearRowScrollFrames = useCallback(() => {
+    clearActiveConversationScrollFrame()
     clearRenameFocusFrame()
+  }, [clearActiveConversationScrollFrame, clearRenameFocusFrame])
+
+  const keepRenameInputVisible = useCallback((index: number, id: string) => {
+    clearRowScrollFrames()
     renameFocusFrame.current = requestAnimationFrame(() => {
       renameFocusFrame.current = null
-      guardProgrammaticListScroll()
-      listRef.current?.scrollToIndex({ index, viewPosition: 0.32, animated: true })
+      scrollToHistoryRow(id, index, 0.32)
     })
-  }, [clearRenameFocusFrame, guardProgrammaticListScroll])
+  }, [clearRowScrollFrames, scrollToHistoryRow])
 
   const scheduleScrollToIndexRetry = useCallback((index: number, averageItemLength: number) => {
     clearScrollToIndexRetry()
@@ -695,19 +713,20 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     }, RENAME_SCROLL_RETRY_DELAY_MS)
   }, [clearScrollToIndexRetry, estimateConversationListOffset, filteredConversationOffsetCacheKey, filteredConversations, guardProgrammaticListScroll, searchActive])
 
-  const scrollConversationIndexIntoView = useCallback((index: number) => {
-    clearActiveConversationScrollFrame()
+  const currentScrollId = active && !searchActive && !searchInputFocused && currentConversationIndex >= 0 ? currentId : null
+  useLayoutEffect(() => clearActiveConversationScrollFrame, [clearActiveConversationScrollFrame, currentScrollId])
+  useLayoutEffect(() => clearRenameFocusFrame, [active, clearRenameFocusFrame, searchPending, trimmedQuery])
+
+  const scrollToCurrentConversation = useCallback(() => {
+    if (currentConversationActionLockedRef.current || !currentScrollId) return
+    lockCurrentConversationAction()
+    clearRowScrollFrames()
     setCurrentConversationActionVisibility(false)
     activeConversationScrollFrame.current = requestAnimationFrame(() => {
       activeConversationScrollFrame.current = null
-      guardProgrammaticListScroll()
-      listRef.current?.scrollToIndex({
-        index,
-        viewPosition: CURRENT_CONVERSATION_SCROLL_VIEW_POSITION,
-        animated: true,
-      })
+      scrollToHistoryRow(currentScrollId, currentConversationIndex, CURRENT_CONVERSATION_SCROLL_VIEW_POSITION)
     })
-  }, [clearActiveConversationScrollFrame, guardProgrammaticListScroll, setCurrentConversationActionVisibility])
+  }, [clearRowScrollFrames, currentConversationIndex, currentScrollId, lockCurrentConversationAction, scrollToHistoryRow, setCurrentConversationActionVisibility])
 
   const isConversationIndexLikelyVisible = useCallback((index: number) => {
     if (index < 0) return false
@@ -753,7 +772,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
 
   const scrollListToOffset = useCallback((offset: number, animated = false) => {
     const targetOffset = Math.max(0, Math.floor(offset))
-    clearRenameFocusFrame()
+    clearRowScrollFrames()
     clearScrollToIndexRetry()
     if (animated) guardProgrammaticListScroll()
     if (!searchActive) lastNonSearchScrollOffsetRef.current = targetOffset
@@ -761,7 +780,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     scrollList?.scrollToOffset({ offset: targetOffset, animated })
     setScrollTopActionVisibility(targetOffset > SCROLL_TOP_ACTION_OFFSET)
     syncCurrentConversationActionVisibility()
-  }, [clearRenameFocusFrame, clearScrollToIndexRetry, guardProgrammaticListScroll, searchActive, setScrollTopActionVisibility, syncCurrentConversationActionVisibility, useOrderedWebResults])
+  }, [clearRowScrollFrames, clearScrollToIndexRetry, guardProgrammaticListScroll, searchActive, setScrollTopActionVisibility, syncCurrentConversationActionVisibility, useOrderedWebResults])
 
   const scheduleListScrollToOffset = useCallback((offset: number) => {
     clearSearchResetFrame()
@@ -820,12 +839,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     if (returnOffset !== null) scheduleListScrollToOffset(returnOffset)
   }, [captureSearchReturnScrollOffset, scheduleListScrollToOffset, searchActive])
 
-  useEffect(() => {
-    // Returning resumes the list where the reader left it. Revealing the current
-    // conversation is an explicit action, not a side effect of route focus.
-    if (!active) clearActiveConversationScrollFrame()
-  }, [active, clearActiveConversationScrollFrame])
-
   const handleSearchChange = useCallback((value: string) => {
     clearCurrentConversationVisibilityFrame()
     pendingSearchSubmitRef.current = null
@@ -835,11 +848,12 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [captureSearchReturnScrollOffset, clearCurrentConversationVisibilityFrame])
 
   const handleSearchFocus = useCallback(() => {
+    clearRowScrollFrames()
     clearCurrentConversationVisibilityFrame()
     setSearchInputFocused(true)
     setScrollTopActionVisibility(false)
     setCurrentConversationActionVisibility(false)
-  }, [clearCurrentConversationVisibilityFrame, setCurrentConversationActionVisibility, setScrollTopActionVisibility])
+  }, [clearCurrentConversationVisibilityFrame, clearRowScrollFrames, setCurrentConversationActionVisibility, setScrollTopActionVisibility])
 
   const handleSearchBlur = useCallback(() => {
     // Native Search blurs on submit. On Web, leaving the input withdraws only the queued open.
@@ -887,8 +901,9 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [scheduleTouchPagerGestureRelease])
 
   const handleListScrollBeginDrag = useCallback(() => {
+    clearRowScrollFrames()
     beginListInteraction()
-  }, [beginListInteraction])
+  }, [beginListInteraction, clearRowScrollFrames])
 
   const handleListScrollEndDrag = useCallback(() => {
     scheduleListInteractionRelease()
@@ -964,12 +979,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     lockScrollTopAction()
     scrollListToOffset(0, true)
   }, [lockScrollTopAction, scrollListToOffset])
-
-  const scrollToCurrentConversation = useCallback(() => {
-    if (currentConversationActionLockedRef.current || currentConversationIndex < 0) return
-    lockCurrentConversationAction()
-    scrollConversationIndexIntoView(currentConversationIndex)
-  }, [currentConversationIndex, lockCurrentConversationAction, scrollConversationIndexIntoView])
 
   const finishFirstSearchResultOpen = useCallback((feedbackQuery: string) => {
     pendingSearchSubmitRef.current = null

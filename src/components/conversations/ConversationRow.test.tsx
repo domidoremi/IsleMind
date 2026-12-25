@@ -220,6 +220,18 @@ it('submits by Save after blur and ignores a second submission while the write i
   expect(screen.queryByLabelText(renameLabel)).toBeNull()
 })
 
+it('identifies the conversation on both rename start and input focus after the row moves', async () => {
+  const onRenameFocus = jest.fn()
+  const renderRow = (index: number) => <ConversationRow conversation={conversation} index={index} themeId="minimal" now={1} onRenameFocus={onRenameFocus} />
+  const view = await render(renderRow(2))
+  await editTitle()
+  expect(onRenameFocus).toHaveBeenCalledWith(2, conversation.id)
+  onRenameFocus.mockClear()
+  await view.rerender(renderRow(1))
+  await fireEvent(screen.getByLabelText(renameLabel), 'focus')
+  expect(onRenameFocus).toHaveBeenCalledWith(1, conversation.id)
+})
+
 it.each([true, false])('refreshes search without restoring focus only on a committed rename after row recycling (saved: %s)', async saved => {
   let finish!: (saved: boolean) => void
   mockRename.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve }))
