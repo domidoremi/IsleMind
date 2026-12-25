@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "settings-field-live-save-admission",
+  "createdAtMs": 1798162040317,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/settings/SettingsFieldSession.tsx",
+    "src/components/settings/SettingsFieldSession.browser.test.tsx"
+  ],
+  "texts": {
+    "en": "Protect settings navigation immediately when a field save starts. Let admitted persistence settle, keep failed drafts available for explicit retry, and do not replay the earlier leave request. Controlled component tests do not replace device acceptance.",
+    "zh-CN": "设置字段保存开始后立即保护离页，不等待忙碌状态渲染。已准入的持久化继续结算，失败草稿保留供用户显式重试，不自动重放先前的离页请求。受控组件测试不替代设备验收。",
+    "ja": "設定項目の保存開始直後から画面移動を防ぎ、処理中の描画を待ちません。許可済みの保存は完了まで継続し、失敗した下書きは明示的な再試行のために保持します。以前の移動要求は自動実行しません。制御されたコンポーネントテストは端末での検証に代わるものではありません。"
+  }
+}

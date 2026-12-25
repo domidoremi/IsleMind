@@ -29,10 +29,14 @@ jest.mock('@/presentation/features/settings/settingsStorePersistenceCommand', ()
 }))
 
 let leaveEditor: () => Promise<void>
+let saveEditor: () => Promise<void>
+let fieldSession: ReturnType<typeof useSettingsFieldSession>
 function FieldEditor() {
   const session = useSettingsFieldSession()
+  fieldSession = session
   const leave = useSettingsLeave()
   leaveEditor = () => leave(mockNavigate)
+  saveEditor = () => session.save('proxyBaseUrl', value => { mockSavedProxyBaseUrl = value }, value => value)
   return <TextInput testID="draft" value={session.entries.proxyBaseUrl?.draft ?? ''}
     onChangeText={value => session.edit('proxyBaseUrl', value, '')} />
 }
@@ -88,6 +92,68 @@ it.each([false, true])('reviews the first field input before same-batch leave (a
   expect(mockNavigate).toHaveBeenCalledTimes(approved ? 1 : 0)
   expect(screen.getByTestId('draft')).toHaveProp('value', approved ? '' : 'first input')
   expect(mockFlush).not.toHaveBeenCalled()
+})
+
+it.each(['success', 'failure'] as const)('blocks same-batch leave during field persistence until %s settles', async outcome => {
+  let resolveFlush!: () => void
+  let rejectFlush!: (error: Error) => void
+  mockFlush.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+    resolveFlush = resolve
+    rejectFlush = reject
+  }))
+  mockConfirm.mockResolvedValue(true)
+  const screen = await render(<SettingsEditBoundary><FieldEditor /></SettingsEditBoundary>)
+  await act(() => screen.getByTestId('draft').props.onChangeText('saved input'))
+  let saving!: Promise<void>
+  const pendingUnload = new Event('beforeunload', { cancelable: true })
+  try {
+    await act(async () => {
+      saving = saveEditor()
+      browser.dispatchEvent(pendingUnload)
+      await leaveEditor()
+    })
+
+    expect(mockFlush).toHaveBeenCalledTimes(1)
+    expect(mockSavedProxyBaseUrl).toBe('saved input')
+    expect(pendingUnload.defaultPrevented).toBe(true)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockNavigate).not.toHaveBeenCalled()
+    expect(fieldSession.busy).toBe(true)
+    expect(screen.getByTestId('draft')).toHaveProp('value', 'saved input')
+
+    await act(async () => {
+      if (outcome === 'success') resolveFlush()
+      else rejectFlush(new Error('disk unavailable'))
+      await saving
+    })
+    expect(fieldSession.busy).toBe(false)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockNavigate).not.toHaveBeenCalled()
+    const settledUnload = new Event('beforeunload', { cancelable: true })
+    browser.dispatchEvent(settledUnload)
+    expect(settledUnload.defaultPrevented).toBe(outcome === 'failure')
+
+    if (outcome === 'failure') {
+      expect(fieldSession.entries.proxyBaseUrl).toEqual(expect.objectContaining({
+        draft: 'saved input', needsPersistence: true, error: 'saveFailed',
+      }))
+      mockConfirm.mockResolvedValueOnce(false)
+      await act(async () => { await leaveEditor() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(mockNavigate).not.toHaveBeenCalled()
+      expect(screen.getByTestId('draft')).toHaveProp('value', 'saved input')
+      await act(async () => { await saveEditor() })
+      expect(mockFlush).toHaveBeenCalledTimes(2)
+    }
+
+    expect(fieldSession.entries.proxyBaseUrl).toBeUndefined()
+    await act(async () => { await leaveEditor() })
+    expect(mockConfirm).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0)
+    expect(mockNavigate).toHaveBeenCalledTimes(1)
+    expect(mockFlush).toHaveBeenCalledTimes(outcome === 'failure' ? 2 : 1)
+  } finally {
+    await act(async () => { resolveFlush(); await saving })
+  }
 })
 
 it('immediately permits unload and leave when the field returns to its saved value', async () => {
