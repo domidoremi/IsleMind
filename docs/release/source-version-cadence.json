@@ -36,11 +36,11 @@
     "checkpointReason": "Android 发送或排队后立即编辑下一条并离页，旧回执可能导致新草稿丢失。已覆盖回执先后顺序、等待存储锁、失败重试、保留独立修改及不沿用已发文档。该数据丢失修复值得独立升补丁版本；同时纳入流式回复显示与持久化、计划调度恢复等主线改动。草稿相关 6 套件 412 项通过，流式存储和 Node SQLite 回归 17 项通过，调度、原生验收脚本和流式展示已做定向回归。TypeScript、架构契约、14 项边界检查、模块边界和依赖环检查通过。真机、真实进程中断、模型与硬件性能还没验证。仅更新源码身份和三语说明，APK 候选不变。"
   },
   "lastPublication": {
-    "date": "2026-12-21",
-    "tag": "v1.1.355",
-    "sourceCommit": "4b40fc82c2b09c0fb8d1a55361fc6964d508d5a6",
-    "publishedAt": "2026-12-21T14:22:39Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.355"
+    "date": "2026-12-26",
+    "tag": "v1.1.368",
+    "sourceCommit": "3d2ea92e35120846e4537be247ab5b4fac61ac37",
+    "publishedAt": "2026-12-25T22:23:11Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.368"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",
