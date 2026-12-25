@@ -354,6 +354,27 @@ test('SQLite receipt commit failure rolls back the task sequence and fences subs
   } finally { f.dispose() }
 })
 
+test.each(['target_exists', 'private detail'])(
+  'reopened task feedback describes only a known file conflict: %s', async reason => {
+    const f = fixture()
+    try {
+      const task = await create(f)
+      const result = await f.runtime().execute(task.id, { async execute(_, { effects }) {
+        await effects.begin(intent())
+        await effects.settle({ id: 'saf-1', status: 'skipped', effect: 'none', bytesCopied: 0, reason })
+        return {}
+      } })
+      expect(result).toMatchObject({ ok: false, error: { code: 'executor_failed' } })
+      f.reopen()
+      const summary = await f.runtime().getEffectSummary(task.id)
+      expect(summary).toContain('"skipped":1')
+      expect(summary).not.toContain('private detail')
+      if (reason === 'target_exists') expect(summary).toContain('destination already exists')
+      else expect(summary).not.toContain('destination already exists')
+    } finally { f.dispose() }
+  },
+)
+
 test('an array-valued effect cannot settle a write or admit the next operation', async () => {
   const f = fixture()
   try {

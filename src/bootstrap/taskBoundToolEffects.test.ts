@@ -254,12 +254,71 @@ test.each(['success', 'cancelled', 'commit-failed'] as const)('durable %s effect
   expect(first.observation.output).toContain(scenario === 'commit-failed' ? '"missing":1' : '"applied":1')
   expect(first.observation.ok).toBe(scenario === 'success')
   if (scenario === 'cancelled') expect(first.observation.errorCode).toBe('cancelled')
-  if (scenario === 'commit-failed') expect(first.observation.errorCode).toBe('evidence_insufficient')
+  if (scenario === 'commit-failed') {
+    expect(first.observation.errorCode).toBe('evidence_insufficient')
+    expect(first.observation.output).toContain('did not complete with durable evidence')
+  }
   const again = await runtime.executeExternal({ ...input, options: { userConfirmed: true } })
   expect(executeAndroidTool).toHaveBeenCalledTimes(1)
   expect(again.observation.output).toContain('Durable local effects')
   expect(again.observation.ok).toBe(scenario === 'success')
 })
+
+test.each(['recorded', 'unreadable', 'cancel-write-failed'] as const)(
+  'cancellation during a running task lookup keeps file effect feedback: %s', async scenario => {
+    const store = createStore(); let now = 1
+    const recorded = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const executeAndroidTool = jest.fn(async (_tool, _arguments, options) => {
+      await options.effects.begin(intent)
+      await options.effects.settle(receipt)
+      recorded.resolve()
+      await release.promise
+      return result()
+    })
+    const unavailable = async () => { throw new Error('unexpected transport') }
+    const runtime = createTaskBoundToolRuntime({
+      createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+        clock: { now: () => ++now }, ids: { next: () => 'cancel-at-lookup' } }),
+      listToolManifests: async () => [tool], executeAndroidTool,
+      executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+    })
+    const input = { stepId: 'cancel-at-lookup', request: { toolId: tool.id, arguments: {} }, options: { userConfirmed: true } }
+    const first = runtime.executeExternal(input)
+    await recorded.promise
+    const controller = new AbortController()
+    const lookup = store.findByIdempotencyKey.bind(store)
+    store.findByIdempotencyKey = async key => {
+      const existing = await lookup(key)
+      if (existing?.status === 'running') controller.abort()
+      return existing
+    }
+    const write = store.appendAndSave.bind(store)
+    const list = store.list.bind(store)
+    if (scenario === 'unreadable') store.list = async () => { throw new Error('read failed') }
+    if (scenario === 'cancel-write-failed') store.appendAndSave = async (entry, task) => {
+      if (entry.type === 'task.cancelled') throw new Error('disk full')
+      await write(entry, task)
+    }
+    try {
+      const { observation } = await runtime.executeExternal({ ...input, options: { ...input.options, signal: controller.signal } })
+      expect(observation).toMatchObject(scenario === 'cancel-write-failed'
+        ? { ok: false, errorCode: 'execution_failed', metadata: { taskStatus: 'running' } }
+        : { ok: false, errorCode: 'cancelled', metadata: { taskStatus: 'cancelled' } })
+      if (scenario === 'unreadable') expect(observation.output).toContain('Inspect the Tasks ledger before retrying')
+      else {
+        expect(observation.output).toContain('"applied":1')
+        expect(observation.output).toContain('not permission to replay')
+      }
+    } finally {
+      store.appendAndSave = write
+      store.list = list
+      release.resolve()
+      await first
+    }
+    expect(executeAndroidTool).toHaveBeenCalledTimes(1)
+  },
+)
 
 test.each(['tool', 'arguments', 'run', 'confirmation', 'permission', 'changed-during-admission', 'matching'] as const)(
   'binds authentic authorization to the actual execution request: %s', async mismatch => {
@@ -443,6 +502,8 @@ test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'conflict', 
           ? { status: 'skipped', effect: 'none', reason: 'target_exists' }
           : { status: 'failed', effect: 'uncertain', reason: 'invalid_receipt' })])
         expect(receipts[0]).toMatchObject({ status: 'failed', output: expect.stringContaining(conflict ? '"skipped":1' : '"uncertain":1') })
+        expect(receipts[0]).toMatchObject({ output: expect.not.stringContaining('did not complete with durable evidence') })
+        if (conflict) expect(receipts[0]).toMatchObject({ output: expect.stringContaining('destination already exists') })
         expect(receipts[1]).toMatchObject({ code: 'batch_stopped' })
         expect(nativeFiles.executeFileOperation).toHaveBeenCalledTimes(1)
       } else if (scenario === 'failed' || scenario === 'cancelled') {

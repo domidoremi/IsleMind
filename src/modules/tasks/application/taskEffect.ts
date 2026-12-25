@@ -43,11 +43,17 @@ export function summarizeTaskEffects(task: Task, journal: readonly TaskJournalEn
   }
   if (!effects.size) return undefined
   const counts = { applied: 0, partial: 0, uncertain: 0, none: 0, succeeded: 0, failed: 0, cancelled: 0, skipped: 0, missing: 0 }
+  let targetConflict = false
   for (const receipt of effects.values()) {
     if (!receipt) { counts.missing++; counts.uncertain++ }
-    else { counts[receipt.effect]++; counts[receipt.status]++ }
+    else {
+      counts[receipt.effect]++
+      counts[receipt.status]++
+      if (receipt.status === 'skipped' && receipt.reason === 'target_exists') targetConflict = true
+    }
   }
   return `Durable local effects for task ${task.id} (task status: ${task.status}): ${JSON.stringify(counts)}. `
+    + (targetConflict ? 'A file operation was skipped because the destination already exists. ' : '')
     + 'Task cancellation does not undo applied effects. Missing receipts are uncertain, not evidence of no change. '
     + 'Inspect the per-operation Tasks ledger before any retry; this summary is not permission to replay.'
 }

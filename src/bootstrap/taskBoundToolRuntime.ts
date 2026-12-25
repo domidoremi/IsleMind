@@ -284,24 +284,18 @@ export function createTaskBoundToolRuntime(
       if ((pending && task.cancellationRequestedAt !== undefined) ||
         (input.options.signal?.aborted && (pending || task.status === 'running'))) {
         const cancelled = await runtime.cancel(task.id)
-        if (!cancelled.ok) {
-          const authoritativeTask = await runtime.getTask(task.id)
-          if (authoritativeTask?.status === 'cancelled') {
-            return toolTaskFailureOutcome(tool, 'cancelled', 'Agent workflow execution was cancelled.', authoritativeTask)
-          }
+        const authoritativeTask = cancelled.ok ? cancelled.value : await runtime.getTask(task.id)
+        if (authoritativeTask?.status !== 'cancelled') {
           return toolTaskFailureOutcome(
             tool,
             'execution_failed',
-            'The tool task cancellation could not be persisted.',
+            await withEffectEvidence('The tool task cancellation could not be persisted.'),
             authoritativeTask ?? task,
           )
         }
-        return toolTaskFailureOutcome(
-          tool,
-          'cancelled',
-          'Agent workflow execution was cancelled.',
-          cancelled.value,
-        )
+        // A repeat request can cancel a running task after it recorded writes.
+        // Use the same evidence-bearing response as an already cancelled task.
+        task = authoritativeTask
       }
       if (task.status === 'awaiting-confirmation') {
         if (permission.decision !== 'allow' || (tool.requiresConfirmation === true && input.options.userConfirmed !== true)) {
@@ -992,8 +986,12 @@ function reconcileObservationWithTask(
   // Put durable evidence first: downstream model context is bounded. Do not
   // erase applied effects with a generic cancellation message, or inherit an
   // adapter's success when its receipt failed to commit.
-  const message = [effectSummary, cancelled ? 'Agent workflow execution was cancelled.'
-    : failure ? 'Task execution did not complete with durable evidence.' : '', observation.output].filter(Boolean).join('\n\n')
+  let failureMessage = ''
+  if (cancelled) failureMessage = 'Agent workflow execution was cancelled.'
+  else if (failure === 'execution_failed' && task.status === 'failed' && effectSummary) {
+    failureMessage = 'Task execution failed.'
+  } else if (failure) failureMessage = 'Task execution did not complete with durable evidence.'
+  const message = [effectSummary, failureMessage, observation.output].filter(Boolean).join('\n\n')
   const errorCode = cancelled ? 'cancelled' : failure ?? observation.errorCode
   return {
     ...observation,
