@@ -938,20 +938,29 @@ async function expireDeclinedModelOperationTask(
     },
   })
   const taskId = asTaskId(state.pending.taskId)
-  const task = await runtime.getTask(taskId)
-  if (!task || task.runId !== state.turnId || task.toolId !== state.call.operationId ||
-    task.idempotencyKey !== state.idempotencyKey) {
-    return { ok: false, message: 'The declined operation no longer matches its durable task.' }
+  async function readUnstartedStatus() {
+    const task = await runtime.getTask(taskId)
+    if (!task || task.id !== taskId || task.runId !== state.turnId || task.toolId !== state.call.operationId ||
+      task.idempotencyKey !== state.idempotencyKey || task.startedAt !== undefined) return undefined
+    return task.status
   }
-  // Restart recovery may already have closed the unexecuted confirmation.
-  if (task.status === 'expired' || (task.status === 'cancelled' && task.startedAt === undefined)) return { ok: true }
-  if (task.status !== 'awaiting-confirmation') {
-    return { ok: false, message: 'The declined operation no longer matches its durable task.' }
+
+  const failed = { ok: false, message: 'The declined operation task could not be closed safely.' }
+  try {
+    let status = await readUnstartedStatus()
+    if (status === 'awaiting-confirmation') {
+      const expired = await runtime.expire(taskId, 'model_operation_confirmation_declined')
+      if (expired.ok || expired.error.code === 'cancelled') return { ok: true }
+      if (expired.error.code !== 'task_not_active') return failed
+      // Recovery or cancellation may have won, but a starting task returns the same error.
+      status = await readUnstartedStatus()
+    }
+    return status === 'expired' || status === 'cancelled'
+      ? { ok: true }
+      : { ok: false, message: 'The declined operation no longer matches its durable task.' }
+  } catch {
+    return failed
   }
-  const expired = await runtime.expire(taskId, 'model_operation_confirmation_declined')
-  return expired.ok || expired.error.code === 'cancelled'
-    ? { ok: true }
-    : { ok: false, message: 'The declined operation task could not be closed safely.' }
 }
 
 function cloneChatRequest(request: ChatRequest): ChatRequest {

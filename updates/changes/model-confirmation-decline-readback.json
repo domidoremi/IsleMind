@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "model-confirmation-decline-readback",
+  "createdAtMs": 1798242298567,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/conversationModelOperationRuntime.ts",
+    "src/bootstrap/conversationModelOperationConfigurationBinding.test.ts"
+  ],
+  "texts": {
+    "en": "If a pending operation was already cancelled or expired before it started, declining it no longer reports an execution failure.",
+    "zh-CN": "拒绝操作时，如果同一任务已在执行前取消或过期，不再误报为执行失败。",
+    "ja": "操作を拒否したとき、同じタスクが実行前にすでにキャンセルまたは期限切れになっていた場合、実行失敗と誤って表示しなくなりました。"
+  }
+}
