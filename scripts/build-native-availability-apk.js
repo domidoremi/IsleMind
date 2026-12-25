@@ -208,6 +208,8 @@ edit('src/bootstrap/knowledgeEmbeddingProvider.ts', text => {
 })
 
 for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-availability-qualification.js', 'app/_layout.tsx',
+  'scripts/native-usage-fixture.ts', 'src/bootstrap/usageStatisticsRuntime.ts',
+  'src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts', 'src/modules/diagnostics/application/usageStatistics.ts',
   'src/components/settings/UsageStatisticsScreen.tsx', 'app/settings/usage.tsx',
   'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'scripts/NativeModelEvidenceScreen.tsx', 'scripts/useNativeModelEvidencePage.ts',

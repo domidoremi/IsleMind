@@ -9,6 +9,9 @@ const { instrumentQualificationUsageScreen, instrumentQualificationUsageRoute } 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
 const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
+const fixtureFile = path.join(root, 'scripts/native-usage-fixture.ts')
+const usageFixture = {}
+vm.runInNewContext(transformTypeScriptModule(fs.readFileSync(fixtureFile, 'utf8'), fixtureFile), { exports: usageFixture })
 const screenFile = path.join(root, 'src/components/settings/UsageStatisticsScreen.tsx')
 const routeFile = path.join(root, 'app/settings/usage.tsx')
 const screenSource = fs.readFileSync(screenFile, 'utf8')
@@ -20,7 +23,8 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
-function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app', packageName = 'com.islemind.stage9', initialState = 'active' } = {}) {
+function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app', packageName = 'com.islemind.stage9',
+  initialState = 'active', store } = {}) {
   const presentations = [], routes = [], reads = [], writes = [], timers = new Map()
   const lifecycleListeners = []
   const appState = { currentState: initialState, addEventListener(name, work) { lifecycleListeners.push(work) } }
@@ -39,6 +43,9 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
     },
     'expo-router': { router: { replace(value) { routes.push(JSON.parse(JSON.stringify(value))) } } },
     '../src/i18n': { initI18n() {} },
+    '../src/store/settingsStore': { useSettingsStore: { getState: () => ({ settings: {} }) } },
+    '../src/bootstrap/usageStatisticsRuntime': { usagePortableSnapshotRepository: store },
+    './native-usage-fixture': usageFixture,
     '../src/modules/diagnostics/adapters/sqliteUsageRecordRepository': {
       createSqliteUsageRecordRepository() {
         return {
@@ -54,7 +61,7 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
     '../src/platform/storage/expoSqliteDatabase': { createExpoSqliteDatabaseProvider() { return {} } },
   }
   const context = vm.createContext({
-    __DEV__: false, HermesInternal: {},
+    __DEV__: false, HermesInternal: {}, AbortController,
     performance: { now: () => clock, memory: { usedJSHeapSize: 1024, totalJSHeapSize: 2048 } },
     setTimeout(work, delay) { const id = ++timerId; timers.set(id, { work, delay }); return id },
     clearTimeout(id) { timers.delete(id) },
@@ -63,6 +70,18 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
   vm.runInContext(entry, context, { filename })
   return {
     context, presentations, routes, reads, writes, timers,
+    async ready(initialErrors = 0) {
+      context.__stage9BootstrapReady({ initialErrors })
+      const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true })
+      presentations.shift().resolve(rendered)
+      await flush()
+      return dispose
+    },
+    change(action, input) {
+      context.testInput = input
+      context.testAction = action
+      return vm.runInContext("command('usage-fixture-' + testAction, testInput)", context)
+    },
     start(input = { sampleId: 'sample-1', expectedRecords: records.length }) {
       context.testInput = input
       return vm.runInContext("command('usage-ui-observe', testInput)", context)
@@ -85,6 +104,98 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
 
 const rendered = { uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
 async function flush() { for (let i = 0; i < 6; i++) await Promise.resolve() }
+
+const workload = { fixtureId: 'a'.repeat(32), expectedRecords: 101 }
+function usageStore() {
+  return {
+    current: { schema: 'islemind.usage-portable-snapshot.v2', legacyConversationUsageImported: false,
+      records: [], dailyRollups: [], pricingEntries: [] },
+    reads: 0, writes: 0,
+    async load({ signal } = {}) { signal?.throwIfAborted(); this.reads++; return this.current },
+    async replace(next, { expectedSnapshots, signal }) {
+      signal.throwIfAborted()
+      assert.deepEqual(structuredClone(expectedSnapshots), [structuredClone(this.current)])
+      this.current = next
+      this.writes++
+    },
+  }
+}
+
+test('isolated Usage commands seed before timing and restore after a fresh entry without a retained snapshot', async () => {
+  const store = usageStore(), before = store.current, f = fixture({ store })
+  await f.ready()
+  const receipt = await f.change('seed', workload)
+  assert.equal(receipt.nativeQualified, false)
+  assert.equal(receipt.state, 'seeded')
+  assert.equal(receipt.expectedRecords, 101)
+  assert.equal(store.current.legacyConversationUsageImported, true)
+  assert.equal(store.current.records.length, 101)
+  assert.equal(f.routes.length, 0)
+  assert.equal(f.timers.size, 0)
+  f.setClock(120)
+  await assert.rejects(f.start({ sampleId: 'other', ...workload, fixtureId: 'f'.repeat(32) }), /identity changed/)
+  assert.equal(f.routes.length, 0)
+  const observation = f.start({ sampleId: 'page', ...workload })
+  await flush()
+  await assert.rejects(f.change('remove', workload), /already active/)
+  f.commit({ totalRecords: 101, pageRecords: 100 })
+  f.presentations[0].resolve(rendered)
+  const measurement = await observation
+  assert.equal(measurement.startAtMs, 120)
+  assert.equal(measurement.fixtureId, workload.fixtureId)
+  assert.equal(measurement.seededAt, receipt.seededAt)
+  assert.equal(measurement.fixtureVerification, 'seeded-row-and-request-identities')
+  assert.equal(store.writes, 1)
+  const restarted = fixture({ store })
+  await restarted.ready()
+  const removed = await restarted.change('remove', workload)
+  assert.equal(removed.state, 'removed')
+  assert.equal(removed.seededAt, receipt.seededAt)
+  assert.deepEqual(structuredClone(store.current), before)
+})
+
+test('Usage fixture mutations require successful startup and the offline, foreground, mounted full app', async () => {
+  const store = usageStore()
+  for (const options of [{ mode: 'bench' }, { packageName: 'com.islemind.stage9.network' }, { initialState: 'inactive' },
+    { initialState: 'background' }, { initialErrors: 1 }, { unmount: true }]) {
+    const f = fixture({ ...options, store })
+    const dispose = await f.ready(options.initialErrors)
+    if (options.unmount) dispose()
+    for (const action of ['seed', 'remove']) await assert.rejects(f.change(action, workload), /offline isolated|ready foreground/)
+  }
+  const f = fixture({ store })
+  await assert.rejects(f.change('seed', workload), /ready foreground/)
+  assert.equal(store.reads, 0)
+  assert.equal(store.writes, 0)
+})
+
+test('Usage fixture rejects unknown inputs and invalid sizes before reading storage', async () => {
+  const store = usageStore(), f = fixture({ store })
+  await f.ready()
+  for (const patch of [{ fixtureId: 'wrong' }, { database: 'other.db' }, { records: [] },
+    ...[0, -1, 1.1, '101', null, 10001].map(expectedRecords => ({ expectedRecords }))]) {
+    for (const action of ['seed', 'remove']) await assert.rejects(f.change(action, { ...workload, ...patch }), /32-hex/)
+  }
+  assert.equal(store.reads, 0)
+  assert.equal(store.writes, 0)
+})
+
+test('an interrupted Usage fixture write is cancelled and releases admission for the next command', async () => {
+  const store = usageStore(), f = fixture({ store }), gate = deferred(), replace = store.replace
+  await f.ready()
+  store.replace = async (...args) => { await gate.promise; await replace.apply(store, args) }
+  const pending = f.change('seed', workload)
+  await flush()
+  await assert.rejects(f.start(), /already active/)
+  await assert.rejects(f.change('seed', workload), /already active/)
+  f.transition('background')
+  f.transition('active')
+  gate.resolve()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(store.writes, 0)
+  await f.change('seed', workload)
+  assert.equal(store.writes, 1)
+})
 
 test('Usage observation waits for data, pricing and the current native presentation reply', async () => {
   const f = fixture(), pending = f.start()
@@ -144,7 +255,7 @@ for (const detail of [{ state: 'error' }, { pricingState: 'error' }]) {
   })
 }
 
-for (const detail of [{ totalRecords: 2 }, { pageRecords: 0 }, { pageRecords: 101 }]) {
+for (const detail of [{ totalRecords: 2 }, { pageRecords: 0 }, { pageRecords: 2 }, { pageRecords: 101 }]) {
   test(`Usage rejects mismatched committed data ${JSON.stringify(detail)}`, async () => {
     const f = fixture(), pending = f.start()
     const rejected = assert.rejects(pending, /does not match the fixture/)

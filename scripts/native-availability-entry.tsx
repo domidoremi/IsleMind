@@ -28,15 +28,16 @@ function memory() {
   return { usedJSHeapSize: info?.usedJSHeapSize ?? null, totalJSHeapSize: info?.totalJSHeapSize ?? null }
 }
 let usageLifecycleGeneration = 0
-let interruptUsageObservation: (() => void) | undefined
+let interruptUsageCommand: (() => void) | undefined
 AppState.addEventListener('change', state => {
-  if (state !== 'active') { usageLifecycleGeneration += 1; interruptUsageObservation?.() }
+  if (state !== 'active') { usageLifecycleGeneration += 1; interruptUsageCommand?.() }
   lifecycle.push({ state, at: Date.now() }); save(lifecycleFile, lifecycle)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 let startupBootstrapDetail: Input | undefined
 let startupRoot: { detail: Input; pending: boolean } | undefined
 let startupReceiptWritten = false
+let startupPresented = false
 function presentStartupIfReady() {
   const bootstrap = startupBootstrapDetail, root = startupRoot
   if (!bootstrap || !root || root.pending || startupReceiptWritten) return
@@ -53,6 +54,7 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
       jsElapsedMs: performance.now() - started, memory: memory(), availabilityHistoryReads: startupReads,
       hermes: Boolean(global.HermesInternal), dev: __DEV__,
       fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
+    startupPresented = bootstrap.initialErrors === 0
     startupReceiptWritten = true
   } catch (error) {
     if (startupRoot !== root || startupReceiptWritten) return
@@ -70,11 +72,17 @@ global.__stage9AppReady = (detail: Input) => {
   startupRoot = root
   presentStartupIfReady()
   // A remount may outlive the previous native presentation request.
-  return () => { if (startupRoot === root) startupRoot = undefined }
+  return () => {
+    if (startupRoot !== root) return
+    startupRoot = undefined
+    usageLifecycleGeneration += 1
+    interruptUsageCommand?.()
+  }
 }
 
 let usageCommandActive = false, usageSequence = 0
 let usageSample: { id: string; commandId: string; lifecycleGeneration: number; expectedRecords: number; startAtMs: number; memoryBefore: ReturnType<typeof memory>;
+  fixture?: { fixtureId: string; seededAt: number }
   resolve(value: Input): void; reject(error: Error): void; commit?: object } | undefined
 global.__stage9UsageCommitted = (detail: Input) => {
   const sample = usageSample
@@ -89,8 +97,8 @@ global.__stage9UsageCommitted = (detail: Input) => {
   } else if (detail.state === 'ready' && detail.pricingState === 'ready') {
     void (async () => {
       try {
-        assert(detail.totalRecords === sample.expectedRecords && Number.isSafeInteger(detail.pageRecords)
-          && detail.pageRecords > 0 && detail.pageRecords <= 100, 'Presented Usage data does not match the fixture')
+        assert(detail.totalRecords === sample.expectedRecords && detail.pageRecords === Math.min(100, sample.expectedRecords),
+          'Presented Usage data does not match the fixture')
         const presented = await native.presented()
         if (!current()) return
         for (const field of ['uptimeMs', 'activityElapsedMs', 'processElapsedMs']) {
@@ -103,7 +111,9 @@ global.__stage9UsageCommitted = (detail: Input) => {
           clock: 'hermes-performance-now', startAtMs: sample.startAtMs, endAtMs,
           startPhase: 'usage-load-start', endPhase: 'usage-data-presented', presented,
           totalRecords: detail.totalRecords, pageRecords: detail.pageRecords, queryKey: detail.queryKey,
-          fixturePreflightExcluded: true, fixtureVerification: 'all-record-ids-have-stage9-usage-prefix',
+          fixturePreflightExcluded: true, ...(sample.fixture
+            ? { ...sample.fixture, fixtureVerification: 'seeded-row-and-request-identities' }
+            : { fixtureVerification: 'all-record-ids-have-stage9-usage-prefix' }),
           lifecycleScope: 'uninterrupted-active-app',
           memoryBefore: sample.memoryBefore, memoryAfter: memory(),
           memoryScope: 'Hermes heap at operation endpoints; does not observe in-operation peaks',
@@ -112,6 +122,39 @@ global.__stage9UsageCommitted = (detail: Input) => {
     })()
   }
   return () => { if (current()) sample.commit = undefined }
+}
+
+async function updateUsageFixture(action: 'seed' | 'remove', input: Input) {
+  assert(native.packageName === 'com.islemind.stage9' && native.mode === 'app', 'Usage fixtures require the offline isolated app')
+  assert(startupPresented && startupRoot && AppState.currentState === 'active', 'Usage fixtures require a ready foreground app')
+  assert(!usageCommandActive, 'A Usage command is already active')
+  const controller = new AbortController()
+  usageCommandActive = true
+  interruptUsageCommand = () => controller.abort()
+  try {
+    const { changeUsageFixture } = require('./native-usage-fixture') as typeof import('./native-usage-fixture')
+    const { usagePortableSnapshotRepository } = require('../src/bootstrap/usageStatisticsRuntime') as typeof import('../src/bootstrap/usageStatisticsRuntime')
+    return await changeUsageFixture(usagePortableSnapshotRepository, action, input, controller.signal)
+  } finally {
+    interruptUsageCommand = undefined
+    usageCommandActive = false
+  }
+}
+
+async function preflightUsageUi(expectedRecords: number, fixtureId?: string) {
+  if (fixtureId !== undefined) {
+    assert(typeof fixtureId === 'string' && /^[a-f0-9]{32}$/.test(fixtureId), 'Invalid Usage fixture ID')
+    const { inspectUsageFixture } = require('./native-usage-fixture') as typeof import('./native-usage-fixture')
+    const { usagePortableSnapshotRepository } = require('../src/bootstrap/usageStatisticsRuntime') as typeof import('../src/bootstrap/usageStatisticsRuntime')
+    const { seededAt } = inspectUsageFixture(await usagePortableSnapshotRepository.load(), { fixtureId, expectedRecords })
+    return { fixtureId, seededAt }
+  }
+  const { createSqliteUsageRecordRepository } = require('../src/modules/diagnostics/adapters/sqliteUsageRecordRepository')
+  const { createExpoSqliteDatabaseProvider } = require('../src/platform/storage/expoSqliteDatabase')
+  const repository = createSqliteUsageRecordRepository(createExpoSqliteDatabaseProvider())
+  const records = await repository.listAll()
+  assert(records.length === expectedRecords && records.every((record: { id: string }) => record.id.startsWith('stage9-usage-')),
+    'Usage observation requires a matching isolated synthetic fixture')
 }
 
 async function collectUsageUi(input: Input) {
@@ -125,21 +168,16 @@ async function collectUsageUi(input: Input) {
   const lifecycleGeneration = usageLifecycleGeneration
   let sample: NonNullable<typeof usageSample> | undefined, timeout: ReturnType<typeof setTimeout> | undefined
   try {
-    const { createSqliteUsageRecordRepository } = require('../src/modules/diagnostics/adapters/sqliteUsageRecordRepository')
-    const { createExpoSqliteDatabaseProvider } = require('../src/platform/storage/expoSqliteDatabase')
-    const repository = createSqliteUsageRecordRepository(createExpoSqliteDatabaseProvider())
-    const records = await repository.listAll()
+    const fixture = await preflightUsageUi(input.expectedRecords, input.fixtureId)
     assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during fixture preflight')
-    assert(records.length === input.expectedRecords && records.every((record: { id: string }) => record.id.startsWith('stage9-usage-')),
-      'Usage observation requires a matching isolated synthetic fixture')
     let resolve!: (value: Input) => void, reject!: (error: Error) => void
     const result = new Promise<Input>((yes, no) => { resolve = yes; reject = no })
     const startAtMs = performance.now()
     assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
     sample = { id: input.sampleId as string, commandId: `${input.sampleId}-${++usageSequence}`,
-      lifecycleGeneration, expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
+      lifecycleGeneration, fixture, expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
     usageSample = sample
-    interruptUsageObservation = () => reject(new Error('Usage observation was interrupted by the app lifecycle'))
+    interruptUsageCommand = () => reject(new Error('Usage observation was interrupted by the app lifecycle'))
     timeout = setTimeout(() => reject(new Error('Isolated Usage presentation timed out')), 30000)
     const { router } = require('expo-router')
     // A distinct attempt key remounts only the staged Usage screen, including
@@ -149,7 +187,7 @@ async function collectUsageUi(input: Input) {
   } finally {
     if (timeout !== undefined) clearTimeout(timeout)
     if (usageSample === sample) usageSample = undefined
-    interruptUsageObservation = undefined
+    interruptUsageCommand = undefined
     usageCommandActive = false
   }
 }
@@ -505,6 +543,8 @@ async function prepareStartup() {
 }
 
 async function command(name: string, input: Input) {
+  if (name === 'usage-fixture-seed') return updateUsageFixture('seed', input)
+  if (name === 'usage-fixture-remove') return updateUsageFixture('remove', input)
   if (name === 'usage-ui-observe') return collectUsageUi(input)
   if (name.startsWith('references-')) return require('./native-connection-references-evidence').nativeConnectionReferencesEvidence(name, input)
   if (name.startsWith('scene-')) return require('./native-scene-plans-evidence').nativeScenePlansEvidence(name, input)

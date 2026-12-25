@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { changeUsageFixture, inspectUsageFixture } from '../../../../scripts/native-usage-fixture'
 import type {
   SqliteDatabase,
   SqliteDatabaseProvider,
@@ -864,6 +865,93 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
       await expect(repository.compactBefore(200)).rejects.toThrow('supported integer range')
       expect((await repository.listAll()).map(value => value.id)).toEqual(['new'])
       expect((await repository.listRollups())[0].totalCostNanodollars).toBe(Number.MAX_SAFE_INTEGER)
+    } finally { fixture.close() }
+  })
+})
+
+describeWithBunSqlite('offline native Usage fixture', () => {
+  const input = { fixtureId: 'a'.repeat(32), expectedRecords: 101 }
+  it('keeps the full 10000-request workload visible after retention and removes it exactly', async () => {
+    const fixture = createBunSqliteFixture(), { signal } = new AbortController()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      const stats = createUsageStatisticsService(createSqliteUsageRecordRepository(fixture.provider))
+      const workload = { ...input, expectedRecords: 10_000 }
+      const seeded = await changeUsageFixture(portable, 'seed', workload, signal)
+      await stats.runRetention()
+      expect(inspectUsageFixture(await portable.load(), workload)).toMatchObject({ seededAt: seeded.seededAt })
+      const first = await stats.snapshot({ limit: 100 })
+      expect(first.summary).toMatchObject({ requestCount: 10_000, logicalRequestCount: 10_000, archivedAttemptCount: 0 })
+      expect(first.requests.requests).toHaveLength(100)
+      await changeUsageFixture(portable, 'remove', workload, signal)
+      expect((await portable.load()).records).toHaveLength(0)
+    } finally { fixture.close() }
+  }, 30_000)
+
+  it.each([false, true])('feeds actual retention, request statistics and paging, then restores marker=%s', async priorMarker => {
+    const fixture = createBunSqliteFixture(), { signal } = new AbortController()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const stats = createUsageStatisticsService(repository)
+      if (priorMarker) await repository.importOnce(LEGACY_CONVERSATION_USAGE_IMPORT, [])
+      const before = await portable.load()
+      const seeded = await changeUsageFixture(portable, 'seed', input, signal)
+      expect(await repository.reconcileLegacyImport()).toBe(true)
+      await stats.runRetention()
+      const first = await stats.snapshot({ limit: 100 })
+      expect(first.summary).toMatchObject({ requestCount: 101, logicalRequestCount: 101, archivedAttemptCount: 0 })
+      expect(first.requestOutcomes).toMatchObject({ requestCount: 101, successCount: 80, failedCount: 21 })
+      expect(first.requests.requests).toHaveLength(100)
+      expect(first.requests.hasMore).toBe(true)
+      const last = await stats.snapshot({ limit: 100, offset: 100 })
+      expect(last.requests.requests).toHaveLength(1)
+      expect(last.requests.hasMore).toBe(false)
+      const reopened = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      expect(await changeUsageFixture(reopened, 'remove', input, signal)).toMatchObject({ seededAt: seeded.seededAt, state: 'removed' })
+      expect(await portable.load()).toEqual(before)
+      expect((await stats.snapshot({ limit: 100 })).summary.requestCount).toBe(0)
+    } finally { fixture.close() }
+  })
+
+  it.each(['records', 'dailyRollups', 'pricingEntries'] as const)('preserves existing %s even without visible attempts', async field => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      await portable.replace({ ...snapshot, records: [], dailyRollups: [], pricingEntries: [], [field]: snapshot[field] })
+      const before = await portable.load()
+      await expect(changeUsageFixture(portable, 'seed', input, new AbortController().signal)).rejects.toThrow('Usage fixture requires')
+      expect(await portable.load()).toEqual(before)
+    } finally { fixture.close() }
+  })
+
+  it.each(['seed', 'remove'] as const)('keeps a competing write during %s', async action => {
+    const fixture = createBunSqliteFixture(), { signal } = new AbortController()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      if (action === 'remove') await changeUsageFixture(portable, 'seed', input, signal)
+      const before = await portable.load()
+      const concurrent = { ...before, pricingEntries: snapshot.pricingEntries }
+      const racing: typeof portable = { load: portable.load, async replace(next, options) {
+        await portable.replace(concurrent)
+        await portable.replace(next, options)
+      } }
+      await expect(changeUsageFixture(racing, action, input, signal)).rejects.toThrow('Usage changed')
+      expect(await portable.load()).toEqual(concurrent)
+    } finally { fixture.close() }
+  })
+
+  it('refuses a different fixture identity or changed content with the same count and synthetic IDs', async () => {
+    const fixture = createBunSqliteFixture(), { signal } = new AbortController()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      await changeUsageFixture(portable, 'seed', input, signal)
+      await expect(changeUsageFixture(portable, 'remove', { ...input, fixtureId: 'b'.repeat(32) }, signal)).rejects.toThrow('identity changed')
+      const seeded = await portable.load()
+      const changed = { ...seeded, records: seeded.records.map((row, index) => index === 90 ? { ...row, durationMs: 20 } : row) }
+      await portable.replace(changed)
+      await expect(changeUsageFixture(portable, 'remove', input, signal)).rejects.toThrow('Usage changed')
+      expect(await portable.load()).toEqual(changed)
     } finally { fixture.close() }
   })
 })
