@@ -280,6 +280,81 @@ test.each(['once', 'daily', 'weekly'] as const)(
   }, 10_000,
 )
 
+test('one real scheduling driver fences backgrounded preparation and reuses its occurrence on foreground return', async () => {
+  const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
+  mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
+  const onError = jest.fn()
+  const setTimer = jest.fn((_callback: () => void, _delayMs: number) => ({ cancel: jest.fn() }))
+  let sequence = 0
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: () => dueAt }, ids: { next: prefix => `${prefix}-driver-integration-${++sequence}` },
+    leaseMs: 100, onError, setTimer })
+  const starting = application.start(true)
+  let foreground: Promise<void> | undefined
+  try {
+    await Promise.race([preparing.promise, starting.then(() => { throw new Error('Expected scheduling preparation to remain pending') })])
+    const [original] = await f.claims()
+    const runId = asAssistantRunId(original.runId)
+    const oldSignal = f.start.mock.calls[0][1]?.signal
+    expect(original.state).toBe('dispatching')
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(oldSignal).toBeInstanceOf(AbortSignal)
+    expect(oldSignal?.aborted).toBe(false)
+    expect(await f.persistence().get(runId)).toBeUndefined()
+    expect(await f.persistence().list(runId)).toEqual([])
+    expect(f.stream).not.toHaveBeenCalled()
+
+    await application.setForeground(false)
+    expect(oldSignal?.aborted).toBe(true)
+    foreground = application.setForeground(true)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.claims()).toEqual([expect.objectContaining({ id: original.id, runId, state: 'dispatching' })])
+    expect(await f.persistence().get(runId)).toBeUndefined()
+    expect(await f.persistence().list(runId)).toEqual([])
+    expect(f.stream).not.toHaveBeenCalled()
+    expect(setTimer).not.toHaveBeenCalled()
+
+    // Keep the clock inside the original lease while the retired preparation
+    // proves it never reached Harness; the same driver owns its fresh attempt.
+    prepare.resolve(undefined)
+    await Promise.all([starting, foreground])
+    await f.entered.promise
+    await application.refresh()
+    expect(f.start).toHaveBeenCalledTimes(2)
+    expect(f.start.mock.calls.map(([, scheduled]) => scheduled?.runId)).toEqual([runId, runId])
+    const freshSignal = f.start.mock.calls[1][1]?.signal
+    expect(freshSignal).toBeInstanceOf(AbortSignal)
+    expect(freshSignal).not.toBe(oldSignal)
+    expect(freshSignal?.aborted).toBe(false)
+    expect(oldSignal?.aborted).toBe(true)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect((await f.persistence().get(runId))?.status).toBe('running')
+    expect(await f.claims()).toEqual([expect.objectContaining({ id: original.id, runId, state: 'running' })])
+
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    await f.waitForExecution(0)
+    await application.refresh()
+    expect(await f.claims()).toEqual([expect.objectContaining({ id: original.id, runId, state: 'succeeded' })])
+    await application.refresh()
+    expect(f.start).toHaveBeenCalledTimes(2)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect((await f.persistence().list(runId)).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+    expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+    expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  } finally {
+    prepare.resolve(undefined)
+    f.release.resolve(undefined)
+    application.stop()
+    await Promise.allSettled([starting, foreground])
+    await application.withSuspended(async () => undefined)
+    await f.dispose()
+  }
+}, 10_000)
+
 test('background loss of a real admission reply remains uncertain and never restores or replays its running Harness', async () => {
   const f = await fixture(), admitted = deferred<void>(), reply = deferred<void>()
   const state = { active: true, foreground: true }, controller = new AbortController()
