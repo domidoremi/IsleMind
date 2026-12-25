@@ -5043,13 +5043,20 @@ const architectureBoundaryReviewBudgets = [
 
 function collectArchitectureBoundaryAudit(projectRoot = root) {
   const sourceFiles = collectSourceFiles(projectRoot)
-  const checks = requiredContracts.map((contract) => evaluateContract(projectRoot, contract))
-  checks.push(checkNetworkBoundaries(projectRoot, sourceFiles))
-  checks.push(checkLocalDataStoreBoundary(projectRoot, sourceFiles))
-  checks.push(checkLocalModelRuntimeBoundary(projectRoot, sourceFiles))
-  checks.push(checkTypesBarrelContainment(projectRoot, sourceFiles))
-  checks.push(checkProviderPresentationCoupling(projectRoot, sourceFiles))
-  checks.push(checkChatWorkspaceExtractionBoundary(projectRoot))
+  // Reuse file bytes across markers and scans in this audit only. A subsequent
+  // audit must read again, including between self-test fixture mutations.
+  const sourceText = new Map()
+  const readSource = (file) => {
+    if (!sourceText.has(file)) sourceText.set(file, fs.readFileSync(file, 'utf8'))
+    return sourceText.get(file)
+  }
+  const checks = requiredContracts.map((contract) => evaluateContract(projectRoot, contract, readSource))
+  checks.push(checkNetworkBoundaries(projectRoot, sourceFiles, readSource))
+  checks.push(checkLocalDataStoreBoundary(projectRoot, sourceFiles, readSource))
+  checks.push(checkLocalModelRuntimeBoundary(projectRoot, sourceFiles, readSource))
+  checks.push(checkTypesBarrelContainment(projectRoot, sourceFiles, readSource))
+  checks.push(checkProviderPresentationCoupling(projectRoot, sourceFiles, readSource))
+  checks.push(checkChatWorkspaceExtractionBoundary(projectRoot, readSource))
   checks.push(checkArchitectureReviewBudget(checks))
 
   const blockingIssues = checks.flatMap((check) => check.issues.map((issue) => ({ checkId: check.id, issue })))
@@ -5078,7 +5085,7 @@ function writeArchitectureBoundaryAuditResult(result, outputDir = path.join(root
   return file
 }
 
-function evaluateContract(projectRoot, contract) {
+function evaluateContract(projectRoot, contract, readSource) {
   const issues = []
   const evidence = []
   for (const relativeFile of contract.requiredFiles) {
@@ -5094,7 +5101,7 @@ function evaluateContract(projectRoot, contract) {
   for (const [relativeFile, pattern] of contract.requiredMarkers) {
     const file = path.join(projectRoot, relativeFile)
     if (!fs.existsSync(file)) continue
-    const text = fs.readFileSync(file, 'utf8')
+    const text = readSource(file)
     const effectivePattern = relativeFile === 'src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts'
       && pattern.source.includes('appendAndSave')
       && !pattern.source.includes('previousRun')
@@ -5107,7 +5114,7 @@ function evaluateContract(projectRoot, contract) {
   for (const [relativeFile, pattern] of contract.forbiddenMarkers ?? []) {
     const file = path.join(projectRoot, relativeFile)
     if (!fs.existsSync(file)) continue
-    const text = fs.readFileSync(file, 'utf8')
+    const text = readSource(file)
     if (pattern.test(text)) {
       issues.push(`Forbidden compatibility marker ${pattern} remains in ${relativeFile}.`)
     }
@@ -5122,8 +5129,8 @@ function evaluateContract(projectRoot, contract) {
   })
 }
 
-function checkNetworkBoundaries(projectRoot, sourceFiles) {
-  const fetchHits = collectPatternHits(projectRoot, sourceFiles, /\b(?:fetch|expoFetch)\s*\(/g)
+function checkNetworkBoundaries(projectRoot, sourceFiles, readSource) {
+  const fetchHits = collectPatternHits(projectRoot, sourceFiles, /\b(?:fetch|expoFetch)\s*\(/g, readSource)
   const disallowed = fetchHits.filter((hit) => !allowedNetworkAdapterFiles.has(hit.file))
   return buildCheck({
     id: 'network-adapter-containment',
@@ -5135,8 +5142,8 @@ function checkNetworkBoundaries(projectRoot, sourceFiles) {
   })
 }
 
-function checkLocalDataStoreBoundary(projectRoot, sourceFiles) {
-  const hits = collectPatternHits(projectRoot, sourceFiles, /localDataStore/g)
+function checkLocalDataStoreBoundary(projectRoot, sourceFiles, readSource) {
+  const hits = collectPatternHits(projectRoot, sourceFiles, /localDataStore/g, readSource)
   const disallowed = hits.filter((hit) => !allowedLocalDataStoreFiles.has(hit.file))
   const disallowedSummaries = summarizeHitsByFile(disallowed)
   const uiHits = hits.filter((hit) => /^src\/components\//.test(hit.file) && allowedLocalDataStoreFiles.has(hit.file))
@@ -5152,9 +5159,9 @@ function checkLocalDataStoreBoundary(projectRoot, sourceFiles) {
   })
 }
 
-function checkLocalModelRuntimeBoundary(projectRoot, sourceFiles) {
-  const onnxHits = collectPatternHits(projectRoot, sourceFiles, /onnxruntime-react-native/g)
-  const catalogHits = collectPatternHits(projectRoot, sourceFiles, /assets\/models\/catalog\.json|\.\.\/\.\.\/assets\/models\/catalog\.json/g)
+function checkLocalModelRuntimeBoundary(projectRoot, sourceFiles, readSource) {
+  const onnxHits = collectPatternHits(projectRoot, sourceFiles, /onnxruntime-react-native/g, readSource)
+  const catalogHits = collectPatternHits(projectRoot, sourceFiles, /assets\/models\/catalog\.json|\.\.\/\.\.\/assets\/models\/catalog\.json/g, readSource)
   const disallowedOnnx = onnxHits.filter((hit) => hit.file !== 'src/bootstrap/knowledgeEmbeddingProvider.ts')
   const disallowedCatalog = catalogHits.filter((hit) => hit.file !== 'src/bootstrap/localModelCatalog.ts')
   return buildCheck({
@@ -5170,12 +5177,13 @@ function checkLocalModelRuntimeBoundary(projectRoot, sourceFiles) {
   })
 }
 
-function checkTypesBarrelContainment(projectRoot, sourceFiles) {
-  const hits = collectPatternHits(projectRoot, sourceFiles, /from\s+['"]@\/types['"]/g)
+function checkTypesBarrelContainment(projectRoot, sourceFiles, readSource) {
+  const hits = collectPatternHits(projectRoot, sourceFiles, /from\s+['"]@\/types['"]/g, readSource)
   const legacyReasoningImportHits = collectPatternHits(
     projectRoot,
     sourceFiles,
     /import\s+(?:type\s+)?\{[^}]*\bReasoningEffort\b[^}]*\}\s+from\s+['"]@\/types\/providerContracts['"]/gs,
+    readSource,
   )
   const legacyReasoningExportFiles = [
     path.join(projectRoot, 'src', 'types', 'providerContracts.ts'),
@@ -5185,6 +5193,7 @@ function checkTypesBarrelContainment(projectRoot, sourceFiles) {
     projectRoot,
     legacyReasoningExportFiles,
     /export\s+type\s*\{[^}]*\bReasoningEffort\b[^}]*\}\s+from\s+['"](?:@\/core|\.\/providerContracts)['"]/gs,
+    readSource,
   )
   return buildCheck({
     id: 'types-barrel-containment',
@@ -5200,7 +5209,7 @@ function checkTypesBarrelContainment(projectRoot, sourceFiles) {
   })
 }
 
-function checkProviderPresentationCoupling(projectRoot, sourceFiles) {
+function checkProviderPresentationCoupling(projectRoot, sourceFiles, readSource) {
   const presentationFiles = sourceFiles.filter((file) => {
     const relativeFile = relative(projectRoot, file)
     // The brand icon is a closed presentation mapping, not provider transport logic.
@@ -5208,7 +5217,7 @@ function checkProviderPresentationCoupling(projectRoot, sourceFiles) {
       && relativeFile !== 'src/components/ui/ProviderBrandIcon.tsx'
       && !/\.(?:test|spec)\.[jt]sx?$/.test(relativeFile)
   })
-  const hits = collectPatternHits(projectRoot, presentationFiles, providerIdentityPattern)
+  const hits = collectPatternHits(projectRoot, presentationFiles, providerIdentityPattern, readSource)
   const summaries = summarizeHitsByFile(hits)
   return buildCheck({
     id: 'provider-presentation-coupling',
@@ -5222,7 +5231,7 @@ function checkProviderPresentationCoupling(projectRoot, sourceFiles) {
   })
 }
 
-function checkChatWorkspaceExtractionBoundary(projectRoot) {
+function checkChatWorkspaceExtractionBoundary(projectRoot, readSource) {
   const chatWorkspaceFile = 'src/components/chat/ChatWorkspace.tsx'
   const workspacePath = path.join(projectRoot, chatWorkspaceFile)
   const issues = []
@@ -5238,7 +5247,7 @@ function checkChatWorkspaceExtractionBoundary(projectRoot) {
     })
   }
 
-  const workspaceText = fs.readFileSync(workspacePath, 'utf8')
+  const workspaceText = readSource(workspacePath)
   evidence.push(chatWorkspaceFile)
   const consumerTextCache = new Map([[chatWorkspaceFile, workspaceText]])
   const readConsumerText = (consumerFile, consumerLabel) => {
@@ -5248,7 +5257,7 @@ function checkChatWorkspaceExtractionBoundary(projectRoot) {
       issues.push(`Missing ${consumerFile} for ${consumerLabel} extraction consumer.`)
       return null
     }
-    const consumerText = fs.readFileSync(consumerPath, 'utf8')
+    const consumerText = readSource(consumerPath)
     consumerTextCache.set(consumerFile, consumerText)
     evidence.push(consumerFile)
     return consumerText
@@ -5259,7 +5268,7 @@ function checkChatWorkspaceExtractionBoundary(projectRoot) {
       issues.push(`Missing extracted ChatWorkspace helper ${contract.helperFile}.`)
       continue
     }
-    const helperText = fs.readFileSync(helperPath, 'utf8')
+    const helperText = readSource(helperPath)
     evidence.push(contract.helperFile)
     const consumerFile = contract.consumerFile ?? chatWorkspaceFile
     const consumerLabel = contract.consumerLabel ?? 'ChatWorkspace'
@@ -5438,9 +5447,9 @@ function collectSourceFiles(projectRoot) {
     .filter((file) => sourceExtensions.has(path.extname(file)))
 }
 
-function collectPatternHits(projectRoot, files, pattern) {
+function collectPatternHits(projectRoot, files, pattern, readSource) {
   const hits = files.flatMap((file) => {
-    const text = fs.readFileSync(file, 'utf8')
+    const text = readSource(file)
     const regex = pattern.global ? pattern : new RegExp(pattern.source, `${pattern.flags}g`)
     const hits = []
     for (const match of text.matchAll(regex)) {

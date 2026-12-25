@@ -143,6 +143,7 @@
     "doctor": "node node_modules/expo-doctor/bin/expo-doctor.js",
     "test:architecture-dependencies": "node scripts/architecture-dependency-audit.js --include-type --gate",
     "test:architecture-boundary": "node scripts/architecture-boundary-audit.js && node scripts/module-architecture-boundary-tests.js",
+    "test:architecture-read-cache": "node --require ./scripts/offline-provider-test-guard.js --test scripts/architecture-boundary-read-cache-tests.js",
     "test:architecture-contract": "bun scripts/architecture-contract-tests.js",
     "test:harness-rich-cancellation": "bun --no-env-file scripts/harness-rich-cancellation-tests.js",
     "test:walking-skeleton": "bun scripts/walking-skeleton-tests.js",
