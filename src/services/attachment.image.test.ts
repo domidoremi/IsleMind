@@ -314,9 +314,10 @@ it.each([1, 2])('does not read the image after cancellation while source stat qu
   expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
 
   controller.abort()
-  metadata.reject(new Error('Source stat failed after cancellation'))
-
   await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
+  metadata.reject(new Error('Source stat failed after cancellation'))
+  await Promise.resolve()
   expect(Image.getSize).not.toHaveBeenCalled()
   expect(manipulate).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
@@ -445,14 +446,37 @@ it('does not start image compression after cancellation during source metadata l
   expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
 
   controller.abort()
-  metadata.resolve({ exists: true, uri: originalUri, isDirectory: false, modificationTime: 1, size: originalSize })
-
   await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
+  metadata.resolve({ exists: true, uri: originalUri, isDirectory: false, modificationTime: 1, size: originalSize })
+  await metadata.promise
   expect(FileSystem.getInfoAsync).toHaveBeenCalledTimes(1)
   expect(Image.getSize).not.toHaveBeenCalled()
   expect(manipulate).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+})
+
+it('releases both camera copies before cancelled output metadata arrives without starting a read', async () => {
+  selectImage('photo.png', 'image/png')
+  const entered = deferred<void>()
+  const metadata = deferred<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>()
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(uri => {
+    if (uri === jpegUri) { entered.resolve(); return metadata.promise }
+    return Promise.resolve({ exists: true, uri, isDirectory: false, modificationTime: 1, size: originalSize })
+  })
+  const controller = new AbortController()
+  const picking = takePhoto(controller.signal)
+  await entered.promise
+  controller.abort()
+
+  await expect(picking).rejects.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(jpegUri, { idempotent: true })
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
+  metadata.resolve({ exists: true, uri: jpegUri, isDirectory: false, modificationTime: 1, size: compressedSize })
+  await metadata.promise
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(2)
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
 it('drains an admitted image read before cleaning a cancelled attachment', async () => {

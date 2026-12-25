@@ -195,15 +195,19 @@ it.each(['chooser', 'metadata', 'read'] as const)('cancels a native document dur
   } else if (stage === 'metadata') {
     await started.promise
     controller.abort()
-    metadata.resolve({ exists: true, uri, isDirectory: false, modificationTime: 1, size: 4 })
-    bytes.resolve('JVBERg==')
   } else {
     metadata.resolve({ exists: true, uri, isDirectory: false, modificationTime: 1, size: 4 })
     await started.promise
     controller.abort()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
     bytes.resolve('JVBERg==')
   }
   await expect(picking).rejects.toMatchObject({ name: 'AbortError' })
+  if (stage === 'metadata') {
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+    metadata.resolve({ exists: true, uri, isDirectory: false, modificationTime: 1, size: 4 })
+    await metadata.promise
+  }
   expect(readNative).toHaveBeenCalledTimes(stage === 'read' ? 1 : 0)
   if (stage === 'chooser') expect(info).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)

@@ -1,8 +1,8 @@
 import * as ImageManipulator from 'expo-image-manipulator'
-import * as FileSystem from 'expo-file-system/legacy'
+import type { FileInfo } from 'expo-file-system/legacy'
 import { Image } from 'react-native'
 import { throwIfAborted } from '@/core/abortSignal'
-import { deleteTemporaryImportCopy } from '@/platform/native/boundedImportFile'
+import { deleteTemporaryImportCopy, getImportFileInfo } from '@/platform/native/boundedImportFile'
 export interface CompressionOptions {
   maxWidth?: number
   maxHeight?: number
@@ -27,7 +27,7 @@ const DEFAULT_OPTIONS: Required<CompressionOptions> = {
   maxSizeBytes: 5 * 1024 * 1024, // 5MB
 }
 
-function existingFileSize(info: Awaited<ReturnType<typeof FileSystem.getInfoAsync>>): number {
+function existingFileSize(info: FileInfo): number {
   return info.exists && typeof info.size === 'number' ? info.size : 0
 }
 
@@ -36,9 +36,9 @@ function originalImageResult(uri: string, size = 0): CompressionResult {
 }
 
 async function readSourceImageInfo(uri: string, signal?: AbortSignal) {
-  let info: Awaited<ReturnType<typeof FileSystem.getInfoAsync>>
+  let info: FileInfo
   try {
-    info = await FileSystem.getInfoAsync(uri)
+    info = await getImportFileInfo(uri, signal)
   } catch (error) {
     throwIfAborted(signal)
     console.error('[ImageCompression] Failed:', error)
@@ -109,7 +109,7 @@ export async function compressImage(
     throwIfAborted(signal)
 
     // 获取压缩后文件信息
-    const compressedInfo = await FileSystem.getInfoAsync(result.uri)
+    const compressedInfo = await getImportFileInfo(result.uri, signal)
     throwIfAborted(signal)
     const compressedSize = existingFileSize(compressedInfo)
     if (!(compressedSize > 0 && compressedSize < originalSize)) {

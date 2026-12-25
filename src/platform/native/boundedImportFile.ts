@@ -126,7 +126,7 @@ async function resolveImportFileSize(
     return declaredSize
   }
   try {
-    const info = await awaitWithAbort(FileSystem.getInfoAsync(uri), signal)
+    const info = await getImportFileInfo(uri, signal)
     if (!info.exists) return undefined
     return typeof info.size === 'number' && Number.isFinite(info.size) && info.size >= 0
       ? info.size
@@ -137,7 +137,10 @@ async function resolveImportFileSize(
   }
 }
 
-function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+/** Only metadata can be abandoned: finish content reads and transforms before removing their files. */
+export function getImportFileInfo(uri: string, signal?: AbortSignal): Promise<FileSystem.FileInfo> {
+  throwIfAborted(signal)
+  const promise = FileSystem.getInfoAsync(uri)
   if (!signal) return promise
   // The legacy Expo metadata API cannot be cancelled, so stop waiting when the caller aborts.
   let onAbort: (() => void) | undefined
