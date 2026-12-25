@@ -10,11 +10,12 @@
   "files": [
     "scripts/architecture-boundary-audit.js",
     "scripts/provider-intelligence-tests.js",
+    "scripts/provider-transport-security-tests.js",
     "scripts/walking-skeleton-tests.js"
   ],
   "texts": {
-    "en": "Keep the navigation gate rejecting a consumer-local legacy builder despite a valid factory import. Align the walking-skeleton SQLite fixture with the tool-turn answer checkpoint barrier, checking every stream checkpoint and the full persisted terminal output. Keep provider host fixtures independent of Expo native initialization; an unexpected recorder-hook call fails explicitly instead of simulating a mounted recorder. Production execution and recovery authority are unchanged. Host and source-contract checks are not device or live-service acceptance.",
-    "zh-CN": "导航门禁继续拒绝保留合法工厂导入时本地复制旧 builder。Walking-skeleton SQLite 夹具保留工具回合回答检查点屏障，逐项验证流检查点及完整持久终态输出。Provider 主机夹具不依赖 Expo 原生初始化，意外调用录音 Hook 时明确失败，不模拟已挂载录音器。生产执行和恢复权限未变；主机及源码契约检查不代表设备或真实服务验收。",
-    "ja": "正しい factory import があっても consumer の旧 builder 複製を拒否します。Walking-skeleton の SQLite fixture はツールターン回答チェックポイントの方針を保持し、各チェックポイントと保存済み最終出力を検証します。Provider のホスト fixture は Expo のネイティブ初期化に依存せず、録音 hook の予期しない呼び出しは明示的に失敗させます。本番の実行・復旧権限は変更せず、ホスト検証を端末・実サービスの検証とは扱いません。"
+    "en": "Keep the navigation gate rejecting a consumer-local legacy builder despite a valid factory import. Align the walking-skeleton SQLite fixture with the tool-turn answer checkpoint barrier, checking every stream checkpoint and the full persisted terminal output. Keep provider host fixtures independent of Expo native initialization; an unexpected recorder-hook call fails explicitly instead of simulating a mounted recorder. Assert the exact TimeoutError for an ordinary request deadline and AbortError for a streaming header deadline, preserving caller cancellation and redirect rejection. Production execution and recovery authority are unchanged. Host and source-contract checks are not device or live-service acceptance.",
+    "zh-CN": "导航门禁继续拒绝保留合法工厂导入时本地复制旧 builder。Walking-skeleton SQLite 夹具保留工具回合回答检查点屏障，逐项验证流检查点及完整持久终态输出。Provider 主机夹具不依赖 Expo 原生初始化，意外调用录音 Hook 时明确失败，不模拟已挂载录音器。普通请求 deadline 精确断言 TimeoutError，流式 header deadline 精确断言 AbortError，保留调用方取消和重定向拒绝。生产执行和恢复权限未变；主机及源码契约检查不代表设备或真实服务验收。",
+    "ja": "正しい factory import があっても consumer の旧 builder 複製を拒否します。Walking-skeleton の SQLite fixture はツールターン回答チェックポイントの方針を保持し、各チェックポイントと保存済み最終出力を検証します。Provider のホスト fixture は Expo のネイティブ初期化に依存せず、録音 hook の予期しない呼び出しは明示的に失敗させます。通常リクエストの期限は TimeoutError、ストリーミングのヘッダー期限は AbortError と厳密に確認し、呼び出し元のキャンセルとリダイレクト拒否を保持します。本番の実行・復旧権限は変更せず、ホスト検証を端末・実サービスの検証とは扱いません。"
   }
 }
