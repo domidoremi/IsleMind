@@ -25,6 +25,20 @@ it('executes a durably confirmed running task while retaining its original confi
   expect(mockExecute).toHaveBeenCalledTimes(1)
 })
 
+it.each([101, 0])('honors a durable cancellation request at %i before the terminal write', async cancellationRequestedAt => {
+  mockLookup.mockResolvedValue({ ...task, cancellationRequestedAt })
+  const result = await callMcpTool(server, 'set_theme_mode', { mode: 'dark' }, undefined, { taskId: 'task', skipApproval: true })
+  expect(result.observation).toMatchObject({ ok: false, errorCode: 'cancelled', status: 'skipped' })
+  expect(mockExecute).not.toHaveBeenCalled()
+})
+
+it('rejects another operation before interpreting its cancellation state', async () => {
+  mockLookup.mockResolvedValue({ ...task, toolId: 'builtin:islemind-builtins:set_language', cancellationRequestedAt: 101 })
+  const result = await callMcpTool(server, 'set_theme_mode', { mode: 'dark' }, undefined, { taskId: 'task', skipApproval: true })
+  expect(result.observation).toMatchObject({ ok: false, errorCode: 'permission_required' })
+  expect(mockExecute).not.toHaveBeenCalled()
+})
+
 it.each([
   ['unconfirmed', { confirmationConfirmedAt: undefined }],
   ['invalid confirmation', { confirmationConfirmedAt: Number.NaN }],

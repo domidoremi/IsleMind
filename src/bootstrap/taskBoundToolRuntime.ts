@@ -147,6 +147,8 @@ type TaskBoundToolExecutionOutcome =
   | { kind: 'internal'; result: AgentStepObservation }
   | { kind: 'unhandled' }
 
+const unavailableEffectWarning = 'Local effect evidence is unavailable. Changes may already exist. Inspect the Tasks ledger; do not automatically replay this operation.'
+
 const ragReplaySnapshotRepository = createSqliteKnowledgeRagReplaySnapshotRepository(
   createExpoSqliteDatabaseProvider(),
 )
@@ -280,17 +282,34 @@ export function createTaskBoundToolRuntime(
           return `Local effect evidence is unavailable. Inspect the Tasks ledger before retrying.\n\n${message}`
         }
       }
+      const readTaskAfterFailure = async (cancellationConfirmed: boolean) => {
+        try {
+          const current = await runtime.getTask(task.id)
+          if (current || tool.source !== 'android') return current ?? task
+        } catch (error) {
+          if (tool.source !== 'android') throw error
+        }
+        // The original task predates dispatch. Don't report it as queued or
+        // promote an adapter result to success when the ledger is unavailable.
+        return externalOutcome(externalTaskRuntimeFailure(
+          tool,
+          cancellationConfirmed ? 'cancelled' : 'evidence_insufficient',
+          cancellationConfirmed ? unavailableEffectWarning + '\n\nAgent workflow execution was cancelled.' : unavailableEffectWarning,
+          { id: task.id, policy: task.policy, runId: task.runId, ...(cancellationConfirmed ? { status: 'cancelled' } : {}) },
+        ))
+      }
       const pending = task.status === 'queued' || task.status === 'awaiting-confirmation'
       if ((pending && task.cancellationRequestedAt !== undefined) ||
         (input.options.signal?.aborted && (pending || task.status === 'running'))) {
         const cancelled = await runtime.cancel(task.id)
-        const authoritativeTask = cancelled.ok ? cancelled.value : await runtime.getTask(task.id)
-        if (authoritativeTask?.status !== 'cancelled') {
+        const authoritativeTask = cancelled.ok ? cancelled.value : await readTaskAfterFailure(false)
+        if ('kind' in authoritativeTask) return authoritativeTask
+        if (authoritativeTask.status !== 'cancelled') {
           return toolTaskFailureOutcome(
             tool,
             'execution_failed',
             await withEffectEvidence('The tool task cancellation could not be persisted.'),
-            authoritativeTask ?? task,
+            authoritativeTask,
           )
         }
         // A repeat request can cancel a running task after it recorded writes.
@@ -534,17 +553,18 @@ export function createTaskBoundToolRuntime(
       })
 
       if ('kind' in executed) return executed
+      const persisted = executed.ok ? executed.value : await readTaskAfterFailure(executed.error.code === 'cancelled')
+      if ('kind' in persisted) return persisted
       if (executionResult) {
-        const persisted = executed.ok ? executed.value : await runtime.getTask(task.id)
         let effectSummary: string | undefined
         let evidenceFailed = false
         if (tool.source === 'android') {
           try { effectSummary = await runtime.getEffectSummary(task.id) } catch {
             evidenceFailed = true
-            effectSummary = 'Local effect evidence is unavailable. Changes may already exist. Inspect the Tasks ledger; do not automatically replay this operation.'
+            effectSummary = unavailableEffectWarning
           }
         }
-        const observation = reconcileObservationWithTask(executionResult.observation, persisted ?? task,
+        const observation = reconcileObservationWithTask(executionResult.observation, persisted,
           evidenceFailed ? 'evidence_insufficient' : executed.ok ? undefined
             : executed.error.code === 'cancelled' ? 'cancelled'
               : executed.error.code === 'persistence_failed' ? 'evidence_insufficient' : 'execution_failed', effectSummary)
@@ -556,14 +576,14 @@ export function createTaskBoundToolRuntime(
             input.options,
             limits,
           ),
-          persisted ?? task,
+          persisted,
         ))
       }
       return toolTaskFailureOutcome(
         tool,
         executed.ok ? 'execution_failed' : mapTaskRuntimeFailure(executed.error.code),
         executed.ok ? 'The tool completed without a user-visible result.' : executed.error.message,
-        executed.ok ? executed.value : (await runtime.getTask(task.id)) ?? task,
+        persisted,
       )
   }
 
@@ -1267,7 +1287,7 @@ function externalTaskRuntimeFailure(
   tool: ConversationToolCatalogManifest,
   errorCode: ExternalToolObservationErrorCode,
   message: string,
-  task?: { id: string; status: string; policy: TaskPolicyDecision; runId?: AssistantRunId },
+  task?: { id: string; status?: string; policy: TaskPolicyDecision; runId?: AssistantRunId },
 ): ExternalToolExecutionResult {
   const startedAt = Date.now()
   const metadata = task
@@ -1276,7 +1296,7 @@ function externalTaskRuntimeFailure(
         source: tool.source,
         errorCode,
         taskId: task.id,
-        taskStatus: task.status,
+        ...(task.status ? { taskStatus: task.status } : {}),
         taskPolicy: task.policy.outcome,
         ...(task.runId ? { assistantRunId: task.runId } : {}),
       }

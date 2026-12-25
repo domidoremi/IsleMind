@@ -264,7 +264,45 @@ test.each(['success', 'cancelled', 'commit-failed'] as const)('durable %s effect
   expect(again.observation.ok).toBe(scenario === 'success')
 })
 
-test.each(['recorded', 'unreadable', 'cancel-write-failed'] as const)(
+test.each(['cancelled', 'failed', 'missing'] as const)(
+  'unavailable task readback after a file write does not hide the retry warning: %s', async scenario => {
+    const store = createStore(); let now = 1
+    const controller = new AbortController()
+    const get = store.get.bind(store)
+    const executeAndroidTool = jest.fn(async (_tool, _arguments, options) => {
+      await options.effects.begin(intent)
+      await options.effects.settle(scenario === 'cancelled' ? receipt : { ...receipt, status: 'failed', effect: 'partial' })
+      if (scenario === 'cancelled') controller.abort()
+      store.get = async () => {
+        if (scenario === 'missing') return undefined
+        throw new Error('private database error')
+      }
+      return result()
+    })
+    const unavailable = async () => { throw new Error('unexpected transport') }
+    const runtime = createTaskBoundToolRuntime({
+      createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+        clock: { now: () => ++now }, ids: { next: () => 'unavailable-readback' } }),
+      listToolManifests: async () => [tool], executeAndroidTool,
+      executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+    })
+    const input = { stepId: 'unavailable-readback', request: { toolId: tool.id, arguments: {} }, options: { userConfirmed: true } }
+    const { observation } = await runtime.executeExternal({ ...input, options: { ...input.options, signal: controller.signal } })
+    expect(observation).toMatchObject({ ok: false, metadata: { taskId: 'unavailable-readback' },
+      errorCode: scenario === 'cancelled' ? 'cancelled' : 'evidence_insufficient' })
+    expect(observation.metadata?.taskStatus).toBe(scenario === 'cancelled' ? 'cancelled' : undefined)
+    expect(observation.output).toContain('Inspect the Tasks ledger')
+    expect(observation.output).toContain('do not automatically replay')
+    expect(observation.output).not.toContain('adapter claimed success')
+    expect(observation.output).not.toContain('private database error')
+    store.get = get
+    const again = await runtime.executeExternal(input)
+    expect(again.observation.output).toContain(scenario === 'cancelled' ? '"applied":1' : '"partial":1')
+    expect(executeAndroidTool).toHaveBeenCalledTimes(1)
+  },
+)
+
+test.each(['recorded', 'unreadable', 'cancel-write-failed', 'cancel-store-unavailable'] as const)(
   'cancellation during a running task lookup keeps file effect feedback: %s', async scenario => {
     const store = createStore(); let now = 1
     const recorded = Promise.withResolvers<void>()
@@ -296,21 +334,32 @@ test.each(['recorded', 'unreadable', 'cancel-write-failed'] as const)(
     const write = store.appendAndSave.bind(store)
     const list = store.list.bind(store)
     if (scenario === 'unreadable') store.list = async () => { throw new Error('read failed') }
-    if (scenario === 'cancel-write-failed') store.appendAndSave = async (entry, task) => {
-      if (entry.type === 'task.cancelled') throw new Error('disk full')
+    const get = store.get.bind(store)
+    if (scenario === 'cancel-write-failed' || scenario === 'cancel-store-unavailable') store.appendAndSave = async (entry, task) => {
+      if (entry.type === 'task.cancelled') {
+        if (scenario === 'cancel-store-unavailable') store.get = async () => { throw new Error('read failed') }
+        throw new Error('disk full')
+      }
       await write(entry, task)
     }
     try {
       const { observation } = await runtime.executeExternal({ ...input, options: { ...input.options, signal: controller.signal } })
-      expect(observation).toMatchObject(scenario === 'cancel-write-failed'
-        ? { ok: false, errorCode: 'execution_failed', metadata: { taskStatus: 'running' } }
-        : { ok: false, errorCode: 'cancelled', metadata: { taskStatus: 'cancelled' } })
-      if (scenario === 'unreadable') expect(observation.output).toContain('Inspect the Tasks ledger before retrying')
-      else {
-        expect(observation.output).toContain('"applied":1')
-        expect(observation.output).toContain('not permission to replay')
+      if (scenario === 'cancel-store-unavailable') {
+        expect(observation).toMatchObject({ ok: false, errorCode: 'evidence_insufficient', metadata: { taskId: 'cancel-at-lookup' } })
+        expect(observation.metadata?.taskStatus).toBeUndefined()
+        expect(observation.output).toContain('do not automatically replay')
+      } else {
+        expect(observation).toMatchObject(scenario === 'cancel-write-failed'
+          ? { ok: false, errorCode: 'execution_failed', metadata: { taskStatus: 'running' } }
+          : { ok: false, errorCode: 'cancelled', metadata: { taskStatus: 'cancelled' } })
+        if (scenario === 'unreadable') expect(observation.output).toContain('Inspect the Tasks ledger before retrying')
+        else {
+          expect(observation.output).toContain('"applied":1')
+          expect(observation.output).toContain('not permission to replay')
+        }
       }
     } finally {
+      store.get = get
       store.appendAndSave = write
       store.list = list
       release.resolve()
