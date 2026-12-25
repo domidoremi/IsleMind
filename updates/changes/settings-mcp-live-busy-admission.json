@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "settings-mcp-live-busy-admission",
+  "createdAtMs": 1798159663687,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/settings/McpSettingsContent.tsx",
+    "src/components/settings/McpSettingsContent.test.tsx",
+    "src/components/settings/SettingsEditBoundary.tsx",
+    "src/components/settings/SettingsEditBoundary.test.tsx"
+  ],
+  "texts": {
+    "en": "Keep settings navigation blocked when MCP persistence or refresh starts before React renders its busy state. Recheck pending discard approval against the live operation state and require a fresh navigation attempt after completion. Keep admitted persistence and readback running; do not replay operations. Controlled component and host regressions are not device or live-service acceptance.",
+    "zh-CN": "MCP 持久化或刷新已启动、React 尚未渲染忙碌状态时，设置导航仍保持阻止。待决的丢弃确认复核实时操作状态，结算后须显式重新导航。已准入的持久化和读回继续完成，不重放操作。受控组件与主机回归不代表设备或真实服务验收。",
+    "ja": "MCP の保存・更新が開始され、React が処理中の状態を描画する前でも設定画面からの移動を防ぎます。保留中の破棄確認は現在の処理状態を再確認し、完了後は明示的に再度移動します。許可済みの保存と読み戻しは継続し、操作を再実行しません。制御されたコンポーネントとホストの回帰テストは端末や実サービスの検証ではありません。"
+  }
+}

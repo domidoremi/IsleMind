@@ -109,8 +109,10 @@ export function McpSettingsContent() {
     setSelectedServerId(liveDraft.current.editingServer?.id ?? null)
     replaceDraft({ name: '', url: '', editingServer: null, activeTask: null, visit: {} })
   }
-  useSettingsDraft(false, installingPresetId !== null || pendingServerId !== null, () => undefined)
-  const requestCloseDraft = useSettingsDraft(readDirty(), saving, discardDraft, draft, () => liveDraft.current, readDirty)
+  useSettingsDraft(false, installingPresetId !== null || pendingServerId !== null, () => undefined,
+    undefined, undefined, undefined, () => operationLock.current)
+  const requestCloseDraft = useSettingsDraft(readDirty(), saving, discardDraft, draft, () => liveDraft.current, readDirty,
+    () => saveLock.current || operationLock.current)
   const remotePresets = useMemo(() => listMcpRemotePresets(), [])
   const userServers = useMemo(() => servers.filter((server) => server.id !== 'islemind-builtins'), [servers])
   const installedPresetIds = useMemo(() => new Set(remotePresets.flatMap((preset) => (

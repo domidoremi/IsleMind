@@ -460,6 +460,82 @@ it('keeps an admitted MCP toggle locked through replacement of its detail view',
 beforeEach(() => { mockServers = []; mockPresets = []; mockTarget = 'mcp-add'; mockEnabled = true; mockFocused = true; mockButtonPresses = {}; jest.clearAllMocks(); mockToast.mockReset(); mockList.mockReset().mockImplementation(async () => mockServers); mockConfirm.mockReset().mockResolvedValue(false) })
 
 function LiveMcpNavigationProbe() { mockLeaveDraft = useNavigationLeave(); return null }
+
+it.each((['server toggle', 'tool toggle', 'refresh'] as const).flatMap(action =>
+  (['success', 'failure'] as const).map(outcome => ({ action, outcome })),
+))('blocks same-batch global navigation during MCP $action until $outcome settles', async ({ action, outcome }) => {
+  const { original } = prepareMcpDetailServers()
+  const write = deferred<Error | undefined>()
+  const persist = jest.fn(async (server: typeof original) => {
+    const failure = await write.promise
+    if (failure) throw failure
+    const saved = action === 'refresh' ? { ...server, status: 'connected' } : server
+    mockServers = mockServers.map(item => item.id === saved.id ? saved : item)
+    return saved
+  })
+  if (action === 'refresh') mockRefreshManifest.mockImplementationOnce(persist)
+  else mockUpsert.mockImplementationOnce(persist)
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /><LiveMcpNavigationProbe /></SettingsEditBoundary>)
+  try {
+    await fireEvent.press(screen.getByLabelText(original.name))
+    await act(() => {
+      captureMcpDetailAction(action)()
+      expect(persist).toHaveBeenCalledTimes(1)
+      void mockLeaveDraft(mockDestination)
+      expect(mockDestination).not.toHaveBeenCalled()
+    })
+    await act(async () => { await mockLeaveDraft(mockDestination) })
+    expect(mockDestination).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    await act(() => write.resolve(outcome === 'failure' ? new Error('Synthetic MCP operation failure') : undefined))
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(mockDestination).not.toHaveBeenCalled()
+    await act(async () => { await mockLeaveDraft(mockDestination) })
+    expect(mockDestination).toHaveBeenCalledTimes(1)
+    expect(mockConfirm).not.toHaveBeenCalled()
+  } finally {
+    await act(() => write.resolve(undefined))
+    await screen.unmount()
+  }
+})
+
+it.each(['success', 'failure'] as const)('keeps same-batch MCP Save and navigation separate until %s settles', async outcome => {
+  const { screen } = await renderLiveMcpDraft()
+  const write = deferred<Error | undefined>()
+  mockUpsert.mockImplementationOnce(async server => {
+    const failure = await write.promise
+    if (failure) throw failure
+    mockServers = [server]
+    return server
+  })
+  try {
+    await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Reviewed MCP')
+    await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://reviewed.invalid/mcp')
+    await act(() => {
+      mockButtonPresses['settingsWorkspace.save']()
+      requestLiveMcpAction('cancel')
+      requestLiveMcpAction('global navigation')
+      requestLiveMcpAction('route removal')
+      expect(mockUpsert).toHaveBeenCalledTimes(1)
+      expect(mockConfirm).not.toHaveBeenCalled()
+      expect(mockDestination).not.toHaveBeenCalled()
+      expect(mockDispatch).not.toHaveBeenCalled()
+    })
+    await act(() => write.resolve(outcome === 'failure' ? new Error('Synthetic MCP save failure') : undefined))
+    expect(mockDestination).not.toHaveBeenCalled()
+    expect(mockDispatch).not.toHaveBeenCalled()
+    if (outcome === 'failure') expect(screen.getByLabelText('mcp.name')).toHaveProp('value', 'Reviewed MCP')
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => { await mockLeaveDraft(mockDestination) })
+    expect(mockConfirm).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0)
+    expect(mockDestination).toHaveBeenCalledTimes(1)
+    expect(mockUpsert).toHaveBeenCalledTimes(1)
+  } finally {
+    await act(() => write.resolve(undefined))
+    await screen.unmount()
+  }
+})
+
 type LiveMcpAction = 'cancel' | 'workspace back' | 'global navigation' | 'route removal'
 const liveMcpActions: LiveMcpAction[] = ['cancel', 'workspace back', 'global navigation', 'route removal']
 function requestLiveMcpAction(action: LiveMcpAction) {
