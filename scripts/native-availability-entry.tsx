@@ -29,12 +29,43 @@ function memory() {
 }
 AppState.addEventListener('change', state => { lifecycle.push({ state, at: Date.now() }); save(lifecycleFile, lifecycle) })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
-global.__stage9BootstrapReady = async (detail: Input) => {
-  const rendered = await native.presented()
-  const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
-  save(resultFile, { id: native.runId, name: 'startup', value: { ...rendered, jsElapsedMs: performance.now() - started,
-    ...detail, memory: memory(), availabilityHistoryReads: startupReads, hermes: Boolean(global.HermesInternal), dev: __DEV__,
-    fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
+let startupBootstrapDetail: Input | undefined
+let startupRoot: { detail: Input; pending: boolean } | undefined
+let startupReceiptWritten = false
+function presentStartupIfReady() {
+  const bootstrap = startupBootstrapDetail, root = startupRoot
+  if (!bootstrap || !root || root.pending || startupReceiptWritten) return
+  root.pending = true
+  void completeStartup(bootstrap, root)
+}
+async function completeStartup(bootstrap: Input, root: NonNullable<typeof startupRoot>) {
+  try {
+    const rendered = await native.presented()
+    if (startupRoot !== root || startupReceiptWritten) return
+    const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
+    save(resultFile, { id: native.runId, name: 'startup', value: { ...rendered, ...bootstrap,
+      startupPhase: 'root-navigation-presented', bootstrapReady: root.detail.bootstrapReady, fontsReady: root.detail.fontsReady,
+      jsElapsedMs: performance.now() - started, memory: memory(), availabilityHistoryReads: startupReads,
+      hermes: Boolean(global.HermesInternal), dev: __DEV__,
+      fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
+    startupReceiptWritten = true
+  } catch (error) {
+    if (startupRoot !== root || startupReceiptWritten) return
+    save(resultFile, { id: native.runId, name: 'startup', error: error instanceof Error ? error.message : String(error) })
+    startupReceiptWritten = true
+  }
+}
+global.__stage9BootstrapReady = (detail: Input) => {
+  startupBootstrapDetail = { ...detail }
+  presentStartupIfReady()
+}
+global.__stage9AppReady = (detail: Input) => {
+  assert(detail.bootstrapReady === true && detail.fontsReady === true, 'Startup root is not ready')
+  const root = { detail: { ...detail }, pending: false }
+  startupRoot = root
+  presentStartupIfReady()
+  // A remount may outlive the previous native presentation request.
+  return () => { if (startupRoot === root) startupRoot = undefined }
 }
 
 let provider: SqliteDatabaseProvider

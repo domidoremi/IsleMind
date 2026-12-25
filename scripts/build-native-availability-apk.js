@@ -7,7 +7,8 @@ const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
-const { qualificationProfile, configureQualificationGradle, configureQualificationManifest } = require('./native-availability-qualification')
+const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
+  instrumentQualificationStartupRoot } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const args = process.argv.slice(2)
@@ -40,7 +41,7 @@ const receipt = { schema: 'islemind.native-availability-build.v1', package: pkg,
   createdAt: new Date().toISOString(), node: process.execPath, javaHome, toolchain,
   instrumentation: [profile.internet ? 'explicit network qualification permission' : 'offline permission overlay', 'separate package, scheme and label', 'backup disabled',
     'optimized JS/Hermes with dev support disabled; dedicated debuggable qualification build',
-    'native frame metrics and startup clock', 'staged bootstrap/page-commit/SQL-read callbacks'], files: {} }
+    'native frame metrics and startup clock', 'staged bootstrap/root-ready/page-commit/SQL-read callbacks'], files: {} }
 fs.writeFileSync(marker, JSON.stringify(receipt, null, 2))
 
 function copy(relative) {
@@ -186,6 +187,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
 edit('src/hooks/useBootstrap.ts', text => replaceOnce(text,
   "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {",
   "        ;(globalThis as any).__stage9BootstrapReady?.({ initialErrors })\n        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"))
+edit('app/_layout.tsx', instrumentQualificationStartupRoot)
 edit('src/platform/storage/expoSqliteDatabase.ts', text => replaceOnce(text,
   '      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))',
   '      ;(globalThis as any).__stage9SqlRead?.(source)\n      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))'))
@@ -202,7 +204,8 @@ edit('src/bootstrap/knowledgeEmbeddingProvider.ts', text => {
   return text + measure
 })
 
-for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
+for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-availability-qualification.js', 'app/_layout.tsx',
+  'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'scripts/NativeModelEvidenceScreen.tsx', 'scripts/useNativeModelEvidencePage.ts',
   'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts',
   'src/bootstrap/knowledgeEmbeddingProvider.ts', 'src/bootstrap/providerModelAvailabilityRuntime.ts',

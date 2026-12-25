@@ -6,7 +6,8 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
-const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe } = require('./native-availability-qualification')
+const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
+  assertQualificationStartupReady } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
 const profile = qualificationProfile(cli.includes('--network'))
@@ -120,7 +121,10 @@ async function launch(mode = 'bench') {
   shell(`am force-stop ${pkg}`)
   const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode ${mode} --es stage9RunId ${runId}`)
   if (mode === 'app') {
-    const result = await until(() => { const value = read('stage9-result.json'); return value?.id === runId && value }, 'production-root bootstrap')
+    const result = await until(() => { const value = read('stage9-result.json'); return value?.id === runId && value }, 'fonts-ready production navigation root')
+    assert.equal(result.name, 'startup', 'Expected the current root-startup receipt')
+    assert(!result.error, `Root startup failed: ${result.error || ''}`)
+    assertQualificationStartupReady(result.value)
     return { launch, ...result.value }
   }
   const ready = await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'ready' && value }, 'isolated benchmark readiness')
@@ -156,7 +160,7 @@ async function matrix() {
       memoryBudgetScope: 'Additional used JS heap per bounded query/refresh: before-operation snapshot to sampled peak/after; absolute process maxima are reported separately',
       ui: 'Qualification-only NativeModelEvidenceScreen; post-commit callback plus two native Choreographer frames; native FrameMetrics and gfxinfo; production model availability page removed',
       uiScope: 'isolated-model-evidence-inspector',
-      startup: 'Same optimized full ExpoRoot/useBootstrap; empty versus retained availability data, not a pre-implementation binary comparison',
+      startup: 'Same optimized ExpoRoot/useBootstrap and fonts-ready navigation commit plus two native frames; not route-data readiness; empty versus retained availability data, not a pre-implementation binary comparison',
       interference: 'No display/CPU/thermal/system settings changed; charging, display and thermal metadata captured',
       acceptance: { ...C4_ACCEPTANCE } },
     observations: [], failures: [] }
