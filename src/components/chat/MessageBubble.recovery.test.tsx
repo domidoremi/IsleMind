@@ -297,6 +297,73 @@ it('closes the snapshot reader when a recycled bubble shows the same document in
   } finally { await view.unmount() }
 })
 
+it('drains a streaming burst without requiring another provider event or a terminal message', async () => {
+  jest.useFakeTimers()
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const answer: Message = { ...message, status: 'streaming' }
+    const key = props.conversationId + ':' + answer.id
+    const text = 'A single provider burst. '.repeat(8) + 'End.'
+    view = await render(<MessageBubble {...props} message={answer} />)
+    await act(() => { useChatStreamingStore.setState({ streamingText: new Map([[key, text]]) }) })
+    expect(view.queryByText(text)).toBeNull()
+    // Timers may fire in the same batch before React commits the first frame.
+    await act(() => { jest.advanceTimersByTime(64) })
+    for (let frame = 0; frame < 10; frame++) await act(() => { jest.advanceTimersByTime(16) })
+    expect(view.getByText(text)).toBeVisible()
+  } finally {
+    await view?.unmount()
+    useChatStreamingStore.setState({ streamingText: new Map() })
+    jest.useRealTimers()
+  }
+})
+
+it('does not split a supplementary character at a streaming frame boundary', async () => {
+  jest.useFakeTimers()
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const answer: Message = { ...message, status: 'streaming' }
+    const key = props.conversationId + ':' + answer.id
+    const prefix = '文'.repeat(31) + '🚀'
+    view = await render(<MessageBubble {...props} message={answer} />)
+    await act(() => { useChatStreamingStore.setState({ streamingText: new Map([[key, prefix + '下一帧']]) }) })
+    await act(() => { jest.advanceTimersByTime(16) })
+    expect(view.getByText(prefix)).toBeVisible()
+    await act(() => { jest.advanceTimersByTime(16) })
+    expect(view.getByText(prefix + '下一帧')).toBeVisible()
+  } finally {
+    await view?.unmount()
+    useChatStreamingStore.setState({ streamingText: new Map() })
+    jest.useRealTimers()
+  }
+})
+
+it('keeps the first streaming deadline across appends and discards pending frames on replacement or completion', async () => {
+  jest.useFakeTimers()
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const bubble = (content: string, status: Message['status'] = 'streaming') =>
+      <MessageBubble {...props} message={{ ...message, status, content }} />
+    view = await render(bubble(''))
+    await view.rerender(bubble('First'))
+    await act(() => { jest.advanceTimersByTime(8) })
+    const prefix = 'First' + 'a'.repeat(27)
+    await view.rerender(bubble(prefix + 'will be replaced'))
+    await act(() => { jest.advanceTimersByTime(8) })
+    expect(view.getByText(prefix)).toBeVisible()
+    await view.rerender(bubble('Replacement'))
+    expect(view.getByText('Replacement')).toBeVisible()
+    await view.rerender(bubble('Replacement' + 'b'.repeat(80)))
+    await view.rerender(bubble('Final answer', 'done'))
+    expect(view.getByText('Final answer')).toBeVisible()
+    await act(() => { jest.advanceTimersByTime(128) })
+    expect(view.getByText('Final answer')).toBeVisible()
+  } finally {
+    await view?.unmount()
+    jest.useRealTimers()
+  }
+})
+
 it('keeps recorded activity open but drops the generation row when live text becomes visible', async () => {
   jest.useFakeTimers()
   let view: Awaited<ReturnType<typeof render>> | undefined
