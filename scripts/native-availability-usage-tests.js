@@ -34,7 +34,7 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
   const appState = { currentState: initialState, addEventListener(name, work) { lifecycleListeners.push(work) } }
   let clock = 10, timerId = 0
   const native = {
-    packageName, mode, runId: 'synthetic-usage-run',
+    packageName, mode, runId: 'synthetic-usage-run', processStartUptimeMs: 70,
     presented() { const reply = deferred(); presentations.push(reply); return reply.promise },
     startUsageSampling(commandId) {
       starts.push(commandId)
@@ -83,11 +83,12 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
   })
   vm.runInContext(entry, context, { filename })
   return {
-    context, presentations, routes, reads, writes, timers, starts, stops,
-    async ready(initialErrors = 0) {
+    context, native, presentations, routes, reads, writes, timers, starts, stops,
+    async ready(initialErrors = 0, overrides = {}) {
       context.__stage9BootstrapReady({ initialErrors })
       const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true })
-      presentations.shift().resolve({ ...rendered, clock: 'android-uptime', pid: 42, startupInterrupted: false })
+      presentations.shift().resolve({ clock: 'android-uptime', pid: 42, startupInterrupted: false,
+        uptimeMs: 80, activityElapsedMs: 5, processElapsedMs: 10, ...overrides })
       await flush()
       return dispose
     },
@@ -120,6 +121,32 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
 
 const rendered = { uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
 async function flush() { await new Promise(resolve => setImmediate(resolve)) }
+
+async function readyFixture(options) {
+  const f = fixture(options)
+  await f.ready()
+  return f
+}
+
+test('Usage waits for successful startup and the mounted root of this launch before even reading fixtures', async () => {
+  for (const state of ['not-started', 'interrupted', 'bootstrap-error', 'unmounted', 'other-launch', 'wrong-process-start']) {
+    const f = fixture()
+    if (state !== 'not-started') {
+      const dispose = await f.ready(state === 'bootstrap-error' ? 1 : 0, {
+        startupInterrupted: state === 'interrupted', processElapsedMs: state === 'wrong-process-start' ? 9 : 10,
+      })
+      if (state === 'unmounted') dispose()
+      if (state === 'other-launch') f.native.runId = 'later-launch'
+    }
+    const rejected = assert.rejects(f.start(), /ready foreground/)
+    await flush()
+    if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
+    await rejected
+    assert.deepEqual(f.reads, [], state)
+    assert.deepEqual(f.starts, [], state)
+    assert.deepEqual(f.routes, [], state)
+  }
+})
 
 const workload = { fixtureId: 'a'.repeat(32), expectedRecords: 101 }
 function usageStore() {
@@ -217,7 +244,7 @@ test('an interrupted Usage fixture write is cancelled and releases admission for
 })
 
 test('Usage observation waits for data, pricing and the current native presentation reply', async () => {
-  const f = fixture(), pending = f.start()
+  const f = await readyFixture(), pending = f.start()
   await flush()
   f.commit({ state: 'loading' })
   f.commit({ pricingState: 'loading' })
@@ -236,6 +263,8 @@ test('Usage observation waits for data, pricing and the current native presentat
   assert.equal(result.nativeQualified, false)
   assert.equal(result.sampleId, 'sample-1')
   assert.equal(result.runId, 'synthetic-usage-run')
+  assert.deepEqual(structuredClone(result.startupReference), { runId: result.runId, pid: 42,
+    clock: 'android-uptime', uptimeMs: 80, processStartUptimeMs: 70 })
   assert.equal(result.startAtMs, 10)
   assert.equal(result.endAtMs, 45)
   assert.equal(result.totalRecords, 1)
@@ -257,12 +286,12 @@ test('Usage observation waits for data, pricing and the current native presentat
   assert.deepEqual(observation.memorySamples, [{ clock: 'android-uptime', atMs: 85, bytes: 1024 }])
   assert.deepEqual(f.starts, [f.routes[0].params.stage9CommandId])
   assert.deepEqual(f.stops, f.starts)
-  assert.equal(f.writes.length, 0, 'VM fixtures must never write a real file or qualification receipt')
+  assert.deepEqual(f.writes.map(item => item.name), ['startup'], 'Usage must not write another startup receipt')
   assert.equal(f.timers.size, 0)
 })
 
 test('unmounted or superseded Usage commits cannot settle a later native reply', async () => {
-  const f = fixture(), pending = f.start()
+  const f = await readyFixture(), pending = f.start()
   await flush()
   const dispose = f.commit()
   dispose()
@@ -309,22 +338,40 @@ for (const reason of ['timeout', 'background', 'unmount']) {
 }
 
 test('Usage refuses an incomplete or stale native start and stops before navigation', async () => {
-  for (const patch of [{ pid: 0 }, { clock: 'hermes-performance-now' }, { commandId: 'old' }, { uptimeMs: NaN }, { memorySampleIntervalMs: 0 }]) {
-    const f = fixture({ samplingStart: start => ({ ...start, ...patch }) })
-    await assert.rejects(f.start(), /sampling start/)
+  for (const patch of [{ pid: 0 }, { pid: 43 }, { clock: 'hermes-performance-now' }, { commandId: 'old' },
+    { uptimeMs: NaN }, { uptimeMs: 79 }, { memorySampleIntervalMs: 0 }]) {
+    const f = await readyFixture({ samplingStart: start => ({ ...start, ...patch }) })
+    const rejected = assert.rejects(f.start(), /sampling start/)
+    await flush()
+    if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
+    await rejected
     assert.deepEqual(f.stops, f.starts)
     assert.equal(f.timers.size, 0)
     assert.equal(f.routes.length, 0)
   }
 })
 
+test('a new launch or process cannot take ownership of a pending Usage presentation', async () => {
+  for (const change of [{ runId: 'replacement' }, { processStartUptimeMs: 71 }]) {
+    const f = await readyFixture(), rejected = assert.rejects(f.start(), /ready foreground/)
+    await flush()
+    f.commit()
+    Object.assign(f.native, change)
+    f.presentations[0].resolve(rendered)
+    await rejected
+    assert.deepEqual(f.stops, f.starts)
+    assert.equal(f.timers.size, 0)
+  }
+})
+
 test('Usage rejects cross-process, stale, mixed clock, out-of-interval and missing native observations', async () => {
   const point = { clock: 'android-uptime', atMs: 87, bytes: 1024 }
   for (const patch of [{ commandId: 'older' }, { pid: 50 }, { clock: 'hermes-performance-now' }, { uptimeMs: 80 },
+    { processElapsedMs: 29 }, { activityElapsedMs: 31 }, { processElapsedMs: 30.1 },
     { memorySamples: [] }, { memorySamples: undefined }, { memorySamples: [point, { ...point, atMs: 83 }] },
     ...[{ clock: 'wall' }, { atMs: 80 }, { atMs: 101 }, { bytes: 0 }, { bytes: 1.5 }]
       .map(change => ({ memorySamples: [{ ...point, ...change }] }))]) {
-    const f = fixture(), rejected = assert.rejects(f.start(), /native Usage/)
+    const f = await readyFixture(), rejected = assert.rejects(f.start(), /native Usage/)
     await flush()
     f.commit()
     f.presentations[0].resolve({ ...rendered, ...patch })
@@ -336,7 +383,7 @@ test('Usage rejects cross-process, stale, mixed clock, out-of-interval and missi
 
 for (const detail of [{ state: 'error' }, { pricingState: 'error' }]) {
   test(`Usage ${Object.keys(detail)[0]} errors reject instead of measuring successful presentation`, async () => {
-    const f = fixture(), pending = f.start()
+    const f = await readyFixture(), pending = f.start()
     const rejected = assert.rejects(pending, /failed to load/)
     await flush()
     f.commit(detail)
@@ -349,7 +396,7 @@ for (const detail of [{ state: 'error' }, { pricingState: 'error' }]) {
 for (const detail of [{ totalRecords: 2 }, { attemptCount: 2 }, { totalRequests: 0 }, { totalRequests: 2 },
   { pageRecords: 0 }, { pageRecords: 2 }, { pageRecords: 101 }]) {
   test(`Usage rejects mismatched committed data ${JSON.stringify(detail)}`, async () => {
-    const f = fixture(), pending = f.start()
+    const f = await readyFixture(), pending = f.start()
     const rejected = assert.rejects(pending, /does not match the fixture/)
     await flush()
     f.commit(detail)
@@ -380,7 +427,7 @@ for (const detail of [
 ]) {
   test('Usage rejects an equally full page for the wrong query ' + JSON.stringify(detail), async () => {
     const records = Array.from({ length: 201 }, (_, index) => ({ id: 'stage9-usage-' + index }))
-    const f = fixture({ records }), pending = f.start()
+    const f = await readyFixture({ records }), pending = f.start()
     const rejected = assert.rejects(pending, /first unfiltered all-time Usage overview/)
     await flush()
     f.commit(detail)
@@ -392,7 +439,7 @@ for (const detail of [
 }
 
 test('native presentation failure rejects Usage and releases the observation slot', async () => {
-  const f = fixture(), pending = f.start()
+  const f = await readyFixture(), pending = f.start()
   const rejected = assert.rejects(pending, /synthetic presentation failure/)
   await flush()
   f.commit()
@@ -403,7 +450,7 @@ test('native presentation failure rejects Usage and releases the observation slo
 })
 
 test('timeout and repeated sample IDs cannot associate a late old commit with a new attempt', async () => {
-  const f = fixture(), first = f.start()
+  const f = await readyFixture(), first = f.start()
   const rejected = assert.rejects(first, /timed out/)
   await flush()
   const oldCommandId = f.routes[0].params.stage9CommandId
@@ -427,7 +474,7 @@ test('timeout and repeated sample IDs cannot associate a late old commit with a 
 })
 
 test('the observation slot is reserved before asynchronous fixture reads', async () => {
-  const preflight = deferred(), f = fixture({ preflight }), first = f.start()
+  const preflight = deferred(), f = await readyFixture({ preflight }), first = f.start()
   await flush()
   assert.deepEqual(f.starts, [], 'native sampling excludes fixture reads')
   const second = f.start({ sampleId: 'second', expectedRecords: 1 })
@@ -443,7 +490,7 @@ test('the observation slot is reserved before asynchronous fixture reads', async
 })
 
 test('fixture verification checks every record, not only the first synthetic ID', async () => {
-  const f = fixture({ records: [{ id: 'stage9-usage-0' }, { id: 'not-a-qualification-fixture' }] })
+  const f = await readyFixture({ records: [{ id: 'stage9-usage-0' }, { id: 'not-a-qualification-fixture' }] })
   const rejected = assert.rejects(f.start(), /synthetic fixture/)
   await flush()
   if (f.routes.length) { f.commit(); f.presentations[0].resolve(rendered) }
@@ -454,7 +501,7 @@ test('fixture verification checks every record, not only the first synthetic ID'
 })
 
 test('fixture preflight is excluded from the UI duration and a failed preflight releases admission', async () => {
-  const preflight = deferred(), f = fixture({ preflight })
+  const preflight = deferred(), f = await readyFixture({ preflight })
   const rejected = assert.rejects(f.start({ sampleId: 'bad-count', expectedRecords: 2 }), /synthetic fixture/)
   preflight.resolve()
   await rejected
@@ -481,7 +528,7 @@ for (const initialState of ['inactive', 'background', null]) {
 }
 
 test('background and foreground during preflight invalidate the attempt before UI measurement starts', async () => {
-  const preflight = deferred(), f = fixture({ preflight }), rejected = assert.rejects(f.start(), /interrupted/)
+  const preflight = deferred(), f = await readyFixture({ preflight }), rejected = assert.rejects(f.start(), /interrupted/)
   await flush()
   f.transition('background')
   f.transition('active')
@@ -496,7 +543,7 @@ test('background and foreground during preflight invalidate the attempt before U
 
 for (const state of ['inactive', 'background']) {
   test(`${state} interrupts a pending native reply without treating it as ordinary Usage latency`, async () => {
-    const f = fixture(), first = f.start(), rejected = assert.rejects(first, /interrupted/)
+    const f = await readyFixture(), first = f.start(), rejected = assert.rejects(first, /interrupted/)
     await flush()
     f.commit()
     f.transition(state)
@@ -515,7 +562,7 @@ for (const state of ['inactive', 'background']) {
 }
 
 test('a duplicate active event does not invalidate an uninterrupted Usage observation', async () => {
-  const f = fixture(), pending = f.start()
+  const f = await readyFixture(), pending = f.start()
   await flush()
   f.transition('active')
   f.commit()
@@ -525,7 +572,7 @@ test('a duplicate active event does not invalidate an uninterrupted Usage observ
 })
 
 test('a late ready callback in the interruption turn cannot dispatch a native presentation', async () => {
-  const f = fixture(), rejected = assert.rejects(f.start(), /interrupted/)
+  const f = await readyFixture(), rejected = assert.rejects(f.start(), /interrupted/)
   await flush()
   f.transition('background')
   f.commit()
@@ -536,7 +583,7 @@ test('a late ready callback in the interruption turn cannot dispatch a native pr
 for (const input of [{ sampleId: '', expectedRecords: 1 }, { sampleId: 'a'.repeat(161), expectedRecords: 1 },
   { sampleId: 'sample', expectedRecords: 0 }, { sampleId: 'sample', expectedRecords: 10001 }]) {
   test(`invalid bounded Usage input ${input.sampleId.length}/${input.expectedRecords} does not read or navigate`, async () => {
-    const f = fixture()
+    const f = await readyFixture()
     await assert.rejects(f.start(input), /sample ID|1-10000/)
     assert.equal(f.reads.length, 0)
     assert.equal(f.routes.length, 0)
@@ -552,7 +599,7 @@ test('qualification Usage refuses the production package and the non-app entry',
 
 for (const [endAt, presented] of [[NaN, rendered], [9, rendered], [45, { ...rendered, activityElapsedMs: -1 }]]) {
   test(`invalid Usage timing ${endAt}/${presented.activityElapsedMs} is not a successful observation`, async () => {
-    const f = fixture(), pending = f.start()
+    const f = await readyFixture(), pending = f.start()
     const rejected = assert.rejects(pending, /timing|clock/)
     await flush()
     f.commit()

@@ -49,7 +49,14 @@ AppState.addEventListener('change', state => {
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 let startupBootstrapDetail: Input | undefined
 let startupRoot: { detail: Input; pending: boolean } | undefined
-let startupPresented = false
+type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number }
+let startupReference: StartupReference | undefined
+function checkPresentationTiming(rendered: Input, processStartUptimeMs: number, phase: string) {
+  const { uptimeMs, activityElapsedMs, processElapsedMs } = rendered
+  assert([uptimeMs, activityElapsedMs, processElapsedMs].every(Number.isSafeInteger)
+    && 0 <= activityElapsedMs && activityElapsedMs <= processElapsedMs && processElapsedMs <= uptimeMs
+    && uptimeMs - processElapsedMs === processStartUptimeMs, `Invalid native ${phase} presentation timing`)
+}
 function presentStartupIfReady() {
   const bootstrap = startupBootstrapDetail, root = startupRoot
   if (!bootstrap || !root || root.pending || startupReceiptWritten) return
@@ -58,17 +65,24 @@ function presentStartupIfReady() {
 }
 async function completeStartup(bootstrap: Input, root: NonNullable<typeof startupRoot>) {
   try {
+    const { runId, processStartUptimeMs } = native
     const rendered = await native.presented()
     if (startupRoot !== root || startupReceiptWritten) return
     assert(AppState.currentState === 'active' && rendered?.startupInterrupted === false,
       'Startup was interrupted or lacks a foreground presentation')
+    const { clock, pid, uptimeMs } = rendered
+    assert(typeof runId === 'string' && runId.trim() && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs
+      && clock === 'android-uptime' && Number.isSafeInteger(pid) && pid > 0, 'Invalid startup launch or process')
+    checkPresentationTiming(rendered, processStartUptimeMs, 'startup')
     const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
-    save(resultFile, { id: native.runId, name: 'startup', value: { ...rendered, ...bootstrap,
+    const jsElapsedMs = performance.now() - started, hermes = Boolean(global.HermesInternal)
+    save(resultFile, { id: runId, name: 'startup', value: { ...bootstrap, ...rendered,
       startupPhase: 'root-navigation-presented', bootstrapReady: root.detail.bootstrapReady, fontsReady: root.detail.fontsReady,
-      jsElapsedMs: performance.now() - started, memory: memory(), availabilityHistoryReads: startupReads,
-      hermes: Boolean(global.HermesInternal), dev: __DEV__,
+      jsElapsedMs, memory: memory(), availabilityHistoryReads: startupReads, hermes, dev: __DEV__,
       fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
-    startupPresented = bootstrap.initialErrors === 0
+    if (bootstrap.initialErrors === 0 && hermes && !__DEV__ && Number.isFinite(jsElapsedMs) && jsElapsedMs >= 0) {
+      startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs }
+    }
     startupReceiptWritten = true
   } catch (error) {
     if (startupRoot === root) failStartup(error instanceof Error ? error.message : String(error))
@@ -94,9 +108,15 @@ global.__stage9AppReady = (detail: Input) => {
 
 let usageCommandActive = false, usageSequence = 0
 type UsageStart = { commandId: string; clock: 'android-uptime'; uptimeMs: number; pid: number; memorySampleIntervalMs: number }
-function checkUsageStart(start: Input, commandId: string): asserts start is UsageStart {
-  assert(start?.commandId === commandId && start.clock === 'android-uptime'
-    && Number.isSafeInteger(start.uptimeMs) && start.uptimeMs >= 0 && Number.isSafeInteger(start.pid) && start.pid > 0
+function requireUsageStartup() {
+  assert(startupReference && startupRoot && AppState.currentState === 'active'
+    && startupReference.runId === native.runId && startupReference.processStartUptimeMs === native.processStartUptimeMs,
+  'Usage requires a ready foreground app from this launch')
+  return startupReference
+}
+function checkUsageStart(start: Input, commandId: string, startup: StartupReference): asserts start is UsageStart {
+  assert(start?.commandId === commandId && start.clock === startup.clock && start.pid === startup.pid
+    && Number.isSafeInteger(start.uptimeMs) && start.uptimeMs >= startup.uptimeMs
     && Number.isSafeInteger(start.memorySampleIntervalMs) && start.memorySampleIntervalMs > 0,
   'Invalid native Usage sampling start')
 }
@@ -131,7 +151,7 @@ function usageProcessObservation(start: UsageStart, presented: Input, memorySamp
     memorySampleIntervalMs: start.memorySampleIntervalMs, memorySamples }
 }
 let usageSample: { id: string; commandId: string; lifecycleGeneration: number; expectedRecords: number; startAtMs: number; memoryBefore: ReturnType<typeof memory>;
-  nativeStart: UsageStart
+  nativeStart: UsageStart; startupReference: StartupReference
   fixture?: { fixtureId: string; seededAt: number }
   resolve(value: Input): void; reject(error: Error): void; commit?: object } | undefined
 global.__stage9UsageCommitted = (detail: Input) => {
@@ -159,12 +179,12 @@ global.__stage9UsageCommitted = (detail: Input) => {
         if (!current()) return
         const endAtMs = performance.now()
         const { memorySamples, ...presented } = reply ?? {}
-        for (const field of ['uptimeMs', 'activityElapsedMs', 'processElapsedMs']) {
-          assert(Number.isFinite(presented?.[field]) && presented[field] >= 0, `Missing native Usage presentation timing: ${field}`)
-        }
+        requireUsageStartup()
+        checkPresentationTiming(presented, sample.startupReference.processStartUptimeMs, 'Usage')
         assert(Number.isFinite(endAtMs) && endAtMs >= sample.startAtMs, 'Usage observation clock must be finite and monotonic')
         sample.resolve({ schema: 'islemind.native-usage-ui-observation.v1', nativeQualified: false,
-          runId: native.runId, sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
+          runId: sample.startupReference.runId, startupReference: sample.startupReference,
+          sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
           clock: 'hermes-performance-now', startAtMs: sample.startAtMs, endAtMs,
           androidObservation: usageProcessObservation(sample.nativeStart, presented, memorySamples, detail.totalRecords),
           startPhase: 'usage-load-start', endPhase: 'usage-data-presented', presented,
@@ -185,7 +205,7 @@ global.__stage9UsageCommitted = (detail: Input) => {
 
 async function updateUsageFixture(action: 'seed' | 'remove', input: Input) {
   assert(native.packageName === 'com.islemind.stage9' && native.mode === 'app', 'Usage fixtures require the offline isolated app')
-  assert(startupPresented && startupRoot && AppState.currentState === 'active', 'Usage fixtures require a ready foreground app')
+  requireUsageStartup()
   assert(!usageCommandActive, 'A Usage command is already active')
   const controller = new AbortController()
   usageCommandActive = true
@@ -218,7 +238,7 @@ async function preflightUsageUi(expectedRecords: number, fixtureId?: string) {
 
 async function collectUsageUi(input: Input) {
   assert(native.mode === 'app', 'Usage UI observation requires the isolated full ExpoRoot')
-  assert(AppState.currentState === 'active', 'Usage UI observation requires the foreground app')
+  const startup = requireUsageStartup()
   assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'A bounded Usage sample ID is required')
   assert(Number.isSafeInteger(input.expectedRecords) && input.expectedRecords > 0 && input.expectedRecords <= 10000,
     'Usage UI observation needs 1-10000 existing synthetic records')
@@ -241,10 +261,10 @@ async function collectUsageUi(input: Input) {
     // result can only reject before navigation; include native start in the same timeout and cancellation scope.
     const nativeStart = await Promise.race([native.startUsageSampling(commandId), result])
     assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during sampling start')
-    checkUsageStart(nativeStart, commandId)
+    checkUsageStart(nativeStart, commandId, startup)
     const startAtMs = performance.now()
     assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
-    sample = { id: input.sampleId as string, commandId, nativeStart,
+    sample = { id: input.sampleId as string, commandId, nativeStart, startupReference: startup,
       lifecycleGeneration, fixture, expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
     usageSample = sample
     const { router } = require('expo-router')

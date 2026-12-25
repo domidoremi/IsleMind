@@ -135,7 +135,7 @@ test('an unmounted root cannot turn a late native reply into a ready receipt, an
   presentations[0].resolve(rendered)
   await flush()
   assert.equal(writes.length, 0)
-  presentations[1].resolve({ ...rendered, activityElapsedMs: 40, processElapsedMs: 50 })
+  presentations[1].resolve({ ...rendered, uptimeMs: 120, activityElapsedMs: 40, processElapsedMs: 50 })
   await flush()
   assert.equal(writes.length, 1)
   assert.equal(writes[0].value.value.activityElapsedMs, 40)
