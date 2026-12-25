@@ -364,6 +364,40 @@ test('an uncertain launch without any run event still publishes its persisted ne
   } finally { await f.close() }
 })
 
+test.each(['once', 'daily', 'weekly'] as const)('%s root restart after a post-admission write failure observes the fixed run without a second launch', async repeat => {
+  const f = fixture(), error = new Error('Synthetic post-admission claim write failure')
+  const launch = f.start.getMockImplementation()!
+  try {
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (...args) => {
+      const accepted = await launch(...args)
+      f.provider.get.mockRejectedValueOnce(error)
+      return accepted
+    })
+    await expect(f.runtime.start(true)).rejects.toBe(error)
+    const [pending] = await f.rows()
+    expect(pending.state).toBe('dispatching')
+    expect(f.runs.get(pending.runId)?.status).toBe('running')
+    expect(f.start).toHaveBeenCalledTimes(1)
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect((await f.rows())[0].state).toBe('dispatching')
+
+    // The hydrated Root can explicitly re-arm a failed initial start on the
+    // next foreground return. Lease expiry still fences durable observation.
+    f.time.now += 101
+    await f.runtime.start(true)
+    expect((await f.rows())[0]).toMatchObject({ runId: pending.runId, state: 'running' })
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    await f.emit(run(pending.runId, 'succeeded'), 'run.succeeded')
+    expect((await f.rows())[0]).toMatchObject({ runId: pending.runId, state: 'succeeded' })
+    await f.runtime.refresh()
+    expect(f.start).toHaveBeenCalledTimes(1)
+  } finally { await f.close() }
+})
+
 test('feedback observer failure cannot fail durable admission or create a retry loop', async () => {
   const f = fixture()
   try {

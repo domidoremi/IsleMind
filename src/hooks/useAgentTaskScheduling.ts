@@ -11,18 +11,35 @@ export function useAgentTaskScheduling(ready: boolean): void {
     let disposed = false
     let foreground = AppState.currentState === 'active'
     let runtime: AgentTaskScheduling | undefined
+    let starting = false, retryStart = false
     const report = (error: unknown) => {
       if (!disposed) reportAgentTaskScheduleFailure(error)
     }
+    const startRuntime = async () => {
+      if (disposed || !runtime || starting) return
+      starting = true
+      retryStart = false
+      try { await runtime.start(foreground) }
+      catch (error) {
+        if (!disposed) { retryStart = true; report(error) }
+      } finally { starting = false }
+    }
     const subscription = AppState.addEventListener('change', state => {
       if (disposed) return
+      const returning = !foreground && state === 'active'
       foreground = state === 'active'
-      if (runtime) void runtime.setForeground(foreground).catch(report)
+      if (runtime) {
+        // A failed initial start deliberately leaves the lifecycle inactive.
+        // Only this still-mounted root may re-arm it, on a real foreground
+        // return; duplicate events and pending/settling failures never poll.
+        if (returning && retryStart) void startRuntime()
+        else void runtime.setForeground(foreground).catch(report)
+      }
     })
     void import('@/bootstrap/agentTaskScheduling').then(module => {
       if (disposed) return
       runtime = module.agentTaskScheduling
-      return runtime.start(foreground)
+      return startRuntime()
     }).catch(report)
     return () => {
       disposed = true
