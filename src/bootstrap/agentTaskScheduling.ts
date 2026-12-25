@@ -95,6 +95,11 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   return {
     plans,
     newPlanId: () => dependencies.ids.next('plan'),
+    /** Manual task preparation shares the reset admission barrier. This waits
+     * only for the public launch reply, never an accepted Harness's completion. */
+    startTask(input: Parameters<AgentTaskRuntime['start']>[0]) {
+      return lifecycle.trackMutation(() => dependencies.tasks.start(input))
+    },
     create(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>) {
       return lifecycle.trackMutation(async () => {
         const saved = await repository.createOnce({ ...input, enabled: true }, { now: dependencies.clock.now() })
