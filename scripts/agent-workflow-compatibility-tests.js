@@ -1790,6 +1790,57 @@ function assertWorkflowPendingActionPolicy() {
   assert.equal(evidence.blockedReason, evidence.repairStrategy)
   assert.match(policy.formatPendingActionOutput(evidence, 'fallback'), /Confirmation unavailable:/)
 
+  for (const toolRequest of [
+    { name: 'android.files.apply_operations', arguments: detached.resumeToolRequest.arguments },
+    { name: 'android.files.undo_operations', arguments: undo.resumeToolRequest.arguments },
+    { toolId: 'android:files.apply_operations' },
+  ]) {
+    const step = {
+      ...waitingStep,
+      toolRequest: { ...toolRequest, source: 'android' },
+      observation: {
+        ...genericStep.observation,
+        errorCode: 'evidence_insufficient',
+        output: 'One change recorded. Check the secret receipt.',
+      },
+    }
+    const { completion } = stepOutcomePolicy.resolve({
+      runId: 'run-file-review', goal: 'Move the files', planSteps: [step], observedSteps: [step], step, runtimeState: {},
+    })
+    const review = completion.pendingAction
+    assert.equal(completion.status, 'waiting')
+    assert.equal(completion.transitionReason, 'evidence-insufficient')
+    assert.equal(review.confirmable, false)
+    assert.equal(review.resumeToolRequest, undefined)
+    assert.equal(review.summary, 'One change recorded. Check the [redacted] receipt.')
+    assert.equal(completion.failureMetadata.repairNextStep, review.repairStrategy)
+    assert.match(completion.finalOutput, /Operation outcome unknown.*Inspect the target.*One change recorded/s)
+    assert.match(review.suggestedUserPrompt, /operation receipts.*target files.*Do not repeat.*One change recorded/s)
+    for (const text of [completion.finalOutput, review.suggestedUserPrompt]) {
+      assert.doesNotMatch(text, /confirm|secret|Applies [0-9]|retrying only this step/i)
+    }
+  }
+
+  const noReceipt = policy.buildPendingAction('run-missing', 'Undo files', {
+    ...waitingStep,
+    toolRequest: undo.resumeToolRequest,
+    observation: { ...genericStep.observation, output: '', errorCode: 'evidence_insufficient' },
+  })
+  assert.match(noReceipt.summary, /Inspect the target/)
+  assert.doesNotMatch(noReceipt.suggestedUserPrompt, /confirm/i)
+  assert.equal(policy.formatPendingActionOutput(noReceipt, '').split(noReceipt.summary).length, 2, 'show the review hint once')
+
+  const longResult = policy.buildPendingAction('run-long', 'Move files', {
+    ...waitingStep,
+    toolRequest: detached.resumeToolRequest,
+    observation: { ...genericStep.observation, output: 'Moved one. '.repeat(200), errorCode: 'evidence_insufficient' },
+  })
+  assert.ok(longResult.summary.length <= 900)
+  assert.match(longResult.suggestedUserPrompt, /Do not repeat.*Moved one.*Step: 1[/]2/s)
+  const shortOutput = completionPolicy.finalizeOutput(policy.formatPendingActionOutput(longResult, ''), 512)
+  assert.match(shortOutput, /Inspect the target/)
+  assert.match(shortOutput, /Moved one/)
+
   const unsafeCases = []
   unsafeCases.push(['top-level array', []])
   const cycle = {}
