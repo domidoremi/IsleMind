@@ -59,8 +59,8 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
  * claims exclude another live dispatcher. Due claims are explicitly enabled
  * execution occurrences, never legacy reminders, and exclude every plan with an
  * unsettled occurrence (including paused, approval-waiting and unknown runs).
- * CAS must reject stale/expired claims; dispatching additionally rechecks plan
- * admission. A non-dispatching update releases the claim's scheduling lease.
+ * CAS must reject stale/expired claims; dispatching additionally rechecks the
+ * occurrence deadline and plan admission. A non-dispatching update releases the lease.
  * A valid dispatching claim may return to claimed only before launch is called
  * or after a matching, authoritative not-started receipt from the run adapter.
  * An authoritative preparation-failed receipt settles only this occurrence;
@@ -91,7 +91,7 @@ export interface AgentTaskSchedulerRunsPort {
     options: { readonly signal?: AbortSignal },
   ): Promise<
     | { readonly runId: string; readonly kind?: 'accepted' }
-    /** Preparation was cancelled before the adapter invoked Harness start. */
+    /** Preparation was cancelled or deferred before the adapter invoked Harness start. */
     | { readonly runId: string; readonly kind: 'not-started' }
     /** This invocation failed before the adapter invoked Harness start. */
     | { readonly runId: string; readonly kind: 'preparation-failed' }
@@ -189,7 +189,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             // status and reconcile this exact run later; never retry launch.
           }
           if (acknowledgement?.kind === 'not-started' && acknowledgement.runId === claim.runId) {
-            // Only this explicit cancellation receipt permits a later launch.
+            // Only this explicit not-started receipt permits a later launch.
             // Restore even after cancellation, but never bypass lease/revision CAS.
             const restored = await dependencies.claims.compareAndSet(
               dispatching, { state: 'claimed' }, { now: dependencies.clock.now() },

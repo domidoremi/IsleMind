@@ -192,9 +192,9 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
       { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
     const lifecycle = { isActive: () => state.active, isForeground: () => state.foreground }
-    const runs = createAgentTaskScheduleRunPort({ plans, claims, tasks: { start, get: agentTaskRuntime.get }, ...lifecycle })
-    const scheduler = createAgentTaskScheduler({ clock: { now: () => time.now }, claims, runs,
-      ...lifecycle })
+    const clock = { now: () => time.now }
+    const runs = createAgentTaskScheduleRunPort({ clock, plans, claims, tasks: { start, get: agentTaskRuntime.get }, ...lifecycle })
+    const scheduler = createAgentTaskScheduler({ clock, claims, runs, ...lifecycle })
     return { claims, runs, scheduler }
   }
   return {
@@ -269,8 +269,14 @@ test.each(['once', 'daily', 'weekly'] as const)(
       expect((await f.claims())[0]).toMatchObject({ id: original.id, runId: original.runId, state: 'claimed' })
 
       state.foreground = true
-      f.setNow(dueAt + 101)
+      f.setNow(dueAt - 1)
       const foreground = await f.coordinator('integration-after-background', state)
+      const recoveryClaimIds = await foreground.claims.readRecoveryClaimIds({ now: dueAt - 1 })
+      expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0, reconciled: 0 })
+      expect(await foreground.claims.readNextWakeAt({ now: dueAt - 1, recoveryClaimIds })).toBe(dueAt)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).not.toHaveBeenCalled()
+      f.setNow(dueAt)
       expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1, reconciled: 1 })
       await f.entered.promise
       f.release.resolve(undefined)

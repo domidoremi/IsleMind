@@ -1,9 +1,10 @@
-import { asAssistantRunId, throwIfAborted } from '@/core'
+import { asAssistantRunId, throwIfAborted, type Clock } from '@/core'
 import type { AgentTaskExecutionPlansPort, AgentTaskSchedulerClaim, AgentTaskSchedulerRunsPort,
   SqliteAgentTaskScheduleStore } from '@/modules/tasks'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 
 interface AgentTaskScheduleRunPortDependencies {
+  readonly clock: Clock
   readonly plans: Pick<AgentTaskExecutionPlansPort, 'get'>
   readonly claims: Pick<SqliteAgentTaskScheduleStore, 'readOccurrence'>
   readonly tasks: Pick<AgentTaskRuntime, 'get' | 'start'>
@@ -12,6 +13,8 @@ interface AgentTaskScheduleRunPortDependencies {
 }
 
 type LaunchIdentity = Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenceId' | 'runId'>
+
+class ScheduledOccurrenceNotDueError extends Error {}
 
 /** Connects durable claims to the application's existing task preparation and
  * Harness. It owns no run state, cancellation, resume or approval authority. */
@@ -35,6 +38,9 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
     if (!plan || !plan.enabled || plan.revision !== recorded.occurrence.planRevision) {
       throw new Error('The scheduled execution plan is no longer enabled or current')
     }
+    // Both binding reads finish after asynchronous work. The plan cursor has
+    // already advanced, so use the original occurrence for the final time fence.
+    if (dependencies.clock.now() < recorded.occurrence.dueAt) throw new ScheduledOccurrenceNotDueError()
     return { recorded, plan }
   }
 
@@ -70,7 +76,8 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
       } catch (error) {
         // Only this invocation's observed boundary can prove preparation was
         // interrupted before Harness. A lost reply after it remains uncertain.
-        if (!admissionStarted && (signal?.aborted || !dependencies.isActive() || !dependencies.isForeground())) {
+        if (!admissionStarted && (error instanceof ScheduledOccurrenceNotDueError
+          || signal?.aborted || !dependencies.isActive() || !dependencies.isForeground())) {
           return { runId: input.runId, kind: 'not-started' }
         }
         // The public starter synchronously calls our observer immediately before
