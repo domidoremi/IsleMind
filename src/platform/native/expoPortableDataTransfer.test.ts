@@ -274,13 +274,75 @@ it('reports the Android sharing error if no Downloads file was published', async
   }
 })
 
-it('does not report an Android export when neither Downloads nor sharing is available', async () => {
+it.each(['unavailable', 'availability error'] as const)('removes only the unshared export when sharing returns %s without a Downloads receipt', async stage => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const previousUri = 'file:///documents/islemind-export-previous.json'
+  const files = new Map([[previousUri, 'previous backup']])
+  const failure = new Error('Could not check sharing')
+  let finishCheck!: () => void
+  const checking = new Promise<void>(resolve => { finishCheck = resolve })
+  try {
+    jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri, json) => { files.set(uri, json) })
+    jest.mocked(FileSystem.deleteAsync).mockImplementationOnce(async uri => { files.delete(uri) })
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValue(null)
+    jest.mocked(Sharing.isAvailableAsync).mockImplementationOnce(async () => {
+      await checking
+      if (stage === 'availability error') throw failure
+      return false
+    }).mockResolvedValueOnce(true)
+
+    const pending = port.exportJsonFile('{"version":1}')
+    const other = await port.exportJsonFile('{"version":2}')
+    const failedUri = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][0]
+    expect(files.get(failedUri)).toBe('{"version":1}')
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    finishCheck()
+    if (stage === 'availability error') await expect(pending).rejects.toBe(failure)
+    else await expect(pending).rejects.toThrow('The export could not be saved to Downloads or shared.')
+
+    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(failedUri, { idempotent: true })
+    expect(files).toEqual(new Map([[previousUri, 'previous backup'], [other.uri, '{"version":2}']]))
+    expect(publishPortableJsonFileToDownloads).toHaveBeenCalledTimes(2)
+    expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
+    expect(Sharing.shareAsync).toHaveBeenCalledWith(other.uri, expect.any(Object))
+  } finally {
+    finishCheck()
+    jest.mocked(FileSystem.writeAsStringAsync).mockReset()
+    jest.mocked(publishPortableJsonFileToDownloads).mockReset()
+    jest.mocked(Sharing.isAvailableAsync).mockReset()
+    jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
+    platform.restore()
+  }
+})
+
+it('reports failed cleanup without masking the original sharing availability error', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const failure = new Error('Could not check sharing')
+  const cleanupError = new Error('file is locked')
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
   try {
     jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(null)
-    jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(false)
+    jest.mocked(Sharing.isAvailableAsync).mockRejectedValueOnce(failure)
+    jest.mocked(FileSystem.deleteAsync).mockRejectedValueOnce(cleanupError)
+    await expect(port.exportJsonFile('{}')).rejects.toBe(failure)
+    expect(warn).toHaveBeenCalledWith('Failed to remove an unshared backup export.', cleanupError)
+    expect(Sharing.shareAsync).not.toHaveBeenCalled()
+  } finally {
+    warn.mockRestore()
+    jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
+    platform.restore()
+  }
+})
 
-    await expect(port.exportJsonFile('{}')).rejects.toThrow()
+it('keeps the private source when cancelled during the sharing check without a Downloads receipt', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const controller = new AbortController()
+  try {
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(null)
+    jest.mocked(Sharing.isAvailableAsync).mockImplementationOnce(async () => { controller.abort(); return false })
+    await expect(port.exportJsonFile('{}', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
     expect(Sharing.shareAsync).not.toHaveBeenCalled()
   } finally {
     platform.restore()

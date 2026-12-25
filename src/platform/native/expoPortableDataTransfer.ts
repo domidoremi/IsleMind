@@ -62,33 +62,28 @@ export function createExpoPortableDataTransferPort(
       try {
         await FileSystem.writeAsStringAsync(uri, json, { encoding: FileSystem.EncodingType.UTF8 })
       } catch (error) {
-        try {
-          await FileSystem.deleteAsync(uri, { idempotent: true })
-        } catch (cleanupError) {
-          console.warn('Failed to remove an incomplete backup export.', cleanupError)
-        }
+        await removeFailedExport(uri, 'Failed to remove an incomplete backup export.')
         throw error
       }
       throwIfAborted(signal)
       const publicUri = await publishPortableJsonFileToDownloads(uri, filename)
       throwIfAborted(signal)
       let sharingFailed = false
+      let shareAttempted = false
       try {
         const available = await Sharing.isAvailableAsync()
         throwIfAborted(signal)
-        if (available) {
-          await Sharing.shareAsync(uri, {
-            mimeType: 'application/json',
-            dialogTitle: options.exportDialogTitle(),
-            UTI: 'public.json',
-          })
-        } else {
-          if (!publicUri) throw new Error('The export could not be saved to Downloads or shared.')
-          sharingFailed = true
-        }
+        if (!available) throw new Error('The export could not be saved to Downloads or shared.')
+        const dialogTitle = options.exportDialogTitle()
+        shareAttempted = true
+        await Sharing.shareAsync(uri, { mimeType: 'application/json', dialogTitle, UTI: 'public.json' })
       } catch (error) {
         throwIfAborted(signal)
-        if (!publicUri) throw error
+        if (!publicUri) {
+          // After handoff a receiving app may still be reading, even if the share sheet rejected.
+          if (!shareAttempted) await removeFailedExport(uri, 'Failed to remove an unshared backup export.')
+          throw error
+        }
         sharingFailed = true
       }
       throwIfAborted(signal)
@@ -193,6 +188,14 @@ function selectBrowserJsonFile(
       finish({ ok: false, reason: 'picker_failed' })
     }
   })
+}
+
+async function removeFailedExport(uri: string, warning: string): Promise<void> {
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true })
+  } catch (cleanupError) {
+    console.warn(warning, cleanupError)
+  }
 }
 
 function createPortableExportFilename(now: Date): string {
