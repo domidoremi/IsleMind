@@ -33,9 +33,26 @@ export interface ConversationComposerDraftDocument {
 
 export type ConversationComposerDraftBase = Pick<ConversationComposerDraftRecord, 'content' | 'documents' | 'submissionId'> | null
 
-/** A restored editor shares this guard across its queued writes. Storage advances it only after a commit. */
+/** A restored editor shares this guard across its queued writes, including retries after unmount. */
 export class ConversationComposerDraftWriteGuard {
-  constructor(public base: ConversationComposerDraftBase) {}
+  private retired = false
+
+  constructor(private snapshot: ConversationComposerDraftBase) {}
+
+  get base(): ConversationComposerDraftBase { return this.retired ? null : this.snapshot }
+
+  commit(snapshot: ConversationComposerDraftBase): void {
+    this.snapshot = snapshot
+    this.retired = false
+  }
+
+  retireSubmission(id: string): void {
+    if (this.snapshot?.submissionId === id) this.retired = true
+  }
+
+  isRetiredSubmission(record: ConversationComposerDraftRecord | undefined): boolean {
+    return this.retired && matchesConversationComposerDraftBase(record, this.snapshot)
+  }
 }
 
 export type ConversationComposerDraftExpectedBase = ConversationComposerDraftBase | ConversationComposerDraftWriteGuard
@@ -181,13 +198,12 @@ export function createConversationComposerDraftPersistence(dependencies: {
     if (owner && owner.generation !== (await readDraftOwner?.(key))?.generation) throw new Error('draft_owner_changed')
   }
 
-  async function mergeBase(
+  async function resolveMergeBase(
     record: ConversationComposerDraftRecord | undefined, ignoredIds?: ReadonlySet<string>, owner?: ConversationComposerDraftOwner,
-  ) {
+  ): Promise<{ base?: ConversationComposerDraftRecord; accepted?: ConversationComposerDraftRecord }> {
     const candidate = draftMergeBase(record, ignoredIds)
-    if (!candidate || await wasAccepted(candidate)) return undefined
-    if (readDraftOwner && !matchesPrimaryOwner(candidate, owner ?? await readDraftOwner(candidate.key))) return undefined
-    return candidate
+    if (!candidate || (readDraftOwner && !matchesPrimaryOwner(candidate, owner ?? await readDraftOwner(candidate.key)))) return {}
+    return await wasAccepted(candidate) ? { accepted: candidate } : { base: candidate }
   }
 
   return Object.freeze({
@@ -202,7 +218,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
         const current = await currentRecords()
         const drafts = new Map(current.drafts)
         const stored = drafts.get(normalizedKey)
-        const previous = await mergeBase(stored, ignoredSubmissionIds, owner)
+        const { base: previous } = await resolveMergeBase(stored, ignoredSubmissionIds, owner)
         // A photo-only message has no stored text to check. Query its receipt under the same lock.
         const excludeFiles = files && (files.submissionId === stored?.submissionId
           ? !previous
@@ -279,10 +295,15 @@ export function createConversationComposerDraftPersistence(dependencies: {
         const normalizedContent = normalizeConversationComposerDraftContent(content)
         const previous = drafts.get(normalizedKey)
         const guardedWrite = expectedBase instanceof ConversationComposerDraftWriteGuard
+        const { base: candidate, accepted } = expectedBase !== undefined || (selections === undefined && previous?.documents)
+          ? await resolveMergeBase(previous, ignoredSubmissionIds, owner) : {}
+        // A receipt can also arrive while this write is waiting behind another draft.
         const requiredBase = guardedWrite ? expectedBase.base : expectedBase
-        const base = requiredBase !== undefined || (selections === undefined && previous?.documents)
-          ? await mergeBase(previous, ignoredSubmissionIds, owner) : undefined
-        if (requiredBase !== undefined && !matchesConversationComposerDraftBase(base, requiredBase)) {
+        const base = guardedWrite && expectedBase.isRetiredSubmission(candidate) ? undefined : candidate
+        // A receipt can precede the editor notification. The exact submitted snapshot still
+        // proves ownership of a later edit, but must never supply its document selections.
+        const comparable = guardedWrite && requiredBase?.submissionId && !submissionId ? base ?? accepted : base
+        if (requiredBase !== undefined && !matchesConversationComposerDraftBase(comparable, requiredBase)) {
           throw new ConversationComposerDraftConflictError()
         }
         const nextDocuments = selections ?? base?.documents ?? []
@@ -300,8 +321,8 @@ export function createConversationComposerDraftPersistence(dependencies: {
         }
         await confirmDraftOwner(normalizedKey, owner)
         await persist({ ...current, drafts }, normalizedKey)
-        if (guardedWrite) expectedBase.base = drafts.get(normalizedKey) ?? null
-        if (committedBase) committedBase.base = drafts.get(normalizedKey) ?? null
+        if (guardedWrite) expectedBase.commit(drafts.get(normalizedKey) ?? null)
+        committedBase?.commit(drafts.get(normalizedKey) ?? null)
       })
     },
 
@@ -391,7 +412,8 @@ export function createConversationComposerDraftPersistence(dependencies: {
           await persist({ ...current, deferredDrafts })
           return null
         }
-        if (await mergeBase(current.drafts.get(normalizedKey), ignoredSubmissionIds)) return null
+        const { base } = await resolveMergeBase(current.drafts.get(normalizedKey), ignoredSubmissionIds)
+        if (base) return null
         if (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) return null
         const adopted = { ...parked, submissionId: adoptionId, ...(readRecoveryGeneration ? { recoveryGeneration: generation } : {}) }
         const drafts = new Map(current.drafts).set(normalizedKey, adopted)

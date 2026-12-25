@@ -3,6 +3,7 @@ import {
   CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH,
   CONVERSATION_COMPOSER_DRAFT_SCHEMA,
   CONVERSATION_COMPOSER_DRAFT_TTL_MS,
+  ConversationComposerDraftWriteGuard,
   createConversationComposerDraftPersistence,
   normalizeConversationComposerDraftEnvelope,
   type ConversationComposerDraftEnvelope,
@@ -49,6 +50,38 @@ function sharedDraftStorage(initial: unknown = null) {
 }
 
 describe('conversation composer draft persistence', () => {
+  it('saves a later edit when its submitted base gains a receipt before the departing editor hears about it', async () => {
+    const { create } = sharedDraftStorage()
+    const key = 'receipt-during-departure'
+    const id = 'composer-accepted'
+    const writer = create()
+    await writer.save(key, 'Submitted text', 100, [{ id: 'attachment:one', documentId: 'one', name: 'Notes' }], id)
+    const guard = new ConversationComposerDraftWriteGuard(await writer.load(key))
+    const departing = create(async (chat, submission) => chat === key && submission === id)
+    await departing.save(key, 'Next question', 100, undefined, undefined, undefined, guard)
+    await departing.remove(key, id)
+    expect(await create().load(key)).toEqual({ key, content: 'Next question', updatedAt: 100 })
+  })
+
+  it.each(['different content', 'different owner', 'removed'] as const)(
+    'does not let a receipt authorize a departing edit over a changed base (%s)', async change => {
+      const { create, storage } = sharedDraftStorage()
+      const id = 'composer-accepted'
+      const writer = create()
+      await writer.save('chat', 'Submitted text', 100, [], id)
+      const guard = new ConversationComposerDraftWriteGuard(await writer.load('chat'))
+      if (change === 'different content') await writer.save('chat', 'New content', 100, [], id)
+      if (change === 'removed') await writer.remove('chat')
+      const before = await writer.load('chat')
+      const departing = createConversationComposerDraftPersistence({
+        storage, now: () => 100, hasAcceptedSubmission: async () => true,
+        readDraftOwner: async () => ({ generation: '1', acceptsUnversionedPrimary: change !== 'different owner' }),
+      })
+      await expect(departing.save('chat', 'Next question', 100, [], undefined, undefined, guard)).rejects.toThrow('draft_base_changed')
+      expect(await create().load('chat')).toEqual(before)
+    },
+  )
+
   it('restores a full sendable draft after a cold load and never commits a truncated rejected save', async () => {
     let stored: unknown = null
     let fail = false
