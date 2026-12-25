@@ -21,6 +21,7 @@ let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; tr
 const mockInitialAppState = AppState.currentState
 jest.mock('expo-router', () => ({
   router: { push: jest.fn(), canGoBack: () => false, replace: jest.fn() },
+  useNavigation: () => ({ isFocused: () => mockFocused }),
   useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => {
     let cleanup = mockFocused ? effect() : undefined
     const blur = () => { cleanup?.(); cleanup = undefined }
@@ -127,6 +128,39 @@ it('explicitly centers the empty-catalog action across theme button implementati
   const view = await render(<DocumentLibraryScreen repository={repository(jest.fn().mockResolvedValue([]))} />)
   expect(view.getByTestId('document-library-create')).toHaveStyle({ alignSelf: 'center' })
 })
+
+it.each([
+  { testID: 'document-row-first', empty: false },
+  { testID: 'document-new', empty: false },
+  { testID: 'document-library-create', empty: true },
+].flatMap(entry => ['before cleanup', 'after cleanup'].map(timing => ({ ...entry, timing }))))(
+  'ignores retained $testID navigation after focus is lost $timing and allows a fresh request on return',
+  async ({ testID, empty, timing }) => {
+    const repo = repository(jest.fn().mockResolvedValue(empty ? [] : summaries()))
+    const view = await render(<DocumentLibraryScreen repository={repo} />)
+    try {
+      const retained = retainedSortEvent(view.getByTestId(testID), 'onPress')
+      if (!empty) expect(view.getByTestId('document-row-first').props.accessibilityState?.selected).toBe(false)
+      mockFocused = false
+      if (timing === 'after cleanup') await act(() => mockFocusEvents!.blur())
+      await act(() => retained())
+      expect(router.push).not.toHaveBeenCalled()
+      if (!empty) expect(view.getByTestId('document-row-first').props.accessibilityState?.selected).toBe(false)
+
+      await act(async () => {
+        // End the previous visit even when focus was lost before its cleanup ran.
+        mockFocusEvents!.blur()
+        mockFocused = true
+        mockFocusEvents!.focus()
+      })
+      await fireEvent.press(view.getByTestId(testID))
+      expect(router.push).toHaveBeenCalledTimes(1)
+      expect(router.push).toHaveBeenLastCalledWith(testID === 'document-row-first'
+        ? { pathname: '/documents/edit', params: { id: 'first' } }
+        : '/documents/edit')
+    } finally { await view.unmount() }
+  },
+)
 
 it.each([
   { contentHeight: 2400, viewportHeight: 0 },
