@@ -88,9 +88,10 @@ function instrumentQualificationUsageScreen(source) {
   const anchor = '  useEffect(() => { void refreshPricing() }, [refreshPricing])'
   replace(anchor, [anchor,
     '  useLayoutEffect(() => {',
-    '    return (globalThis as any).__stage9UsageCommitted?.({ commandId: stage9CommandId, state: screenState, pricingState, queryKey,',
-    '      totalRecords: snapshot?.summary.requestCount, pageRecords: snapshot?.requests.requests.length })',
-    '  }, [stage9CommandId, screenState, pricingState, queryKey, snapshot])',
+    '    return (globalThis as any).__stage9UsageCommitted?.({ commandId: stage9CommandId, state: screenState, pricingState, activeTab, queryKey,',
+    '      totalRecords: snapshot?.records.total, attemptCount: snapshot?.summary.requestCount,',
+    '      totalRequests: snapshot?.requests.total, pageRecords: snapshot?.requests.requests.length })',
+    '  }, [stage9CommandId, screenState, pricingState, activeTab, queryKey, snapshot])',
   ].join(newline))
   return source
 }

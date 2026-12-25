@@ -88,7 +88,19 @@ function checkUsageStart(start: Input, commandId: string): asserts start is Usag
     && Number.isSafeInteger(start.memorySampleIntervalMs) && start.memorySampleIntervalMs > 0,
   'Invalid native Usage sampling start')
 }
-function usageProcessObservation(start: UsageStart, presented: Input, memorySamples: unknown) {
+function checkUsageQuery(detail: Input) {
+  // The screen keys its snapshot by [runtimeFilter, offset]. A full page and
+  // a matching count alone cannot distinguish page two or a filtered query.
+  const message = 'Expected the first unfiltered all-time Usage overview'
+  assert(detail.activeTab === 'overview' && typeof detail.queryKey === 'string', message)
+  const query: unknown = JSON.parse(detail.queryKey)
+  assert(Array.isArray(query) && query.length === 2 && query[1] === 0, message)
+  const filter: unknown = query[0]
+  assert(filter && typeof filter === 'object' && Object.keys(filter).length === 2
+    && 'includeEstimated' in filter && filter.includeEstimated === false
+    && 'endAt' in filter && typeof filter.endAt === 'number' && Number.isSafeInteger(filter.endAt) && filter.endAt > 0, message)
+}
+function usageProcessObservation(start: UsageStart, presented: Input, memorySamples: unknown, usageRecords: number) {
   const { clock, uptimeMs, pid } = start
   assert(presented.commandId === start.commandId && presented.pid === pid && presented.clock === clock
     && Number.isSafeInteger(presented.uptimeMs) && presented.uptimeMs >= uptimeMs, 'Mismatched native Usage presentation')
@@ -100,6 +112,7 @@ function usageProcessObservation(start: UsageStart, presented: Input, memorySamp
     previous = point.atMs
   }
   return { scenario: 'usage-load', pidBefore: pid, pidAfter: presented.pid,
+    workload: { usageRecords },
     start: { clock, atMs: uptimeMs, phase: 'usage-load-start' },
     end: { clock, atMs: presented.uptimeMs, phase: 'usage-data-presented' },
     memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
@@ -122,7 +135,13 @@ global.__stage9UsageCommitted = (detail: Input) => {
   } else if (detail.state === 'ready' && detail.pricingState === 'ready') {
     void (async () => {
       try {
-        assert(detail.totalRecords === sample.expectedRecords && detail.pageRecords === Math.min(100, sample.expectedRecords),
+        checkUsageQuery(detail)
+        // Raw rows, deduplicated attempts (including archives) and grouped
+        // requests are distinct. Only the seeded fixture promises one of each.
+        assert(detail.totalRecords === sample.expectedRecords && detail.attemptCount === sample.expectedRecords
+          && detail.pageRecords === Math.min(100, sample.expectedRecords)
+          && Number.isSafeInteger(detail.totalRequests) && detail.totalRequests >= detail.pageRecords
+          && detail.totalRequests <= detail.totalRecords && (!sample.fixture || detail.totalRequests === detail.totalRecords),
           'Presented Usage data does not match the fixture')
         const reply = await native.usagePresented(sample.commandId)
         if (!current()) return
@@ -135,9 +154,10 @@ global.__stage9UsageCommitted = (detail: Input) => {
         sample.resolve({ schema: 'islemind.native-usage-ui-observation.v1', nativeQualified: false,
           runId: native.runId, sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
           clock: 'hermes-performance-now', startAtMs: sample.startAtMs, endAtMs,
-          androidObservation: usageProcessObservation(sample.nativeStart, presented, memorySamples),
+          androidObservation: usageProcessObservation(sample.nativeStart, presented, memorySamples, detail.totalRecords),
           startPhase: 'usage-load-start', endPhase: 'usage-data-presented', presented,
-          totalRecords: detail.totalRecords, pageRecords: detail.pageRecords, queryKey: detail.queryKey,
+          totalRecords: detail.totalRecords, attemptCount: detail.attemptCount, totalRequests: detail.totalRequests,
+          pageRecords: detail.pageRecords, activeTab: detail.activeTab, queryKey: detail.queryKey,
           fixturePreflightExcluded: true, ...(sample.fixture
             ? { ...sample.fixture, fixtureVerification: 'seeded-row-and-request-identities' }
             : { fixtureVerification: 'all-record-ids-have-stage9-usage-prefix' }),

@@ -45,6 +45,12 @@ function validateSample(sample, conditions) {
     assert(Number.isSafeInteger(sample.workload?.[field]) && sample.workload[field] > 0
       && sample.workload[field] === conditions?.[field], `${sample.sampleId}: actual workload does not match ${field}`)
   }
+  // Earlier samples specify the sampler only on the run. Never silently
+  // relabel a sample that carries its own method or interval.
+  if (Object.hasOwn(sample, 'memorySampler') || Object.hasOwn(sample, 'memorySampleIntervalMs')) {
+    assert(sample.memorySampler === conditions.memorySampler && sample.memorySampleIntervalMs === conditions.memorySampleIntervalMs,
+      `${sample.sampleId}: memory sampler does not match the run conditions`)
+  }
   assert(Array.isArray(sample.memorySamples) && sample.memorySamples.length, `${sample.sampleId}: missing raw memory observations`)
   let lastAtMs = sample.start.atMs, maxObservedMemoryBytes = 0, maxUnobservedGapMs = 0
   for (const memory of sample.memorySamples) {

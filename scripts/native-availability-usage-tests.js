@@ -23,6 +23,9 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
+const overviewFilter = { endAt: 1798100000000, includeEstimated: false }
+const overviewKey = JSON.stringify([overviewFilter, 0])
+
 function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app', packageName = 'com.islemind.stage9',
   initialState = 'active', store, samplingStart } = {}) {
   const presentations = [], routes = [], reads = [], writes = [], timers = new Map()
@@ -98,9 +101,11 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
       return vm.runInContext("command('usage-ui-observe', testInput)", context)
     },
     commit(detail = {}) {
+      const count = store?.current.records.length ?? records.length
       return context.__stage9UsageCommitted({
         commandId: routes.at(-1)?.params.stage9CommandId, state: 'ready', pricingState: 'ready',
-        totalRecords: records.length, pageRecords: Math.min(records.length, 100), queryKey: 'synthetic-query', ...detail,
+        totalRecords: count, attemptCount: count, totalRequests: count, pageRecords: Math.min(count, 100),
+        activeTab: 'overview', queryKey: overviewKey, ...detail,
       })
     },
     setClock(value) { clock = value },
@@ -155,6 +160,9 @@ test('isolated Usage commands seed before timing and restore after a fresh entry
   assert.equal(measurement.startAtMs, 120)
   assert.equal(measurement.fixtureId, workload.fixtureId)
   assert.equal(measurement.seededAt, receipt.seededAt)
+  assert.deepEqual(structuredClone(measurement.androidObservation.workload), { usageRecords: 101 })
+  assert.equal(measurement.totalRequests, 101)
+  assert.equal(measurement.pageRecords, 100)
   assert.equal(measurement.fixtureVerification, 'seeded-row-and-request-identities')
   assert.equal(store.writes, 1)
   const restarted = fixture({ store })
@@ -232,13 +240,15 @@ test('Usage observation waits for data, pricing and the current native presentat
   assert.equal(result.endAtMs, 45)
   assert.equal(result.totalRecords, 1)
   assert.equal(result.pageRecords, 1)
-  assert.equal(result.queryKey, 'synthetic-query')
+  assert.equal(result.queryKey, overviewKey)
+  assert.equal(result.activeTab, 'overview')
   assert.equal(result.endPhase, 'usage-data-presented')
   assert.match(result.memoryScope, /does not observe in-operation peaks/)
   assert.equal(result.clock, 'hermes-performance-now')
   assert.equal(result.presented.memorySamples, undefined)
   const observation = structuredClone(result.androidObservation)
   assert.equal(observation.scenario, 'usage-load')
+  assert.deepEqual(observation.workload, { usageRecords: 1 })
   assert.deepEqual(observation.start, { clock: 'android-uptime', atMs: 81, phase: 'usage-load-start' })
   assert.deepEqual(observation.end, { clock: 'android-uptime', atMs: 100, phase: 'usage-data-presented' })
   assert.deepEqual([observation.pidBefore, observation.pidAfter], [42, 42])
@@ -336,7 +346,8 @@ for (const detail of [{ state: 'error' }, { pricingState: 'error' }]) {
   })
 }
 
-for (const detail of [{ totalRecords: 2 }, { pageRecords: 0 }, { pageRecords: 2 }, { pageRecords: 101 }]) {
+for (const detail of [{ totalRecords: 2 }, { attemptCount: 2 }, { totalRequests: 0 }, { totalRequests: 2 },
+  { pageRecords: 0 }, { pageRecords: 2 }, { pageRecords: 101 }]) {
   test(`Usage rejects mismatched committed data ${JSON.stringify(detail)}`, async () => {
     const f = fixture(), pending = f.start()
     const rejected = assert.rejects(pending, /does not match the fixture/)
@@ -344,6 +355,39 @@ for (const detail of [{ totalRecords: 2 }, { pageRecords: 0 }, { pageRecords: 2 
     f.commit(detail)
     await rejected
     assert.equal(f.presentations.length, 0)
+  })
+}
+
+test('seeded Usage requires one logical request per row even if page one is still full', async () => {
+  const store = usageStore(), f = fixture({ store })
+  await f.ready()
+  await f.change('seed', workload)
+  const pending = f.start({ sampleId: 'grouped', ...workload })
+  const rejected = assert.rejects(pending, /does not match the fixture/)
+  await flush()
+  f.commit({ totalRequests: 100 })
+  await rejected
+  assert.equal(f.presentations.length, 0)
+  assert.deepEqual(f.stops, f.starts)
+  await f.change('remove', workload)
+})
+
+for (const detail of [
+  { activeTab: 'requests' }, { queryKey: JSON.stringify([overviewFilter, 100]) },
+  { queryKey: JSON.stringify([overviewFilter, '0']) }, { queryKey: JSON.stringify([overviewFilter, 0, 0]) },
+  ...[{ startAt: 1 }, { includeEstimated: true }, { providerIds: ['synthetic'] }, { statuses: ['success'] },
+    { endAt: null }, { endAt: -1 }].map(change => ({ queryKey: JSON.stringify([{ ...overviewFilter, ...change }, 0]) })),
+]) {
+  test('Usage rejects an equally full page for the wrong query ' + JSON.stringify(detail), async () => {
+    const records = Array.from({ length: 201 }, (_, index) => ({ id: 'stage9-usage-' + index }))
+    const f = fixture({ records }), pending = f.start()
+    const rejected = assert.rejects(pending, /first unfiltered all-time Usage overview/)
+    await flush()
+    f.commit(detail)
+    await rejected
+    assert.equal(f.presentations.length, 0)
+    assert.equal(f.timers.size, 0)
+    assert.deepEqual(f.stops, f.starts)
   })
 }
 
@@ -526,19 +570,20 @@ function stagedUsageCommit() {
     && JSON.stringify(node).includes('__stage9UsageCommitted'))
   const generate = require('@babel/generator').default
   const body = transformTypeScriptModule(generate(effect).code, screenFile)
-  return new Function('useLayoutEffect', 'globalThis', 'stage9CommandId', 'screenState', 'pricingState', 'queryKey', 'snapshot', body)
+  return new Function('useLayoutEffect', 'globalThis', 'stage9CommandId', 'screenState', 'pricingState', 'activeTab', 'queryKey', 'snapshot', body)
 }
 
 test('the staged real Usage screen announces its committed query/data/pricing and returns synchronous cleanup', () => {
   const execute = stagedUsageCommit(), effects = [], observations = []
   const dispose = () => undefined
   execute(work => effects.push(work), { __stage9UsageCommitted(detail) { observations.push(detail); return dispose } },
-    'command', 'ready', 'ready', 'actual-query', { summary: { requestCount: 123 }, requests: { requests: Array(100).fill({}) } })
+    'command', 'ready', 'ready', 'overview', overviewKey, { records: { total: 125 }, summary: { requestCount: 123 },
+      requests: { total: 115, requests: Array(100).fill({}) } })
   assert.equal(observations.length, 0)
   assert.equal(effects.length, 1)
   assert.equal(effects[0](), dispose)
   assert.deepEqual(observations[0], { commandId: 'command', state: 'ready', pricingState: 'ready',
-    queryKey: 'actual-query', totalRecords: 123, pageRecords: 100 })
+    activeTab: 'overview', queryKey: overviewKey, totalRecords: 125, attemptCount: 123, totalRequests: 115, pageRecords: 100 })
 })
 
 test('the staged real Usage route binds the same current command ID to screen key and callback prop', () => {
