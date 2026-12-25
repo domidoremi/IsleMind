@@ -215,7 +215,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const configuredProvider = providers.find((provider) => provider.id === form?.providerId)
   const providerOptions = providers.map((provider) => ({ value: provider.id, label: providerLabels.get(provider.id) ?? providerFallbackName }))
   if (form && !configuredProvider) providerOptions.unshift({ value: form.providerId, label: `${form.providerId} (${t('agents.unresolved')})` })
-  const feedbackIsError = feedback === 'invalid' || feedback === 'conflict' || feedback?.endsWith('Failed')
+  const feedbackIsError = feedback === 'invalid' || feedback === 'conflict' || feedback === 'exportConflict' || feedback?.endsWith('Failed')
   const feedbackNotice = feedback ? <Text accessibilityRole={feedbackIsError ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[bodyStyle, feedbackIsError ? { color: colors.ui.tone.warning.foreground } : undefined]}>{t(`agents.${feedback}`)}</Text> : null
   // Advance from the last visible match, leaving the lookahead available to the next page.
@@ -339,10 +339,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
           openDraft(saved, saved.revision)
         }, 'readFailed') }} />}>
         <IsleButton compact label={t('agents.export')} disabled={busy} onPress={() => { void operation(async signal => {
-          if (!await confirmOperation({ title: t('agents.export'), message: t('agents.exportWarning') }, signal) || signal.aborted) return
-          await management.exportSaved(item.id, signal)
+          const message = t('agents.exportWarning', { name: item.name, revision: item.revision })
+          if (!await confirmOperation({ title: t('agents.export'), message }, signal) || signal.aborted) return
+          await management.exportSaved(item, signal)
           if (!signal.aborted) setFeedback('exported')
-        }, 'exportFailed') }} />
+        }, 'exportFailed', key => {
+          if (key !== 'conflict') return setFeedback(key)
+          setFeedback('exportConflict')
+          setRefresh(value => value + 1)
+        }) }} />
         <IsleButton compact tone="danger" label={t('common.delete')} disabled={busy} onPress={() => { void operation(async signal => {
           if (!await confirmOperation({ title: t('agents.deleteTitle'), message: t('agents.deleteMessage', { name: item.name }), tone: 'danger' }, signal) || signal.aborted) return
           await management.remove(item.id, item.revision, signal)

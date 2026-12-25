@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { createAgentDefinition } from '@/modules/assistant-runtime'
+import { createAgentDefinition, createAgentDefinitionManagement } from '@/modules/assistant-runtime'
 import { AgentDefinitionConflictError, type AgentDefinitionManagement } from '@/modules/assistant-runtime'
 import { AgentDefinitionsScreen as AgentDefinitionsContent } from './AgentDefinitionsScreen'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
@@ -24,8 +24,11 @@ function AgentDefinitionsScreen(props: ComponentProps<typeof AgentDefinitionsCon
 }
 import type { AIProvider } from '@/types/providerContracts'
 
-const mockTranslate = (key: string, values?: Record<string, unknown>) => key === 'capabilityExperience.agentScope'
-  ? `${key}:${values?.tools}/${values?.knowledge}/${values?.skills}` : values?.name ? `${key}:${values.name}` : key
+const mockTranslate = (key: string, values?: Record<string, unknown>) => {
+  if (key === 'agents.exportWarning') return `${key}:${values?.name}:${values?.revision}`
+  if (key === 'capabilityExperience.agentScope') return `${key}:${values?.tools}/${values?.knowledge}/${values?.skills}`
+  return values?.name ? `${key}:${values.name}` : key
+}
 const mockConfirm = jest.fn().mockResolvedValue(true)
 const mockToast = jest.fn()
 const mockDispatch = jest.fn()
@@ -657,6 +660,37 @@ it('rejects invalid draft budgets locally and preserves a conflicted edit instea
   expect(feedback.active?.title).toBe('agents.conflict')
   expect(feedback.pending).toEqual([])
   expect(view.getByLabelText('agents.fields.tokens').props.value).toBe('1000')
+  await view.unmount()
+})
+
+it('refreshes a replaced definition without exporting it until the user confirms the new version', async () => {
+  const { management: repository, original } = fixture()
+  const files = { selectJsonFile: jest.fn(), exportJsonFile: jest.fn().mockResolvedValue({ uri: 'local-file' }) }
+  const management = createAgentDefinitionManagement({ repository, files, newId: () => 'unused' })
+  const replacement = { ...original, name: 'Updated', revision: 2, instructions: 'New instructions' }
+  let approve!: (accepted: boolean) => void
+  const pending = new Promise<boolean>(resolve => { approve = resolve })
+  mockConfirm.mockReturnValueOnce(pending)
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
+  repository.get.mockResolvedValue(replacement)
+  repository.list.mockResolvedValue([replacement])
+  await act(async () => { approve(true); await pending })
+
+  expect(files.exportJsonFile).not.toHaveBeenCalled()
+  expect(mockConfirm.mock.calls[0][0].message).toBe('agents.exportWarning:Research:1')
+  expect(view.getByRole('alert')).toHaveTextContent('agents.exportConflict')
+  await view.findByText('Updated')
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
+  expect(mockConfirm.mock.calls[1][0].message).toBe('agents.exportWarning:Updated:2')
+  expect(files.exportJsonFile).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(files.exportJsonFile.mock.calls[0][0])).toEqual(replacement)
+  expect(view.queryByText('agents.exportConflict')).toBeNull()
+  expect(view.getByText('agents.exported')).toBeTruthy()
   await view.unmount()
 })
 
