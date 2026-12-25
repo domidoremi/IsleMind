@@ -3,9 +3,8 @@ import type {
   ConversationComposerDraftExpectedBase,
   ConversationComposerDraftRecord,
   ConversationComposerDraftDocument,
-  ConversationComposerDraftWriteGuard,
 } from '@/modules/conversations'
-import { ConversationComposerDraftConflictError, normalizeConversationComposerDraftKey } from '@/modules/conversations'
+import { ConversationComposerDraftConflictError, ConversationComposerDraftWriteGuard, normalizeConversationComposerDraftKey } from '@/modules/conversations'
 import type { Attachment } from '@/types/chatContracts'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { draftDocumentSelections, hasTemporaryDraftAttachments, isTemporaryDraftAttachment, restoreDraftDocumentSelections } from './conversationDraftDocuments'
@@ -410,6 +409,9 @@ export function prepareConversationDraftRetirement(key: string, submissionId: st
     else if (reason === 'sent') previous.reason = 'sent'
     readEpoch += 1
     removeConversationDraftRecovery(key, submissionId)
+    // A detached editor no longer receives acceptance events, but its save may still retry.
+    const guard = draftRecovery.get(key)?.base
+    if (guard instanceof ConversationComposerDraftWriteGuard) guard.retireSubmission(submissionId)
     let adoptCleanup: Promise<void> | undefined
     if (reason === 'sent') {
       const deferred = deferredDraftScopes.get(key)

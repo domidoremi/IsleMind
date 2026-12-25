@@ -220,6 +220,52 @@ test('recovery excludes the live dispatcher, transfers an expired lease and reje
   } finally { f.dispose() }
 })
 
+test('the dispatch barrier rechecks the original deadline after a rollback without breaking a live lease', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await store.compareAndSet(claim, { state: 'dispatching' }, { now: 999 })).toBeUndefined()
+    expect((await store.readOccurrence(claim.id))?.claim).toEqual(claim)
+    expect(await store.readNextWakeAt({ now: 999, recoveryClaimIds: [claim.id] })).toBe(1_100)
+    expect((await store.compareAndSet(claim, { state: 'dispatching' }, { now: 1_000 }))?.runId).toBe(claim.runId)
+  } finally { f.dispose() }
+})
+
+test('a deferred unstarted claim cannot hide a previously admitted run in a one-item recovery batch', async () => {
+  const f = fixture()
+  try {
+    await f.seed('deferred')
+    await f.seed('started')
+    const store = f.store(), [deferred, started] = await store.claimDue({ now: 1_000, limit: 2 })
+    for (const claim of [deferred, started]) {
+      const dispatching = await store.compareAndSet(claim, { state: 'dispatching' }, { now: 1_000 })
+      await store.compareAndSet(dispatching!, { state: claim === deferred ? 'claimed' : 'accepted' }, { now: 1_000 })
+    }
+    f.runs.set(started.runId, { runId: started.runId, status: 'succeeded' })
+    const recoveryClaimIds = await store.readRecoveryClaimIds({ now: 999 })
+    expect(await store.readNextWakeAt({ now: 999, recoveryClaimIds })).toBe(999)
+    expect(await f.scheduler(store, () => 999, 1).tick()).toMatchObject({ dispatched: 0, reconciledClaimIds: [started.id] })
+    expect((await store.readOccurrence(started.id))?.claim.state).toBe('succeeded')
+    expect(await store.readNextWakeAt({ now: 999, recoveryClaimIds })).toBe(1_000)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('editing a deferred plan can replace it with an earlier occurrence without waiting for the old deadline', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    const dispatching = await store.compareAndSet(claim, { state: 'dispatching' }, { now: 1_000 })
+    await store.compareAndSet(dispatching!, { state: 'claimed' }, { now: 800 })
+    await f.database.run('UPDATE schedule_test_plans SET revision = 2, dueAt = 900 WHERE id = ?', ['plan'])
+    expect(await f.scheduler(store, () => 900, 1).tick()).toMatchObject({ dispatched: 1, accepted: 1 })
+    expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
+    expect(f.launch.mock.calls[0][0].runId).not.toBe(claim.runId)
+  } finally { f.dispose() }
+})
+
 test('disabled or changed execution bindings cannot cross the dispatching CAS barrier', async () => {
   const f = fixture()
   try {

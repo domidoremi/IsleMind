@@ -7,7 +7,8 @@ const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
-  assertQualificationStartupReady } = require('./native-availability-qualification')
+  assertQualificationStartupReady, assertQualificationLifecycleBaseline,
+  assertQualificationLifecycleRecovery, assertQualificationAppStateTransition } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
 const profile = qualificationProfile(cli.includes('--network'))
@@ -15,6 +16,10 @@ const pkg = profile.package, production = 'com.islemind.app'
 const serial = option('--serial'), out = option('--out') && path.resolve(option('--out'))
 const adb = option('--adb'), sdk = process.env.ANDROID_HOME
 assert(serial && /^[a-zA-Z0-9_-]+$/.test(serial) && adb && path.isAbsolute(adb) && out, 'Explicit serial, resolved --adb and --out are required')
+if (['usage-batch', 'stream-batch', 'cold-start', 'warm-start'].includes(option('--mode'))) {
+  assert(!profile.internet && option('--apk'), 'Measurements need the offline qualification APK for identity verification')
+  assert(!fs.existsSync(out) || fs.readdirSync(out).length === 0, 'Preserve previous results: use an empty measurement output directory')
+}
 fs.mkdirSync(out, { recursive: true })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
@@ -115,17 +120,29 @@ async function until(work, label, timeout = 60000) {
   while (Date.now() < deadline) { const value = work(); if (value) return value; await sleep(350) }
   throw new Error(`Timed out: ${label}`)
 }
+async function waitForAppState(previous, target) {
+  const events = await until(() => {
+    const current = read('stage9-lifecycle.json')
+    return Array.isArray(current) && current.length > previous.length
+      && current.at(-1)?.runId === runId && current.at(-1).state === target && current
+  }, `new ${target} AppState`)
+  assertQualificationAppStateTransition(runId, previous, events, target)
+  return events
+}
+function waitForStartup(id) {
+  return until(() => { const value = read('stage9-result.json'); return value?.id === id && value }, 'fonts-ready production navigation root')
+}
 async function launch(mode = 'bench') {
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Qualification package private storage is not inspectable')
   runId = crypto.randomUUID()
   shell(`am force-stop ${pkg}`)
   const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode ${mode} --es stage9RunId ${runId}`)
   if (mode === 'app') {
-    const result = await until(() => { const value = read('stage9-result.json'); return value?.id === runId && value }, 'fonts-ready production navigation root')
+    const result = await waitForStartup(runId)
     assert.equal(result.name, 'startup', 'Expected the current root-startup receipt')
     assert(!result.error, `Root startup failed: ${result.error || ''}`)
     assertQualificationStartupReady(result.value)
-    return { launch, ...result.value }
+    return { launch, ...result.value, runId }
   }
   const ready = await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'ready' && value }, 'isolated benchmark readiness')
   assert(ready.hermes && ready.dev === false, 'Measurements require optimized Hermes, not a dev bundle')
@@ -234,19 +251,21 @@ async function matrix() {
       await launch()
       await command('configure', { database: `stage9-${kind}.db`, writeBatchSize: 8, cleanupBatchSize: 8, pageSize: 50, autoCleanup: true })
       send('arm', { kind, models: 200 })
-      record(`pause-${kind}`, await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'paused' && value }, 'interruption barrier'))
+      const pause = record(`pause-${kind}`, await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'paused' && value }, 'interruption barrier'))
       if (kind === 'background') {
+        assert.equal(pause.kind, kind)
         front(); shell('input keyevent KEYCODE_HOME')
         await sleep(3000)
-        record('actual-background', read('stage9-lifecycle.json'))
+        const hidden = record('actual-background', await waitForAppState(pause.lifecycle, 'background'))
         write('stage9-release.json', runId)
         await sleep(3000)
         const at = Date.now()
         const resumed = shell(`am start -W -n ${pkg}/.MainActivity`)
-        await until(() => read('stage9-lifecycle.json')?.at(-1)?.state === 'active', 'foreground AppState')
-        record('actual-foreground', { hostElapsedMs: Date.now() - at, resumed, events: read('stage9-lifecycle.json') })
+        const events = await waitForAppState(hidden, 'active')
+        record('actual-foreground', { hostElapsedMs: Date.now() - at, resumed, events })
         await command('configure', { database: `stage9-${kind}.db`, writeBatchSize: 8, cleanupBatchSize: 8, pageSize: 50, autoCleanup: true })
-        record('background-result', await command('storage'))
+        const result = record('background-result', await command('storage'))
+        assert.deepEqual(result.lifecycle, events, 'AppState changed again before reading refresh results')
       } else {
         // Abrupt process termination is limited to the new test UID/package.
         await launch()
@@ -354,15 +373,38 @@ async function qualification() {
   }
 }
 
+function installedIdentity() {
+  const identity = apkIdentity(path.resolve(option('--apk')))
+  const installedPath = shell(`pm path ${pkg}`).replace(/^package:/, '')
+  assert(!installedPath.includes('\n') && installedPath.startsWith('/data/app/'))
+  assert.equal(shell(`sha256sum '${installedPath}'`).split(/\s+/)[0], identity.sha256)
+  return identity
+}
+
+async function usageBatch() {
+  const { collectUsageBatch } = require('./native-usage-batch')
+  environment()
+  installedIdentity()
+  const status = read('stage9-status.json'), startup = read('stage9-result.json')
+  runId = status?.runId
+  const result = await collectUsageBatch({ status, startup, expectedRecords: Number(option('--records', '10000')),
+    command(name, args) {
+      assert.equal(shell(`pidof ${pkg}`), String(startup.value.pid), 'The isolated process changed')
+      return command(name, args)
+    },
+    record(event) {
+      fs.appendFileSync(path.join(out, 'usage-batch.jsonl'), JSON.stringify(event) + '\n')
+    },
+  })
+  save('usage-summary.json', result)
+}
+
 async function lifecycleQualification() {
   // Exercise the real ExpoRoot/bootstrap and bound persistence owners, while
   // never granting this collector access to the production sandbox.
   const productionBefore = publicSnapshot('before-lifecycle')
   const env = environment()
-  const identity = apkIdentity(path.resolve(option('--apk')))
-  const installedPath = shell(`pm path ${pkg}`).replace(/^package:/, '')
-  assert(!installedPath.includes('\n') && installedPath.startsWith('/data/app/'))
-  assert.equal(shell(`sha256sum '${installedPath}'`).split(/\s+/)[0], identity.sha256)
+  const identity = installedIdentity()
   const events = []
   const record = (name, value) => { events.push({ name, value, at: new Date().toISOString() }); save('lifecycle-progress.json', events); return value }
   const launchApp = async name => {
@@ -383,26 +425,37 @@ async function lifecycleQualification() {
   try {
     await launch()
     record('offline-preferences', await command('prepare-startup'))
-    await launchApp('full-app-launch')
+    const startup = await launchApp('full-app-launch')
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assert(seed.document.id && seed.compact.previousResponseId === 'qualification-response')
     const runIds = [`local-qualification-interrupted-${Date.now()}`, `local-qualification-cancelled-${Date.now()}`]
-    for (const id of runIds) record(id, await command('lifecycle-start-run', { id }))
+    const started = []
+    for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
-    assert(cancelled.cancellationRequestedAt !== undefined)
     const input = { documentId: seed.document.id, runIds }
-    assertData(seed, record('before-background', await command('lifecycle-inspect', input)))
-    const beforePid = shell(`pidof ${pkg}`)
+    const before = record('before-background', await command('lifecycle-inspect', input))
+    assertData(seed, before)
+    assertQualificationLifecycleBaseline({ runIds, started, cancelled, text: seed.conversation.messages[0].content }, before.runs)
+    const beforePid = String(startup.pid)
+    assert.equal(shell(`pidof ${pkg}`), beforePid)
+    assert.equal(before.lifecycle[0].processStartUptimeMs, startup.uptimeMs - startup.processElapsedMs)
     shell('input keyevent KEYCODE_HOME')
     await sleep(1500)
-    const background = record('background', { pid: shell(`pidof ${pkg}`), lifecycle: read('stage9-lifecycle.json') })
-    assert.equal(background.lifecycle?.at(-1)?.state, 'background', 'App did not enter the background')
+    const hidden = await waitForAppState(before.lifecycle, 'background')
+    const background = record('background', { pid: shell(`pidof ${pkg}`), lifecycle: hidden })
+    assert.equal(background.pid, beforePid)
     shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId}`)
     assert.equal(shell(`pidof ${pkg}`), beforePid, 'Foreground/background test unexpectedly recreated the process')
-    await until(() => read('stage9-lifecycle.json')?.at(-1)?.state === 'active', 'full-app foreground AppState')
-    assertData(seed, record('foreground-read', await command('lifecycle-inspect', input)))
+    const active = await waitForAppState(hidden, 'active')
+    const foreground = record('foreground-read', await command('lifecycle-inspect', input))
+    assert.deepEqual(foreground.lifecycle, active, 'AppState changed again before the foreground read')
+    assertData(seed, foreground)
+    assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
     shell('input keyevent KEYCODE_HOME')
     await sleep(500)
+    const beforeKill = await waitForAppState(active, 'background')
+    const stopped = record('background-before-kill', { pid: shell(`pidof ${pkg}`), lifecycle: beforeKill })
+    assert.equal(stopped.pid, beforePid, 'The process exited or changed before the requested stop')
     // Force-stop dispatches process death without an application SQLite close.
     // am kill is advisory and may leave the process alive on an OEM build.
     record('background-process-kill', shell(`am force-stop ${pkg}`))
@@ -411,10 +464,7 @@ async function lifecycleQualification() {
     assert.notEqual(shell(`pidof ${pkg}`), beforePid)
     const recovered = record('after-kill-recovery', await command('lifecycle-inspect', input))
     assertData(seed, recovered)
-    assert.equal(recovered.runs[0].run.status, 'failed')
-    assert.equal(recovered.runs[0].run.failure.code, 'interrupted')
-    assert.equal(recovered.runs[1].run.status, 'cancelled')
-    for (const row of recovered.runs) assert.equal(row.run.checkpoint.outputText, seed.conversation.messages[0].content)
+    assertQualificationLifecycleRecovery(foreground.runs, recovered.runs)
     for (let index = 0; index < 3; index++) {
       await launchApp(`repeat-startup-${index}`)
       const next = record(`repeat-read-${index}`, await command('lifecycle-inspect', input))
@@ -435,6 +485,52 @@ async function lifecycleQualification() {
 
 async function main() {
   const mode = option('--mode', 'inspect')
+  if (mode === 'cold-start') {
+    const { collectColdStartup } = require('./native-startup-measurement')
+    environment()
+    installedIdentity()
+    const result = await collectColdStartup({ runId: crypto.randomUUID(), shell, waitForStartup,
+      record: raw => save('cold-start-receipt.json', raw) })
+    save('cold-start-summary.json', result)
+    return
+  }
+  if (mode === 'warm-start') {
+    const { collectWarmStartup } = require('./native-startup-measurement')
+    environment()
+    installedIdentity()
+    const status = read('stage9-status.json')
+    runId = status?.runId
+    const result = await collectWarmStartup({ status, shell, command,
+      waitForWarmStartup(id, sampleId, timeout) {
+        return until(() => { const value = read('stage9-warm-start.json'); return value?.runId === id
+          && value.sampleId === sampleId && value }, 'manual offline background/foreground presentation', timeout)
+      },
+      prompt({ sampleId }) { console.log(`Warm-start sample ${sampleId} is armed. Within 30 seconds, manually put the offline app in the background and return once. No keys, launch or stop will be sent.`) },
+      record: raw => save('warm-start-receipt.json', raw) })
+    save('warm-start-summary.json', result)
+    return
+  }
+  if (mode === 'stream-batch') {
+    const { collectStreamBatch } = require('./native-stream-batch')
+    environment()
+    installedIdentity()
+    const status = read('stage9-status.json')
+    runId = status?.runId
+    const processId = () => shell('pidof ' + pkg)
+    const pid = Number(processId())
+    const result = await collectStreamBatch({ status, pid,
+      async command(name, args) {
+        assert.equal(processId(), String(pid), 'The isolated process changed')
+        const reply = await command(name, args, 45000)
+        assert.equal(processId(), String(pid), 'The isolated process changed')
+        return reply
+      },
+      record(event) { fs.appendFileSync(path.join(out, 'stream-batch.jsonl'), JSON.stringify(event) + '\n') },
+    })
+    save('stream-summary.json', result)
+    return
+  }
+  if (mode === 'usage-batch') { await usageBatch(); return }
   if (mode === 'qualification') { await qualification(); return }
   if (mode === 'lifecycle') { await lifecycleQualification(); return }
   if (mode === 'matrix') assert(!profile.internet, 'The full C4 matrix requires the offline qualification profile')

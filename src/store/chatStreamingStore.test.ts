@@ -30,6 +30,37 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
+it('checkpoints the latest prefix at bounded intervals even when text never goes quiet', async () => {
+  const store = useChatStreamingStore.getState()
+  store.setStreaming('conversation', 'response')
+  for (const token of 'abcdefghijk') {
+    store.appendContent('conversation', 'response', token)
+    jest.advanceTimersByTime(100)
+  }
+  expect(mockPersistText.mock.calls).toEqual([
+    ['conversation', 'response', 'abcde'],
+    ['conversation', 'response', 'abcdefghij'],
+  ])
+  await store.flushStreamingMessage('conversation', 'response')
+  expect(mockCommitText).toHaveBeenCalledWith('conversation', 'response', 'abcdefghijk')
+  jest.advanceTimersByTime(500)
+  expect(mockPersistText).toHaveBeenCalledTimes(2)
+})
+
+it('retires replaced text and does not postpone the independent checkpoint of another conversation', () => {
+  const store = useChatStreamingStore.getState()
+  store.appendContent('conversation', 'response', 'discarded')
+  store.appendContent('other', 'response', 'first')
+  jest.advanceTimersByTime(400)
+  store.resetContent('conversation', 'response', 'baseline')
+  store.appendContent('conversation', 'response', ' next')
+  store.appendContent('other', 'response', ' second')
+  jest.advanceTimersByTime(20)
+  expect(mockPersistText.mock.calls).toEqual([['other', 'response', 'first second']])
+  jest.advanceTimersByTime(400)
+  expect(mockPersistText).toHaveBeenLastCalledWith('conversation', 'response', 'baseline next')
+})
+
 it('does not clear late provider text that arrives during durable flush', async () => {
   const wait = deferred()
   mockFlush.mockReturnValueOnce(wait.promise)

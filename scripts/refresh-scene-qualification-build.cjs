@@ -49,7 +49,7 @@ function walk(directory) {
   }
 }
 walk('app'); walk('src')
-files.push('scripts/native-availability-entry.tsx', 'scripts/native-scene-plans-evidence.ts', 'scripts/scene-plans-fixture.ts',
+files.push('scripts/native-availability-entry.tsx', 'scripts/native-usage-fixture.ts', 'scripts/native-scene-plans-evidence.ts', 'scripts/scene-plans-fixture.ts',
   'scripts/native-connection-references-evidence.ts', 'scripts/connection-references-fixture.ts')
 function collectGuideInputs(directory) {
   for (const entry of fs.readdirSync(checked(root, directory), { withFileTypes: true })) {

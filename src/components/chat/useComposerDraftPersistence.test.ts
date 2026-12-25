@@ -973,6 +973,73 @@ describe('useComposerDraftPersistence', () => {
     if (writer === 'still-mounted other tab') await screen.unmount()
   })
 
+  it.each(['sent', 'queued', 'newer save', 'other editor'] as const)(
+    'preserves the correct Android draft when leaving before debounce after acceptance (%s)', async scenario => {
+      const platform = jest.replaceProperty(Platform, 'OS', 'android')
+      try {
+        const open = bindSharedDraftStorage()
+        const key = 'leaving-after-acceptance'
+        const screen = await renderHook(() => useHarness(key))
+        await act(async () => screen.result.current.setDraft('Sent question'))
+        let retire!: (reason?: 'queued') => Promise<void>
+        await act(async () => { retire = screen.result.current.beginOptimisticSend() })
+        expect((await open().load(key))?.submissionId).toEqual(expect.any(String))
+        if (scenario === 'newer save') {
+          await act(async () => screen.result.current.setDraft('Already saved follow-up'))
+          await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+          expect((await open().load(key))?.content).toBe('Already saved follow-up')
+        }
+        await act(async () => {
+          await retire(scenario === 'queued' ? 'queued' : undefined)
+          screen.result.current.setSending(false)
+        })
+        await act(async () => screen.result.current.setDraft('Next question'))
+        if (scenario === 'other editor') await open().save(key, 'Independent edit')
+        await screen.unmount()
+        await persistence.load(key)
+        const recovered = await open().load(key)
+        expect(recovered?.content).toBe(scenario === 'other editor' ? 'Independent edit' : 'Next question')
+        expect(recovered?.submissionId).toBeUndefined()
+      } finally {
+        platform.restore()
+      }
+    },
+  )
+
+  it.each(['waiting', 'retrying'])('keeps a departing Android edit when a receipt arrives while %s for storage', async timing => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'android')
+    const blocked = deferred<void>()
+    try {
+      const beforeWrite = jest.fn(async (): Promise<void> => undefined)
+      const open = bindSharedDraftStorage(beforeWrite)
+      const key = 'accept-during-detached-write'
+      const screen = await renderHook(() => useHarness(key))
+      await act(async () => screen.result.current.setDraft('Submitted question'))
+      let retire!: (reason?: 'queued') => Promise<void>
+      await act(async () => { retire = screen.result.current.beginOptimisticSend() })
+      expect((await open().load(key))?.submissionId).toEqual(expect.any(String))
+      const waiting = timing === 'waiting'
+      beforeWrite.mockImplementationOnce(async () => {
+        await blocked.promise
+        if (!waiting) throw new Error('storage')
+      })
+      const otherWrite = waiting ? persistence.save('unrelated', 'Hold storage') : undefined
+      await act(async () => screen.result.current.setDraft('Next question'))
+      await screen.unmount()
+      expect(beforeWrite).toHaveBeenCalledTimes(2)
+      const retiring = retire(waiting ? 'queued' : undefined)
+      await Promise.resolve()
+      blocked.resolve()
+      await otherWrite
+      await retiring
+      await persistence.load(key)
+      expect((await open().load(key))?.content).toBe('Next question')
+    } finally {
+      blocked.resolve()
+      platform.restore()
+    }
+  })
+
   it('keeps the next draft when the editor leaves before its debounce and the earlier send finishes', async () => {
     let stored: unknown = null
     const storage = { read: async () => stored, write: async (value: unknown) => { stored = value }, remove: async () => { stored = null } }

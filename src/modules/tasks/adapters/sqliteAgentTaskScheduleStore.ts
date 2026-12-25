@@ -175,8 +175,9 @@ export function createSqliteAgentTaskScheduleStore(
         const rows = await recoveryRows(transaction, input.signal)
         let earliest = deadline.output
         for (const row of rows) {
-          const wakeAt = row.leaseOwner !== null ? row.leaseExpiresAt
-            : row.state === 'claimed' || recoveryIds.has(row.id) ? input.now : null
+          const wakeAt = row.state === 'claimed'
+            ? Math.max(row.dueAt, row.leaseExpiresAt ?? input.now)
+            : row.leaseExpiresAt ?? (recoveryIds.has(row.id) ? input.now : null)
           if (wakeAt !== null) earliest = earliest === null ? wakeAt : Math.min(earliest, wakeAt)
         }
         return earliest === null ? null : Math.max(input.now, earliest)
@@ -221,11 +222,17 @@ export function createSqliteAgentTaskScheduleStore(
       const value = await database()
       return value.transaction(async transaction => {
         throwIfAborted(input.signal)
+        // A rollback can put undispatched work back in the future. It must not
+        // consume a recovery slot, but still retire it if an edit revoked its
+        // binding so it cannot block a replacement with an earlier deadline.
+        const available = `SELECT * FROM agent_task_schedule_claims
+          WHERE state NOT IN ('succeeded', 'failed', 'cancelled') AND (leaseOwner IS NULL OR leaseExpiresAt <= ?)`
         const rows = await transaction.getAll<ClaimRow>(`
-          SELECT * FROM agent_task_schedule_claims
-          WHERE state NOT IN ('succeeded', 'failed', 'cancelled') AND (leaseOwner IS NULL OR leaseExpiresAt <= ?)
-          ORDER BY recoveryOrder LIMIT ?
-        `, [input.now, input.limit])
+          SELECT * FROM (${available} AND (state <> 'claimed' OR dueAt <= ?) ORDER BY recoveryOrder LIMIT ?)
+          UNION ALL
+          ${available} AND state = 'claimed' AND dueAt > ? LIMIT ?
+        `, [input.now, input.now, input.limit, input.now, input.now, MAX_AGENT_TASK_EXECUTION_PLANS + 1])
+        if (rows.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskSchedulePersistenceDataError()
         const claimed: AgentTaskSchedulerClaim[] = []
         for (const raw of rows) {
           const row = parseRow(raw)
@@ -244,6 +251,7 @@ export function createSqliteAgentTaskScheduleStore(
             throwIfAborted(input.signal)
             continue
           }
+          if (row.state === 'claimed' && row.dueAt > input.now) continue
           const recoveryOrder = await nextRecoveryOrder(transaction)
           const updated = await transaction.run(`
             UPDATE agent_task_schedule_claims SET revision = revision + 1, recoveryOrder = ?, leaseOwner = ?, leaseExpiresAt = ?
@@ -271,7 +279,7 @@ export function createSqliteAgentTaskScheduleStore(
           || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || row.leaseExpiresAt <= input.now
           || terminalStates.has(row.state)) return undefined
         if (update.state === 'dispatching') {
-          if (row.state !== 'claimed' || !await plans.isAdmitted(transaction, occurrence(row), input)) return undefined
+          if (row.state !== 'claimed' || row.dueAt > input.now || !await plans.isAdmitted(transaction, occurrence(row), input)) return undefined
         } else if (update.state === 'claimed' && row.state !== 'dispatching') return undefined
         throwIfAborted(input.signal)
         const retainedLease = update.state === 'dispatching'

@@ -20,7 +20,9 @@ const workloadFields = ['historyMessages', 'usageRecords', 'streamEvents']
 const processId = value => Number.isSafeInteger(value) && value > 0
 const time = value => Number.isFinite(value) && value >= 0
 
-function validateSample(sample, conditions) {
+// Shared with isolated single-scenario collectors. This checks only the
+// observation, not workload coverage or association with the full run.
+function measureNativeInterval(sample) {
   assert(sample && nativeScenarioIds.includes(sample.scenario), 'Unknown native sample scenario')
   for (const field of ['sampleId', 'runId']) {
     assert(typeof sample[field] === 'string' && sample[field].trim(), `Missing sample ${field}`)
@@ -41,10 +43,6 @@ function validateSample(sample, conditions) {
       `${sample.sampleId}: cold start needs a changed or initially absent PID`)
   } else assert(processId(sample.pidBefore) && sample.pidBefore === sample.pidAfter,
     `${sample.sampleId}: warm/operation samples need the same observed PID`)
-  for (const field of workloadFields) {
-    assert(Number.isSafeInteger(sample.workload?.[field]) && sample.workload[field] > 0
-      && sample.workload[field] === conditions?.[field], `${sample.sampleId}: actual workload does not match ${field}`)
-  }
   assert(Array.isArray(sample.memorySamples) && sample.memorySamples.length, `${sample.sampleId}: missing raw memory observations`)
   let lastAtMs = sample.start.atMs, maxObservedMemoryBytes = 0, maxUnobservedGapMs = 0
   for (const memory of sample.memorySamples) {
@@ -57,6 +55,21 @@ function validateSample(sample, conditions) {
   }
   return { latencyMs: sample.end.atMs - sample.start.atMs,
     maxObservedMemoryBytes, maxUnobservedGapMs: Math.max(maxUnobservedGapMs, sample.end.atMs - lastAtMs) }
+}
+
+function validateSample(sample, conditions) {
+  const metrics = measureNativeInterval(sample)
+  for (const field of workloadFields) {
+    assert(Number.isSafeInteger(sample.workload?.[field]) && sample.workload[field] > 0
+      && sample.workload[field] === conditions?.[field], `${sample.sampleId}: actual workload does not match ${field}`)
+  }
+  // Earlier samples specify the sampler only on the run. Never silently
+  // relabel a sample that carries its own method or interval.
+  if (Object.hasOwn(sample, 'memorySampler') || Object.hasOwn(sample, 'memorySampleIntervalMs')) {
+    assert(sample.memorySampler === conditions.memorySampler && sample.memorySampleIntervalMs === conditions.memorySampleIntervalMs,
+      `${sample.sampleId}: memory sampler does not match the run conditions`)
+  }
+  return metrics
 }
 
 function buildNativeMeasurementReceipt(raw, evidencePath, evidenceSha256) {
@@ -137,4 +150,4 @@ if (require.main === module) {
   try { process.exitCode = main() } catch (error) { console.error(error.message); process.exitCode = 1 }
 }
 
-module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, boundaries, buildNativeMeasurementReceipt, validateNativeMeasurements, main }
+module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, boundaries, measureNativeInterval, buildNativeMeasurementReceipt, validateNativeMeasurements, main }

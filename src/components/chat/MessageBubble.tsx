@@ -779,61 +779,50 @@ function PendingActionQuickAction({ onPress }: { onPress: () => void }) {
 
 function useThrottledStreamingText(text: string, active: boolean): string {
   const [renderedText, setRenderedText] = useState(text)
+  // React may batch several timer ticks before it runs a state updater.
+  const frame = useRef(text)
   const latestText = useRef(text)
   const renderTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     latestText.current = text
-
-    const scheduleRenderFlush = () => {
-      if (renderTimer.current) return
-      renderTimer.current = setTimeout(() => {
-        renderTimer.current = null
-        let needsAnotherFrame = false
-        setRenderedText((current) => {
-          const next = latestText.current
-          const updated = nextStreamingTextFrame(current, next)
-          needsAnotherFrame = updated !== next
-          return updated
-        })
-        if (needsAnotherFrame) scheduleRenderFlush()
-      }, STREAMING_RENDER_THROTTLE_MS)
-    }
-
-    if (!active) {
-      if (renderTimer.current) {
+    if (!active || text === frame.current || !text.startsWith(frame.current)) {
+      if (renderTimer.current !== null) {
         clearTimeout(renderTimer.current)
         renderTimer.current = null
       }
-      setRenderedText((current) => current === text ? current : text)
+      frame.current = text
+      setRenderedText(text)
       return
     }
 
-    setRenderedText((current) => {
-      if (text.length < current.length) return text
-      if (!text.startsWith(current)) return text
-      return current
-    })
-
-    scheduleRenderFlush()
+    if (renderTimer.current !== null) return
+    const flush = () => {
+      const target = latestText.current
+      frame.current = nextStreamingTextFrame(frame.current, target)
+      renderTimer.current = frame.current === target ? null : setTimeout(flush, STREAMING_RENDER_THROTTLE_MS)
+      setRenderedText(frame.current)
+    }
+    renderTimer.current = setTimeout(flush, STREAMING_RENDER_THROTTLE_MS)
   }, [active, text])
 
   useEffect(() => () => {
-    if (renderTimer.current) clearTimeout(renderTimer.current)
+    if (renderTimer.current !== null) clearTimeout(renderTimer.current)
+    renderTimer.current = null
   }, [])
 
   return renderedText
 }
 
 function nextStreamingTextFrame(current: string, next: string): string {
-  if (current === next) return current
-  if (next.length < current.length || !next.startsWith(current)) return next
   const backlog = next.length - current.length
   if (backlog <= STREAMING_RENDER_TEXT_STEP) return next
   const frameStep = backlog > STREAMING_RENDER_FAST_FORWARD_THRESHOLD
     ? Math.max(STREAMING_RENDER_TEXT_STEP, Math.ceil(backlog * 0.55))
     : STREAMING_RENDER_TEXT_STEP
-  return next.slice(0, current.length + frameStep)
+  const end = current.length + frameStep
+  // Include the low surrogate when the boundary lands inside a code point.
+  return next.slice(0, (next.codePointAt(end - 1) ?? 0) > 0xffff ? end + 1 : end)
 }
 
 function MessageBody({

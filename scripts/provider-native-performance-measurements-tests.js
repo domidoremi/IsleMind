@@ -62,6 +62,26 @@ test('computes all four latency/memory scenarios from 120 raw records without ce
   })
 })
 
+test('an Android Usage fragment needs observed companion workloads and a consistent sampler before association', () => {
+  const raw = fixture(), sample = raw.samples.find(value => value.scenario === 'usage-load')
+  sample.start.clock = sample.end.clock = 'android-uptime'
+  for (const point of sample.memorySamples) point.clock = 'android-uptime'
+  sample.memorySampler = raw.conditions.memorySampler
+  sample.memorySampleIntervalMs = raw.conditions.memorySampleIntervalMs
+  const complete = sample.workload
+  sample.workload = { usageRecords: complete.usageRecords }
+  assert.throws(() => prepare(raw), /actual workload does not match historyMessages/)
+  sample.workload = complete
+  assert.equal(prepare(raw).receipt.nativeQualified, false)
+  sample.memorySampleIntervalMs++
+  assert.throws(() => prepare(raw), /memory sampler/)
+  sample.memorySampleIntervalMs = raw.conditions.memorySampleIntervalMs
+  sample.memorySampler = 'different sampler'
+  assert.throws(() => prepare(raw), /memory sampler/)
+  delete sample.memorySampler
+  assert.throws(() => prepare(raw), /memory sampler/)
+})
+
 for (const [name, mutate] of [
   ['unknown scenario', raw => { raw.samples[0].scenario = 'scheduled-task' }],
   ['too few samples', raw => { raw.samples.shift() }],

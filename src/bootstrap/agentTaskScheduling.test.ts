@@ -1,10 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
+import { renderHook } from '@testing-library/react-native'
+import { AppState, type AppStateStatus } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
+import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
 import type { AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
-import { createAgentTaskScheduling } from './agentTaskScheduling'
+import * as scheduling from './agentTaskScheduling'
 
 // The composition uses its injected public launcher. These tests execute real
 // plan/claim SQLite owners and driver, not a model, native host or user data.
@@ -90,7 +93,7 @@ function fixture() {
   const timers: { callback: () => void; delayMs: number; cancelled: boolean }[] = []
   const time = { now: firstDueAt - 60_000 }
   let sequence = 0
-  const create = () => createAgentTaskScheduling({ provider, tasks: { get, start, subscribe },
+  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe },
     clock: { now: () => time.now }, ids: { next: prefix => `${prefix}-${++sequence}` }, leaseMs: 100, onError,
     setTimer(callback, delayMs) {
       const timer = { callback, delayMs, cancelled: false }
@@ -145,6 +148,30 @@ test('creates no database work before startup and never launches or arms a timer
     expect(f.start.mock.calls[0][0]).toEqual({ conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text })
     expect(f.start.mock.calls[0][1]).toMatchObject({ agentRevision: 3, analysisOnly: true })
     expect(f.start.mock.calls[0][0]).not.toHaveProperty('background')
+  } finally { await f.close() }
+})
+
+test('a clock rollback during preparation defers the same run until the foreground timer reaches its due time again', async () => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (_input, scheduled) => {
+      if (!scheduled) throw new Error('Expected schedule admission')
+      f.time.now -= 60_000
+      await scheduled.assertCurrent()
+      return run(scheduled.runId, 'running')
+    })
+    await f.runtime.start(true)
+    const [deferred] = await f.rows()
+    expect(deferred).toMatchObject({ state: 'claimed', reason: null })
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([60_000])
+    expect(f.runs.size).toBe(0)
+    await f.wake()
+    expect(f.time.now).toBe(firstDueAt)
+    expect(await f.rows()).toEqual([{ ...deferred, state: 'accepted' }])
+    expect([...f.runs.keys()]).toEqual([deferred.runId])
+    expect(f.onError).not.toHaveBeenCalled()
   } finally { await f.close() }
 })
 
@@ -257,6 +284,45 @@ test('the reset participant clears the same plan/claim database while suspended 
   } finally { await f.close() }
 })
 
+test('the mounted root retries a failed post-clear restart on foreground return and runs the new plan once', async () => {
+  const f = fixture(), failure = new Error('Synthetic read failure after a successful clear')
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  try {
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    change('active')
+    await flush()
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    await expect(f.runtime.withSuspended(async () => {
+      await f.runtime.clearData()
+      f.provider.get.mockRejectedValueOnce(failure)
+      return 'cleared'
+    })).resolves.toBe('cleared')
+    expect(f.onError).toHaveBeenCalledWith(failure)
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    change('active')
+    await flush()
+    expect(f.start).not.toHaveBeenCalled()
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    await root.unmount()
+  } finally {
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
 test('stable creation and latest-result inspection share the same single driver and never replay a once task', async () => {
   const f = fixture()
   try {
@@ -342,12 +408,20 @@ test('successful reset publishes after the read barrier releases so an open UI o
   } finally { await f.close() }
 })
 
-test('an uncertain launch without any run event still publishes its persisted needs-review result', async () => {
+test.each([
+  ['preparation', 'failed', 'preparation-failed'],
+  ['admission', 'needs-review', 'launch-unconfirmed'],
+] as const)('a failure during %s without any run event still publishes its persisted %s result', async (phase, state, reason) => {
   const f = fixture()
   try {
     await f.runtime.plans.save(plan, undefined, { now: f.time.now })
     f.time.now = firstDueAt
-    f.start.mockRejectedValueOnce(new Error('Synthetic unacknowledged launch'))
+    f.start.mockImplementationOnce(async (_input, scheduled) => {
+      if (!scheduled) throw new Error('Expected schedule admission')
+      await scheduled.assertCurrent()
+      if (phase === 'admission') scheduled.onAdmissionStarted?.()
+      throw new Error('Synthetic scheduled start failure')
+    })
     const snapshots: string[] = []
     const unsubscribe = f.runtime.subscribe(async () => {
       const [latest] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
@@ -355,9 +429,9 @@ test('an uncertain launch without any run event still publishes its persisted ne
     })
     await f.runtime.start(true)
     await flush()
-    expect(snapshots).toContain('needs-review')
+    expect(snapshots).toContain(state)
     const [latest] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
-    expect(latest.reason).toBe('launch-unconfirmed')
+    expect(latest.reason).toBe(reason)
     await f.runtime.refresh()
     expect(f.start).toHaveBeenCalledTimes(1)
     unsubscribe()

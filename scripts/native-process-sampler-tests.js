@@ -1,0 +1,134 @@
+const fs = require('node:fs')
+const path = require('node:path')
+const test = require('node:test')
+const { runKotlinFixture } = require('./android-kotlin-fixture')
+const { instrumentQualificationStartupActivity } = require('./native-availability-qualification')
+
+test('the staged process sampler isolates attempts and bounds PSS sampling across presentation and cancellation', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'Stage9ProcessSampler.kt'), 'utf8')
+  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/Stage9ProcessSamplerTest.kt'), 'utf8')
+  runKotlinFixture(source + '\n' + fixture, 'com.islemind.stage9.FixtureKt')
+})
+
+test('staged activity limits startup PSS to opt-in launches and one same-window warm pause/resume', () => {
+  const template = fs.readFileSync(path.join(__dirname, 'build-native-availability-apk.js'), 'utf8')
+  const sampler = fs.readFileSync(path.join(__dirname, 'Stage9ProcessSampler.kt'), 'utf8')
+  const environment = /object Stage9Environment [\s\S]+?(?=class Stage9Package :)/.exec(template)[0]
+  const activity = instrumentQualificationStartupActivity(`class MainActivity : ReactActivity() {
+  override fun onCreate(state: Any?) { super.onCreate(null) }
+}`)
+  runKotlinFixture(`${sampler}
+${environment}
+object android { object os { object SystemClock { fun uptimeMillis() = 123L } } }
+object SystemClock { var now = 125L; fun uptimeMillis() = now }
+object Debug { fun getPss() = 42L }
+val queue = mutableMapOf<Long, Runnable>()
+var closed = 0
+class HandlerThread(name: String) {
+  val looper = Any()
+  fun start() = Unit
+  fun quitSafely() { closed++; queue.clear() }
+}
+class Handler(looper: Any) {
+  fun postDelayed(task: Runnable, delay: Long): Boolean { queue[delay] = task; return true }
+  fun removeCallbacks(task: Runnable) { queue.values.remove(task) }
+}
+open class ReactActivity {
+  var packageName = "com.islemind.stage9"
+  val window: Any? = Any()
+  val intent = Intent()
+  class Intent {
+    var pss: String? = null
+    fun getStringExtra(key: String) = when (key) {
+      "stage9Mode" -> "app"
+      "stage9StartupPss" -> pss
+      else -> "test-id"
+    }
+  }
+  open fun onCreate(state: Any?) {
+    check(Stage9Environment.startedAt == 123L)
+    check(Stage9Environment.mode == "app" && Stage9Environment.runId == "test-id")
+    if (Stage9Environment.startupPssRequested && !Stage9Environment.startupInterrupted) check(queue.containsKey(0L))
+  }
+  open fun onPause() { check(Stage9Environment.startupInterrupted) }
+  open fun onResume() { }
+}
+${activity}
+fun main() {
+  MainActivity().onCreate(null)
+  check(queue.isEmpty() && !Stage9Environment.startupPssRequested)
+  Stage9Environment.startedAt = -1L
+  MainActivity().apply { packageName += ".network"; intent.pss = "1"; onCreate(null) }
+  check(queue.isEmpty() && !Stage9Environment.startupPssRequested)
+  fun freshLaunch(): MainActivity {
+    Stage9Environment.startedAt = -1L
+    Stage9Environment.startupInterrupted = false
+    return MainActivity().apply { intent.pss = "1"; onCreate(null) }
+  }
+  val first = freshLaunch()
+  check(!Stage9Environment.startupInterrupted)
+  queue.remove(0L)!!.run()
+  val point = Stage9ProcessSampler.Point(125L, 42L * 1024L)
+  check(Stage9StartupPss.snapshot(first.window!!, 125L) == listOf(point))
+  check(Stage9StartupPss.snapshot(Any(), 125L) == null)
+  first.onPause()
+  check(Stage9Environment.startupInterrupted && closed == 1 && queue.isEmpty())
+  freshLaunch()
+  MainActivity().apply { intent.pss = "1"; onCreate(null) } // recreate without a pause callback
+  check(Stage9Environment.startupInterrupted && closed == 2 && queue.isEmpty())
+  freshLaunch()
+  queue.getValue(30_000L).run()
+  Stage9StartupPss.stop()
+  check(closed == 3 && queue.isEmpty())
+  freshLaunch()
+  Stage9StartupPss.stop()
+  check(closed == 4 && queue.isEmpty())
+
+  val handler = Handler(Any())
+  val reader = Stage9ProcessSampler(SystemClock::uptimeMillis, Debug::getPss, handler::postDelayed, handler::removeCallbacks)
+  Stage9Environment.startedAt = -1L
+  Stage9Environment.activityRecreated = false
+  Stage9Environment.startupPssRequested = false
+  val app = MainActivity().apply { onCreate(null); onResume() }
+  val window = app.window!!
+  fun arm(key: String) {
+    check(Stage9WarmStart.arm(key, window, reader, handler) == SystemClock.now)
+    check(Stage9WarmStart.arm("busy", window, reader, handler) == null)
+    check(queue.keys == setOf(30_000L))
+  }
+  arm("one")
+  val oldTimeout = queue.getValue(30_000L)
+  app.onPause()
+  check(!queue.containsKey(0L))
+  SystemClock.now = 250L
+  app.onResume()
+  check(Stage9WarmStart.resumeTime("one", window, 249L) == null)
+  check(Stage9WarmStart.resumeTime("other", window, 251L) == null)
+  check(Stage9WarmStart.resumeTime("one", Any(), 251L) == null)
+  check(Stage9WarmStart.resumeTime("one", window, 30_125L) == null)
+  SystemClock.now = 255L
+  queue.remove(0L)!!.run()
+  check(Stage9WarmStart.resumeTime("one", window, 270L) == 250L)
+  check(reader.snapshot("one", window, 270L) == listOf(Stage9ProcessSampler.Point(255L, 42L * 1024L)))
+  Stage9WarmStart.stop("one")
+  check(queue.isEmpty())
+  arm("two")
+  oldTimeout.run()
+  Stage9WarmStart.stop("one")
+  check(queue.isNotEmpty())
+  app.onResume() // no intervening pause
+  check(queue.isEmpty())
+  arm("interrupted")
+  app.onPause(); app.onResume(); app.onPause()
+  check(queue.isEmpty())
+  arm("changed")
+  app.onPause(); Stage9WarmStart.resume(Any())
+  check(queue.isEmpty())
+  arm("timeout")
+  queue.getValue(30_000L).run()
+  check(queue.isEmpty())
+  arm("recreated")
+  app.onPause(); MainActivity().onCreate(null)
+  check(queue.isEmpty() && Stage9WarmStart.arm("late", window, reader, handler) == null)
+}`, 'com.islemind.stage9.FixtureKt')
+})

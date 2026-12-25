@@ -52,6 +52,46 @@ function qualificationProfile(network = false) {
   }
 }
 
+function instrumentQualificationStartupActivity(source) {
+  const activity = 'class MainActivity : ReactActivity() {'
+  const create = 'super.onCreate(null)'
+  assert.equal(source.split(activity).length, 2, 'Qualification activity anchor changed')
+  assert.equal(source.split(create).length, 2, 'Qualification activity creation anchor changed')
+  assert(!source.includes('Stage9Environment') && !/\bfun\s+on(?:Pause|Resume)\s*\(/.test(source),
+    'Qualification requires an uninstrumented activity without an existing pause handler or resume handler')
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  // React may not have registered any AppState listeners when Android pauses.
+  // Remember interruptions for the process lifetime, including activity recreation.
+  return source.replace(activity, [activity,
+    '  override fun onResume() {',
+    '    Stage9WarmStart.resume(window)',
+    '    super.onResume()',
+    '  }', '',
+    '  override fun onPause() {',
+    '    Stage9WarmStart.pause(window)',
+    '    Stage9Environment.startupInterrupted = true',
+    '    Stage9StartupPss.stop()',
+    '    super.onPause()',
+    '  }', '',
+  ].join(newline)).replace(create, [
+    'if (Stage9Environment.startedAt >= 0L) {',
+    '      Stage9Environment.activityRecreated = true',
+    '      Stage9WarmStart.stop()',
+    '      Stage9Environment.startupInterrupted = true',
+    '      Stage9StartupPss.stop()',
+    '    }',
+    '    Stage9Environment.startedAt = android.os.SystemClock.uptimeMillis()',
+    '    Stage9Environment.mode = intent.getStringExtra("stage9Mode") ?: "bench"',
+    '    Stage9Environment.runId = intent.getStringExtra("stage9RunId") ?: "manual"',
+    '    if (!Stage9Environment.startupInterrupted && packageName == "com.islemind.stage9" &&',
+    '        Stage9Environment.mode == "app" && intent.getStringExtra("stage9StartupPss") == "1") {',
+    '      Stage9Environment.startupPssRequested = true',
+    '      window?.let { Stage9StartupPss.start(it) }',
+    '    }',
+    '    super.onCreate(null)',
+  ].join(newline))
+}
+
 function instrumentQualificationStartupRoot(source) {
   const anchor = '  const appReady = boot.ready && fontsReady'
   assert.equal(source.split(anchor).length, 2, 'Qualification root readiness anchor changed')
@@ -70,10 +110,75 @@ function assertQualificationStartupReady(value) {
     'Startup needs a committed fonts-ready navigation root, not bootstrap completion alone')
   assert(value.hermes === true && value.dev === false && value.initialErrors === 0,
     'Root startup must succeed on optimized Hermes')
-  for (const field of ['uptimeMs', 'activityElapsedMs', 'processElapsedMs', 'jsElapsedMs']) {
-    assert(Number.isFinite(value[field]) && value[field] >= 0, `Missing native root-startup timing: ${field}`)
-  }
+  assert(value.startupInterrupted === false, 'Startup must be uninterrupted through presentation')
+  assert(value.clock === 'android-uptime' && Number.isSafeInteger(value.pid) && value.pid > 0,
+    'Missing Android startup process and clock')
+  assert([value.activityElapsedMs, value.processElapsedMs, value.uptimeMs].every(Number.isSafeInteger)
+    && 0 <= value.activityElapsedMs && value.activityElapsedMs <= value.processElapsedMs && value.processElapsedMs <= value.uptimeMs,
+    'Inconsistent Android root-startup timing')
+  assert(Number.isFinite(value.jsElapsedMs) && value.jsElapsedMs >= 0, 'Missing JS root-startup timing')
   return true
+}
+
+// The previous file can survive a process restart. Compare the ordered history,
+// not Date.now() values: wall-clock corrections must not imply a transition.
+function assertQualificationAppStateTransition(runId, previous, current, target) {
+  assert(typeof runId === 'string' && runId.length > 0 && Array.isArray(previous) && previous.length > 0
+    && Array.isArray(current) && current.length > previous.length, 'Missing new AppState events')
+  const start = previous[0]?.processStartUptimeMs
+  assert(Number.isSafeInteger(start) && start >= 0 && current.every(event => event?.runId === runId
+    && event.processStartUptimeMs === start && Number.isSafeInteger(event.at)), 'AppState launch or process changed')
+  assert.deepEqual(current.slice(0, previous.length), previous, 'AppState history changed')
+  assert.equal(previous.at(-1).state, target === 'active' ? 'background' : 'active', 'Unexpected previous AppState')
+  assert.equal(current.at(-1).state, target, 'Missing target AppState')
+}
+
+// These two isolated activities emit one text delta and never call a provider.
+// Only the second is cancelled; the first must still be in flight at death.
+function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text }, rows) {
+  const prefix = ['run.created', 'run.started', 'stream.event']
+  assert.equal(rows.length, 2)
+  assert.notEqual(runIds[0], runIds[1])
+  assert(typeof text === 'string' && text.length > 0)
+  for (const [index, { run, journal }] of rows.entries()) {
+    const start = started[index], id = runIds[index]
+    assert.equal(start.id, id)
+    assert.equal(start.status, 'running')
+    assert.equal(start.cancellationRequestedAt, undefined)
+    assert.equal(start.journalSequence, prefix.length)
+    assert.equal(start.checkpoint.outputText, text)
+    assert.equal(start.checkpoint.streamEventCount, 1)
+    assert.deepEqual(run, index === 0 ? start : cancelled, 'Acknowledged activity changed before process death')
+    assert.equal(run.id, id)
+    assert.deepEqual(run.checkpoint, start.checkpoint)
+    assert.equal(run.journalSequence, journal.length)
+    assert.deepEqual(journal.map(entry => entry.type), index === 0 ? prefix : [...prefix, 'run.cancellation-requested', 'run.cancelled'])
+    for (const [position, entry] of journal.entries()) {
+      assert.equal(entry.runId, id)
+      assert.equal(entry.sequence, position + 1)
+    }
+    assert.equal(journal[2].data.eventType, 'text-delta')
+    assert.equal(journal[2].data.text, text)
+  }
+  assert.equal(cancelled.status, 'cancelled')
+  assert(Number.isSafeInteger(cancelled.cancellationRequestedAt) && Number.isSafeInteger(cancelled.completedAt))
+}
+
+function assertQualificationLifecycleRecovery(before, after) {
+  assert.equal(after.length, 2)
+  assert.deepEqual(after[1], before[1], 'Restart changed the acknowledged cancellation')
+  const { run, journal } = after[0], previous = before[0]
+  assert.equal(journal.length, previous.journal.length + 1)
+  assert.deepEqual(journal.slice(0, -1), previous.journal, 'Restart rewrote the pre-kill journal')
+  const terminal = journal.at(-1)
+  assert.equal(terminal.runId, previous.run.id)
+  assert.equal(terminal.sequence, journal.length)
+  assert.equal(terminal.type, 'run.failed')
+  assert.equal(terminal.data?.recovery, 'interrupted_after_restart')
+  assert.equal(run.failure?.code, 'interrupted')
+  assert(Number.isSafeInteger(run.completedAt))
+  assert.deepEqual(run, { ...previous.run, status: 'failed', completedAt: run.completedAt,
+    failure: run.failure, journalSequence: terminal.sequence }, 'Restart must only terminalize the interrupted activity')
 }
 
 function instrumentQualificationUsageScreen(source) {
@@ -88,11 +193,20 @@ function instrumentQualificationUsageScreen(source) {
   const anchor = '  useEffect(() => { void refreshPricing() }, [refreshPricing])'
   replace(anchor, [anchor,
     '  useLayoutEffect(() => {',
-    '    return (globalThis as any).__stage9UsageCommitted?.({ commandId: stage9CommandId, state: screenState, pricingState, queryKey,',
-    '      totalRecords: snapshot?.summary.requestCount, pageRecords: snapshot?.requests.requests.length })',
-    '  }, [stage9CommandId, screenState, pricingState, queryKey, snapshot])',
+    '    return (globalThis as any).__stage9UsageCommitted?.({ commandId: stage9CommandId, state: screenState, pricingState, activeTab, queryKey,',
+    '      totalRecords: snapshot?.records.total, attemptCount: snapshot?.summary.requestCount,',
+    '      totalRequests: snapshot?.requests.total, pageRecords: snapshot?.requests.requests.length })',
+    '  }, [stage9CommandId, screenState, pricingState, activeTab, queryKey, snapshot])',
   ].join(newline))
   return source
+}
+
+function instrumentQualificationStreamText(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const anchor = '          selectable={selectionEnabled}' + newline + '          style={{'
+  assert(source.split(anchor).length === 2 && !source.includes('__stage9StreamTextLayout'),
+    'Expected one uninstrumented native streaming Text')
+  return source.replace(anchor, '          onTextLayout={(globalThis as any).__stage9StreamTextLayout}' + newline + anchor)
 }
 
 function instrumentQualificationUsageRoute(source) {
@@ -198,6 +312,7 @@ function validateQualificationProbe(receipt) {
 }
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
-  instrumentQualificationStartupRoot, assertQualificationStartupReady,
-  instrumentQualificationUsageScreen, instrumentQualificationUsageRoute,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
+  instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }

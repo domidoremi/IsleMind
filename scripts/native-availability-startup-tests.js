@@ -4,16 +4,26 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
-const { instrumentQualificationStartupRoot, assertQualificationStartupReady } = require('./native-availability-qualification')
+const { collectColdStartup, collectWarmStartup } = require('./native-startup-measurement')
+const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  assertQualificationAppStateTransition } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
 const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
 
-function fixture() {
+function fixture(initialState = 'active', mode = 'app', startupPssRequested = false) {
   const writes = [], presentations = []
+  const listeners = []
+  const timers = new Set(), stops = []
+  const appState = { currentState: initialState, addEventListener(name, work) { listeners.push(work) } }
   const native = {
-    packageName: 'com.islemind.stage9', mode: 'app', runId: 'synthetic-startup',
+    packageName: 'com.islemind.stage9', mode, runId: 'synthetic-startup', processStartUptimeMs: 70,
+    startupPssRequested, stops: 0,
+    stopStartupSampling() { this.stops++ },
+    armWarmStart(commandId) { return { commandId, pid: 42, armedAtMs: 110 } },
+    stopWarmStart(commandId) { stops.push(commandId) },
+    warmPresented(commandId) { return this.presented().then(value => ({ commandId, ...value })) },
     presented() {
       let resolve, reject
       const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -23,7 +33,7 @@ function fixture() {
   }
   const imports = {
     react: {}, 'react/jsx-runtime': {},
-    'react-native': { AppState: { currentState: 'active', addEventListener() {} }, NativeModules: { Stage9: native } },
+    'react-native': { AppState: appState, NativeModules: { Stage9: native } },
     expo: { registerRootComponent() {} },
     'expo-file-system': {
       Paths: { document: 'synthetic://disposable-not-a-real-directory' },
@@ -39,6 +49,8 @@ function fixture() {
   }
   const context = vm.createContext({
     __DEV__: false, HermesInternal: {},
+    setTimeout(fn, delay) { assert.equal(delay, 30000); timers.add(fn); return fn },
+    clearTimeout(fn) { timers.delete(fn) },
     performance: { now: () => 12, memory: { usedJSHeapSize: 1024, totalJSHeapSize: 2048 } },
     require(name) {
       assert(Object.hasOwn(imports, name), `Unexpected qualification dependency: ${name}`)
@@ -46,12 +58,296 @@ function fixture() {
     },
   })
   vm.runInContext(entry, context, { filename })
-  return { context, writes, presentations }
+  return { context, writes, presentations, native, stops, timers,
+    arm(sampleId = 'warm-sample') {
+      context.input = { sampleId }
+      return vm.runInContext("command('warm-start-arm', input)", context)
+    },
+    warmReceipts() { return writes.filter(item => item.uri.endsWith('/stage9-warm-start.json')).map(item => item.value) },
+    transition(state) { appState.currentState = state; for (const work of listeners) work(state) },
+    receipts() { return writes.filter(item => item.uri.endsWith('/stage9-result.json')).map(item => item.value) },
+  }
 }
 
 const ready = { bootstrapReady: true, fontsReady: true }
-const rendered = { uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
+const rendered = { clock: 'android-uptime', pid: 42, startupInterrupted: false, uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
 async function flush() { await Promise.resolve(); await Promise.resolve() }
+
+const firstPoint = { clock: 'android-uptime', atMs: 85, bytes: 4096 }
+const sampled = { ...rendered, memorySampleIntervalMs: 100, memorySamples: [firstPoint] }
+const resumed = { ...sampled, uptimeMs: 180, activityElapsedMs: 100, processElapsedMs: 110, resumeUptimeMs: 155,
+  memorySamples: [{ ...firstPoint, atMs: 160 }] }
+
+async function warmFixture(initialState = 'active') {
+  const f = fixture(initialState)
+  if (initialState !== 'active') f.transition('active')
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  f.dispose = f.context.__stage9AppReady(ready)
+  f.presentations.shift().resolve(rendered)
+  await flush()
+  return f
+}
+
+test('the actual warm arm and presentation replies feed two successive host measurements, without reusing startup', async () => {
+  const f = await warmFixture(null)
+  const cold = f.receipts()[0]
+  for (let index = 0; index < 2; index++) {
+    let arm
+    const summary = await collectWarmStartup({
+      status: { runId: f.native.runId, state: 'ready', dev: false, hermes: true, package: f.native.packageName },
+      shell(cmd) {
+        if (cmd === 'run-as com.islemind.stage9 pwd') return '/data/user/0/com.islemind.stage9'
+        if (cmd === 'pidof com.islemind.stage9') return '42'
+        if (cmd === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+        throw new Error('Unexpected warm command ' + cmd)
+      },
+      async command(name, args) {
+        assert.equal(name, 'warm-start-arm')
+        arm = JSON.parse(JSON.stringify(await f.arm(args.sampleId)))
+        return arm
+      },
+      record() {},
+      prompt() {
+        assert.equal(f.presentations.length, 0)
+        f.transition('background')
+        assert.equal(f.presentations.length, 0)
+        f.transition('active')
+      },
+      async waitForWarmStartup() {
+        f.presentations.shift().resolve(resumed)
+        await flush()
+        return f.warmReceipts().at(-1)
+      },
+    })
+    assert.equal(summary.nativeQualified, false)
+    assert.equal(summary.sample.start.atMs, 155)
+    assert.equal(summary.latencyMs, 25)
+    assert.equal(summary.firstSampleDelayMs, 5)
+    assert.equal(f.stops[index], arm.commandId)
+    assert.equal(f.timers.size, 0)
+    assert.equal(f.warmReceipts().length, index + 1)
+    assert.deepEqual(f.receipts(), [cold])
+  }
+})
+
+test('warm start rejects unready, network, stale and interrupted arming without leaving an observer', async () => {
+  await assert.rejects(fixture().arm(), /ready foreground/)
+  const network = await warmFixture()
+  network.native.packageName += '.network'
+  await assert.rejects(network.arm(), /offline app/)
+  for (const invalid of [{ commandId: 'old' }, { pid: 41 }, { armedAtMs: 99 }]) {
+    const f = await warmFixture()
+    const arm = f.native.armWarmStart
+    f.native.armWarmStart = key => ({ ...arm(key), ...invalid })
+    await assert.rejects(f.arm(), /during preparation/)
+    assert.equal(f.timers.size, 0)
+    assert.equal(f.stops.length, 1)
+  }
+  const f = await warmFixture()
+  const arming = f.arm()
+  f.transition('background'); f.transition('active')
+  await assert.rejects(arming, /during preparation/)
+  assert.equal(f.stops.length, 1)
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.presentations.length, 0)
+})
+
+test('a stuck native arm expires and a failed presentation cannot leak into another command', async () => {
+  const f = await warmFixture()
+  const arm = f.native.armWarmStart
+  f.native.armWarmStart = () => new Promise(() => {})
+  const pending = f.arm()
+  ;[...f.timers][0]()
+  await assert.rejects(pending, /arm timed out/)
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.stops.length, 1)
+  f.native.armWarmStart = arm
+  const next = await f.arm()
+  f.transition('background'); f.transition('active')
+  f.presentations.shift().reject(new Error('lost window'))
+  await flush()
+  assert.equal(f.warmReceipts()[0].commandId, next.commandId)
+  assert.match(f.warmReceipts()[0].error, /lost window/)
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.stops.length, 2)
+})
+
+test('one fresh active after background is required; interruption, timeout or unmount cannot settle the next warm attempt', async () => {
+  for (const action of ['active', 'background twice', 'timeout', 'unmount', 'second resume']) {
+    const f = await warmFixture()
+    const first = await f.arm()
+    await assert.rejects(f.arm('busy'), /already active/)
+    if (action === 'active') f.transition('active')
+    else if (action === 'background twice') { f.transition('background'); f.transition('background'); f.transition('active') }
+    else {
+      f.transition('background'); f.transition('active')
+      if (action === 'timeout') [...f.timers][0]()
+      if (action === 'unmount') f.dispose()
+      if (action === 'second resume') { f.transition('background'); f.transition('active') }
+    }
+    assert.match(f.warmReceipts()[0].error, /Expected|timed out|lost/)
+    assert.deepEqual(f.stops, [first.commandId])
+    assert.equal(f.timers.size, 0)
+    if (action === 'unmount') {
+      f.presentations.shift().resolve(resumed)
+      await flush()
+      await assert.rejects(f.arm(), /ready foreground/)
+      assert.equal(f.warmReceipts().length, 1)
+      continue
+    }
+    const second = await f.arm()
+    assert.notEqual(first.commandId, second.commandId)
+    f.presentations.shift()?.resolve(resumed)
+    await flush()
+    assert.equal(f.warmReceipts().length, 1)
+    assert.equal(f.stops.length, 1)
+    f.transition('background'); f.transition('active')
+    f.presentations.shift().resolve(resumed)
+    await flush()
+    assert.equal(f.warmReceipts()[1].presented.commandId, second.commandId)
+    assert.deepEqual(f.stops, [first.commandId, second.commandId])
+  }
+})
+
+test('warm presentation rejects changed root timing, process, unavailable or out-of-window memory', async () => {
+  for (const change of [{ commandId: 'other' }, { pid: 43 }, { clock: 'wall' }, { processElapsedMs: 109 },
+    { activityElapsedMs: 10 }, { resumeUptimeMs: 109 }, { resumeUptimeMs: 181 }, { memorySamples: [] },
+    { memorySamples: [firstPoint] }, { memorySampleIntervalMs: 0 },
+    { uptimeMs: 30110, activityElapsedMs: 30030, processElapsedMs: 30040 }]) {
+    const f = await warmFixture()
+    await f.arm()
+    f.transition('background'); f.transition('active')
+    f.presentations.shift().resolve({ ...resumed, ...change })
+    await flush()
+    assert.match(f.warmReceipts()[0].error, /Invalid|different|Missing/)
+    assert.equal(f.warmReceipts()[0].presented, undefined)
+    assert.equal(f.stops.length, 1)
+    assert.equal(f.timers.size, 0)
+  }
+})
+async function coldReceipt(reply = sampled, requested = true) {
+  const f = fixture('active', 'app', requested)
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  f.context.__stage9AppReady(ready)
+  f.presentations[0].resolve(reply)
+  await flush()
+  assert.equal(f.native.stops, Number(requested))
+  return f.receipts()[0]
+}
+
+function coldHost(receipt, options = {}) {
+  const commands = [], raw = []
+  const collect = () => collectColdStartup({ runId: 'synthetic-startup',
+    shell(cmd) {
+      commands.push(cmd)
+      switch (cmd) {
+        case 'run-as com.islemind.stage9 pwd': return '/data/user/0/com.islemind.stage9'
+        case 'pidof com.islemind.stage9 2>&1; echo status=$?': return options.before ?? 'status=1'
+        case 'am start -W -n com.islemind.stage9/.MainActivity --es stage9Mode app --es stage9RunId synthetic-startup --es stage9StartupPss 1': return 'Status: ok'
+        case 'pidof com.islemind.stage9': return options.pid ?? '42'
+        case 'dumpsys activity activities | grep mResumedActivity': return options.resumed ?? 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
+        default: throw new Error('Unexpected device command: ' + cmd)
+      }
+    },
+    async waitForStartup(id) { assert.equal(id, 'synthetic-startup'); return receipt },
+    record(value) { raw.push(value) },
+  })
+  return { commands, raw, collect }
+}
+
+test('offline cold start uses process uptime, retaining the unsampled gap before the first PSS read', async () => {
+  const receipt = await coldReceipt()
+  const host = coldHost(receipt)
+  const result = await host.collect()
+  assert.equal(host.commands.filter(value => value.startsWith('am start')).length, 1)
+  assert.equal(host.raw[0].receipt, receipt)
+  assert.equal(result.nativeQualified, false)
+  assert.equal(result.sample.scenario, 'cold-start')
+  assert.equal(result.sample.pidBefore, null)
+  assert.equal(result.sample.pidAfter, 42)
+  assert.equal(result.sample.start.atMs, 70)
+  assert.equal(result.sample.end.atMs, 100)
+  assert.equal(result.sample.memorySampleIntervalMs, 100)
+  assert.deepEqual(result.sample.memorySamples, [firstPoint])
+  assert.equal(result.sample.workload, undefined)
+  assert.equal(result.latencyMs, 30)
+  assert.equal(result.firstSampleDelayMs, 15)
+  assert.equal(result.maxUnobservedGapMs, 15)
+  assert.equal(result.maxObservedMemoryBytes, 4096)
+})
+
+test('only an opted-in root requires PSS; old replies cannot stop its replacement', async () => {
+  assert.equal(assertQualificationStartupReady((await coldReceipt(rendered, false)).value), true)
+  for (const memorySamples of [undefined, []]) {
+    const failure = await coldReceipt({ ...sampled, memorySamples })
+    assert.match(failure.error, /Missing requested startup/)
+    assert.equal(failure.value, undefined)
+  }
+  const f = fixture('active', 'app', true)
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  const unmount = f.context.__stage9AppReady(ready)
+  unmount()
+  f.context.__stage9AppReady(ready)
+  f.presentations[0].resolve(sampled)
+  await flush()
+  assert.equal(f.native.stops, 0)
+  assert.equal(f.receipts().length, 0)
+  f.presentations[1].resolve(sampled)
+  await flush()
+  assert.equal(f.native.stops, 1)
+  assert.equal(f.receipts().length, 1)
+})
+
+test('cold launch never stops an existing process or treats a failed probe as absence', async () => {
+  for (const before of ['42\nstatus=0', '', 'status=127', 'unavailable\nstatus=1']) {
+    const host = coldHost(null, { before })
+    await assert.rejects(host.collect(), /absent offline process/)
+    assert.equal(host.commands.some(cmd => cmd.startsWith('am ')), false)
+  }
+})
+
+test('cold observations reject stale roots, changed foreground/PID and invalid or missing sample points', async () => {
+  const receipt = await coldReceipt()
+  await assert.rejects(coldHost(receipt, { pid: '43' }).collect(), /process changed/)
+  for (const resumed of ['u0 com.islemind.stage9.network/.MainActivity t1', 'u0 other.com.islemind.stage9/.MainActivity t1']) {
+    await assert.rejects(coldHost(receipt, { resumed }).collect(), /not in front/)
+  }
+  for (const change of [{ id: 'old' }, { name: 'other' }, { error: 'failed' }]) {
+    await assert.rejects(coldHost({ ...receipt, ...change }).collect(), /cold launch receipt/)
+  }
+  for (const change of [
+    { memorySampleIntervalMs: 0 }, { memorySampleIntervalMs: 1.5 }, { memorySampleIntervalMs: undefined },
+    { memorySamples: undefined }, { memorySamples: [] }, { initialErrors: 1 }, { startupInterrupted: true },
+    ...[{ atMs: 79 }, { atMs: 101 }, { atMs: 85.5 }, { bytes: 0 }, { clock: 'wall' }]
+      .map(point => ({ memorySamples: [{ ...firstPoint, ...point }] })),
+    { memorySamples: [firstPoint, { ...firstPoint, atMs: 84 }] },
+  ]) {
+    const host = coldHost({ ...receipt, value: { ...receipt.value, ...change } })
+    await assert.rejects(host.collect(), assert.AssertionError)
+    assert.equal(host.raw.length, 1)
+  }
+})
+
+test('each HOME requires new AppState evidence from the same launch, including after a foreground return', async () => {
+  const f = fixture()
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  f.context.__stage9AppReady(ready)
+  f.presentations[0].resolve(rendered)
+  await flush()
+  const runId = f.receipts()[0].id
+  function change(state) {
+    f.transition(state)
+    assert.match(f.writes.at(-1).uri, /stage9-lifecycle[.]json$/)
+    return f.writes.at(-1).value
+  }
+  const first = change('background'), active = change('active'), second = change('background')
+  assert.equal(first[0].processStartUptimeMs, rendered.uptimeMs - rendered.processElapsedMs)
+  assertQualificationAppStateTransition(runId, first.slice(0, 1), first, 'background')
+  assertQualificationAppStateTransition(runId, first, active, 'active')
+  assertQualificationAppStateTransition(runId, active, second, 'background')
+  assert.throws(() => assertQualificationAppStateTransition(runId, active, first, 'background'), /AppState/)
+  assert.throws(() => assertQualificationAppStateTransition(runId, active, active, 'background'), /AppState/)
+})
 
 test('bootstrap completion cannot present or write startup while the root still waits for fonts', () => {
   const { context, writes, presentations } = fixture()
@@ -108,10 +404,56 @@ test('an unmounted root cannot turn a late native reply into a ready receipt, an
   presentations[0].resolve(rendered)
   await flush()
   assert.equal(writes.length, 0)
-  presentations[1].resolve({ ...rendered, activityElapsedMs: 40 })
+  presentations[1].resolve({ ...rendered, uptimeMs: 120, activityElapsedMs: 40, processElapsedMs: 50 })
   await flush()
   assert.equal(writes.length, 1)
   assert.equal(writes[0].value.value.activityElapsedMs, 40)
+})
+
+test('leaving the foreground before or during presentation settles startup once, even if the same window resumes', async () => {
+  for (const phase of ['bootstrap', 'presentation']) {
+    const f = fixture()
+    f.context.__stage9BootstrapReady({ initialErrors: 0 })
+    if (phase === 'presentation') f.context.__stage9AppReady(ready)
+    f.transition('background')
+    assert.match(f.receipts()[0]?.error, /interrupted/)
+    f.transition('active')
+    f.presentations[0]?.resolve(rendered)
+    await flush()
+    f.context.__stage9AppReady(ready)
+    assert.equal(f.presentations.length, Number(phase === 'presentation'))
+    assert.equal(f.receipts().length, 1)
+    assert.equal(f.receipts()[0].value, undefined)
+  }
+})
+
+test('startup needs a foreground reply with native proof that no early pause or recreation occurred', async () => {
+  for (const [state, startupInterrupted] of [['active', true], ['active', undefined], ['background', false]]) {
+    const f = fixture(state)
+    f.context.__stage9BootstrapReady({ initialErrors: 0 })
+    f.context.__stage9AppReady(ready)
+    f.presentations[0].resolve({ ...rendered, startupInterrupted })
+    await flush()
+    assert.match(f.receipts()[0]?.error, /interrupted/)
+    assert.equal(f.receipts()[0].value, undefined)
+  }
+})
+
+test('initializing AppState and backgrounding after startup do not invalidate a foreground launch or write over other commands', async () => {
+  for (const initial of [null, 'background']) {
+    const f = fixture(initial)
+    f.transition('active')
+    f.context.__stage9BootstrapReady({ initialErrors: 0 })
+    f.context.__stage9AppReady(ready)
+    f.presentations[0].resolve(rendered)
+    await flush()
+    f.transition('background')
+    assert.equal(f.receipts().length, 1)
+    assert.equal(assertQualificationStartupReady(f.receipts()[0].value), true)
+  }
+  const bench = fixture('active', 'bench')
+  bench.transition('background')
+  assert.equal(bench.receipts().length, 0)
 })
 
 test('presentation failure is an error receipt, never a successful startup', async () => {
@@ -189,6 +531,15 @@ test('committed readiness loss revokes the old presentation before any passive c
   assert.equal(writes.length, 1)
 })
 
+test('staging refuses ambiguous activity creation or an existing pause handler', () => {
+  const source = 'class MainActivity : ReactActivity() { override fun onCreate(state: Bundle?) { super.onCreate(null) } }'
+  assert.throws(() => instrumentQualificationStartupActivity(source.replace('super.onCreate(null)', '')), /anchor changed/)
+  assert.throws(() => instrumentQualificationStartupActivity(source + source), /anchor changed/)
+  assert.throws(() => instrumentQualificationStartupActivity(source.replace('{ override', '{ override fun onPause() {} override')), /pause handler/)
+  assert.throws(() => instrumentQualificationStartupActivity(source.replace('{ override', '{ override fun onResume() {} override')), /resume handler/)
+  assert.throws(() => instrumentQualificationStartupActivity(instrumentQualificationStartupActivity(source)), /uninstrumented/)
+})
+
 test('staging refuses missing, duplicated or already instrumented root anchors', () => {
   const source = fs.readFileSync(path.join(root, 'app/_layout.tsx'), 'utf8')
   const anchor = '  const appReady = boot.ready && fontsReady'
@@ -206,5 +557,7 @@ test('qualification rejects bootstrap-only, incomplete-font and unavailable timi
   for (const mutation of [
     { startupPhase: undefined }, { bootstrapReady: false }, { fontsReady: false },
     { initialErrors: 1 }, { dev: true }, { hermes: false }, { activityElapsedMs: NaN }, { processElapsedMs: -1 },
+    { startupInterrupted: true }, { startupInterrupted: undefined }, { clock: 'wall' }, { pid: 0 }, { pid: 1.5 },
+    { activityElapsedMs: 31 }, { processElapsedMs: 101 }, { uptimeMs: 101.5 }, { jsElapsedMs: -1 },
   ]) assert.throws(() => assertQualificationStartupReady({ ...value, ...mutation }))
 })

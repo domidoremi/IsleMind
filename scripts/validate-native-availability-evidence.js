@@ -3,7 +3,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
-const { C4_ACCEPTANCE, assertC4Preservation, assertQualificationStartupReady } = require('./native-availability-qualification')
+const { C4_ACCEPTANCE, assertC4Preservation, assertQualificationStartupReady,
+  assertQualificationAppStateTransition } = require('./native-availability-qualification')
 const base = path.resolve(process.argv[2])
 const load = name => JSON.parse(fs.readFileSync(path.join(base, name), 'utf8').replace(/^\uFEFF/, ''))
 if (process.argv.includes('--qualification')) {
@@ -111,8 +112,13 @@ for (const kind of ['between', 'transaction']) {
   check(`interrupted refresh: ${kind}`, r.completed && r.orderAdvanced && r.trustedEvidencePreserved && r.falseSuccessPrevented, r)
 }
 const background = get(recovery, 'background-result'), foreground = get(recovery, 'actual-foreground')
-check('actual background/foreground transition and completion', get(recovery, 'actual-background').some(e => e.state === 'background')
-  && foreground.events.at(-1).state === 'active' && background.storage.current.count === 201 && background.storage.history.count === 204, foreground)
+const pause = get(recovery, 'pause-background'), hidden = get(recovery, 'actual-background')
+assert(pause.state === 'paused' && pause.kind === 'background', 'Missing background AppState barrier')
+assertQualificationAppStateTransition(pause.runId, pause.lifecycle, hidden, 'background')
+assertQualificationAppStateTransition(pause.runId, hidden, foreground.events, 'active')
+assert.deepEqual(background.lifecycle, foreground.events, 'Refresh completion belongs to a different AppState history')
+check('actual background/foreground transition and completion',
+  background.storage.current.count === 201 && background.storage.history.count === 204, foreground)
 const restarts = recovery.observations.filter(o => /^restart-/.test(o.name)).map(o => o.value)
 check('five restart/recovery integrity checks', restarts.length === 5 && restarts.every(r => r.storage.history.count === restarts[0].storage.history.count
   && r.storage.current.count === 201 && r.integrity.integrity[0].integrity_check === 'ok' && r.integrity.foreignKeyViolations.length === 0),

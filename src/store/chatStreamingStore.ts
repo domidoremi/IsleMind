@@ -3,6 +3,11 @@ import type { Message } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import { clampTraceContent } from '@/services/chatTraceUtils'
 import { registerStreamStateCleaner } from '@/services/chatStreamLifecycle'
+import {
+  getConversationStoreRestoreRevision,
+  isConversationStoreRestoreBlocked,
+  isConversationStoreRevisionCurrent,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from './chatStore'
 import {
   lifecycleStageForTrace,
@@ -61,40 +66,38 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
   },
 
   appendContent: (convId: string, msgId: string, content: string) => {
-    if (!content) return
-    // The projection receives real provider text chunks. Promote the durable
-    // response state on the first chunk rather than inferring generation from
-    // a display timer.
-    useChatStore.getState().transitionMessageLifecycle(convId, msgId, 'generating')
+    if (!content || isConversationStoreRestoreBlocked()) return
     const key = streamingKey(convId, msgId)
-    const state = get()
-    const existing = state.persistTimers.get(key)
-    if (existing) clearTimeout(existing)
-
-    const timer = setTimeout(() => {
-      const text = get().streamingText.get(key)
-      set((s) => {
-        if (!s.persistTimers.has(key)) return s
-        const persistTimers = new Map(s.persistTimers)
-        persistTimers.delete(key)
-        return { persistTimers }
-      })
-      if (text) useChatStore.getState().persistStreamingContentSnapshot(convId, msgId, text)
-    }, STREAMING_PERSIST_DELAY_MS)
-
     set((s) => {
       const streamingText = new Map(s.streamingText)
-      const persistTimers = new Map(s.persistTimers)
       streamingText.set(key, `${streamingText.get(key) ?? ''}${content}`)
+      // Keep the first deadline even if the provider never pauses between chunks.
+      if (s.persistTimers.has(key)) return { streamingText }
+      const revision = getConversationStoreRestoreRevision()
+      const timer = setTimeout(() => {
+        const current = get()
+        if (current.persistTimers.get(key) !== timer) return
+        const text = current.streamingText.get(key)
+        const pending = new Map(current.persistTimers)
+        pending.delete(key)
+        set({ persistTimers: pending })
+        if (text && isConversationStoreRevisionCurrent(revision) && get().streamingText.get(key) === text) {
+          useChatStore.getState().persistStreamingContentSnapshot(convId, msgId, text)
+        }
+      }, STREAMING_PERSIST_DELAY_MS)
+      const persistTimers = new Map(s.persistTimers)
       persistTimers.set(key, timer)
       return { streamingText, persistTimers }
     })
+    // The first chunk immediately promotes the lifecycle. Its pending save can
+    // share the earlier text checkpoint rather than writing an empty prefix.
+    useChatStore.getState().transitionMessageLifecycle(convId, msgId, 'generating')
   },
 
   resetContent: (convId: string, msgId: string, content = '') => {
     const key = streamingKey(convId, msgId)
     const timer = get().persistTimers.get(key)
-    if (timer) clearTimeout(timer)
+    if (timer !== undefined) clearTimeout(timer)
     set((state) => {
       const streamingText = new Map(state.streamingText)
       const persistTimers = new Map(state.persistTimers)
@@ -158,7 +161,7 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
     const text = state.streamingText.get(key)
     const traces = state.streamingTraces.get(key)
 
-    if (timer) {
+    if (timer !== undefined) {
       clearTimeout(timer)
       set((s) => {
         const updated = new Map(s.persistTimers)
@@ -190,7 +193,7 @@ export const useChatStreamingStore = create<StreamingState>((set, get) => ({
     const state = get()
     const timer = state.persistTimers.get(key)
 
-    if (timer) {
+    if (timer !== undefined) {
       clearTimeout(timer)
     }
 

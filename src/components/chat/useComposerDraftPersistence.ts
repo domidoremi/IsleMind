@@ -659,6 +659,8 @@ export function useComposerDraftPersistence({
 
   useEffect(() => subscribeConversationDraftAcceptance((key, submissionId) => {
     if (activeKeyRef.current !== key) return
+    // Retire only this snapshot; a queued write can still advance the shared guard.
+    durableBaseRef.current?.retireSubmission(submissionId)
     const displayed = restoredSubmissionRef.current
     if (displayed?.id === submissionId && displayed.revision === changeRevisionRef.current) {
       clearEditorDraft()

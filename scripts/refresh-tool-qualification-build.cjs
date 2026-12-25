@@ -23,7 +23,7 @@ fs.mkdirSync(out, { recursive: true })
 fs.copyFileSync(marker.apk, path.join(out, 'qualification-before-ui.apk'))
 fs.copyFileSync(markerFile, path.join(out, 'build-before.json'))
 const files = [
-  'scripts/native-availability-entry.tsx', 'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
+  'scripts/native-usage-fixture.ts', 'scripts/native-availability-entry.tsx', 'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'src/modules/integrations/modelOperationDiscovery.ts', 'src/modules/integrations/index.ts',
   'src/bootstrap/conversationModelOperationRuntime.ts', 'src/modules/assistant-runtime/contracts.ts',
   'src/modules/assistant-runtime/runtime.ts', 'src/modules/assistant-runtime/application/contextCapacityProjection.ts',

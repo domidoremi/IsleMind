@@ -15,7 +15,7 @@ const recorded: Recorded = { claim: { ...identity, revision: 2, state: 'dispatch
 const run = { id: identity.runId, status: 'running' } as AssistantRun
 
 function fixture() {
-  const state = { active: true, foreground: true }
+  const state = { active: true, foreground: true, now: 1_000 }
   const readOccurrence = jest.fn<ReturnType<SqliteAgentTaskScheduleStore['readOccurrence']>, [string]>(async () => recorded)
   const getPlan = jest.fn<Promise<AgentTaskExecutionPlan | null>, [string, AbortSignal?]>(async () => plan)
   const get = jest.fn<ReturnType<AgentTaskRuntime['get']>, [string]>(async () => run)
@@ -25,7 +25,7 @@ function fixture() {
     return run
   })
   const port = createAgentTaskScheduleRunPort({ claims: { readOccurrence }, plans: { get: getPlan }, tasks: { get, start },
-    isActive: () => state.active, isForeground: () => state.foreground })
+    clock: { now: () => state.now }, isActive: () => state.active, isForeground: () => state.foreground })
   return { state, readOccurrence, getPlan, get, start, port }
 }
 
@@ -38,6 +38,13 @@ test('launches the persisted explicit binding with its fixed run ID and rechecks
       assertCurrent: expect.any(Function), onAdmissionStarted: expect.any(Function) })
   expect(f.readOccurrence).toHaveBeenCalledTimes(2)
   expect(f.getPlan).toHaveBeenNthCalledWith(2, plan.id, signal)
+})
+
+test('a rollback during binding reads defers preparation before calling the public starter', async () => {
+  const f = fixture()
+  f.getPlan.mockImplementationOnce(async () => { f.state.now = 999; return plan })
+  await expect(f.port.launch(identity, {})).resolves.toEqual({ runId: identity.runId, kind: 'not-started' })
+  expect(f.start).not.toHaveBeenCalled()
 })
 
 test('preserves a different admitted run identity for the coordinator to reject', async () => {

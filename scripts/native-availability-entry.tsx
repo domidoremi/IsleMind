@@ -6,6 +6,7 @@ import { File, Paths } from 'expo-file-system'
 import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValue } from '../src/platform/storage/contracts'
 import type { ProviderModelAvailabilityRepository, ProviderModelObservationInput, ProviderModelScopeIdentity } from '../src/modules/providers/providerModelAvailabilityContracts'
 import type { ProviderModelAvailabilityPort } from '../src/modules/providers/providerModelAvailabilityRuntime'
+import type { StreamSurface } from './native-stream-fixture'
 
 type Input = Record<string, any>
 const native = NativeModules.Stage9
@@ -18,8 +19,12 @@ const statusFile = new File(Paths.document, 'stage9-status.json')
 const checkpointFile = new File(Paths.document, 'stage9-checkpoint.json')
 const releaseFile = new File(Paths.document, 'stage9-release.json')
 const lifecycleFile = new File(Paths.document, 'stage9-lifecycle.json')
+const warmStartFile = new File(Paths.document, 'stage9-warm-start.json')
 const startupReads: string[] = []
-const lifecycle: { state: string; at: number }[] = [{ state: AppState.currentState, at: Date.now() }]
+function appStateEvent(state: string) {
+  return { state, at: Date.now(), runId: native.runId, processStartUptimeMs: native.processStartUptimeMs }
+}
+const lifecycle = [appStateEvent(AppState.currentState)]
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message) }
 function save(file: File, value: unknown) { file.write(JSON.stringify(value)) }
@@ -28,15 +33,35 @@ function memory() {
   return { usedJSHeapSize: info?.usedJSHeapSize ?? null, totalJSHeapSize: info?.totalJSHeapSize ?? null }
 }
 let usageLifecycleGeneration = 0
-let interruptUsageObservation: (() => void) | undefined
+let interruptUsageCommand: (() => void) | undefined
+let interruptStream: (() => void) | undefined
+let startupReceiptWritten = false
+function failStartup(error: string) {
+  if (startupReceiptWritten) return
+  save(resultFile, { id: native.runId, name: 'startup', error })
+  startupReceiptWritten = true
+}
 AppState.addEventListener('change', state => {
-  if (state !== 'active') { usageLifecycleGeneration += 1; interruptUsageObservation?.() }
-  lifecycle.push({ state, at: Date.now() }); save(lifecycleFile, lifecycle)
+  if (state !== 'active') {
+    usageLifecycleGeneration += 1
+    interruptUsageCommand?.()
+    interruptStream?.()
+    if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
+  }
+  lifecycle.push(appStateEvent(state)); save(lifecycleFile, lifecycle)
+  if (warmStart) observeWarmTransition(warmStart, state)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 let startupBootstrapDetail: Input | undefined
 let startupRoot: { detail: Input; pending: boolean } | undefined
-let startupReceiptWritten = false
+type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number }
+let startupReference: StartupReference | undefined
+function checkPresentationTiming(rendered: Input, processStartUptimeMs: number, phase: string) {
+  const { uptimeMs, activityElapsedMs, processElapsedMs } = rendered
+  assert([uptimeMs, activityElapsedMs, processElapsedMs].every(Number.isSafeInteger)
+    && 0 <= activityElapsedMs && activityElapsedMs <= processElapsedMs && processElapsedMs <= uptimeMs
+    && uptimeMs - processElapsedMs === processStartUptimeMs, `Invalid native ${phase} presentation timing`)
+}
 function presentStartupIfReady() {
   const bootstrap = startupBootstrapDetail, root = startupRoot
   if (!bootstrap || !root || root.pending || startupReceiptWritten) return
@@ -45,19 +70,34 @@ function presentStartupIfReady() {
 }
 async function completeStartup(bootstrap: Input, root: NonNullable<typeof startupRoot>) {
   try {
+    const { runId, processStartUptimeMs } = native
     const rendered = await native.presented()
     if (startupRoot !== root || startupReceiptWritten) return
+    assert(AppState.currentState === 'active' && rendered?.startupInterrupted === false,
+      'Startup was interrupted or lacks a foreground presentation')
+    const { clock, pid, uptimeMs } = rendered
+    assert(typeof runId === 'string' && runId.trim() && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs
+      && clock === 'android-uptime' && Number.isSafeInteger(pid) && pid > 0, 'Invalid startup launch or process')
+    checkPresentationTiming(rendered, processStartUptimeMs, 'startup')
+    if (native.startupPssRequested) {
+      assert(Array.isArray(rendered.memorySamples) && rendered.memorySamples.length > 0,
+        'Missing requested startup process memory observations')
+    }
     const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
-    save(resultFile, { id: native.runId, name: 'startup', value: { ...rendered, ...bootstrap,
+    const jsElapsedMs = performance.now() - started, hermes = Boolean(global.HermesInternal)
+    save(resultFile, { id: runId, name: 'startup', value: { ...bootstrap, ...rendered,
       startupPhase: 'root-navigation-presented', bootstrapReady: root.detail.bootstrapReady, fontsReady: root.detail.fontsReady,
-      jsElapsedMs: performance.now() - started, memory: memory(), availabilityHistoryReads: startupReads,
-      hermes: Boolean(global.HermesInternal), dev: __DEV__,
+      jsElapsedMs, memory: memory(), availabilityHistoryReads: startupReads, hermes, dev: __DEV__,
       fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
+    if (bootstrap.initialErrors === 0 && hermes && !__DEV__ && Number.isFinite(jsElapsedMs) && jsElapsedMs >= 0) {
+      startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs }
+    }
     startupReceiptWritten = true
   } catch (error) {
-    if (startupRoot !== root || startupReceiptWritten) return
-    save(resultFile, { id: native.runId, name: 'startup', error: error instanceof Error ? error.message : String(error) })
-    startupReceiptWritten = true
+    if (startupRoot === root) failStartup(error instanceof Error ? error.message : String(error))
+  } finally {
+    // A provisional commit may be replaced while its frame callback is in flight.
+    if (native.startupPssRequested && startupRoot === root && startupReceiptWritten) native.stopStartupSampling()
   }
 }
 global.__stage9BootstrapReady = (detail: Input) => {
@@ -66,15 +106,142 @@ global.__stage9BootstrapReady = (detail: Input) => {
 }
 global.__stage9AppReady = (detail: Input) => {
   assert(detail.bootstrapReady === true && detail.fontsReady === true, 'Startup root is not ready')
+  if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
   const root = { detail: { ...detail }, pending: false }
   startupRoot = root
   presentStartupIfReady()
   // A remount may outlive the previous native presentation request.
-  return () => { if (startupRoot === root) startupRoot = undefined }
+  return () => {
+    if (startupRoot !== root) return
+    startupRoot = undefined
+    if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
+    usageLifecycleGeneration += 1
+    interruptUsageCommand?.()
+  }
 }
 
 let usageCommandActive = false, usageSequence = 0
+type SamplingStart = { commandId: string; clock: 'android-uptime'; uptimeMs: number; pid: number; memorySampleIntervalMs: number }
+function requireForegroundStartup(operation = 'Usage') {
+  assert(startupReference && startupRoot && AppState.currentState === 'active'
+    && startupReference.runId === native.runId && startupReference.processStartUptimeMs === native.processStartUptimeMs,
+  operation + ' requires a ready foreground app from this launch')
+  return startupReference
+}
+type WarmStart = {
+  commandId: string; sampleId: string; startup: StartupReference; armedAtMs: number
+  initialEvents: number; timer: ReturnType<typeof setTimeout>
+}
+let warmStart: WarmStart | undefined, warmSequence = 0
+function finishWarmStart(sample: WarmStart, result: { error: string } | { presented: Input }) {
+  if (warmStart !== sample) return
+  warmStart = undefined
+  clearTimeout(sample.timer)
+  native.stopWarmStart(sample.commandId)
+  save(warmStartFile, { runId: sample.startup.runId, sampleId: sample.sampleId, commandId: sample.commandId, lifecycle, ...result })
+}
+function observeWarmTransition(sample: WarmStart, state: string) {
+  const events = lifecycle.length - sample.initialEvents
+  if (events === 1 && state === 'background') return
+  if (events !== 2 || state !== 'active') {
+    finishWarmStart(sample, { error: 'Expected one background and one active event' })
+    return
+  }
+  void presentWarmStart(sample)
+}
+async function presentWarmStart(sample: WarmStart) {
+  let reply: Input
+  try {
+    reply = await native.warmPresented(sample.commandId)
+    if (warmStart !== sample) return
+    const startup = requireForegroundStartup('Warm start')
+    assert(startup === sample.startup && reply?.commandId === sample.commandId && reply.pid === startup.pid
+      && reply.clock === startup.clock, 'Warm start resumed a different command or process')
+    checkPresentationTiming(reply, startup.processStartUptimeMs, 'warm start')
+    assert(Number.isSafeInteger(reply.resumeUptimeMs) && sample.armedAtMs <= reply.resumeUptimeMs
+      && reply.resumeUptimeMs <= reply.uptimeMs && reply.uptimeMs - sample.armedAtMs < 30000
+      && reply.uptimeMs - reply.activityElapsedMs <= startup.uptimeMs
+      && Number.isSafeInteger(reply.memorySampleIntervalMs) && reply.memorySampleIntervalMs > 0, 'Invalid warm resume timing')
+    checkMemorySamples(reply.memorySamples, startup.clock, reply.resumeUptimeMs, reply.uptimeMs, 'warm start')
+  } catch (error) {
+    finishWarmStart(sample, { error: String(error) })
+    return
+  }
+  finishWarmStart(sample, { presented: reply })
+}
+async function armWarmStart(input: Input) {
+  assert(native.mode === 'app' && native.packageName === 'com.islemind.stage9' && native.runId !== 'manual',
+    'Warm start requires the offline app and a unique launch')
+  const startup = requireForegroundStartup('Warm start'), root = startupRoot
+  assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'Invalid warm sample ID')
+  assert(!usageCommandActive && !warmStart, 'A measurement is already active')
+  const sampleId = input.sampleId, commandId = 'warm-' + sampleId + '-' + ++warmSequence
+  const before = lifecycle.slice()
+  assert(before[before.length - 1]?.state === 'active', 'Expected a foreground event before arming')
+  assert(typeof native.armWarmStart === 'function' && typeof native.stopWarmStart === 'function'
+    && typeof native.warmPresented === 'function', 'Missing native warm start support')
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    const armed = await Promise.race([native.armWarmStart(commandId), new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Warm start arm timed out')), 30000)
+    })])
+    assert(requireForegroundStartup('Warm start') === startup && root === startupRoot && lifecycle.length === before.length
+      && armed?.commandId === commandId && armed.pid === startup.pid && Number.isSafeInteger(armed.armedAtMs)
+      && armed.armedAtMs >= startup.uptimeMs, 'Warm start changed during preparation')
+    const sample: WarmStart = { commandId, sampleId, startup, initialEvents: before.length, armedAtMs: armed.armedAtMs,
+      timer: setTimeout(() => finishWarmStart(sample, { error: 'Warm start timed out' }), 30000) }
+    warmStart = sample
+    return { runId: startup.runId, sampleId, commandId, armedAtMs: armed.armedAtMs, startupReference: startup, lifecycle: before }
+  } catch (error) {
+    native.stopWarmStart(commandId)
+    throw error
+  } finally { if (timeout !== undefined) clearTimeout(timeout) }
+}
+function checkSamplingStart(start: Input, commandId: string, operation: string, earliest: number, pid?: number): asserts start is SamplingStart {
+  assert(start?.commandId === commandId && start.clock === 'android-uptime'
+    && Number.isSafeInteger(start.pid) && start.pid > 0 && (pid === undefined || start.pid === pid)
+    && Number.isSafeInteger(start.uptimeMs) && start.uptimeMs >= earliest
+    && Number.isSafeInteger(start.memorySampleIntervalMs) && start.memorySampleIntervalMs > 0,
+  'Invalid native ' + operation + ' sampling start')
+}
+function checkUsageQuery(detail: Input) {
+  // The screen keys its snapshot by [runtimeFilter, offset]. A full page and
+  // a matching count alone cannot distinguish page two or a filtered query.
+  const message = 'Expected the first unfiltered all-time Usage overview'
+  assert(detail.activeTab === 'overview' && typeof detail.queryKey === 'string', message)
+  const query: unknown = JSON.parse(detail.queryKey)
+  assert(Array.isArray(query) && query.length === 2 && query[1] === 0, message)
+  const filter: unknown = query[0]
+  assert(filter && typeof filter === 'object' && Object.keys(filter).length === 2
+    && 'includeEstimated' in filter && filter.includeEstimated === false
+    && 'endAt' in filter && typeof filter.endAt === 'number' && Number.isSafeInteger(filter.endAt) && filter.endAt > 0, message)
+}
+function checkMemorySamples(memorySamples: unknown, clock: string, uptimeMs: number, end: number, operation: string) {
+  assert(Array.isArray(memorySamples) && memorySamples.length > 0, 'Missing native ' + operation + ' memory observations')
+  let previous = uptimeMs
+  for (const point of memorySamples) {
+    assert(point?.clock === clock && Number.isSafeInteger(point.atMs) && point.atMs >= previous && point.atMs <= end
+      && Number.isSafeInteger(point.bytes) && point.bytes > 0, 'Invalid native ' + operation + ' memory observation')
+    previous = point.atMs
+  }
+}
+function processObservation(start: SamplingStart, presented: Input, memorySamples: unknown,
+  workload: { usageRecords: number } | { streamEvents: number }) {
+  const { clock, uptimeMs, pid } = start
+  const stream = 'streamEvents' in workload
+  const operation = stream ? 'stream' : 'Usage'
+  assert(presented.commandId === start.commandId && presented.pid === pid && presented.clock === clock
+    && Number.isSafeInteger(presented.uptimeMs) && presented.uptimeMs >= uptimeMs, 'Mismatched native ' + operation + ' presentation')
+  checkMemorySamples(memorySamples, clock, uptimeMs, presented.uptimeMs, operation)
+  return { scenario: stream ? 'stream-refresh' : 'usage-load', pidBefore: pid, pidAfter: presented.pid, workload,
+    start: { clock, atMs: uptimeMs, phase: stream ? 'stream-refresh-start' : 'usage-load-start' },
+    end: { clock, atMs: presented.uptimeMs, phase: stream ? 'stream-last-batch-presented' : 'usage-data-presented' },
+    memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
+    memorySampleIntervalMs: start.memorySampleIntervalMs, memorySamples }
+}
 let usageSample: { id: string; commandId: string; lifecycleGeneration: number; expectedRecords: number; startAtMs: number; memoryBefore: ReturnType<typeof memory>;
+  nativeStart: SamplingStart; startupReference: StartupReference
+  fixture?: { fixtureId: string; seededAt: number }
   resolve(value: Input): void; reject(error: Error): void; commit?: object } | undefined
 global.__stage9UsageCommitted = (detail: Input) => {
   const sample = usageSample
@@ -89,21 +256,32 @@ global.__stage9UsageCommitted = (detail: Input) => {
   } else if (detail.state === 'ready' && detail.pricingState === 'ready') {
     void (async () => {
       try {
-        assert(detail.totalRecords === sample.expectedRecords && Number.isSafeInteger(detail.pageRecords)
-          && detail.pageRecords > 0 && detail.pageRecords <= 100, 'Presented Usage data does not match the fixture')
-        const presented = await native.presented()
+        checkUsageQuery(detail)
+        // Raw rows, deduplicated attempts (including archives) and grouped
+        // requests are distinct. Only the seeded fixture promises one of each.
+        assert(detail.totalRecords === sample.expectedRecords && detail.attemptCount === sample.expectedRecords
+          && detail.pageRecords === Math.min(100, sample.expectedRecords)
+          && Number.isSafeInteger(detail.totalRequests) && detail.totalRequests >= detail.pageRecords
+          && detail.totalRequests <= detail.totalRecords && (!sample.fixture || detail.totalRequests === detail.totalRecords),
+          'Presented Usage data does not match the fixture')
+        const reply = await native.usagePresented(sample.commandId)
         if (!current()) return
-        for (const field of ['uptimeMs', 'activityElapsedMs', 'processElapsedMs']) {
-          assert(Number.isFinite(presented?.[field]) && presented[field] >= 0, `Missing native Usage presentation timing: ${field}`)
-        }
         const endAtMs = performance.now()
+        const { memorySamples, ...presented } = reply ?? {}
+        requireForegroundStartup()
+        checkPresentationTiming(presented, sample.startupReference.processStartUptimeMs, 'Usage')
         assert(Number.isFinite(endAtMs) && endAtMs >= sample.startAtMs, 'Usage observation clock must be finite and monotonic')
         sample.resolve({ schema: 'islemind.native-usage-ui-observation.v1', nativeQualified: false,
-          runId: native.runId, sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
+          runId: sample.startupReference.runId, startupReference: sample.startupReference,
+          sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
           clock: 'hermes-performance-now', startAtMs: sample.startAtMs, endAtMs,
+          androidObservation: processObservation(sample.nativeStart, presented, memorySamples, { usageRecords: detail.totalRecords }),
           startPhase: 'usage-load-start', endPhase: 'usage-data-presented', presented,
-          totalRecords: detail.totalRecords, pageRecords: detail.pageRecords, queryKey: detail.queryKey,
-          fixturePreflightExcluded: true, fixtureVerification: 'all-record-ids-have-stage9-usage-prefix',
+          totalRecords: detail.totalRecords, attemptCount: detail.attemptCount, totalRequests: detail.totalRequests,
+          pageRecords: detail.pageRecords, activeTab: detail.activeTab, queryKey: detail.queryKey,
+          fixturePreflightExcluded: true, ...(sample.fixture
+            ? { ...sample.fixture, fixtureVerification: 'seeded-row-and-request-identities' }
+            : { fixtureVerification: 'all-record-ids-have-stage9-usage-prefix' }),
           lifecycleScope: 'uninterrupted-active-app',
           memoryBefore: sample.memoryBefore, memoryAfter: memory(),
           memoryScope: 'Hermes heap at operation endpoints; does not observe in-operation peaks',
@@ -114,33 +292,70 @@ global.__stage9UsageCommitted = (detail: Input) => {
   return () => { if (current()) sample.commit = undefined }
 }
 
+async function updateUsageFixture(action: 'seed' | 'remove', input: Input) {
+  assert(native.packageName === 'com.islemind.stage9' && native.mode === 'app', 'Usage fixtures require the offline isolated app')
+  requireForegroundStartup()
+  assert(!usageCommandActive, 'A Usage command is already active')
+  const controller = new AbortController()
+  usageCommandActive = true
+  interruptUsageCommand = () => controller.abort()
+  try {
+    const { changeUsageFixture } = require('./native-usage-fixture') as typeof import('./native-usage-fixture')
+    const { usagePortableSnapshotRepository } = require('../src/bootstrap/usageStatisticsRuntime') as typeof import('../src/bootstrap/usageStatisticsRuntime')
+    return await changeUsageFixture(usagePortableSnapshotRepository, action, input, controller.signal)
+  } finally {
+    interruptUsageCommand = undefined
+    usageCommandActive = false
+  }
+}
+
+async function preflightUsageUi(expectedRecords: number, fixtureId?: string) {
+  if (fixtureId !== undefined) {
+    assert(typeof fixtureId === 'string' && /^[a-f0-9]{32}$/.test(fixtureId), 'Invalid Usage fixture ID')
+    const { inspectUsageFixture } = require('./native-usage-fixture') as typeof import('./native-usage-fixture')
+    const { usagePortableSnapshotRepository } = require('../src/bootstrap/usageStatisticsRuntime') as typeof import('../src/bootstrap/usageStatisticsRuntime')
+    const { seededAt } = inspectUsageFixture(await usagePortableSnapshotRepository.load(), { fixtureId, expectedRecords })
+    return { fixtureId, seededAt }
+  }
+  const { createSqliteUsageRecordRepository } = require('../src/modules/diagnostics/adapters/sqliteUsageRecordRepository')
+  const { createExpoSqliteDatabaseProvider } = require('../src/platform/storage/expoSqliteDatabase')
+  const repository = createSqliteUsageRecordRepository(createExpoSqliteDatabaseProvider())
+  const records = await repository.listAll()
+  assert(records.length === expectedRecords && records.every((record: { id: string }) => record.id.startsWith('stage9-usage-')),
+    'Usage observation requires a matching isolated synthetic fixture')
+}
+
 async function collectUsageUi(input: Input) {
   assert(native.mode === 'app', 'Usage UI observation requires the isolated full ExpoRoot')
-  assert(AppState.currentState === 'active', 'Usage UI observation requires the foreground app')
+  const startup = requireForegroundStartup()
   assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'A bounded Usage sample ID is required')
   assert(Number.isSafeInteger(input.expectedRecords) && input.expectedRecords > 0 && input.expectedRecords <= 10000,
     'Usage UI observation needs 1-10000 existing synthetic records')
   assert(!usageCommandActive, 'A Usage UI observation is already active')
   usageCommandActive = true
   const lifecycleGeneration = usageLifecycleGeneration
+  let samplingKey: string | undefined
   let sample: NonNullable<typeof usageSample> | undefined, timeout: ReturnType<typeof setTimeout> | undefined
   try {
-    const { createSqliteUsageRecordRepository } = require('../src/modules/diagnostics/adapters/sqliteUsageRecordRepository')
-    const { createExpoSqliteDatabaseProvider } = require('../src/platform/storage/expoSqliteDatabase')
-    const repository = createSqliteUsageRecordRepository(createExpoSqliteDatabaseProvider())
-    const records = await repository.listAll()
+    const fixture = await preflightUsageUi(input.expectedRecords, input.fixtureId)
     assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during fixture preflight')
-    assert(records.length === input.expectedRecords && records.every((record: { id: string }) => record.id.startsWith('stage9-usage-')),
-      'Usage observation requires a matching isolated synthetic fixture')
     let resolve!: (value: Input) => void, reject!: (error: Error) => void
     const result = new Promise<Input>((yes, no) => { resolve = yes; reject = no })
+    assert(typeof native.startUsageSampling === 'function' && typeof native.usagePresented === 'function'
+      && typeof native.stopUsageSampling === 'function', 'The isolated package lacks native Usage sampling')
+    interruptUsageCommand = () => reject(new Error('Usage observation was interrupted by the app lifecycle'))
+    timeout = setTimeout(() => reject(new Error('Isolated Usage presentation timed out')), 30000)
+    const commandId = `${input.sampleId}-${++usageSequence}`
+    samplingKey = commandId
+    // result can only reject before navigation; include native start in the same timeout and cancellation scope.
+    const nativeStart = await Promise.race([native.startUsageSampling(commandId), result])
+    assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during sampling start')
+    checkSamplingStart(nativeStart, commandId, 'Usage', startup.uptimeMs, startup.pid)
     const startAtMs = performance.now()
     assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
-    sample = { id: input.sampleId as string, commandId: `${input.sampleId}-${++usageSequence}`,
-      lifecycleGeneration, expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
+    sample = { id: input.sampleId as string, commandId, nativeStart, startupReference: startup,
+      lifecycleGeneration, fixture, expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
     usageSample = sample
-    interruptUsageObservation = () => reject(new Error('Usage observation was interrupted by the app lifecycle'))
-    timeout = setTimeout(() => reject(new Error('Isolated Usage presentation timed out')), 30000)
     const { router } = require('expo-router')
     // A distinct attempt key remounts only the staged Usage screen, including
     // after a timeout or a repeated sample ID, without growing the route stack.
@@ -149,8 +364,9 @@ async function collectUsageUi(input: Input) {
   } finally {
     if (timeout !== undefined) clearTimeout(timeout)
     if (usageSample === sample) usageSample = undefined
-    interruptUsageObservation = undefined
+    interruptUsageCommand = undefined
     usageCommandActive = false
+    if (samplingKey !== undefined) native.stopUsageSampling(samplingKey)
   }
 }
 
@@ -167,6 +383,57 @@ let aggregateCapture = false
 let pause: Input | undefined
 let commitNumber = 0
 let ui: ((value: Input | undefined) => void) | undefined
+let streamSequence = 0
+
+async function collectStreamUi({ sampleId }: Input) {
+  const show = ui, { runId, processStartUptimeMs } = native
+  assert(native.packageName === 'com.islemind.stage9' && native.mode === 'bench' && show
+    && !__DEV__ && global.HermesInternal && typeof runId === 'string' && runId.trim() && runId !== 'manual'
+    && Number.isSafeInteger(processStartUptimeMs) && processStartUptimeMs >= 0 && AppState.currentState === 'active',
+  'Stream refresh requires the foreground offline benchmark')
+  assert(!interruptStream, 'A stream measurement is already active')
+  assert(typeof sampleId === 'string' && /^stream-[0-9a-f]{32}-(?:[0-9]|[12][0-9])$/.test(sampleId), 'Invalid stream sample ID')
+  const { createStreamFixture } = require('./native-stream-fixture') as typeof import('./native-stream-fixture')
+  const fixture = createStreamFixture(), commandId = sampleId + '-' + ++streamSequence
+  let fail!: StreamSurface['fail'], ready!: StreamSurface['ready'], failure: Error | undefined
+  const mounted = new Promise<(text: string) => void>(resolve => { ready = resolve })
+  const interrupted = new Promise<never>((_, reject) => {
+    fail = error => { failure ??= error; reject(failure) }
+  })
+  async function observe<T>(pending: Promise<T>): Promise<T> {
+    const value = await Promise.race([pending, interrupted])
+    if (failure) throw failure
+    assert(ui === show && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs
+      && AppState.currentState === 'active', 'Stream measurement lost its foreground process')
+    return value
+  }
+  interruptStream = () => fail(new Error('Stream measurement interrupted'))
+  const timer = setTimeout(() => fail(new Error('Stream presentation timed out')), 30000)
+  let sampling = false
+  try {
+    global.__stage9StreamTextLayout = fixture.onTextLayout
+    show({ stream: { commandId, ready, fail } satisfies StreamSurface })
+    const render = await observe(mounted)
+    // The command-scoped bridge samples the same foreground Window for both workloads.
+    sampling = true
+    const start = await observe<Input>(native.startUsageSampling(commandId))
+    checkSamplingStart(start, commandId, 'stream', processStartUptimeMs)
+    const { streamEvents, ...work } = await observe(fixture.play(render))
+    const { memorySamples, ...presented } = await observe<Input>(native.usagePresented(commandId))
+    checkPresentationTiming(presented, processStartUptimeMs, 'stream')
+    return { schema: 'islemind.native-stream-ui-observation.v1', nativeQualified: false,
+      scope: 'isolated-streaming-message-bubble', runId, processStartUptimeMs, sampleId, commandId, ...work, presented,
+      androidObservation: processObservation(start, presented, memorySamples, { streamEvents }) }
+  } finally {
+    clearTimeout(timer)
+    fixture.dispose()
+    interruptStream = undefined
+    delete global.__stage9StreamTextLayout
+    if (ui === show) show(undefined)
+    if (sampling) native.stopUsageSampling(commandId)
+  }
+}
+
 let pageCommitted: ((value: Input) => void) | undefined
 let pageTrace: Input[] | undefined
 let pageStarted = 0
@@ -404,7 +671,8 @@ async function cleanup() {
 async function paused() {
   const value = pause!
   pause = undefined
-  save(statusFile, { state: 'paused', kind: value.kind, runId: native.runId, at: Date.now() })
+  save(statusFile, { state: 'paused', kind: value.kind, runId: native.runId, at: Date.now(),
+    ...(value.kind === 'background' ? { lifecycle } : {}) })
   if (value.kind !== 'background') await new Promise(() => undefined)
   else {
     const deadline = Date.now() + 90000
@@ -505,11 +773,19 @@ async function prepareStartup() {
 }
 
 async function command(name: string, input: Input) {
+  assert(!warmStart, 'A warm start measurement is already active')
+  if (name === 'stream-ui-observe') return collectStreamUi(input)
+  if (name === 'warm-start-arm') return armWarmStart(input)
+  if (name === 'usage-fixture-seed') return updateUsageFixture('seed', input)
+  if (name === 'usage-fixture-remove') return updateUsageFixture('remove', input)
   if (name === 'usage-ui-observe') return collectUsageUi(input)
   if (name.startsWith('references-')) return require('./native-connection-references-evidence').nativeConnectionReferencesEvidence(name, input)
   if (name.startsWith('scene-')) return require('./native-scene-plans-evidence').nativeScenePlansEvidence(name, input)
   if (name.startsWith('tool-discovery-')) return require('./native-tool-discovery-evidence').nativeToolDiscoveryEvidence(name, input)
-  if (name.startsWith('lifecycle-')) return require('./native-lifecycle-evidence').nativeLifecycleEvidence(name, input)
+  if (name.startsWith('lifecycle-')) {
+    const result = await require('./native-lifecycle-evidence').nativeLifecycleEvidence(name, input)
+    return name === 'lifecycle-inspect' ? { ...result, lifecycle } : result
+  }
   if (name === 'cold-admission-profile') return require('./native-embedding-evidence').collectNativeColdAdmissionProfile(input)
   switch (name) {
     case 'configure': return configure(input)
@@ -538,7 +814,8 @@ async function command(name: string, input: Input) {
 }
 async function loop() {
   let previous = ''
-  save(statusFile, { state: 'ready', runId: native.runId, package: native.packageName, hermes: Boolean(global.HermesInternal), dev: __DEV__, memory: memory() })
+  save(statusFile, { state: 'ready', runId: native.runId, mode: native.mode, processStartUptimeMs: native.processStartUptimeMs,
+    package: native.packageName, hermes: Boolean(global.HermesInternal), dev: __DEV__, memory: memory() })
   while (true) {
     if (commandFile.exists) {
       let input: Input | undefined
@@ -555,15 +832,17 @@ async function loop() {
 
 function TestRoot() {
   const [screen, setScreen] = useState<Input>()
-  useEffect(() => { ui = setScreen; void loop(); return () => { ui = undefined } }, [])
+  useEffect(() => { ui = setScreen; void loop(); return () => { ui = undefined; interruptStream?.() } }, [])
   const { SafeAreaProvider } = require('react-native-safe-area-context')
   const { GestureHandlerRootView } = require('react-native-gesture-handler')
   const { IsleDialogProvider } = require('../src/components/ui/isle')
   const { NativeModelEvidenceScreen } = require('./NativeModelEvidenceScreen')
+  const StreamScreen = screen?.stream && require('./NativeStreamEvidenceScreen').NativeStreamEvidenceScreen
   return <GestureHandlerRootView style={{ flex: 1 }}><SafeAreaProvider><IsleDialogProvider>
     <View style={{ flex: 1, backgroundColor: '#f8fafc', paddingTop: 32 }}>
       <Text style={{ color: '#111827', padding: 12 }}>IsleMind Stage 9 · isolated · offline fixtures</Text>
-      {screen ? <NativeModelEvidenceScreen key={screen.key} {...screen} />
+      {screen?.stream ? <StreamScreen key={screen.stream.commandId} surface={screen.stream} />
+        : screen ? <NativeModelEvidenceScreen key={screen.key} {...screen} />
         : <Text style={{ color: '#111827', padding: 12 }}>Controlled native qualification. No provider traffic.</Text>}
     </View>
   </IsleDialogProvider></SafeAreaProvider></GestureHandlerRootView>
