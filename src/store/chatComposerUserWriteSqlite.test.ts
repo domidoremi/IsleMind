@@ -209,6 +209,46 @@ it.each(['terminal', 'paused', 'cancelled', 'restore'])('ignores an earlier sche
   }
 })
 
+it('does not revisit earlier messages on each text batch after normalizing a generating reply', async () => {
+  const { chat, close } = await openSqliteFixture(false)
+  const streaming = useChatStreamingStore.getState(), store = useChatStore.getState()
+  jest.useFakeTimers()
+  try {
+    let historyReads = 0
+    const history = Array.from({ length: 1000 }, (_, index) => ({
+      get id() { historyReads++; return String(index) },
+      role: 'user' as const, content: 'earlier', status: 'done' as const, timestamp: index,
+    }))
+    useChatStore.setState({ conversations: [{ ...chat, messages: history }] })
+    await store.addMessage(chat.id, {
+      id: 'reply', role: 'assistant', status: 'streaming', content: '', timestamp: 1000,
+      responseLifecycle: { stage: 'generating', startedAt: 1000, stageStartedAt: 1010, history: [] },
+    }, { persist: false })
+    const lifecycle = () => useChatStore.getState().conversations[0].messages.at(-1)?.responseLifecycle
+    streaming.appendContent(chat.id, 'reply', 'first')
+    expect(lifecycle()?.history).toEqual([{ stage: 'generating', startedAt: 1010 }])
+    const initial = lifecycle()
+    historyReads = 0
+    for (let index = 0; index < 25; index++) streaming.appendContent(chat.id, 'reply', 'x'.repeat(40))
+    expect(historyReads).toBe(0)
+    expect(lifecycle()).toBe(initial)
+    expect(streaming.getStreamingText(chat.id, 'reply')).toBe('first' + 'x'.repeat(1000))
+
+    store.transitionMessageLifecycle(chat.id, 'reply', 'generating', { summary: 'Still writing', traceId: 'trace' })
+    expect(lifecycle()?.history.at(-1)).toMatchObject({ startedAt: 1010, summary: 'Still writing', traceId: 'trace' })
+    store.transitionMessageLifecycle(chat.id, 'reply', 'tool_calling')
+    expect(lifecycle()?.stage).toBe('tool_calling')
+    streaming.appendContent(chat.id, 'reply', 'next')
+    expect(lifecycle()?.history.map(entry => entry.stage)).toEqual(['generating', 'tool_calling', 'generating'])
+    await streaming.flushStreamingMessage(chat.id, 'reply')
+    expect((await loadConversationRecord(chat.id))?.messages.at(-1)?.content).toBe('first' + 'x'.repeat(1000) + 'next')
+  } finally {
+    streaming.clearAllStreaming()
+    jest.useRealTimers()
+    close()
+  }
+})
+
 it('checkpoints the reply without moving a newer tool stage back to generating', async () => {
   const { chat, close } = await openSqliteFixture(false)
   const streaming = useChatStreamingStore.getState(), store = useChatStore.getState()
