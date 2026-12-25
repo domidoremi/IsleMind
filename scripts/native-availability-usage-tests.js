@@ -3,6 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
+const { collectUsageBatch } = require('./native-usage-batch')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
 const { instrumentQualificationUsageScreen, instrumentQualificationUsageRoute } = require('./native-availability-qualification')
 
@@ -198,6 +199,116 @@ test('isolated Usage commands seed before timing and restore after a fresh entry
   assert.equal(removed.state, 'removed')
   assert.equal(removed.seededAt, receipt.seededAt)
   assert.deepEqual(structuredClone(store.current), before)
+})
+
+async function batchFixture() {
+  const store = usageStore(), original = structuredClone(store.current), commands = [], events = []
+  let offset = 0
+  const f = await readyFixture({ store, samplingStart: start => ({ ...start, uptimeMs: start.uptimeMs + offset }) })
+  const options = {
+    status: { state: 'ready', runId: f.native.runId, package: f.native.packageName, hermes: true, dev: false },
+    startup: f.writes[0], expectedRecords: 101,
+    record(event) { events.push(structuredClone(event)) },
+    async command(name, args) {
+      commands.push({ name, args })
+      if (name === 'usage-fixture-seed') return structuredClone(await f.change('seed', args))
+      if (name === 'usage-fixture-remove') return structuredClone(await f.change('remove', args))
+      assert.equal(name, 'usage-ui-observe')
+      const observation = f.start(args)
+      await flush()
+      const index = f.starts.length, uptimeMs = 81 + offset + 5 + index
+      f.commit()
+      f.presentations.shift().resolve({ uptimeMs, processElapsedMs: uptimeMs - 70, activityElapsedMs: uptimeMs - 75,
+        memorySamples: [{ clock: 'android-uptime', atMs: 85 + offset, bytes: 1024 * index }] })
+      offset += 100
+      return structuredClone(await observation)
+    },
+  }
+  return { store, original, options, events, commands, f }
+}
+
+test('Usage batch drives the isolated entry 30 times, retains raw samples and restores exactly its seed', async () => {
+  const { store, original, options, events, commands, f } = await batchFixture()
+  const result = await collectUsageBatch(options)
+  assert.equal(result.nativeQualified, false)
+  assert.equal(result.scenario, 'usage-load')
+  assert.deepEqual(result.latency, { count: 30, minMs: 6, maxMs: 35, p50Ms: 20, p95Ms: 34, percentileMethod: 'nearest-rank' })
+  assert.equal(result.maxObservedMemoryBytes, 30720)
+  assert.equal(result.maxUnobservedGapMs, 31)
+  assert.equal(events.length, 33)
+  assert.deepEqual(events[0].fixture, commands[0].args)
+  assert.equal(events[1].receipt.state, 'seeded')
+  assert.equal(events.at(-1).receipt.state, 'removed')
+  assert.equal(new Set(events.slice(2, -1).map(event => event.receipt.sampleId)).size, 30)
+  assert.deepEqual(events[2].receipt.androidObservation.workload, { usageRecords: 101 })
+  assert.deepEqual(commands.at(-1).args, commands[0].args)
+  assert.deepEqual(f.stops, f.starts)
+  assert.deepEqual(structuredClone(store.current), original)
+})
+
+test('Usage batch rejects a stale launch, non-offline package or invalid workload before sending any command', async () => {
+  const { options, commands, events } = await batchFixture()
+  for (const overrides of [{ startup: { ...options.startup, id: 'retired' } },
+    { status: { ...options.status, package: 'com.islemind.stage9.network' } }, { status: undefined },
+    { startup: { ...options.startup, value: { ...options.startup.value, initialErrors: 1 } } },
+    { expectedRecords: 0 }, { expectedRecords: 10001 }]) {
+    await assert.rejects(collectUsageBatch({ ...options, ...overrides }))
+  }
+  assert.deepEqual(commands, [])
+  assert.deepEqual(events, [])
+})
+
+for (const [reason, mutate] of [
+  ['wrong fixture', result => { result.seededAt++ }],
+  ['wrong sample', result => { result.sampleId = 'other' }],
+  ['wrong process', result => { result.startupReference.pid++ }],
+  ['overlapping intervals', result => { result.androidObservation.start.atMs = 81 }],
+  ['missing memory', result => { result.androidObservation.memorySamples = [] }],
+  ['changed sampler', result => { result.androidObservation.memorySampleIntervalMs++ }],
+]) {
+  test('Usage batch retains prior observations, rejects ' + reason + ' and cleans up without replacement samples', async () => {
+    const { store, original, options, events, commands } = await batchFixture()
+    await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
+      const receipt = await options.command(name, args)
+      if (name === 'usage-ui-observe' && commands.length === 3) mutate(receipt)
+      return receipt
+    } }))
+    assert.equal(commands.length, 4)
+    assert.equal(events[2].receipt.androidObservation.memorySamples.length, 1)
+    assert.equal(events[3].stage, events[4].stage)
+    assert.ok(events[4].error)
+    assert.equal(events[5].receipt.state, 'removed')
+    assert.deepEqual(structuredClone(store.current), original)
+  })
+}
+
+test('Usage batch can restore an acknowledged write even when its seed reply is lost', async () => {
+  const { store, original, options, commands, events } = await batchFixture()
+  const lost = new Error('seed reply lost')
+  await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
+    const receipt = await options.command(name, args)
+    if (name === 'usage-fixture-seed') throw lost
+    return receipt
+  } }), error => error === lost)
+  assert.deepEqual(commands.map(item => item.name), ['usage-fixture-seed', 'usage-fixture-remove'])
+  assert.deepEqual(events[0].fixture, commands[1].args)
+  assert.deepEqual(structuredClone(store.current), original)
+})
+
+test('Usage batch keeps both the original observation error and a refused cleanup after a concurrent write', async () => {
+  const { store, options, events } = await batchFixture()
+  const failure = new Error('observation failed')
+  await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
+    if (name === 'usage-ui-observe') {
+      store.current.records[0].id = 'changed-by-another-owner'
+      throw failure
+    }
+    return options.command(name, args)
+  } }), error => error instanceof AggregateError && error.errors[0] === failure && /identity changed/.test(error.errors[1]))
+  assert.equal(events.filter(event => event.error).length, 2)
+  assert.equal(events.at(-1).stage, 'remove')
+  assert.equal(store.writes, 1)
+  assert.equal(store.current.records[0].id, 'changed-by-another-owner')
 })
 
 test('Usage fixture mutations require successful startup and the offline, foreground, mounted full app', async () => {

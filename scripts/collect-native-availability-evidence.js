@@ -16,6 +16,10 @@ const pkg = profile.package, production = 'com.islemind.app'
 const serial = option('--serial'), out = option('--out') && path.resolve(option('--out'))
 const adb = option('--adb'), sdk = process.env.ANDROID_HOME
 assert(serial && /^[a-zA-Z0-9_-]+$/.test(serial) && adb && path.isAbsolute(adb) && out, 'Explicit serial, resolved --adb and --out are required')
+if (option('--mode') === 'usage-batch') {
+  assert(!profile.internet && option('--apk'), 'Usage needs the offline qualification APK for identity verification')
+  assert(!fs.existsSync(out) || fs.readdirSync(out).length === 0, 'Preserve previous results: use an empty Usage output directory')
+}
 fs.mkdirSync(out, { recursive: true })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
@@ -366,15 +370,38 @@ async function qualification() {
   }
 }
 
+function installedIdentity() {
+  const identity = apkIdentity(path.resolve(option('--apk')))
+  const installedPath = shell(`pm path ${pkg}`).replace(/^package:/, '')
+  assert(!installedPath.includes('\n') && installedPath.startsWith('/data/app/'))
+  assert.equal(shell(`sha256sum '${installedPath}'`).split(/\s+/)[0], identity.sha256)
+  return identity
+}
+
+async function usageBatch() {
+  const { collectUsageBatch } = require('./native-usage-batch')
+  environment()
+  installedIdentity()
+  const status = read('stage9-status.json'), startup = read('stage9-result.json')
+  runId = status?.runId
+  const result = await collectUsageBatch({ status, startup, expectedRecords: Number(option('--records', '10000')),
+    command(name, args) {
+      assert.equal(shell(`pidof ${pkg}`), String(startup.value.pid), 'The isolated process changed')
+      return command(name, args)
+    },
+    record(event) {
+      fs.appendFileSync(path.join(out, 'usage-batch.jsonl'), JSON.stringify(event) + '\n')
+    },
+  })
+  save('usage-summary.json', result)
+}
+
 async function lifecycleQualification() {
   // Exercise the real ExpoRoot/bootstrap and bound persistence owners, while
   // never granting this collector access to the production sandbox.
   const productionBefore = publicSnapshot('before-lifecycle')
   const env = environment()
-  const identity = apkIdentity(path.resolve(option('--apk')))
-  const installedPath = shell(`pm path ${pkg}`).replace(/^package:/, '')
-  assert(!installedPath.includes('\n') && installedPath.startsWith('/data/app/'))
-  assert.equal(shell(`sha256sum '${installedPath}'`).split(/\s+/)[0], identity.sha256)
+  const identity = installedIdentity()
   const events = []
   const record = (name, value) => { events.push({ name, value, at: new Date().toISOString() }); save('lifecycle-progress.json', events); return value }
   const launchApp = async name => {
@@ -455,6 +482,7 @@ async function lifecycleQualification() {
 
 async function main() {
   const mode = option('--mode', 'inspect')
+  if (mode === 'usage-batch') { await usageBatch(); return }
   if (mode === 'qualification') { await qualification(); return }
   if (mode === 'lifecycle') { await lifecycleQualification(); return }
   if (mode === 'matrix') assert(!profile.internet, 'The full C4 matrix requires the offline qualification profile')

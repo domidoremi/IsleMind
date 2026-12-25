@@ -1,0 +1,83 @@
+// Host orchestration only. No device launch, install, process stop or production-data access.
+const assert = require('node:assert/strict')
+const { randomBytes } = require('node:crypto')
+const { assertQualificationStartupReady, qualificationProfile } = require('./native-availability-qualification')
+const { measureNativeInterval } = require('./provider-native-performance-measurements')
+const { summarize } = require('./provider-performance-baseline')
+
+function checkFixture(receipt, fixture, state) {
+  assert(receipt?.schema === 'islemind.native-usage-fixture.v1' && receipt.nativeQualified === false
+    && receipt.fixtureId === fixture.fixtureId && receipt.expectedRecords === fixture.expectedRecords
+    && Number.isSafeInteger(receipt.seededAt) && receipt.seededAt > 0 && receipt.state === state,
+  'Mismatched Usage fixture receipt: ' + state)
+}
+
+async function collectUsageBatch({ status, startup, expectedRecords, command, record }) {
+  const runId = status?.runId
+  assert(status?.package === qualificationProfile(false).package && status.state === 'ready'
+    && typeof runId === 'string' && runId.trim() && runId !== 'manual' && status.hermes === true && status.dev === false
+    && startup?.name === 'startup' && startup.id === runId && !startup.error,
+  'Start a fresh offline full app and wait for its startup receipt before collecting Usage')
+  assertQualificationStartupReady(startup.value)
+  assert(Number.isSafeInteger(expectedRecords) && expectedRecords > 0 && expectedRecords <= 10000, 'Expected 1-10000 Usage records')
+  const { clock, pid, uptimeMs, processElapsedMs } = startup.value
+  const startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs: uptimeMs - processElapsedMs }
+  const fixture = { fixtureId: randomBytes(16).toString('hex'), expectedRecords }
+  const samples = 30, metrics = [], errors = []
+  const scope = { schema: 'islemind.native-usage-batch.v1', nativeQualified: false, scenario: 'usage-load',
+    samples, fixture, startupReference }
+  // Preserve the cleanup identity even when a seed commits but its reply is lost.
+  record({ stage: 'begin', ...scope })
+  let stage = 'seed', seed, previousEnd = uptimeMs, sampler
+  function failed(error) {
+    errors.push(error)
+    try { record({ stage, error: String(error) }) } catch (writeError) { errors.push(writeError) }
+  }
+  try {
+    seed = await command('usage-fixture-seed', fixture)
+    record({ stage, receipt: seed })
+    checkFixture(seed, fixture, 'seeded')
+    for (let index = 0; index < samples; index++) {
+      const sampleId = 'usage-' + fixture.fixtureId + '-' + index
+      stage = sampleId
+      const receipt = await command('usage-ui-observe', { ...fixture, sampleId })
+      record({ stage, receipt })
+      assert(receipt?.schema === 'islemind.native-usage-ui-observation.v1' && receipt.nativeQualified === false
+        && receipt.runId === runId && receipt.sampleId === sampleId && receipt.fixtureId === fixture.fixtureId
+        && receipt.seededAt === seed.seededAt && receipt.fixtureVerification === 'seeded-row-and-request-identities'
+        && receipt.totalRecords === expectedRecords && receipt.attemptCount === expectedRecords
+        && receipt.totalRequests === expectedRecords && receipt.pageRecords === Math.min(100, expectedRecords),
+      'Usage receipt does not match this sample and fixture')
+      assert.deepEqual(receipt.startupReference, startupReference, 'Usage launch changed')
+      const observation = receipt.androidObservation
+      assert(observation?.scenario === 'usage-load' && observation.workload?.usageRecords === expectedRecords
+        && observation.pidBefore === pid && observation.start?.clock === clock && observation.start.atMs >= previousEnd
+        && observation.end?.atMs === receipt.presented?.uptimeMs && receipt.presented?.pid === pid,
+      'Wrong or overlapping Android Usage observation')
+      const { memorySampler, memorySampleIntervalMs } = observation
+      assert(typeof memorySampler === 'string' && memorySampler.trim()
+        && Number.isSafeInteger(memorySampleIntervalMs) && memorySampleIntervalMs > 0, 'Missing Usage sampler')
+      sampler ??= { memorySampler, memorySampleIntervalMs }
+      assert.deepEqual({ memorySampler, memorySampleIntervalMs }, sampler, 'Usage sampler changed')
+      metrics.push(measureNativeInterval({ ...observation, runId, sampleId }))
+      previousEnd = observation.end.atMs
+    }
+  } catch (error) { failed(error) }
+  finally {
+    // Only the app's exact snapshot CAS can remove this batch. Never fall back to clearing data.
+    stage = 'remove'
+    try {
+      const removed = await command('usage-fixture-remove', fixture)
+      record({ stage, receipt: removed })
+      checkFixture(removed, fixture, 'removed')
+      if (seed) assert.equal(removed.seededAt, seed.seededAt, 'Usage cleanup changed fixture identity')
+    } catch (error) { failed(error) }
+  }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length) throw new AggregateError(errors, 'Usage collection or cleanup failed: ' + errors.map(String).join('; '))
+  return { ...scope, ...sampler, latency: summarize(metrics.map(value => value.latencyMs)),
+    maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
+    maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)) }
+}
+
+module.exports = { collectUsageBatch }
