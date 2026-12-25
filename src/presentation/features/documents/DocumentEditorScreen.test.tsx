@@ -2420,6 +2420,52 @@ it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('
   }
 })
 
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'].flatMap(acceptAction =>
+  ['documents.revision.generate', 'documents.revision.refreshSource'].map(requestAction => [requestAction, acceptAction] as const),
+))('does not start %s in the same batch as an admitted %s action', async (requestAction, acceptAction) => {
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const accept = retainedPress(view.getByRole('button', { name: acceptAction }))
+    const request = retainedPress(view.getByRole('button', { name: requestAction }))
+    const reads = f.get.mock.calls.length
+    f.get.mockReturnValueOnce(pending.promise)
+    await act(() => {
+      accept()
+      expect(f.get).toHaveBeenCalledTimes(reads + 1)
+      request()
+      expect(f.port.propose).toHaveBeenCalledTimes(1)
+      expect(f.port.readSource).toHaveBeenCalledTimes(1)
+    })
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    await act(() => pending.resolve(f.durable()))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+    expect(view.queryByText('documents.revision.staleProposal')).toBeNull()
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.port.readSource).toHaveBeenCalledTimes(1)
+    if (acceptAction === 'documents.revision.acceptWithSources') {
+      expect(view.getByTestId('document-review-body')).toHaveTextContent('Proposed body')
+      expect(view.getByTestId('document-review-source-0')).toHaveTextContent(f.source.text)
+    }
+    expect(f.get).toHaveBeenCalledTimes(reads + 1)
+    await fireEvent.press(view.getByTestId('document-origin-toggle'))
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: requestAction }))
+    expect(f.port.propose).toHaveBeenCalledTimes(requestAction === 'documents.revision.generate' ? 2 : 1)
+    expect(f.port.readSource).toHaveBeenCalledTimes(requestAction === 'documents.revision.refreshSource' ? 2 : 1)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally {
+    await act(() => pending.resolve(f.durable()))
+    await view.unmount()
+  }
+})
+
 it('does not mark a proposal stale when two accept presses arrive before the editor renders', async () => {
   const f = fixture()
   const pending = deferred<SavedDocument>()
