@@ -96,11 +96,13 @@ test.each(['async', 'sync'])('a %s initialization failure is fail-closed and onl
   else f.createDriver.mockImplementationOnce(() => { throw error })
   await expect(f.lifecycle.start(true)).rejects.toBe(error)
   expect(f.lifecycle.isActive()).toBe(false)
+  expect(f.lifecycle.shouldRetryStart()).toBe(true)
   await f.lifecycle.setForeground(true)
   await f.lifecycle.refresh()
   expect(f.createDriver).toHaveBeenCalledTimes(1)
   await f.lifecycle.start(true)
   expect(f.createDriver).toHaveBeenCalledTimes(2)
+  expect(f.lifecycle.shouldRetryStart()).toBe(false)
   expect(f.driver.start).toHaveBeenCalledTimes(1)
 })
 
@@ -114,6 +116,7 @@ test('an old startup completion cannot deactivate the replacement owner', async 
   oldTick.reject(new Error('old physical tick failed'))
   await expect(oldStart).rejects.toThrow('old physical tick failed')
   expect(f.lifecycle.isActive()).toBe(true)
+  expect(f.lifecycle.shouldRetryStart()).toBe(false)
   expect(f.lifecycle.isForeground()).toBe(false)
 })
 
@@ -355,6 +358,7 @@ test('a reset work failure preserves the error and invalidates even an in-scope 
   reset.reject(error)
   await failure
   expect(f.lifecycle.isActive()).toBe(false)
+  expect(f.lifecycle.shouldRetryStart()).toBe(false)
   await f.lifecycle.setForeground(true)
   await f.lifecycle.refresh()
   expect(f.driver.start).toHaveBeenCalledTimes(1)
@@ -383,6 +387,24 @@ test('re-arm failure is reported separately and cannot replace the successful re
   expect(f.driver.start).toHaveBeenCalledTimes(2)
   await f.lifecycle.start(true)
   expect(f.driver.start).toHaveBeenCalledTimes(3)
+})
+
+test('a pending retry cannot re-arm during reset or survive a failed clear or explicit stop', async () => {
+  const f = fixture(), reset = deferred<void>()
+  f.driver.start.mockRejectedValueOnce(new Error('initial read failed'))
+  await expect(f.lifecycle.start(true)).rejects.toThrow('initial read failed')
+  expect(f.lifecycle.shouldRetryStart()).toBe(true)
+  const clearing = f.lifecycle.withSuspended(() => reset.promise)
+  expect(f.lifecycle.shouldRetryStart()).toBe(false)
+  reset.reject(new Error('clear failed'))
+  await expect(clearing).rejects.toThrow('clear failed')
+  expect(f.lifecycle.shouldRetryStart()).toBe(false)
+  await f.lifecycle.start(true)
+  f.driver.start.mockRejectedValueOnce(new Error('release read failed'))
+  await f.lifecycle.withSuspended(async () => 'cleared')
+  expect(f.lifecycle.shouldRetryStart()).toBe(true)
+  f.lifecycle.stop()
+  expect(f.lifecycle.shouldRetryStart()).toBe(false)
 })
 
 test('a release-time initialization failure is reported without replacing the reset result', async () => {

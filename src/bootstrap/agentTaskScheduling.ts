@@ -124,6 +124,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       unsubscribe ??= dependencies.tasks.subscribe(observeRun)
       return lifecycle.start(foreground)
     },
+    shouldRetryStart: lifecycle.shouldRetryStart,
     setForeground: lifecycle.setForeground,
     refresh: lifecycle.refresh,
     stop() {

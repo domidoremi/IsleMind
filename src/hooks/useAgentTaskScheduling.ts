@@ -11,28 +11,25 @@ export function useAgentTaskScheduling(ready: boolean): void {
     let disposed = false
     let foreground = AppState.currentState === 'active'
     let runtime: AgentTaskScheduling | undefined
-    let starting = false, retryStart = false
+    let starting = false
     const report = (error: unknown) => {
       if (!disposed) reportAgentTaskScheduleFailure(error)
     }
     const startRuntime = async () => {
       if (disposed || !runtime || starting) return
       starting = true
-      retryStart = false
       try { await runtime.start(foreground) }
-      catch (error) {
-        if (!disposed) { retryStart = true; report(error) }
-      } finally { starting = false }
+      catch (error) { report(error) }
+      finally { starting = false }
     }
     const subscription = AppState.addEventListener('change', state => {
       if (disposed) return
       const returning = !foreground && state === 'active'
       foreground = state === 'active'
       if (runtime) {
-        // A failed initial start deliberately leaves the lifecycle inactive.
-        // Only this still-mounted root may re-arm it, on a real foreground
-        // return; duplicate events and pending/settling failures never poll.
-        if (returning && retryStart) void startRuntime()
+        // The lifecycle also owns restarts after a successful data reset.
+        // Retry either failed arm only on a real return, never by polling.
+        if (returning && !starting && runtime.shouldRetryStart()) void startRuntime()
         else void runtime.setForeground(foreground).catch(report)
       }
     })

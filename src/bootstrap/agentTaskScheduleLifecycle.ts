@@ -11,6 +11,8 @@ export interface AgentTaskScheduleLifecycleDependencies {
 }
 
 export interface AgentTaskScheduleLifecycle extends AgentTaskScheduleLifecycleState {
+  /** The mounted root may retry a failed arm, never a stopped owner or failed reset. */
+  shouldRetryStart(): boolean
   start(foreground: boolean): Promise<void>
   setForeground(foreground: boolean): Promise<void>
   refresh(): Promise<void>
@@ -29,15 +31,15 @@ export function createAgentTaskScheduleLifecycle(
 ): AgentTaskScheduleLifecycle {
   let driver: AgentTaskScheduleDriver | undefined
   let initialization: Promise<AgentTaskScheduleDriver> | undefined
-  let active = false
+  let status: 'inactive' | 'active' | 'start-failed' = 'inactive'
   let foreground = false
   let generation = 0
   let suspended = false
   const mutations = new Set<Promise<unknown>>()
 
   const state: AgentTaskScheduleLifecycleState = {
-    isActive: () => active && !suspended,
-    isForeground: () => active && !suspended && foreground,
+    isActive: () => status === 'active' && !suspended,
+    isForeground: () => state.isActive() && foreground,
   }
 
   function current(owner: number): boolean {
@@ -72,7 +74,7 @@ export function createAgentTaskScheduleLifecycle(
       await ready.start(foreground)
     } catch (error) {
       if (owner === generation) {
-        active = false
+        status = 'start-failed'
         generation += 1
         driver?.stop()
       }
@@ -86,7 +88,7 @@ export function createAgentTaskScheduleLifecycle(
   }
 
   async function start(value: boolean): Promise<void> {
-    active = true
+    status = 'active'
     foreground = value
     const owner = ++generation
     if (suspended) return
@@ -106,7 +108,7 @@ export function createAgentTaskScheduleLifecycle(
   }
 
   function stop(): void {
-    active = false
+    status = 'inactive'
     generation += 1
     if (!suspended) driver?.stop()
   }
@@ -143,14 +145,15 @@ export function createAgentTaskScheduleLifecycle(
     } finally {
       suspended = false
       if (!succeeded) {
-        active = false
+        status = 'inactive'
         generation += 1
-      } else if (active) {
+      } else if (status === 'active') {
         try { await arm(generation) }
         catch (error) { report(error) }
       }
     }
   }
 
-  return { ...state, start, setForeground, refresh, stop, withSuspended, trackMutation }
+  return { ...state, shouldRetryStart: () => status === 'start-failed' && !suspended,
+    start, setForeground, refresh, stop, withSuspended, trackMutation }
 }

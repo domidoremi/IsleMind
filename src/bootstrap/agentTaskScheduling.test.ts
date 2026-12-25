@@ -1,10 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
+import { renderHook } from '@testing-library/react-native'
+import { AppState, type AppStateStatus } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
+import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
 import type { AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
-import { createAgentTaskScheduling } from './agentTaskScheduling'
+import * as scheduling from './agentTaskScheduling'
 
 // The composition uses its injected public launcher. These tests execute real
 // plan/claim SQLite owners and driver, not a model, native host or user data.
@@ -90,7 +93,7 @@ function fixture() {
   const timers: { callback: () => void; delayMs: number; cancelled: boolean }[] = []
   const time = { now: firstDueAt - 60_000 }
   let sequence = 0
-  const create = () => createAgentTaskScheduling({ provider, tasks: { get, start, subscribe },
+  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe },
     clock: { now: () => time.now }, ids: { next: prefix => `${prefix}-${++sequence}` }, leaseMs: 100, onError,
     setTimer(callback, delayMs) {
       const timer = { callback, delayMs, cancelled: false }
@@ -279,6 +282,45 @@ test('the reset participant clears the same plan/claim database while suspended 
     expect(f.runs.get(claim.runId)?.status).toBe('running')
     expect(f.start).toHaveBeenCalledTimes(1)
   } finally { await f.close() }
+})
+
+test('the mounted root retries a failed post-clear restart on foreground return and runs the new plan once', async () => {
+  const f = fixture(), failure = new Error('Synthetic read failure after a successful clear')
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  try {
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    change('active')
+    await flush()
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    await expect(f.runtime.withSuspended(async () => {
+      await f.runtime.clearData()
+      f.provider.get.mockRejectedValueOnce(failure)
+      return 'cleared'
+    })).resolves.toBe('cleared')
+    expect(f.onError).toHaveBeenCalledWith(failure)
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    change('active')
+    await flush()
+    expect(f.start).not.toHaveBeenCalled()
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    await root.unmount()
+  } finally {
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
 })
 
 test('stable creation and latest-result inspection share the same single driver and never replay a once task', async () => {

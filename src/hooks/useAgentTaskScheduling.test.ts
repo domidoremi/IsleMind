@@ -9,6 +9,7 @@ function deferred() {
 }
 
 const start = jest.fn<Promise<void>, [boolean]>()
+const shouldRetryStart = jest.fn<boolean, []>()
 const setForeground = jest.fn<Promise<void>, [boolean]>()
 const stop = jest.fn()
 const report = jest.fn()
@@ -38,7 +39,7 @@ new Function('require', 'module', 'exports', 'Promise', transformTypeScriptModul
   if (name === '@/bootstrap/agentTaskScheduleFeedback') return { reportAgentTaskScheduleFailure: report }
   if (name === '@/bootstrap/agentTaskScheduling') {
     load()
-    return { agentTaskScheduling: { start, setForeground, stop } }
+    return { agentTaskScheduling: { start, shouldRetryStart, setForeground, stop } }
   }
   throw new Error(`Unexpected schedule hook dependency: ${name}`)
 }, hookModule, hookModule.exports, { resolve: () => importReady })
@@ -46,6 +47,7 @@ const { useAgentTaskScheduling } = hookModule.exports
 
 beforeEach(() => {
   start.mockReset().mockResolvedValue(undefined)
+  shouldRetryStart.mockReset().mockReturnValue(false)
   setForeground.mockReset().mockResolvedValue(undefined)
   stop.mockReset()
   report.mockReset()
@@ -159,6 +161,7 @@ test('a late startup failure after cleanup does not report into a replacement li
 test('a failed initial start retries only on the next real foreground return, not duplicate active events', async () => {
   const error = new Error('Synthetic initial schedule read failed')
   start.mockRejectedValueOnce(error)
+  shouldRetryStart.mockReturnValueOnce(true)
   await renderHook(() => useAgentTaskScheduling(true))
   expect(report).toHaveBeenCalledTimes(1)
   expect(report).toHaveBeenCalledWith(error)
@@ -177,6 +180,7 @@ test('a failed initial start retries only on the next real foreground return, no
 test('a failed background initialization can retry when the hydrated root first becomes visible', async () => {
   appState.currentState = 'background'
   start.mockRejectedValueOnce(new Error('Synthetic background initialization failed'))
+  shouldRetryStart.mockReturnValueOnce(true)
   await renderHook(() => useAgentTaskScheduling(true))
   await emit('inactive')
   expect(start.mock.calls).toEqual([[false]])
@@ -191,7 +195,9 @@ test('foreground events do not overlap a pending start or replay a start automat
   await emit('background')
   await emit('active')
   expect(start).toHaveBeenCalledTimes(1)
+  expect(setForeground.mock.calls).toEqual([[false], [true]])
   await act(async () => { pending.reject(new Error('Synthetic late startup failure')) })
+  shouldRetryStart.mockReturnValueOnce(true)
   expect(start).toHaveBeenCalledTimes(1)
   expect(report).toHaveBeenCalledTimes(1)
   await emit('background')
@@ -201,6 +207,7 @@ test('foreground events do not overlap a pending start or replay a start automat
 
 test('a failed root cannot restart through its queued foreground callback after unmount', async () => {
   start.mockRejectedValueOnce(new Error('Synthetic failed retired root'))
+  shouldRetryStart.mockReturnValueOnce(true)
   const retired = await renderHook(() => useAgentTaskScheduling(true))
   const callback = [...listeners][0]
   await emit('background')
