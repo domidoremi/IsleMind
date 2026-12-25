@@ -9,7 +9,7 @@ const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
   instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
-  instrumentQualificationUsageRoute } = require('./native-availability-qualification')
+  instrumentQualificationUsageRoute, instrumentQualificationStreamText } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const args = process.argv.slice(2)
@@ -372,6 +372,7 @@ edit('src/hooks/useBootstrap.ts', text => replaceOnce(text,
 edit('app/_layout.tsx', instrumentQualificationStartupRoot)
 edit('src/components/settings/UsageStatisticsScreen.tsx', instrumentQualificationUsageScreen)
 edit('app/settings/usage.tsx', instrumentQualificationUsageRoute)
+edit('src/components/chat/MessageContent.tsx', instrumentQualificationStreamText)
 edit('src/platform/storage/expoSqliteDatabase.ts', text => replaceOnce(text,
   '      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))',
   '      ;(globalThis as any).__stage9SqlRead?.(source)\n      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))'))
@@ -392,6 +393,8 @@ for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-ava
   'scripts/native-usage-fixture.ts', 'scripts/Stage9ProcessSampler.kt', `${javaDir}/Stage9ProcessSampler.kt`, 'src/bootstrap/usageStatisticsRuntime.ts',
   'src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts', 'src/modules/diagnostics/application/usageStatistics.ts',
   'src/components/settings/UsageStatisticsScreen.tsx', 'app/settings/usage.tsx',
+  'scripts/NativeStreamEvidenceScreen.tsx', 'scripts/native-stream-fixture.ts', 'src/modules/providers/providerStreamEventBuffer.ts',
+  'src/components/chat/MessageContent.tsx', 'src/components/chat/MessageBubble.tsx',
   'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'scripts/NativeModelEvidenceScreen.tsx', 'scripts/useNativeModelEvidencePage.ts',
   'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts',

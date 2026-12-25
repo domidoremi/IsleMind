@@ -6,6 +6,7 @@ import { File, Paths } from 'expo-file-system'
 import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValue } from '../src/platform/storage/contracts'
 import type { ProviderModelAvailabilityRepository, ProviderModelObservationInput, ProviderModelScopeIdentity } from '../src/modules/providers/providerModelAvailabilityContracts'
 import type { ProviderModelAvailabilityPort } from '../src/modules/providers/providerModelAvailabilityRuntime'
+import type { StreamSurface } from './native-stream-fixture'
 
 type Input = Record<string, any>
 const native = NativeModules.Stage9
@@ -33,6 +34,7 @@ function memory() {
 }
 let usageLifecycleGeneration = 0
 let interruptUsageCommand: (() => void) | undefined
+let interruptStream: (() => void) | undefined
 let startupReceiptWritten = false
 function failStartup(error: string) {
   if (startupReceiptWritten) return
@@ -43,6 +45,7 @@ AppState.addEventListener('change', state => {
   if (state !== 'active') {
     usageLifecycleGeneration += 1
     interruptUsageCommand?.()
+    interruptStream?.()
     if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
   }
   lifecycle.push(appStateEvent(state)); save(lifecycleFile, lifecycle)
@@ -118,7 +121,7 @@ global.__stage9AppReady = (detail: Input) => {
 }
 
 let usageCommandActive = false, usageSequence = 0
-type UsageStart = { commandId: string; clock: 'android-uptime'; uptimeMs: number; pid: number; memorySampleIntervalMs: number }
+type SamplingStart = { commandId: string; clock: 'android-uptime'; uptimeMs: number; pid: number; memorySampleIntervalMs: number }
 function requireForegroundStartup(operation = 'Usage') {
   assert(startupReference && startupRoot && AppState.currentState === 'active'
     && startupReference.runId === native.runId && startupReference.processStartUptimeMs === native.processStartUptimeMs,
@@ -194,11 +197,12 @@ async function armWarmStart(input: Input) {
     throw error
   } finally { if (timeout !== undefined) clearTimeout(timeout) }
 }
-function checkUsageStart(start: Input, commandId: string, startup: StartupReference): asserts start is UsageStart {
-  assert(start?.commandId === commandId && start.clock === startup.clock && start.pid === startup.pid
-    && Number.isSafeInteger(start.uptimeMs) && start.uptimeMs >= startup.uptimeMs
+function checkSamplingStart(start: Input, commandId: string, operation: string, earliest: number, pid?: number): asserts start is SamplingStart {
+  assert(start?.commandId === commandId && start.clock === 'android-uptime'
+    && Number.isSafeInteger(start.pid) && start.pid > 0 && (pid === undefined || start.pid === pid)
+    && Number.isSafeInteger(start.uptimeMs) && start.uptimeMs >= earliest
     && Number.isSafeInteger(start.memorySampleIntervalMs) && start.memorySampleIntervalMs > 0,
-  'Invalid native Usage sampling start')
+  'Invalid native ' + operation + ' sampling start')
 }
 function checkUsageQuery(detail: Input) {
   // The screen keys its snapshot by [runtimeFilter, offset]. A full page and
@@ -221,20 +225,22 @@ function checkMemorySamples(memorySamples: unknown, clock: string, uptimeMs: num
     previous = point.atMs
   }
 }
-function usageProcessObservation(start: UsageStart, presented: Input, memorySamples: unknown, usageRecords: number) {
+function processObservation(start: SamplingStart, presented: Input, memorySamples: unknown,
+  workload: { usageRecords: number } | { streamEvents: number }) {
   const { clock, uptimeMs, pid } = start
+  const stream = 'streamEvents' in workload
+  const operation = stream ? 'stream' : 'Usage'
   assert(presented.commandId === start.commandId && presented.pid === pid && presented.clock === clock
-    && Number.isSafeInteger(presented.uptimeMs) && presented.uptimeMs >= uptimeMs, 'Mismatched native Usage presentation')
-  checkMemorySamples(memorySamples, clock, uptimeMs, presented.uptimeMs, 'Usage')
-  return { scenario: 'usage-load', pidBefore: pid, pidAfter: presented.pid,
-    workload: { usageRecords },
-    start: { clock, atMs: uptimeMs, phase: 'usage-load-start' },
-    end: { clock, atMs: presented.uptimeMs, phase: 'usage-data-presented' },
+    && Number.isSafeInteger(presented.uptimeMs) && presented.uptimeMs >= uptimeMs, 'Mismatched native ' + operation + ' presentation')
+  checkMemorySamples(memorySamples, clock, uptimeMs, presented.uptimeMs, operation)
+  return { scenario: stream ? 'stream-refresh' : 'usage-load', pidBefore: pid, pidAfter: presented.pid, workload,
+    start: { clock, atMs: uptimeMs, phase: stream ? 'stream-refresh-start' : 'usage-load-start' },
+    end: { clock, atMs: presented.uptimeMs, phase: stream ? 'stream-last-batch-presented' : 'usage-data-presented' },
     memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
     memorySampleIntervalMs: start.memorySampleIntervalMs, memorySamples }
 }
 let usageSample: { id: string; commandId: string; lifecycleGeneration: number; expectedRecords: number; startAtMs: number; memoryBefore: ReturnType<typeof memory>;
-  nativeStart: UsageStart; startupReference: StartupReference
+  nativeStart: SamplingStart; startupReference: StartupReference
   fixture?: { fixtureId: string; seededAt: number }
   resolve(value: Input): void; reject(error: Error): void; commit?: object } | undefined
 global.__stage9UsageCommitted = (detail: Input) => {
@@ -269,7 +275,7 @@ global.__stage9UsageCommitted = (detail: Input) => {
           runId: sample.startupReference.runId, startupReference: sample.startupReference,
           sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
           clock: 'hermes-performance-now', startAtMs: sample.startAtMs, endAtMs,
-          androidObservation: usageProcessObservation(sample.nativeStart, presented, memorySamples, detail.totalRecords),
+          androidObservation: processObservation(sample.nativeStart, presented, memorySamples, { usageRecords: detail.totalRecords }),
           startPhase: 'usage-load-start', endPhase: 'usage-data-presented', presented,
           totalRecords: detail.totalRecords, attemptCount: detail.attemptCount, totalRequests: detail.totalRequests,
           pageRecords: detail.pageRecords, activeTab: detail.activeTab, queryKey: detail.queryKey,
@@ -344,7 +350,7 @@ async function collectUsageUi(input: Input) {
     // result can only reject before navigation; include native start in the same timeout and cancellation scope.
     const nativeStart = await Promise.race([native.startUsageSampling(commandId), result])
     assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during sampling start')
-    checkUsageStart(nativeStart, commandId, startup)
+    checkSamplingStart(nativeStart, commandId, 'Usage', startup.uptimeMs, startup.pid)
     const startAtMs = performance.now()
     assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
     sample = { id: input.sampleId as string, commandId, nativeStart, startupReference: startup,
@@ -377,6 +383,57 @@ let aggregateCapture = false
 let pause: Input | undefined
 let commitNumber = 0
 let ui: ((value: Input | undefined) => void) | undefined
+let streamSequence = 0
+
+async function collectStreamUi({ sampleId }: Input) {
+  const show = ui, { runId, processStartUptimeMs } = native
+  assert(native.packageName === 'com.islemind.stage9' && native.mode === 'bench' && show
+    && !__DEV__ && global.HermesInternal && typeof runId === 'string' && runId.trim() && runId !== 'manual'
+    && Number.isSafeInteger(processStartUptimeMs) && processStartUptimeMs >= 0 && AppState.currentState === 'active',
+  'Stream refresh requires the foreground offline benchmark')
+  assert(!interruptStream, 'A stream measurement is already active')
+  assert(typeof sampleId === 'string' && /^stream-[0-9a-f]{32}-(?:[0-9]|[12][0-9])$/.test(sampleId), 'Invalid stream sample ID')
+  const { createStreamFixture } = require('./native-stream-fixture') as typeof import('./native-stream-fixture')
+  const fixture = createStreamFixture(), commandId = sampleId + '-' + ++streamSequence
+  let fail!: StreamSurface['fail'], ready!: StreamSurface['ready'], failure: Error | undefined
+  const mounted = new Promise<(text: string) => void>(resolve => { ready = resolve })
+  const interrupted = new Promise<never>((_, reject) => {
+    fail = error => { failure ??= error; reject(failure) }
+  })
+  async function observe<T>(pending: Promise<T>): Promise<T> {
+    const value = await Promise.race([pending, interrupted])
+    if (failure) throw failure
+    assert(ui === show && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs
+      && AppState.currentState === 'active', 'Stream measurement lost its foreground process')
+    return value
+  }
+  interruptStream = () => fail(new Error('Stream measurement interrupted'))
+  const timer = setTimeout(() => fail(new Error('Stream presentation timed out')), 30000)
+  let sampling = false
+  try {
+    global.__stage9StreamTextLayout = fixture.onTextLayout
+    show({ stream: { commandId, ready, fail } satisfies StreamSurface })
+    const render = await observe(mounted)
+    // The command-scoped bridge samples the same foreground Window for both workloads.
+    sampling = true
+    const start = await observe<Input>(native.startUsageSampling(commandId))
+    checkSamplingStart(start, commandId, 'stream', processStartUptimeMs)
+    const { streamEvents, ...work } = await observe(fixture.play(render))
+    const { memorySamples, ...presented } = await observe<Input>(native.usagePresented(commandId))
+    checkPresentationTiming(presented, processStartUptimeMs, 'stream')
+    return { schema: 'islemind.native-stream-ui-observation.v1', nativeQualified: false,
+      scope: 'isolated-streaming-message-bubble', runId, processStartUptimeMs, sampleId, commandId, ...work, presented,
+      androidObservation: processObservation(start, presented, memorySamples, { streamEvents }) }
+  } finally {
+    clearTimeout(timer)
+    fixture.dispose()
+    interruptStream = undefined
+    delete global.__stage9StreamTextLayout
+    if (ui === show) show(undefined)
+    if (sampling) native.stopUsageSampling(commandId)
+  }
+}
+
 let pageCommitted: ((value: Input) => void) | undefined
 let pageTrace: Input[] | undefined
 let pageStarted = 0
@@ -717,6 +774,7 @@ async function prepareStartup() {
 
 async function command(name: string, input: Input) {
   assert(!warmStart, 'A warm start measurement is already active')
+  if (name === 'stream-ui-observe') return collectStreamUi(input)
   if (name === 'warm-start-arm') return armWarmStart(input)
   if (name === 'usage-fixture-seed') return updateUsageFixture('seed', input)
   if (name === 'usage-fixture-remove') return updateUsageFixture('remove', input)
@@ -756,7 +814,8 @@ async function command(name: string, input: Input) {
 }
 async function loop() {
   let previous = ''
-  save(statusFile, { state: 'ready', runId: native.runId, package: native.packageName, hermes: Boolean(global.HermesInternal), dev: __DEV__, memory: memory() })
+  save(statusFile, { state: 'ready', runId: native.runId, mode: native.mode, processStartUptimeMs: native.processStartUptimeMs,
+    package: native.packageName, hermes: Boolean(global.HermesInternal), dev: __DEV__, memory: memory() })
   while (true) {
     if (commandFile.exists) {
       let input: Input | undefined
@@ -773,15 +832,17 @@ async function loop() {
 
 function TestRoot() {
   const [screen, setScreen] = useState<Input>()
-  useEffect(() => { ui = setScreen; void loop(); return () => { ui = undefined } }, [])
+  useEffect(() => { ui = setScreen; void loop(); return () => { ui = undefined; interruptStream?.() } }, [])
   const { SafeAreaProvider } = require('react-native-safe-area-context')
   const { GestureHandlerRootView } = require('react-native-gesture-handler')
   const { IsleDialogProvider } = require('../src/components/ui/isle')
   const { NativeModelEvidenceScreen } = require('./NativeModelEvidenceScreen')
+  const StreamScreen = screen?.stream && require('./NativeStreamEvidenceScreen').NativeStreamEvidenceScreen
   return <GestureHandlerRootView style={{ flex: 1 }}><SafeAreaProvider><IsleDialogProvider>
     <View style={{ flex: 1, backgroundColor: '#f8fafc', paddingTop: 32 }}>
       <Text style={{ color: '#111827', padding: 12 }}>IsleMind Stage 9 · isolated · offline fixtures</Text>
-      {screen ? <NativeModelEvidenceScreen key={screen.key} {...screen} />
+      {screen?.stream ? <StreamScreen key={screen.stream.commandId} surface={screen.stream} />
+        : screen ? <NativeModelEvidenceScreen key={screen.key} {...screen} />
         : <Text style={{ color: '#111827', padding: 12 }}>Controlled native qualification. No provider traffic.</Text>}
     </View>
   </IsleDialogProvider></SafeAreaProvider></GestureHandlerRootView>

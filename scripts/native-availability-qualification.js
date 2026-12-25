@@ -201,6 +201,14 @@ function instrumentQualificationUsageScreen(source) {
   return source
 }
 
+function instrumentQualificationStreamText(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const anchor = '          selectable={selectionEnabled}' + newline + '          style={{'
+  assert(source.split(anchor).length === 2 && !source.includes('__stage9StreamTextLayout'),
+    'Expected one uninstrumented native streaming Text')
+  return source.replace(anchor, '          onTextLayout={(globalThis as any).__stage9StreamTextLayout}' + newline + anchor)
+}
+
 function instrumentQualificationUsageRoute(source) {
   const anchor = '<UsageStatisticsScreen initialFilters={initial.filters}'
   assert.equal(source.split(anchor).length, 2, 'Qualification Usage route anchor changed')
@@ -306,5 +314,5 @@ function validateQualificationProbe(receipt) {
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
-  instrumentQualificationUsageScreen, instrumentQualificationUsageRoute,
+  instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }
