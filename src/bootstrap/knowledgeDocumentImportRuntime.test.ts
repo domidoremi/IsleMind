@@ -1,6 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
 import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
+import { readContentUriUtf8 } from '@/platform/native/contentUriReader'
 import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import { ProviderConfigurationConflictError, ProviderContextCapacityError, reportProviderExecutionTarget, type ProviderRuntimeChatRequest } from '@/modules/providers'
 import { importKnowledgeFile, importKnowledgePlainText, type KnowledgeDocumentImportOptions } from './knowledgeDocumentImportRuntime'
@@ -15,6 +16,7 @@ let mockSettings = { embeddingMode: 'local', localEmbeddingModelId: 'reviewed-lo
 jest.mock('react-native', () => ({ Platform: { OS: 'web' } }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
 jest.mock('@/platform/native/browserFilePicker', () => ({ pickBrowserFile: jest.fn() }))
+jest.mock('@/platform/native/contentUriReader', () => ({ readContentUriUtf8: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), getInfoAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8', Base64: 'base64' },
 }))
@@ -46,7 +48,9 @@ beforeEach(() => {
   jest.clearAllMocks()
   jest.mocked(DocumentPicker.getDocumentAsync).mockReset()
   jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
+  jest.mocked(FileSystem.getInfoAsync).mockReset()
   jest.mocked(FileSystem.readAsStringAsync).mockReset()
+  jest.mocked(readContentUriUtf8).mockReset()
   mockImport.mockReset().mockImplementation(async (input: any) => ({ documentId: 'owned-document', title: input.title, chunkCount: 1 }))
   mockInitialize.mockReset().mockResolvedValue([])
   mockSettings = { embeddingMode: 'local', localEmbeddingModelId: 'reviewed-local' } as Settings
@@ -116,16 +120,91 @@ it('imports a browser Markdown file with an empty MIME type through the gesture-
   }
 })
 
-it('ends a native knowledge-file import when metadata lookup is cancelled', async () => {
+function pickNativeText(uri: string, size?: unknown) {
+  // Android's DocumentInfo.size is nullable even though the JS type only marks it optional.
+  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: 'notes.txt', uri, mimeType: 'text/plain', lastModified: 0, size,
+  }] } as DocumentPicker.DocumentPickerResult)
+}
+
+it.each([undefined, null, 0])('uses the untrimmed UTF-8 byte count for native text with picker size %j', async size => {
+  const uri = 'file:///owned-cache/notes.txt'
+  const text = ' 知识 📚\n'
+  pickNativeText(uri, size)
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, uri, isDirectory: false })
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(text)
+  await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
+    .resolves.toMatchObject({ ok: true })
+  expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ size: 13, text: text.trim() }), expect.anything())
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it('keeps a measured file size including the BOM when the native picker size is null', async () => {
+  const uri = 'file:///owned-cache/notes.txt'
+  pickNativeText(uri, null)
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: true, uri, size: 6, isDirectory: false, modificationTime: 0 })
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('知')
+  await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
+    .resolves.toMatchObject({ ok: true })
+  expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ size: 6, text: '知' }), expect.anything())
+})
+
+it.each([-1, 1.25, '0'])('rejects invalid native picker size %j before reading', async size => {
+  pickNativeText('file:///owned-cache/notes.txt', size)
+  await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
+    .rejects.toThrow('Invalid document picker asset size')
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
+})
+
+it('checks newly available metadata on a second native text read admission', async () => {
+  const uri = 'file:///owned-cache/notes.txt'
+  pickNativeText(uri)
+  jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(new Error('Metadata not ready'))
+    .mockResolvedValueOnce({ exists: true, uri, size: MAX_IMPORT_TEXT_FILE_BYTES + 1, isDirectory: false, modificationTime: 0 })
+  await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
+    .resolves.toEqual({ ok: false, message: 'chat.fileTooLarge20' })
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it('does not try the content fallback when native text size is still unknown', async () => {
+  const uri = 'content://synthetic-import/document/notes.txt'
+  pickNativeText(uri)
+  jest.mocked(FileSystem.getInfoAsync).mockRejectedValue(new Error('No size available'))
+  jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Native reader unavailable'))
+  jest.mocked(readContentUriUtf8).mockResolvedValueOnce('Should not be read')
+  await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
+    .rejects.toThrow('error.importReadFailed')
+  expect(readContentUriUtf8).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
+})
+
+it('allows the content fallback once the native file size becomes available', async () => {
+  const uri = 'content://synthetic-import/document/notes.txt'
+  const text = '知'.repeat(1024)
+  pickNativeText(uri)
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: false, uri, isDirectory: false })
+    .mockResolvedValueOnce({ exists: true, uri, size: 3072, isDirectory: false, modificationTime: 0 })
+  jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Native reader unavailable'))
+  jest.mocked(readContentUriUtf8).mockResolvedValueOnce(text)
+  await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
+    .resolves.toMatchObject({ ok: true })
+  expect(readContentUriUtf8).toHaveBeenCalledTimes(1)
+  expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ size: 3072, text }), expect.anything())
+})
+
+it.each(['initial', 'retry'])('ends a native knowledge-file import when the %s metadata lookup is cancelled', async phase => {
   let finishMetadata!: (info: Awaited<ReturnType<typeof FileSystem.getInfoAsync>>) => void
   let enterMetadata!: () => void
   const metadataStarted = new Promise<void>(resolve => { enterMetadata = resolve })
   const metadata = new Promise<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>(resolve => {
     finishMetadata = resolve
   })
-  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
-    name: 'notes.txt', uri: 'file:///documents/notes.txt', mimeType: 'text/plain', lastModified: 0,
-  }] })
+  const uri = 'file:///owned-cache/notes.txt'
+  pickNativeText(uri)
+  if (phase === 'retry') jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: false, uri, isDirectory: false })
   jest.mocked(FileSystem.getInfoAsync).mockImplementationOnce(() => {
     enterMetadata()
     return metadata
@@ -137,10 +216,11 @@ it('ends a native knowledge-file import when metadata lookup is cancelled', asyn
   controller.abort()
 
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-  finishMetadata({ exists: true, uri: 'file:///documents/notes.txt', size: 2, isDirectory: false, modificationTime: 0 })
+  finishMetadata({ exists: true, uri, size: 2, isDirectory: false, modificationTime: 0 })
   await metadata
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
-  expect(mockInitialize).not.toHaveBeenCalled()
+  expect(mockInitialize).toHaveBeenCalledTimes(phase === 'initial' ? 0 : 1)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
   expect(mockImport).not.toHaveBeenCalled()
 })
 

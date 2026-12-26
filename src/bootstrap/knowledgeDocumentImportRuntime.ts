@@ -83,11 +83,11 @@ export async function importKnowledgeFile(
       : asset.mimeType === 'application/pdf' || filename.endsWith('.pdf') ? 'pdf' : undefined
     if (!sourceType) return { ok: false, message: st('contextImport.unsupportedFileType') }
 
-    const resolvedSize = (await assertImportFileSizeByUri(asset.uri, {
+    const resolvedSize = await assertImportFileSizeByUri(asset.uri, {
       size: asset.file?.size ?? asset.size,
       limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
       signal,
-    })) ?? asset.size ?? 0
+    })
     throwIfAborted(signal)
     if (resolveProvider) {
       const resolved = await resolveProvider(signal)
@@ -106,8 +106,10 @@ export async function importKnowledgeFile(
         signal,
       })
       throwIfAborted(signal)
+      // Keep missing metadata unknown until the reader has checked the file and its fallback.
+      const size = resolvedSize || new TextEncoder().encode(text).byteLength
       await importKnowledgeDocumentThroughTarget(
-        { title: asset.name, mimeType: asset.mimeType, size: resolvedSize, text, sourceUri: asset.name },
+        { title: asset.name, mimeType: asset.mimeType, size, text, sourceUri: asset.name },
         provider,
         options,
         lifetime,
@@ -338,11 +340,11 @@ function validatePickerAsset(value: unknown): { uri: string; name: string; mimeT
   if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(mimeType)) {
     throw new Error('Invalid document picker asset MIME type.')
   }
-  const rawSize = candidate.size
-  if (rawSize !== undefined && (!Number.isSafeInteger(rawSize) || (rawSize as number) < 0)) {
+  const rawSize = candidate.size ?? undefined
+  if (rawSize !== undefined && (typeof rawSize !== 'number' || !Number.isSafeInteger(rawSize) || rawSize < 0)) {
     throw new Error('Invalid document picker asset size.')
   }
-  return { uri, name, mimeType, ...(rawSize === undefined ? {} : { size: rawSize as number }),
+  return { uri, name, mimeType, ...(rawSize === undefined ? {} : { size: rawSize }),
     ...(uri.startsWith('blob:') ? { file: candidate.file as Blob } : {}) }
 }
 
