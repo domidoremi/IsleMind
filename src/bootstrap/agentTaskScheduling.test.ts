@@ -764,6 +764,32 @@ test.each(['once', 'daily', 'weekly'] as const)('%s root restart after a post-ad
   } finally { await f.close() }
 })
 
+test('re-arming after a failed acknowledgement immediately runs only the unstarted tail of the batch', async () => {
+  const f = fixture(), failure = new Error('Synthetic acknowledgement write failure')
+  const launch = f.start.getMockImplementation()!
+  try {
+    for (const id of ['plan-a', 'plan-b']) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (...args) => {
+      const accepted = await launch(...args)
+      f.provider.get.mockRejectedValueOnce(failure)
+      return accepted
+    })
+    await expect(f.runtime.start(true)).rejects.toBe(failure)
+    const [uncertain, tail] = await f.rows()
+    expect(uncertain.state).toBe('dispatching')
+    expect(tail.state).toBe('claimed')
+    expect([...f.runs.keys()]).toEqual([uncertain.runId])
+
+    await f.runtime.start(true)
+    expect(await f.rows()).toEqual([uncertain, { ...tail, state: 'accepted' }])
+    f.time.now += 101
+    await f.runtime.refresh()
+    expect((await f.rows()).map(row => row.state)).toEqual(['running', 'running'])
+    expect(f.start.mock.calls.map(([, scheduled]) => scheduled?.runId)).toEqual([uncertain.runId, tail.runId])
+  } finally { await f.close() }
+})
+
 test('feedback observer failure cannot fail durable admission or create a retry loop', async () => {
   const f = fixture()
   try {

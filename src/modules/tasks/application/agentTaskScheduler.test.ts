@@ -577,6 +577,31 @@ describe('agent task scheduler foreground and late results', () => {
     expect(h.claims.claimDue).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('yields later claims despite a failed release (read also failed: %s)', async readFailed => {
+    const h = harness(), controller = new AbortController()
+    const readError = new Error('interrupted read'), releaseError = new Error('failed lease write')
+    h.claims.seed('claimed')
+    for (const state of ['accepted', 'dispatching', 'claimed'] as const) {
+      h.claims.seed(state, { id: state, planId: 'plan-' + state, runId: 'run-' + state })
+    }
+    h.read.mockImplementationOnce(async () => {
+      controller.abort()
+      if (readFailed) throw readError
+      return null
+    })
+    h.claims.compareAndSet.mockRejectedValueOnce(releaseError)
+    const tick = h.scheduler.tick({ signal: controller.signal })
+    if (readFailed) await expect(tick).rejects.toMatchObject({ name: 'AggregateError', errors: [readError, releaseError] })
+    else await expect(tick).rejects.toBe(releaseError)
+    expect(h.claims.current('claimed').leaseUntil).toBe(0)
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', leaseUntil: h.environment.now + 1000 })
+    for (const state of ['accepted', 'dispatching'] as const) {
+      expect(h.claims.current(state)).toMatchObject({ state, leaseUntil: h.environment.now + 1000 })
+    }
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.claimDue).not.toHaveBeenCalled()
+  })
+
   it('leaves a reclaimed lease intact and still releases the remaining unstarted claims', async () => {
     const h = harness(), controller = new AbortController()
     h.claims.seed('claimed')

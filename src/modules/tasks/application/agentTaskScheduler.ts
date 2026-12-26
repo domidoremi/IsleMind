@@ -310,6 +310,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
 
         async function processBatch(batch: readonly AgentTaskSchedulerClaim[], recovery: boolean) {
           const limit = Math.min(batch.length, batchSize)
+          const errors: unknown[] = []
           let next = 0
           let stop = blocked(signal)
           try {
@@ -325,15 +326,20 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
               else await observe(claim, snapshot)
               stop = blocked(signal) ?? stop
             }
-          } finally {
-            // A foreground return need not wait for the entire batch's lease.
-            // Do not change admitted or uncertain runs, even on cancellation.
-            if (stop || blocked(signal)) {
-              for (const claim of batch.slice(next, limit)) {
-                if (claim.state === 'claimed') await releaseUnstarted(claim)
-              }
-            }
+          } catch (error) {
+            errors.push(error)
           }
+          // An interrupted batch must not hold unrelated work until expiry.
+          // Each untouched claim has its own lease; one failed write cannot
+          // prevent the others from yielding or hide the original failure.
+          for (; next < limit; next++) {
+            const claim = batch[next]
+            if (claim.state !== 'claimed') continue
+            try { await releaseUnstarted(claim) }
+            catch (error) { errors.push(error) }
+          }
+          if (errors.length === 1) throw errors[0]
+          if (errors.length > 1) throw new AggregateError(errors, 'Multiple scheduled task batch errors.')
           return stop
         }
 
