@@ -117,6 +117,13 @@ function assertAbsentProcess(before) {
   assert.equal(before, 'status=1', 'Cold launch requires an absent offline process')
 }
 
+function assertColdLaunch(launch) {
+  assert.equal(typeof launch, 'string', 'Missing Android launch result')
+  const markers = launch.split('\n').map(line => line.trim()).filter(line => /^(Status|LaunchState):/.test(line))
+  assert(markers.includes('Status: ok') && markers.every(line => line === 'Status: ok' || line === 'LaunchState: COLD'),
+    'Expected a successful cold Android launch')
+}
+
 function coldPresentation({ runId, receipt }) {
   assert(receipt?.id === runId && receipt.name === 'startup' && !receipt.error, 'Missing successful cold launch receipt')
   const value = receipt.value
@@ -142,10 +149,7 @@ function coldPresentation({ runId, receipt }) {
 function validateColdObservation(raw, { history, usage }) {
   assertColdRunId(raw.runId)
   assertAbsentProcess(raw.before)
-  assert.equal(typeof raw.launch, 'string', 'Missing Android launch result')
-  const markers = raw.launch.split('\n').map(line => line.trim()).filter(line => /^(Status|LaunchState):/.test(line))
-  assert(markers.includes('Status: ok') && markers.every(line => line === 'Status: ok' || line === 'LaunchState: COLD'),
-    'Expected a successful cold Android launch')
+  assertColdLaunch(raw.launch)
   const { summary: { sample }, startupReference, activityStart } = coldPresentation(raw)
   sample.workload = validateStartupWorkload(raw, historyFixture(history), usageFixture(usage), startupReference)
   return { sample, startupReference, activityStart }
@@ -160,6 +164,7 @@ async function collectColdStartup({ runId, shell, waitForStartup, record, histor
   const before = shell(`pidof ${pkg} 2>&1; echo status=$?`)
   assertAbsentProcess(before)
   const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId} --es stage9StartupPss 1`)
+  assertColdLaunch(launch)
   const receipt = await waitForStartup(runId)
   const raw = { runId, before, launch, receipt }
   record(raw)

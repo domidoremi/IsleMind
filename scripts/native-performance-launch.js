@@ -72,17 +72,6 @@ function checkOperation(raw, key, cold, previous, context) {
     usage: raw.usage, sequence: 0, previousEnd: previous.end.atMs })
   assert.equal(attempt, 1, 'Expected the first operation of this type since cold start')
   assert.deepEqual(receipt.presented.display, cold.display, 'Operation display changed')
-  if (!stream) {
-    assert(receipt.scope === 'actual-usage-page-on-isolated-package' && receipt.activeTab === 'overview'
-      && receipt.pricingState === 'ready' && receipt.fixturePreflightExcluded === true && receipt.hermes === true && receipt.dev === false
-      && receipt.lifecycleScope === 'uninterrupted-active-app', 'Missing foreground Usage overview presentation')
-    const query = JSON.parse(receipt.queryKey)
-    assert(Number.isSafeInteger(query?.[0]?.endAt) && query[0].endAt > 0, 'Missing Usage overview interval')
-    assert.deepEqual(query, [{ endAt: query[0].endAt, includeEstimated: false }, 0], 'Expected unfiltered first Usage page')
-    // The fixture's newest request starts 10 ms before seededAt. SQLite
-    // excludes a request starting exactly at the end of the queried range.
-    assert(query[0].endAt > raw.usage.seededAt - 10, 'Usage overview excludes the newest seeded request')
-  }
   return sample
 }
 

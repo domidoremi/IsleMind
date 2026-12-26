@@ -243,7 +243,7 @@ async function batchFixture({ chat, historyStore, store = usageStore() } = {}) {
       const observation = f.start(args)
       await Promise.race([observation, flush()])
       const index = f.starts.length, uptimeMs = 81 + offset + 5 + index
-      f.commit()
+      f.commit({ queryKey: JSON.stringify([{ ...overviewFilter, endAt: store.current.records[0].completedAt }, 0]) })
       f.presentations.shift().resolve({ uptimeMs, processElapsedMs: uptimeMs - 70, activityElapsedMs: uptimeMs - 75,
         memorySamples: [{ clock: 'android-uptime', atMs: 85 + offset, bytes: 1024 * index }] })
       offset += 100
@@ -458,6 +458,11 @@ for (const [reason, mutate] of [
   ['wrong sample', result => { result.sampleId = 'other' }],
   ['wrong process', result => { result.startupReference.pid++ }],
   ['missing font proof', result => { delete result.startupReference.fontsLoaded }],
+  ['missing foreground proof', result => { delete result.lifecycleScope }],
+  ['interrupted foreground', result => { result.lifecycleScope = 'interrupted' }],
+  ['unfinished pricing', result => { result.pricingState = 'loading' }],
+  ['another overview page', result => { result.queryKey = JSON.stringify([{ ...overviewFilter, endAt: result.seededAt }, 100]) }],
+  ['excluded newest request', result => { result.queryKey = JSON.stringify([{ ...overviewFilter, endAt: result.seededAt - 10 }, 0]) }],
   ['another sample presentation', result => { result.presented.commandId = 'old-2' }],
   ['restarted attempt counter', result => { result.presented.commandId = result.sampleId + '-1' }],
   ['different presentation clock', result => { result.presented.clock = 'hermes-performance-now' }],

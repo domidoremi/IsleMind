@@ -375,7 +375,7 @@ function coldHost(receipt, options = {}) {
       switch (cmd) {
         case 'run-as com.islemind.stage9 pwd': return '/data/user/0/com.islemind.stage9'
         case 'pidof com.islemind.stage9 2>&1; echo status=$?': return options.before ?? 'status=1'
-        case 'am start -W -n com.islemind.stage9/.MainActivity --es stage9Mode app --es stage9RunId synthetic-startup --es stage9StartupPss 1': return 'Status: ok'
+        case 'am start -W -n com.islemind.stage9/.MainActivity --es stage9Mode app --es stage9RunId synthetic-startup --es stage9StartupPss 1': return options.launch ?? 'Status: ok'
         case 'pidof com.islemind.stage9': return options.pid ?? '42'
         case 'dumpsys activity activities | grep mResumedActivity': return options.resumed ?? 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
         default: throw new Error('Unexpected device command: ' + cmd)
@@ -649,6 +649,19 @@ test('cold launch never stops an existing process or treats a failed probe as ab
     await assert.rejects(host.collect(), /absent offline process/)
     assert.equal(host.commands.some(cmd => cmd.startsWith('am ')), false)
   }
+})
+
+test('standalone collection rejects a failed or non-cold Android launch even with a valid startup receipt', async () => {
+  const receipt = await coldReceipt()
+  for (const launch of ['', 'LaunchState: COLD', 'Status: timeout', 'Status: ok\nLaunchState: WARM',
+    'Status: ok\nLaunchState: HOT', 'Status: ok\nLaunchState: COLD\nStatus: timeout']) {
+    const host = coldHost(receipt, { launch })
+    await assert.rejects(host.collect(), /successful cold Android launch/)
+    assert.equal(host.raw.length, 0)
+    assert.match(host.commands.at(-1), /^am start /)
+  }
+  const accepted = coldHost(receipt, { launch: 'Status: ok\r\nLaunchState: COLD' })
+  assert.equal((await accepted.collect()).sample.scenario, 'cold-start')
 })
 
 test('cold observations reject stale roots, changed foreground/PID and invalid or missing sample points', async () => {

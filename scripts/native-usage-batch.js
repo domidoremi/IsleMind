@@ -32,6 +32,15 @@ function checkUsageObservation(receipt, { sampleId, startupReference, activitySt
     && receipt.totalRequests === expectedRecords && receipt.pageRecords === Math.min(100, expectedRecords),
   'Usage receipt does not match this sample and fixture')
   assert.deepEqual(receipt.startupReference, startupReference, 'Usage launch changed')
+  assert(receipt.scope === 'actual-usage-page-on-isolated-package' && receipt.activeTab === 'overview'
+    && receipt.pricingState === 'ready' && receipt.fixturePreflightExcluded === true && receipt.hermes === true && receipt.dev === false
+    && receipt.lifecycleScope === 'uninterrupted-active-app', 'Missing foreground Usage overview presentation')
+  const query = JSON.parse(receipt.queryKey)
+  assert(Number.isSafeInteger(query?.[0]?.endAt) && query[0].endAt > 0, 'Missing Usage overview interval')
+  assert.deepEqual(query, [{ endAt: query[0].endAt, includeEstimated: false }, 0], 'Expected unfiltered first Usage page')
+  // The fixture's newest request starts 10 ms before seededAt. SQLite
+  // excludes a request starting exactly at the end of the queried range.
+  assert(query[0].endAt > usage.seededAt - 10, 'Usage overview excludes the newest seeded request')
   const { presented, androidObservation: observation } = receipt
   const commandId = presented?.commandId
   const attempt = typeof commandId === 'string' && Number(commandId.slice(sampleId.length + 1))
