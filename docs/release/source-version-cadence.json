@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.381",
-  "sourceAndroidVersionCode": 506,
-  "includedThroughCommit": "b435c9f9309ab05052ed94afe33e7770d6a5b7a2",
+  "sourceVersion": "1.1.382",
+  "sourceAndroidVersionCode": 507,
+  "includedThroughCommit": "fdbc9efb214606609b2a37fd344392ba5883a643",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.380",
-    "previousVersionCommit": "cca9c626ef3bdf74578a9d312436910dcdf3558c",
-    "previousIncludedThroughCommit": "4331b05a059e25102b1333a27403e6a7edc789be",
+    "previousVersion": "1.1.381",
+    "previousVersionCommit": "b50e39db54eaeded539d9d9e29c1f66d9a3a5cfc",
+    "previousIncludedThroughCommit": "b435c9f9309ab05052ed94afe33e7770d6a5b7a2",
     "verifiedLatestPushes": [
-      "8d25807bca3d199d1afad22b8d2159033f8e2286",
-      "ab9453c3a03a51f4a5cbe422623baa7c87ddee14",
-      "6252594dcd9671e646015cd29878241d42987e80",
-      "b435c9f9309ab05052ed94afe33e7770d6a5b7a2"
+      "be834e28ae602a23e5e7c43316f5afca834a16c5",
+      "fdbc9efb214606609b2a37fd344392ba5883a643"
     ],
-    "checkpointReason": "知识库导入中断后，核对文档身份和保留的片段再提示重建索引，避免重复导入已保存的正文。知识管理及 SQLite 集成回归 564 项、同期计划任务回归 383 项、原生启动和用量采样宿主脚本及用量 SQLite 54 项通过；类型、三语占位符、布局、体验兼容和架构检查通过。真机文件选择、在线向量模型和系统后台调度还没验证；不发包、不部署。"
+    "checkpointReason": "清除用量后让保留的统计、请求详情与连接用量同步更新，撤销旧确认和未交给系统的导出；同时纳入本机数据清理重试后的定时调度恢复。用量与路由 267 项、调度 87 项、用量原生宿主 93 项、三语资源、类型、布局、兼容和架构检查通过。真机多层返回、系统剪贴板和分享还没验证；仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
