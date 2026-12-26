@@ -17,6 +17,7 @@ export interface ChatWorkspaceReviewViewState {
 
 export type ChatWorkspaceReviewControllerOutcome =
   | { readonly status: 'ready'; readonly state: ChatWorkspaceReviewViewState }
+  | Extract<ChatWorkspaceReviewMutationOutcome, { status: 'capacity_reached' }>
   | {
       readonly status: 'updated'
       readonly operation: 'approved' | 'dismissed' | 'private_memory_cleared'
@@ -150,6 +151,9 @@ export function createChatWorkspaceReviewController(
 function mapMutationOutcome(
   outcome: ChatWorkspaceReviewMutationOutcome,
 ): ChatWorkspaceReviewControllerOutcome {
+  if (outcome.status === 'capacity_reached') {
+    return Object.freeze({ status: 'capacity_reached', kind: outcome.kind })
+  }
   if (outcome.status === 'updated') {
     return Object.freeze({
       status: 'updated',

@@ -14,21 +14,23 @@ function checkFixture(receipt, fixture, state) {
 
 async function collectUsageBatch({ status, startup, expectedRecords, command, record }) {
   const runId = status?.runId
-  assert(status?.package === qualificationProfile(false).package && status.state === 'ready'
+  assert(status?.package === qualificationProfile(false).package && status.state === 'ready' && status.mode === 'app'
     && typeof runId === 'string' && runId.trim() && runId !== 'manual' && status.hermes === true && status.dev === false
     && startup?.name === 'startup' && startup.id === runId && !startup.error,
   'Start a fresh offline full app and wait for its startup receipt before collecting Usage')
   assertQualificationStartupReady(startup.value)
   assert(Number.isSafeInteger(expectedRecords) && expectedRecords > 0 && expectedRecords <= 10000, 'Expected 1-10000 Usage records')
-  const { clock, pid, uptimeMs, processElapsedMs } = startup.value
-  const startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs: uptimeMs - processElapsedMs }
+  const { clock, pid, uptimeMs, processElapsedMs, activityElapsedMs, fontsLoaded } = startup.value
+  const startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs: uptimeMs - processElapsedMs, fontsLoaded }
+  assert.equal(status.processStartUptimeMs, startupReference.processStartUptimeMs, 'Usage status and startup processes differ')
+  const activityStart = uptimeMs - activityElapsedMs
   const fixture = { fixtureId: randomBytes(16).toString('hex'), expectedRecords }
   const samples = 30, metrics = [], errors = []
   const scope = { schema: 'islemind.native-usage-batch.v1', nativeQualified: false, scenario: 'usage-load',
     samples, fixture, startupReference }
   // Preserve the cleanup identity even when a seed commits but its reply is lost.
   record({ stage: 'begin', ...scope })
-  let stage = 'seed', seed, previousEnd = uptimeMs
+  let stage = 'seed', seed, previousEnd = uptimeMs, sequence = 0
   function failed(error) {
     errors.push(error)
     try { record({ stage, error: String(error) }) } catch (writeError) { errors.push(writeError) }
@@ -49,15 +51,24 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
         && receipt.totalRequests === expectedRecords && receipt.pageRecords === Math.min(100, expectedRecords),
       'Usage receipt does not match this sample and fixture')
       assert.deepEqual(receipt.startupReference, startupReference, 'Usage launch changed')
-      const observation = receipt.androidObservation
+      const { presented, androidObservation: observation } = receipt
+      const commandId = presented?.commandId
+      const attempt = typeof commandId === 'string' && Number(commandId.slice(sampleId.length + 1))
+      assert(Number.isSafeInteger(attempt) && attempt > sequence && commandId === sampleId + '-' + attempt,
+        'Usage presentation does not match this attempt')
       assert(observation?.scenario === 'usage-load' && observation.workload?.usageRecords === expectedRecords
         && observation.pidBefore === pid && observation.start?.clock === clock && observation.start.atMs >= previousEnd
-        && observation.end?.atMs === receipt.presented?.uptimeMs && receipt.presented?.pid === pid,
+        && observation.end?.atMs === presented.uptimeMs && presented.pid === pid && presented.clock === clock
+        && presented.processElapsedMs === presented.uptimeMs - startupReference.processStartUptimeMs,
       'Wrong or overlapping Android Usage observation')
+      // Android can recreate the Activity between commands without changing the PID.
+      assert(presented.activityElapsedMs === presented.uptimeMs - activityStart
+        && presented.uptimeMs - observation.start.atMs < 30000, 'Usage Activity changed or sampler expired')
       const { memorySampler, memorySampleIntervalMs } = observation
       assert.deepEqual({ memorySampler, memorySampleIntervalMs }, androidPss, 'Unexpected Usage PSS sampler')
       metrics.push(measureNativeInterval({ ...observation, runId, sampleId }))
       previousEnd = observation.end.atMs
+      sequence = attempt
     }
   } catch (error) { failed(error) }
   finally {

@@ -13,6 +13,8 @@ export interface AgentTaskScheduleLifecycleDependencies {
 export interface AgentTaskScheduleLifecycle extends AgentTaskScheduleLifecycleState {
   /** The mounted root may retry a failed arm, never a stopped owner or failed reset. */
   shouldRetryStart(): boolean
+  /** A late module load must not restore admission after a partial clear. */
+  hasFailedReset(): boolean
   /** A foreground worker failed after startup. Inspection must not arm an owner. */
   hasFailedObservation(): boolean
   start(foreground: boolean): Promise<void>
@@ -33,7 +35,7 @@ export function createAgentTaskScheduleLifecycle(
 ): AgentTaskScheduleLifecycle {
   let driver: AgentTaskScheduleDriver | undefined
   let initialization: Promise<AgentTaskScheduleDriver> | undefined
-  let status: 'inactive' | 'active' | 'start-failed' = 'inactive'
+  let status: 'inactive' | 'active' | 'start-failed' | 'reset-failed' = 'inactive'
   let foreground = false
   let generation = 0
   let suspended = false
@@ -147,7 +149,7 @@ export function createAgentTaskScheduleLifecycle(
     } finally {
       suspended = false
       if (!succeeded) {
-        status = 'inactive'
+        status = 'reset-failed'
         generation += 1
       } else if (status === 'active') {
         try { await arm(generation) }
@@ -157,6 +159,7 @@ export function createAgentTaskScheduleLifecycle(
   }
 
   return { ...state, shouldRetryStart: () => status === 'start-failed' && !suspended,
+    hasFailedReset: () => status === 'reset-failed',
     hasFailedObservation: () => state.isForeground() && driver?.getSnapshot().phase === 'failed',
     start, setForeground, refresh, stop, withSuspended, trackMutation }
 }

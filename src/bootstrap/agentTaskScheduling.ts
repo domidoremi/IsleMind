@@ -135,6 +135,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       return lifecycle.start(foreground)
     },
     shouldRetryStart: lifecycle.shouldRetryStart,
+    hasFailedReset: lifecycle.hasFailedReset,
     async setForeground(value: boolean) {
       try { await lifecycle.setForeground(value) }
       catch (error) {

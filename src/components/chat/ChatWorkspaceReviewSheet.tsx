@@ -1,6 +1,6 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import { StyleSheet, View, useWindowDimensions } from 'react-native'
-import { ScrollView } from '@/components/ui/AppScrollView'
+import { FlatList } from '@/components/ui/AppScrollView'
 import { Modal } from '@/components/ui/AppModal'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
@@ -75,6 +75,7 @@ export interface ChatWorkspaceReviewSheetProps {
   loading: boolean
   busyAction: ChatWorkspaceReviewBusyAction | null
   error: string | null
+  capacityNotice?: string
   projection: ChatWorkspaceReviewProjection | null
   confirmation: ChatWorkspaceReviewConfirmationRequest | null
   labels: ChatWorkspaceReviewLabels
@@ -92,6 +93,7 @@ export function ChatWorkspaceReviewSheet({
   loading,
   busyAction,
   error,
+  capacityNotice,
   projection,
   confirmation,
   labels,
@@ -110,6 +112,7 @@ export function ChatWorkspaceReviewSheet({
   const presentation = projection ? presentChatWorkspaceReview(projection) : null
   const controlsBusy = loading || busyAction !== null
   const mutationsDisabled = controlsBusy || error !== null
+  const noticeTone = error ? colors.ui.tone.danger : colors.ui.tone.warning
   const compact = width < 440
   const sheetWidth = Math.min(640, width)
   const listMaxHeight = Math.min(360, Math.max(152, height - 430))
@@ -212,15 +215,15 @@ export function ChatWorkspaceReviewSheet({
               </View>
             ) : null}
 
-            {error ? (
+            {error || capacityNotice ? (
               <View
                 accessibilityRole="alert"
-                style={[styles.notice, { backgroundColor: colors.ui.tone.danger.background, borderColor: colors.ui.tone.danger.border, borderWidth }]}
+                style={[styles.notice, { backgroundColor: noticeTone.background, borderColor: noticeTone.border, borderWidth }]}
               >
-                <AppIcon name="warning" color={colors.ui.tone.danger.foreground} size={16} strokeWidth={appIconStroke.strong} />
+                <AppIcon name="warning" color={noticeTone.foreground} size={16} strokeWidth={appIconStroke.strong} />
                 <View style={styles.noticeCopy}>
-                  <Text style={[styles.noticeTitle, { color: colors.ui.tone.danger.foreground }]}>{labels.errorTitle}</Text>
-                  <Text numberOfLines={3} style={[styles.noticeDescription, { color: colors.ui.tone.danger.foreground }]}>{error}</Text>
+                  {error ? <Text style={[styles.noticeTitle, { color: noticeTone.foreground }]}>{labels.errorTitle}</Text> : null}
+                  <Text style={[styles.noticeDescription, { color: noticeTone.foreground }]}>{error ?? capacityNotice}</Text>
                 </View>
               </View>
             ) : null}
@@ -242,15 +245,16 @@ export function ChatWorkspaceReviewSheet({
                 </View>
 
                 {presentation.writebacks.length > 0 ? (
-                  <ScrollView
+                  <FlatList
+                    testID="chat-workspace-review-list"
                     accessibilityRole="list"
-                    style={{ maxHeight: listMaxHeight }}
-                    contentContainerStyle={styles.listContent}
+                    accessibilityLabel={labels.pendingListTitle}
+                    data={presentation.writebacks}
+                    keyExtractor={writeback => writeback.id}
+                    style={{ maxHeight: listMaxHeight, flexGrow: 0 }}
                     showsVerticalScrollIndicator={presentation.writebacks.length > 4}
-                  >
-                    {presentation.writebacks.map((writeback, index) => (
+                    renderItem={({ item: writeback, index }) => (
                       <ReviewWritebackRow
-                        key={`${writeback.id}:${index}`}
                         writeback={writeback}
                         position={index + 1}
                         total={presentation.pendingWritebackCount}
@@ -262,8 +266,8 @@ export function ChatWorkspaceReviewSheet({
                         onApprove={() => requestApproval(writeback)}
                         onDismiss={() => onRequestConfirmation({ kind: 'dismiss-writeback', writebackId: writeback.id })}
                       />
-                    ))}
-                  </ScrollView>
+                    )}
+                  />
                 ) : (
                   <View style={styles.emptyState}>
                     <AppIcon name="check" color={colors.ui.tone.success.foreground} size={18} strokeWidth={appIconStroke.strong} />
@@ -373,14 +377,6 @@ function ReviewWritebackRow({
 
   return (
     <View
-      accessible
-      accessibilityLabel={labels.formatWritebackAccessibilityLabel({
-        position,
-        total,
-        status: writeback.status,
-        reviewUnitCount: writeback.reviewUnitCount,
-        kindCounts: writeback.kindCounts,
-      })}
       style={[
         styles.writebackRow,
         compact && styles.writebackRowCompact,
@@ -388,7 +384,17 @@ function ReviewWritebackRow({
       ]}
       testID={`chat-workspace-review-row-${position}`}
     >
-      <View style={styles.writebackCopy}>
+      <View
+        style={!compact && styles.writebackCopy}
+        accessible
+        accessibilityLabel={labels.formatWritebackAccessibilityLabel({
+          position,
+          total,
+          status: writeback.status,
+          reviewUnitCount: writeback.reviewUnitCount,
+          kindCounts: writeback.kindCounts,
+        })}
+      >
         <View style={styles.writebackHeading}>
           <Text numberOfLines={1} style={[styles.writebackPosition, { color: colors.text }]}>
             {labels.formatWritebackPosition(position, total)}
@@ -584,6 +590,7 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   body: {
+    flexShrink: 1,
     paddingHorizontal: 14,
     paddingTop: 10,
     gap: 10,
@@ -651,9 +658,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  listContent: {
-    flexGrow: 0,
   },
   sectionTitle: {
     flex: 1,

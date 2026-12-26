@@ -8,7 +8,7 @@ const crypto = require('node:crypto')
 const { StringDecoder } = require('node:string_decoder')
 const { isDeepStrictEqual } = require('node:util')
 const { execFileSync, spawn } = require('node:child_process')
-const { assertInterruptedActivityRecovery } = require('./native-availability-qualification')
+const { assertInterruptedActivityRecovery, readAndroidPids } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const pkg = 'com.islemind.app'
@@ -49,7 +49,7 @@ function device(args, binary = false) {
     encoding: binary ? undefined : 'utf8', timeout: 120000, windowsHide: true, maxBuffer: 24 * 1024 * 1024,
   })
 }
-function pid() { try { return device(['shell', 'pidof', pkg]).trim() } catch { return '' } }
+function appPids() { return readAndroidPids(command => device(['shell', command]), pkg) }
 function check(name, passes, details, evidenceClass = 'Native verified') {
   receipt.checks.push({ name, evidenceClass, outcome: passes ? 'pass' : 'fail', ...(details ? { details } : {}) })
   console.log(`${passes ? 'PASS' : 'FAIL'} ${name}`)
@@ -141,7 +141,7 @@ async function handle(request, response) {
     observe(input.name, input); console.log(`Native milestone: ${input.name}`)
     if (cli.includes('--measure-embedding-resources') && ['embedding-started', 'embedding-provider-available',
       'embedding-first-inference', 'embedding-reference-complete', 'embedding-cancellation-complete'].includes(input.name)) {
-      const appPid = pid()
+      const appPid = appPids().join(' ')
       assert.match(appPid, /^\d+$/, 'Memory snapshots target exactly the owned app process')
       const meminfo = device(['shell', 'dumpsys', 'meminfo', '-s', pkg])
       observe('embedding-memory-snapshot', { phase: input.name, appPid, meminfo,
@@ -174,20 +174,25 @@ async function handle(request, response) {
 }
 
 async function interrupt(mechanism) {
-  const beforePid = pid()
+  const original = appPids()
+  const beforePid = original.join(' ')
   const beforeSession = session
-  assert.match(beforePid, /^\d+( \d+)*$/, 'A running app PID is required before interruption')
+  assert(original.length > 0 && beforeSession, 'A running app PID and session are required before interruption')
   if (mechanism === 'am-kill') device(['shell', 'am', 'kill', '--user', 'current', pkg])
   else if (mechanism === 'force-stop') device(['shell', 'am', 'force-stop', pkg])
   else {
     assert.match(beforePid, /^\d+$/, 'SIGKILL targets exactly one resolved app process')
     device(['shell', 'run-as', pkg, 'kill', '-9', beforePid])
   }
-  await until(() => !pid().split(' ').includes(beforePid), `${mechanism} removes the original PID`, 15000)
-  receipt.interruptions.push({ mechanism, beforePid, beforeSession, originalPidGone: true, at: new Date().toISOString() })
+  const originalsGone = pids => pids.every(pid => !original.includes(pid))
+  await until(() => originalsGone(appPids()), `${mechanism} removes all original PIDs`, 15000)
+  const at = new Date().toISOString()
   device(['shell', 'am', 'start', '-n', `${pkg}/.MainActivity`])
   await until(() => session && session !== beforeSession, 'a fresh JS runtime after process death', 120000)
-  Object.assign(receipt.interruptions.at(-1), { afterPid: pid(), afterSession: session })
+  const replacement = appPids()
+  assert(replacement.length > 0 && originalsGone(replacement), 'A new JS session must belong to a replacement process')
+  receipt.interruptions.push({ mechanism, beforePid, beforeSession, originalPidGone: true, at,
+    afterPid: replacement.join(' '), afterSession: session })
   saveReceipt()
   await command('release-boot')
   await until(async () => (await command('inspect-boot'))?.ready, 'real bootstrap completes before admitting new work', 45000)
@@ -703,7 +708,7 @@ async function fileIntegrityEvidence({ model }) {
       safety.cancellationBoundary, 'Partially verified')
     check('native hashing handles an empty cache file with the SHA-256 empty digest',
       safety.empty === crypto.createHash('sha256').update('').digest('hex'))
-    const appPid = pid()
+    const appPid = appPids().join(' ')
     assert.match(appPid, /^\d+$/, 'Descriptor inspection targets exactly the owned app process')
     const descriptors = device(['shell', 'run-as', pkg, 'ls', '-l', `/proc/${appPid}/fd`])
       .split(/\r?\n/).filter(line => line.includes(`/islemind-models/${model.id}/`))

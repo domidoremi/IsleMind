@@ -175,6 +175,30 @@ test('a clock rollback during preparation defers the same run until the foregrou
   } finally { await f.close() }
 })
 
+test.each(['once', 'daily', 'weekly'] as const)('%s claims once after a foreground clock jump without polling SQLite', async repeat => {
+  const f = fixture()
+  try {
+    f.time.now = firstDueAt - 86_400_000
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    f.provider.get.mockClear()
+    await f.wake()
+    expect(f.time.now).toBe(firstDueAt - 86_400_000 + 60_000)
+    expect(f.provider.get).not.toHaveBeenCalled()
+    expect(f.start).not.toHaveBeenCalled()
+    const active = f.timers.filter(timer => !timer.cancelled)
+    expect(active.map(timer => timer.delayMs)).toEqual([60_000])
+    f.time.now = firstDueAt + 1
+    active[0].callback()
+    await flush()
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    active[0].callback()
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
 test('a once deadline records durable admission, observes completion and survives owner replacement without a second launch', async () => {
   const f = fixture()
   try {
@@ -211,6 +235,10 @@ test.each(['daily', 'weekly'] as const)('%s skips missed occurrences, waits for 
     await f.emit(run(first.runId, 'failed'), 'run.failed')
     expect((await f.rows())[0].state).toBe('failed')
     expect(f.timers.filter(value => !value.cancelled)).toHaveLength(1)
+    f.time.now = nextDueAt - 60_001
+    await f.wake()
+    expect(f.time.now).toBe(nextDueAt - 1)
+    expect(f.start).toHaveBeenCalledTimes(1)
     await f.wake()
     expect(f.time.now).toBe(nextDueAt)
     expect(f.start).toHaveBeenCalledTimes(2)
@@ -342,6 +370,40 @@ test('the mounted root retries a failed post-clear restart on foreground return 
     expect(f.start).toHaveBeenCalledTimes(1)
     expect(f.subscribe).toHaveBeenCalledTimes(1)
     await root.unmount()
+  } finally {
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
+test('a root receiving the module after a failed reset cannot run leftover due work on foreground return', async () => {
+  const f = fixture(), failure = new Error('Synthetic partial clear')
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    // Initialize the claim table through a read, independently of root startup.
+    expect(await f.runtime.listLatestOccurrences({ planIds: [plan.id] })).toEqual([])
+    await expect(f.runtime.withSuspended(async () => { throw failure })).rejects.toBe(failure)
+    f.provider.get.mockClear()
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.subscribe).not.toHaveBeenCalled()
+    expect(f.provider.get).not.toHaveBeenCalled()
+    expect(await f.rows()).toEqual([])
+    await root.unmount()
+    const replacement = await renderHook(() => useAgentTaskScheduling(true))
+    const resume = events.mock.calls[1][1] as (state: AppStateStatus) => void
+    resume('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    await replacement.unmount()
   } finally {
     events.mockRestore()
     runtime.restore()

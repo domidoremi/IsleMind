@@ -13,6 +13,7 @@ import { normalizeTavernWorkspaceScopeId } from './tavernWorkspaceRepository'
 import type {
   TavernSnapshot,
 } from '../domain/tavernContracts'
+import { TavernSnapshotCapacityError } from '../domain/tavernSnapshotPolicy'
 import {
   applyTavernTurnWritebackProposal,
   buildTavernTurnWritebackProposal,
@@ -74,6 +75,7 @@ export interface TavernChatWorkspaceWritebackChangeSetResolver {
 }
 
 export type TavernChatWorkspaceWritebackMutationResult<Snapshot> =
+  | { readonly status: 'pending_full' }
   | {
       readonly status: 'applied'
       readonly snapshot: Snapshot
@@ -83,6 +85,7 @@ export type TavernChatWorkspaceWritebackMutationResult<Snapshot> =
     }
 
 export type TavernChatWorkspaceWritebackAtomicStoreResult =
+  | { readonly status: 'pending_full' }
   | {
       readonly status: 'applied' | 'replayed' | 'no_changes'
       readonly authorityRevision: number
@@ -236,24 +239,20 @@ function applyChangeSet(
     sceneId: changeSet.selectedSceneId,
     characterIds: [...changeSet.orderedCharacterIds],
   }, changeSet.occurredAt)
-  const application = applyTavernTurnWritebackProposal(
-    snapshot,
-    proposal,
-    {
-      commitSummary: changeSet.applicationOptions.commitSummary,
-      commitCharacterDraft: changeSet.applicationOptions.commitCharacterDraft,
-      commitLorebookDraft: changeSet.applicationOptions.commitLorebookDraft,
-      commitRelationshipMemoryCandidateIds: [
-        ...changeSet.applicationOptions.commitRelationshipMemoryCandidateIds,
-      ],
-      commitSceneChange: changeSet.applicationOptions.commitSceneChange,
-      storePendingProposals: changeSet.applicationOptions.storePendingProposals,
-    },
-    changeSet.occurredAt,
-  )
-  return application.committedSummary || application.pendingWritebackStored
-    ? { status: 'applied', snapshot: application.snapshot }
-    : { status: 'no_changes' }
+  try {
+    const application = applyTavernTurnWritebackProposal(snapshot, proposal, {
+      ...changeSet.applicationOptions,
+      commitRelationshipMemoryCandidateIds: [...changeSet.applicationOptions.commitRelationshipMemoryCandidateIds],
+    }, changeSet.occurredAt)
+    return application.committedSummary || application.pendingWritebackStored
+      ? { status: 'applied', snapshot: application.snapshot }
+      : { status: 'no_changes' }
+  } catch (error) {
+    if (error instanceof TavernSnapshotCapacityError && error.collection === 'pendingWritebacks') {
+      return { status: 'pending_full' }
+    }
+    throw error
+  }
 }
 
 function assertSelectedWorkspaceState(
@@ -386,6 +385,8 @@ function storeResultToReceipt(
   if (!isRecord(candidate)) return undefined
   const identity = receiptIdentity(intent)
   switch (candidate.status) {
+    case 'pending_full':
+      return { ...identity, status: 'failed', code: 'pending_full' }
     case 'applied':
     case 'replayed':
       return isNonNegativeSafeInteger(candidate.authorityRevision)

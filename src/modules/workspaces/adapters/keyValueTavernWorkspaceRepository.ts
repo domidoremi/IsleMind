@@ -678,6 +678,7 @@ export function createKeyValueTavernChatWorkspaceWritebackStore<Snapshot>(
           if (!isValidWritebackMutationResult(mutation)) {
             return writebackFailure('The key-value Tavern workspace mutation returned an invalid result.')
           }
+          if (mutation.status === 'pending_full') return { status: 'pending_full' } as const
 
           const outcomeStatus = mutation.status
           let authorityRevision = envelope.revision
@@ -1474,7 +1475,7 @@ function isValidWritebackMutationResult<Snapshot>(
   value: unknown,
 ): value is TavernChatWorkspaceWritebackMutationResult<Snapshot> {
   if (!isPlainRecord(value)) return false
-  return value.status === 'no_changes'
+  return value.status === 'no_changes' || value.status === 'pending_full'
     ? hasOnlyKeys(value, ['status'])
     : value.status === 'applied'
       && hasOnlyKeys(value, ['status', 'snapshot'])

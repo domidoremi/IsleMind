@@ -85,6 +85,15 @@ export type TavernSnapshotCollection = keyof Pick<
   'characters' | 'lorebook' | 'relationshipMemories' | 'scenes' | 'narrativeSummaries' | 'pendingWritebacks'
 >
 
+export class TavernSnapshotCapacityError extends Error {
+  readonly collection: Exclude<TavernSnapshotCollection, 'narrativeSummaries'>
+
+  constructor(collection: Exclude<TavernSnapshotCollection, 'narrativeSummaries'>) {
+    super('The Tavern workspace collection is at capacity.')
+    this.collection = collection
+  }
+}
+
 export function deleteTavernItem(
   snapshot: TavernSnapshot,
   collection: TavernSnapshotCollection,
@@ -331,7 +340,7 @@ function normalizeUniqueById<T>(values: T[] | undefined, normalize: (value: Part
   return Array.from(byId.values())
 }
 
-function replaceById<K extends 'characters' | 'lorebook' | 'relationshipMemories' | 'scenes' | 'narrativeSummaries' | 'pendingWritebacks'>(
+function replaceById<K extends TavernSnapshotCollection>(
   snapshot: TavernSnapshot,
   collection: K,
   item: TavernSnapshot[K][number] | null,
@@ -339,6 +348,11 @@ function replaceById<K extends 'characters' | 'lorebook' | 'relationshipMemories
 ): TavernSnapshot {
   if (!item) return { ...snapshot, updatedAt: now }
   const items = snapshot[collection].filter((candidate) => candidate.id !== item.id)
+  // Only turn summaries roll over. Check each insertion before normalization
+  // can evict an older item or another proposal from this same turn.
+  if (collection !== 'narrativeSummaries' && items.length >= LIST_LIMIT) {
+    throw new TavernSnapshotCapacityError(collection)
+  }
   return normalizeTavernSnapshot({
     ...snapshot,
     [collection]: [item, ...items],

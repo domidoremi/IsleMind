@@ -1,5 +1,3 @@
-export const CHAT_WORKSPACE_REVIEW_WRITEBACK_LIMIT = 24
-
 export type ChatWorkspaceReviewKind =
   | 'summary'
   | 'character'
@@ -72,7 +70,6 @@ export function presentChatWorkspaceReview(
   const writebacks: ChatWorkspaceReviewPresentedWriteback[] = []
 
   for (const writeback of projection.pendingWritebacks) {
-    if (writebacks.length >= CHAT_WORKSPACE_REVIEW_WRITEBACK_LIMIT) break
     if (!writeback.id.trim() || seenIds.has(writeback.id)) continue
     seenIds.add(writeback.id)
 

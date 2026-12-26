@@ -49,7 +49,9 @@ export interface AgentTaskScheduleDriver {
   getSnapshot(): AgentTaskScheduleDriverSnapshot
 }
 
-const maximumTimerDelay = 2_147_483_647
+// Deadlines use wall time but JS and native timers wait for a relative delay.
+// Recheck distant deadlines at the plan editor's minute granularity while active.
+const clockCheckIntervalMs = 60_000
 interface DriverWorkerContext { readonly generation: number; failureGeneration?: number }
 interface DriverWorker { readonly context: DriverWorkerContext; readonly promise: Promise<void> }
 
@@ -68,7 +70,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
   let inFlight: AbortController | undefined
   let lastTick: AgentTaskSchedulerTickResult | undefined
   let failure: { readonly error: unknown; readonly generation: number } | undefined
-  let scheduled: { readonly generation: number; readonly dueAt: number; handle?: ExecutionTimer } | undefined
+  let scheduled: { readonly dueAt: number; handle?: ExecutionTimer } | undefined
 
   function now(): number {
     const value = dependencies.clock.now()
@@ -89,22 +91,33 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
   function reportError(epoch: number, error: unknown) {
     if (currentLifecycle(epoch)) dependencies.onError(error)
   }
-  function arm(dueAt: number | null, epoch: number) {
+  function arm(dueAt: number | null, epoch: number): void {
     clearDeadline()
     if (dueAt === null) return
     if (!Number.isSafeInteger(dueAt) || dueAt < 0) throw new TypeError('Invalid scheduled task wakeup.')
-    const request = { generation: epoch, dueAt, handle: undefined as ExecutionTimer | undefined }
-    const delay = Math.min(maximumTimerDelay, Math.max(0, dueAt - now()))
+    const request: NonNullable<typeof scheduled> = { dueAt }
+    const remaining = Math.max(0, dueAt - now())
+    const clockCheck = remaining > clockCheckIntervalMs
+    const wake = () => {
+      if (scheduled !== request || !currentLifecycle(epoch)) return
+      clearDeadline()
+      if (clockCheck) {
+        // Re-arm the same logical deadline without querying SQLite, reading
+        // paused runs or publishing a tick until the deadline is reached.
+        try {
+          if (now() < dueAt) return arm(dueAt, epoch)
+        } catch (error) {
+          failure = { error, generation: epoch }
+          reportError(epoch, error)
+          return
+        }
+      }
+      void requestWork(false).catch(error => reportError(epoch, error))
+    }
     scheduled = request
     try {
-      const handle = setTimer(() => {
-        if (scheduled !== request || !started || !foreground || generation !== request.generation) return
-        scheduled = undefined
-        request.handle?.cancel()
-        // Every wake, including a long-deadline chunk or clock rollback, uses a
-        // fresh coordinator clock/admission check before it can dispatch.
-        void requestWork(false).catch(error => reportError(request.generation, error))
-      }, delay)
+      // A mirror can fire during registration. Never re-arm recursively on its stack.
+      const handle = clockCheck ? setTimer(() => queueMicrotask(wake), clockCheckIntervalMs) : setTimer(wake, remaining)
       if (scheduled === request) request.handle = handle
       else handle.cancel() // A platform mirror may have fired during registration.
     } catch (error) {

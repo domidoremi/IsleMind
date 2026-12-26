@@ -5,8 +5,9 @@ const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
 const { collectColdStartup, collectWarmStartup } = require('./native-startup-measurement')
-const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
-  assertQualificationAppStateTransition } = require('./native-availability-qualification')
+const { instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  assertQualificationAppStateTransition, assertQualificationLifecycleLaunch,
+  assertQualificationLifecycleRead } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
@@ -43,8 +44,10 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
       },
     },
     '../src/i18n': { initI18n() {} },
+    './native-lifecycle-evidence': { nativeLifecycleEvidence: async () => ({ runs: [] }) },
     '../src/store/settingsStore': { useSettingsStore: { getState: () => ({ settings: {
-      autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'synthetic-model' },
+      autoUpdateCheckEnabled: false, lastPreferredModel: { schema: 'islemind.global-model-preference.v1',
+        providerId: 'stage9-provider-0', model: 'fixture-preferred-model' },
     } }) } },
   }
   const context = vm.createContext({
@@ -69,7 +72,7 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
   }
 }
 
-const ready = { bootstrapReady: true, fontsReady: true }
+const ready = { bootstrapReady: true, fontsReady: true, fontsLoaded: true }
 const rendered = { clock: 'android-uptime', pid: 42, startupInterrupted: false, uptimeMs: 100, activityElapsedMs: 20, processElapsedMs: 30 }
 async function flush() { await Promise.resolve(); await Promise.resolve() }
 
@@ -349,6 +352,47 @@ test('each HOME requires new AppState evidence from the same launch, including a
   assert.throws(() => assertQualificationAppStateTransition(runId, active, active, 'background'), /AppState/)
 })
 
+test('each restart must preserve the acknowledged preferences and start a new process', async () => {
+  const f = await warmFixture(), receipt = f.receipts()[0]
+  const startup = { ...receipt.value, runId: receipt.id }
+  const preferences = structuredClone(startup.fixtureSettings)
+  assertQualificationLifecycleLaunch(preferences, startup)
+  const next = { ...startup, runId: 'restart', pid: 43, uptimeMs: 200 }
+  assertQualificationLifecycleLaunch(preferences, next, startup)
+  for (const change of [{ runId: startup.runId }, { pid: startup.pid }, { processElapsedMs: 130 }]) {
+    assert.throws(() => assertQualificationLifecycleLaunch(preferences, { ...next, ...change }, startup), /new process/)
+  }
+  for (const change of [{ autoUpdateCheckEnabled: true }, { lastPreferredModel: undefined },
+    { lastPreferredModel: { ...preferences.lastPreferredModel, providerId: 'another' } },
+    { lastPreferredModel: { ...preferences.lastPreferredModel, model: 'another' } }]) {
+    const fixtureSettings = { ...preferences, ...change }
+    assert.throws(() => assertQualificationLifecycleLaunch(preferences, { ...next, fixtureSettings }, startup), /preferences/)
+    // Agreement with a stale or incomplete initial write is not a successful recovery.
+    assert.throws(() => assertQualificationLifecycleLaunch(fixtureSettings, { ...startup, fixtureSettings }), /preferences/)
+  }
+})
+
+test('lifecycle inspection belongs to the foreground process that presented startup, even if Android reuses the Intent', async () => {
+  const f = await warmFixture(null), receipt = f.receipts()[0]
+  const startup = { ...receipt.value, runId: receipt.id }
+  const read = async () => ({ ...structuredClone(await vm.runInContext("command('lifecycle-inspect', {})", f.context)),
+    observedPids: [String(startup.pid)] })
+  const snapshot = await read()
+  assertQualificationLifecycleRead(startup, snapshot)
+  for (const observedPids of [[], ['43'], ['42', '43']]) {
+    assert.throws(() => assertQualificationLifecycleRead(startup, { ...snapshot, observedPids }), /PID/)
+  }
+  for (const lifecycle of [[], undefined, snapshot.lifecycle.map(event => ({ ...event, processStartUptimeMs: 180 })),
+    [{ ...snapshot.lifecycle[0], runId: 'previous' }, ...snapshot.lifecycle.slice(1)]]) {
+    assert.throws(() => assertQualificationLifecycleRead(startup, { ...snapshot, lifecycle }), /AppState/)
+  }
+  f.transition('background')
+  const hidden = await read()
+  assert.throws(() => assertQualificationLifecycleRead(startup, hidden), /foreground/)
+  f.transition('active')
+  assertQualificationLifecycleRead(startup, await read())
+})
+
 test('bootstrap completion cannot present or write startup while the root still waits for fonts', () => {
   const { context, writes, presentations } = fixture()
   context.__stage9BootstrapReady({ initialErrors: 0 })
@@ -372,6 +416,7 @@ test('startup waits for root commit and the native presentation reply, then writ
   assert.equal(result.value.startupPhase, 'root-navigation-presented')
   assert.equal(result.value.bootstrapReady, true)
   assert.equal(result.value.fontsReady, true)
+  assert.equal(result.value.fontsLoaded, true)
   assert.equal(result.value.initialErrors, 0)
   assert.equal(result.value.activityElapsedMs, 20)
   assert.equal(result.value.hermes, true)
@@ -480,20 +525,67 @@ function stagedRootGate() {
   const source = instrumentQualificationStartupRoot(fs.readFileSync(rootFile, 'utf8'))
   const ast = parseTypeScriptModule(source, rootFile)
   const layout = ast.program.body.find(node => node.type === 'ExportDefaultDeclaration').declaration
-  const declarations = ['boot', 'fontsReady', 'appReady'].map(name => layout.body.body.find(node =>
-    node.type === 'VariableDeclaration' && node.declarations.some(value => value.id.name === name)))
-  const effect = layout.body.body[layout.body.body.indexOf(declarations[2]) + 1]
   const types = require('@babel/types'), generate = require('@babel/generator').default
+  const declarations = ['boot', 'fontsReady', 'appReady'].map(name => layout.body.body.find(node =>
+    node.type === 'VariableDeclaration' && Object.hasOwn(types.getBindingIdentifiers(node), name)))
+  const effect = layout.body.body[layout.body.body.indexOf(declarations[2]) + 1]
   const gate = transformTypeScriptModule(generate(types.program([...declarations, effect])).code, rootFile)
   return new Function('useBootstrap', 'useAppFontsReady', 'useLayoutEffect', 'useEffect', 'globalThis', gate)
 }
+
+function fontHook(result, transform = source => source) {
+  const file = path.join(root, 'src/theme/useAppFontsReady.ts')
+  const source = transform(fs.readFileSync(file, 'utf8'))
+  const assets = {}, exports = {}
+  new Function('require', 'exports', transformTypeScriptModule(source, file))(name => {
+    if (name === './appFontAssets') return { appFontAssets: assets }
+    assert.equal(name, 'expo-font')
+    return { useFonts(input) { assert.equal(input, assets); return result } }
+  }, exports)
+  return exports.useAppFontsReady
+}
+
+test('a committed font fallback can render in production but cannot seed cold or warm measurements', async () => {
+  const execute = stagedRootGate()
+  for (const loaded of [false, true]) {
+    const result = [loaded, new Error('synthetic font asset error')]
+    assert.equal(fontHook(result)(), true)
+    const f = fixture('active', 'app', true), effects = []
+    f.context.__stage9BootstrapReady({ initialErrors: 0 })
+    execute(() => ({ ready: true }), fontHook(result, instrumentQualificationStartupFonts), work => effects.push(work), assert.fail, f.context)
+    assert.equal(f.receipts().length, 0)
+    effects[0]()
+    assert.equal(f.presentations.length, 0)
+    assert.match(f.receipts()[0]?.error, /fonts/)
+    assert.equal(f.receipts()[0].value, undefined)
+    assert.equal(f.native.stops, 1)
+    f.context.__stage9AppReady(ready)
+    await assert.rejects(f.arm(), /ready foreground app/)
+    assert.equal(f.receipts().length, 1)
+    assert.equal(f.presentations.length, 0)
+  }
+})
+
+test('a fallback commit retires a provisional root and its late reply cannot stop the sampler twice', async () => {
+  const f = fixture('active', 'app', true)
+  f.context.__stage9BootstrapReady({ initialErrors: 0 })
+  const dispose = f.context.__stage9AppReady(ready)
+  dispose()
+  f.context.__stage9AppReady({ ...ready, fontsLoaded: false })
+  f.presentations[0].resolve(sampled)
+  await flush()
+  assert.equal(f.native.stops, 1)
+  assert.equal(f.receipts().length, 1)
+  assert.match(f.receipts()[0].error, /fonts/)
+  await assert.rejects(f.arm(), /ready foreground app/)
+})
 
 test('staged actual root gates the callback on bootstrap and fonts, after the effect commits', () => {
   const execute = stagedRootGate()
   for (const [bootstrapReady, fontsReady] of [[false, false], [false, true], [true, false], [true, true]]) {
     const effects = [], passive = [], observations = []
     const dispose = () => undefined
-    execute(() => ({ ready: bootstrapReady }), () => fontsReady, work => effects.push(work), work => passive.push(work), {
+    execute(() => ({ ready: bootstrapReady }), fontHook([fontsReady, null], instrumentQualificationStartupFonts), work => effects.push(work), work => passive.push(work), {
       __stage9AppReady(detail) { observations.push(detail); return dispose },
     })
     assert.equal(observations.length, 0, 'rendering alone must not announce a committed root')
@@ -511,7 +603,7 @@ test('staged actual root gates the callback on bootstrap and fonts, after the ef
 test('committed readiness loss revokes the old presentation before any passive cleanup', async () => {
   const { context, writes, presentations } = fixture()
   const execute = stagedRootGate(), layouts = [], passive = []
-  const render = fontsReady => execute(() => ({ ready: true }), () => fontsReady,
+  const render = fontsReady => execute(() => ({ ready: true }), fontHook([fontsReady, null], instrumentQualificationStartupFonts),
     work => layouts.push(work), work => passive.push(work), context)
   context.__stage9BootstrapReady({ initialErrors: 0 })
   render(true)
@@ -542,6 +634,10 @@ test('staging refuses ambiguous activity creation or an existing pause handler',
 
 test('staging refuses missing, duplicated or already instrumented root anchors', () => {
   const source = fs.readFileSync(path.join(root, 'app/_layout.tsx'), 'utf8')
+  const hook = fs.readFileSync(path.join(root, 'src/theme/useAppFontsReady.ts'), 'utf8')
+  assert.throws(() => instrumentQualificationStartupFonts(hook.replace('Boolean(error)', 'false')), /readiness anchor changed/)
+  assert.throws(() => instrumentQualificationStartupFonts(instrumentQualificationStartupFonts(hook)), /signature changed/)
+  assert.throws(() => instrumentQualificationStartupRoot(source.replace('const fontsReady', 'const fonts')), /font anchor changed/)
   const anchor = '  const appReady = boot.ready && fontsReady'
   assert.throws(() => instrumentQualificationStartupRoot(source.replace(anchor, '')), /anchor changed/)
   assert.throws(() => instrumentQualificationStartupRoot(source + '\n' + anchor), /anchor changed/)
@@ -555,7 +651,7 @@ test('qualification rejects bootstrap-only, incomplete-font and unavailable timi
     hermes: true, dev: false, initialErrors: 0 }
   assert.equal(assertQualificationStartupReady(value), true)
   for (const mutation of [
-    { startupPhase: undefined }, { bootstrapReady: false }, { fontsReady: false },
+    { startupPhase: undefined }, { bootstrapReady: false }, { fontsReady: false }, { fontsLoaded: false }, { fontsLoaded: undefined },
     { initialErrors: 1 }, { dev: true }, { hermes: false }, { activityElapsedMs: NaN }, { processElapsedMs: -1 },
     { startupInterrupted: true }, { startupInterrupted: undefined }, { clock: 'wall' }, { pid: 0 }, { pid: 1.5 },
     { activityElapsedMs: 31 }, { processElapsedMs: 101 }, { uptimeMs: 101.5 }, { jsElapsedMs: -1 },

@@ -17,27 +17,26 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.374",
-  "sourceAndroidVersionCode": 499,
-  "includedThroughCommit": "51b919b7d3ef01109582b244793d36863b8d9bc8",
+  "sourceVersion": "1.1.377",
+  "sourceAndroidVersionCode": 502,
+  "includedThroughCommit": "0370684f941f5c4bd49716956c114cbda51970aa",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.373",
-    "previousVersionCommit": "f0644e436b84700aa14a6abce42590deaf86e77e",
-    "previousIncludedThroughCommit": "be4f4931cca950af43c811c3baf8fe0e69ea39c1",
+    "previousVersion": "1.1.376",
+    "previousVersionCommit": "840559f586071cea81eeb29c8fce016b227e5b5f",
+    "previousIncludedThroughCommit": "d5ddd8d6c9c82dc247b89ee8ce5c50cd04498028",
     "verifiedLatestPushes": [
-      "1ef45bdd872b57986541cbf6de6e35586fb5ab76",
-      "24c34b9957bacf21ab4a9457d201fac763f23e09",
-      "51b919b7d3ef01109582b244793d36863b8d9bc8"
+      "7467af93a56a5e557c10ef5f87b0ef7d99b6e2cb",
+      "0370684f941f5c4bd49716956c114cbda51970aa"
     ],
-    "checkpointReason": "文档撤销后立即返回，旧恢复记录清除失败时重开会再次显示已撤销的内容。已用资料库导航复现，并验证等待清除、重试重开、退出确认、编辑会话冲突及后台切换；同期周期任务保留同一计划上一轮结果，原生中断验收加强同一活动的日志核对。文档和计划宿主测试、SQLite、原生中断脚本回归、类型与架构检查通过；真机中断和实际浏览器导航还没验证。"
+    "checkpointReason": "历史搜索在输入和回车连续到达时可能清掉新词、忽略新提交或打开旧会话。已用同一次事件批处理复现，在最新词的排序完成前保留提交，离开、改词或搜索上下文变化时仍会取消。搜索组件、匹配排序、调度、输入焦点、移动布局、体验兼容、类型与架构检查通过；同期字体回退采样的宿主回归通过。真机输入法、浏览器键盘时序和原生启动采样还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-26",
-    "tag": "v1.1.373",
-    "sourceCommit": "f0644e436b84700aa14a6abce42590deaf86e77e",
-    "publishedAt": "2026-12-26T00:34:14Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.373"
+    "tag": "v1.1.376",
+    "sourceCommit": "840559f586071cea81eeb29c8fce016b227e5b5f",
+    "publishedAt": "2026-12-26T02:05:15Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.376"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",

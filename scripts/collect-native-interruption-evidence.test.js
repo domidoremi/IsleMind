@@ -171,6 +171,80 @@ it.each([
   expect(await completedTaskEvidence(change)).toEqual(expect.arrayContaining([expect.stringContaining('e4-task-completed')]))
 })
 
+describe('process identity across an interruption', () => {
+  const absent = 'status=1'
+  async function restart(readings, mechanism = 'am-kill', nextSession = 'new') {
+    const host = runEntry({ args: [], entry: false })
+    const receipt = vm.runInContext("session = 'current'; receipt", host.context)
+    const queue = [...readings]
+    host.context.device = args => {
+      if (args[1].startsWith('pidof')) {
+        if (!queue.length) throw new Error('Unexpected PID probe')
+        const reply = queue.shift()
+        if (reply instanceof Error) throw reply
+        expect(args).toEqual(['shell', 'pidof com.islemind.app 2>&1; echo status=$?'])
+        return reply
+      }
+      if (args[2] === 'start') {
+        host.context.newSession = nextSession
+        vm.runInContext('session = newSession', host.context)
+      }
+    }
+    host.context.command = async name => {
+      if (name === 'release-boot') return
+      if (name === 'inspect-boot') return { ready: true }
+      throw new Error('Unexpected command: ' + name)
+    }
+    host.context.setTimeout = resolve => {
+      if (queue.length > 1) return resolve()
+      throw new Error('Missing process transition')
+    }
+    try { await host.context.interrupt(mechanism) } finally { expectReadOnly(host) }
+    return receipt.interruptions
+  }
+
+  it.each([
+    ['am-kill', '42 43', absent, '44 45'],
+    ['force-stop', '42', '43\nstatus=0', '43'],
+    ['sigkill', '42', absent, '43'],
+  ])('confirms all old PIDs left and a new session started after %s', async (mechanism, beforePid, stopped, afterPid) => {
+    const result = await restart([beforePid + '\r\r\nstatus=0\r\n', stopped, afterPid + '\nstatus=0'], mechanism)
+    expect(result).toEqual([expect.objectContaining({ mechanism, beforePid, afterPid, originalPidGone: true,
+      beforeSession: 'current', afterSession: 'new' })])
+  })
+
+  it.each([
+    ['old set unchanged', '42 43\nstatus=0'],
+    ['one old process remaining', '43 95\nstatus=0'],
+    ['transport failure', new Error('device offline')],
+    ['query timeout', new Error('timed out')],
+    ['no exit status', ''],
+    ['no PIDs on success', 'status=0'],
+    ['diagnostic on no match', 'pidof: unavailable\nstatus=1'],
+    ['missing remote command', 'status=127'],
+    ['invalid PID', '0\nstatus=0'],
+    ['out-of-range PID', '99999999999999999\nstatus=0'],
+  ])('cannot report death with %s', async (_, stopped) => {
+    await expect(restart(['42 43\nstatus=0', stopped, '94\nstatus=0'])).rejects.toThrow()
+  })
+
+  it('can observe a partial stop before all old PIDs exit', async () => {
+    const result = await restart(['42 43\nstatus=0', '43\nstatus=0', absent, '94\nstatus=0'])
+    expect(result[0]).toMatchObject({ beforePid: '42 43', afterPid: '94' })
+  })
+
+  it.each([absent, '42\nstatus=0', '94 43\nstatus=0', new Error('device offline')])(
+    'requires a live replacement even if JS reported a fresh session: %s', async after => {
+      await expect(restart(['42 43\nstatus=0', absent, after])).rejects.toThrow()
+    })
+
+  it('rejects ambiguous SIGKILL targets and a reused JS session', async () => {
+    await expect(restart([absent])).rejects.toThrow(/running app PID/)
+    await expect(restart(['42 43\nstatus=0'], 'sigkill')).rejects.toThrow(/exactly one/)
+    await expect(restart(['42\nstatus=0', absent, '94\nstatus=0'], 'am-kill', 'current')).rejects.toThrow(/transition/)
+  })
+})
+
 describe('background process interruption', () => {
   const id = 'e4-background'
   const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()

@@ -2582,6 +2582,46 @@ async function testSqliteTavernChatWorkspaceWriteback(workspaceModule) {
     const finalSnapshot = await repository.load({ signal: liveSignal() })
     assert.equal(finalSnapshot.ok, true)
     assert.equal(finalSnapshot.value.revision, 4, 'native writeback effects advance authority only for three applied mutations')
+
+    const fullScope = 'full-review'
+    const fullSnapshot = workspaceModule.normalizeTavernSnapshot({
+      pendingWritebacks: Array.from({ length: 48 }, (_, index) => ({
+        id: 'pending-reply-' + index, summaryDraft: { id: 'draft-' + index, summary: 'Waiting ' + index },
+      })),
+    }, 400)
+    const seeded = await repository.createScope({ scopeId: fullScope, snapshot: fullSnapshot, updatedAt: 400 }, { signal: liveSignal() })
+    assert.equal(seeded.ok, true)
+    const before = await repository.load({ signal: liveSignal() })
+    const overflowIntent = createIntent({
+      workspaceId: fullScope, assistantRunId: 'full-run', assistantMessageId: 'reply-48',
+      idempotencyKey: 'full-overflow', expectedAuthorityRevision: before.value.revision,
+      finalOutput: 'Character: Lin\nPersona: Quiet.',
+    })
+    resolver.changeSet = await createChangeSet(overflowIntent, { latestUserInput: '', occurredAt: 410 })
+    const refused = await createRuntime().writeback(overflowIntent, { signal: liveSignal() })
+    assert.equal(refused.status, 'failed', 'native writeback cannot displace a pending draft')
+    assert.equal(refused.code, 'pending_full')
+    assert.deepEqual(await repository.load({ signal: liveSignal() }), before, 'the entire native snapshot and revisions are unchanged')
+    assert.deepEqual(await receiptLookup.lookup({
+      assistantRunId: overflowIntent.assistantRunId, conversationId: overflowIntent.conversationId,
+      assistantMessageId: overflowIntent.assistantMessageId,
+    }, { signal: liveSignal() }), { status: 'none' }, 'native overflow creates no committed receipt')
+
+    const replacementIntent = createIntent({ ...overflowIntent, assistantMessageId: 'reply-47', idempotencyKey: 'full-update' })
+    resolver.changeSet = await createChangeSet(replacementIntent, { latestUserInput: '', occurredAt: 420 })
+    const replacement = await createRuntime().writeback(replacementIntent, { signal: liveSignal() })
+    assert.equal(replacement.status, 'applied', 'same-ID drafts can be updated at capacity')
+    const summaryIntent = createIntent({
+      ...overflowIntent, idempotencyKey: 'full-summary', finalOutput: 'Hello.',
+      expectedAuthorityRevision: replacement.receipt.authorityRevision,
+    })
+    resolver.changeSet = await createChangeSet(summaryIntent, { latestUserInput: '', occurredAt: 430 })
+    const summary = await createRuntime().writeback(summaryIntent, { signal: liveSignal() })
+    assert.equal(summary.status, 'applied', 'a summary alone needs no review slot')
+    const saved = (await repository.load({ signal: liveSignal() })).value.scopes.find(scope => scope.scopeId === fullScope).snapshot
+    assert.deepEqual(saved.pendingWritebacks.map(item => item.id).sort(), fullSnapshot.pendingWritebacks.map(item => item.id).sort())
+    assert.equal(saved.pendingWritebacks[0].characterDraftProposal.name, 'Lin')
+    assert.equal(saved.narrativeSummaries.length, 2)
   } finally {
     database.close()
   }

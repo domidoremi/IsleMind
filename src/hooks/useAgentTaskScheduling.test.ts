@@ -39,7 +39,7 @@ new Function('require', 'module', 'exports', 'Promise', transformTypeScriptModul
   if (name === '@/bootstrap/agentTaskScheduleFeedback') return { reportAgentTaskScheduleFailure: report }
   if (name === '@/bootstrap/agentTaskScheduling') {
     load()
-    return { agentTaskScheduling: { start, shouldRetryStart, setForeground, stop } }
+    return { agentTaskScheduling: { start, shouldRetryStart, hasFailedReset: () => false, setForeground, stop } }
   }
   throw new Error(`Unexpected schedule hook dependency: ${name}`)
 }, hookModule, hookModule.exports, { resolve: () => importReady })
@@ -145,6 +145,66 @@ test('reports module-loading failure without starting or leaving a task owner', 
   await view.unmount()
   expect(stop).not.toHaveBeenCalled()
   expect(listeners.size).toBe(0)
+})
+
+test('retries a transient import only on a real foreground return, then keeps the same owner', async () => {
+  const error = new Error('Synthetic unavailable bundle')
+  load.mockImplementationOnce(() => { throw error })
+  const view = await renderHook(() => useAgentTaskScheduling(true))
+  await emit('active')
+  await emit('inactive')
+  await emit('background')
+  expect(load).toHaveBeenCalledTimes(1)
+  expect(report).toHaveBeenCalledWith(error)
+  expect(start).not.toHaveBeenCalled()
+  await emit('active')
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(start.mock.calls).toEqual([[true]])
+  await emit('background')
+  await emit('active')
+  expect(setForeground.mock.calls).toEqual([[false], [true]])
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(report).toHaveBeenCalledTimes(1)
+  await view.unmount()
+  expect(stop).toHaveBeenCalledTimes(1)
+})
+
+test('a pending reload coalesces further returns and initializes with the latest background intent', async () => {
+  load.mockImplementationOnce(() => { throw new Error('Synthetic import failure') })
+  await renderHook(() => useAgentTaskScheduling(true))
+  const gate = deferred()
+  importReady = gate.promise
+  await emit('background')
+  await emit('active')
+  await emit('inactive')
+  await emit('active')
+  await emit('background')
+  expect(start).not.toHaveBeenCalled()
+  await act(async () => { gate.resolve() })
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(start.mock.calls).toEqual([[false]])
+  expect(setForeground).not.toHaveBeenCalled()
+  await emit('active')
+  expect(setForeground).toHaveBeenCalledWith(true)
+})
+
+test('a rejected reload after unmount cannot report, retry or stop a replacement owner', async () => {
+  load.mockImplementationOnce(() => { throw new Error('Synthetic import failure') })
+  const view = await renderHook(() => useAgentTaskScheduling(true))
+  const gate = deferred()
+  importReady = gate.promise
+  await emit('background')
+  await emit('active')
+  await view.unmount()
+  importReady = Promise.resolve()
+  await renderHook(() => useAgentTaskScheduling(true))
+  load.mockImplementationOnce(() => { throw new Error('Retired reload failed') })
+  await act(async () => { gate.resolve() })
+  expect(load).toHaveBeenCalledTimes(3)
+  expect(report).toHaveBeenCalledTimes(1)
+  expect(start.mock.calls).toEqual([[true]])
+  expect(stop).not.toHaveBeenCalled()
 })
 
 test('a late startup failure after cleanup does not report into a replacement lifetime', async () => {

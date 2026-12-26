@@ -29,7 +29,7 @@ function host(options = {}) {
       const delta = count++ * 1000
       const armed = { runId: status.runId, sampleId: args.sampleId, commandId: `warm-${args.sampleId}-${count}`,
         armedAtMs: 120 + delta, lifecycle: structuredClone(lifecycle),
-        startupReference: { runId: status.runId, clock: 'android-uptime', pid: 42, uptimeMs: 100, processStartUptimeMs: 70 } }
+        startupReference: { runId: status.runId, clock: 'android-uptime', pid: 42, uptimeMs: 100, processStartUptimeMs: 70, fontsLoaded: true } }
       const value = options.arm ? options.arm(armed) : armed
       arms.push(value)
       return value
@@ -134,7 +134,7 @@ test('foreground matching is exact and both observed PIDs must remain unchanged'
 for (const change of [
   armed => ({ ...armed, runId: 'old' }), armed => ({ ...armed, sampleId: 'old' }), armed => ({ ...armed, commandId: ' ' }),
   armed => ({ ...armed, startupReference: undefined }),
-  ...[{ runId: 'old' }, { clock: 'host' }, { pid: 0 }, { pid: 43 }, { processStartUptimeMs: -1 },
+  ...[{ runId: 'old' }, { clock: 'host' }, { pid: 0 }, { pid: 43 }, { processStartUptimeMs: -1 }, { fontsLoaded: false }, { fontsLoaded: undefined },
     { processStartUptimeMs: 101 }, { uptimeMs: 100.5 }].map(patch => armed => ({ ...armed, startupReference: { ...armed.startupReference, ...patch } })),
   armed => ({ ...armed, armedAtMs: 99 }), armed => ({ ...armed, armedAtMs: 120.5 }),
   armed => ({ ...armed, lifecycle: [] }), armed => ({ ...armed, lifecycle: [event('background')] }),

@@ -92,21 +92,47 @@ function instrumentQualificationStartupActivity(source) {
   ].join(newline))
 }
 
+// The production hook deliberately unblocks navigation on a font error. Expose
+// the outcome from that same useFonts call only in the disposable Android copy.
+function instrumentQualificationStartupFonts(source) {
+  const signature = 'export function useAppFontsReady(): boolean {'
+  const readiness = 'return loaded || Boolean(error)'
+  assert.equal(source.split(signature).length, 2, 'Qualification font hook signature changed')
+  assert.equal(source.split(readiness).length, 2, 'Qualification font readiness anchor changed')
+  return source.replace(signature, 'export function useAppFontsReady() {').replace(readiness,
+    'return { fontsReady: loaded || Boolean(error), fontsLoaded: loaded === true && !error }')
+}
+
 function instrumentQualificationStartupRoot(source) {
   const anchor = '  const appReady = boot.ready && fontsReady'
+  const fonts = '  const fontsReady = useAppFontsReady()'
   assert.equal(source.split(anchor).length, 2, 'Qualification root readiness anchor changed')
   assert(!source.includes('__stage9AppReady'), 'Qualification root must start from uninstrumented source')
+  assert.equal(source.split(fonts).length, 2, 'Qualification root font anchor changed')
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
-  return source.replace(anchor, [anchor,
+  return source.replace(fonts, '  const { fontsReady, fontsLoaded } = useAppFontsReady()').replace(anchor, [anchor,
     '  useLayoutEffect(() => {',
     '    if (!appReady) return',
-    '    return (globalThis as any).__stage9AppReady?.({ bootstrapReady: boot.ready, fontsReady })',
-    '  }, [appReady, boot.ready, fontsReady])',
+    '    return (globalThis as any).__stage9AppReady?.({ bootstrapReady: boot.ready, fontsReady, fontsLoaded })',
+    '  }, [appReady, boot.ready, fontsReady, fontsLoaded])',
   ].join(newline))
 }
 
+// A remote no-match is different from an ADB failure. Keep the remote exit
+// status in the reply and reject diagnostics instead of certifying process death.
+function readAndroidPids(shell, pkg) {
+  const reply = shell(`pidof ${pkg} 2>&1; echo status=$?`).trim()
+  if (reply === 'status=1') return []
+  const match = /^([1-9]\d*(?:[ \t]+[1-9]\d*)*)[ \t]*\r*\nstatus=0$/.exec(reply)
+  assert(match, 'Invalid Android pidof response')
+  const pids = match[1].split(/\s+/)
+  assert(pids.every(pid => Number.isSafeInteger(Number(pid))), 'Invalid Android PID')
+  return pids
+}
+
 function assertQualificationStartupReady(value) {
-  assert(value?.startupPhase === 'root-navigation-presented' && value.bootstrapReady === true && value.fontsReady === true,
+  assert(value?.startupPhase === 'root-navigation-presented' && value.bootstrapReady === true
+    && value.fontsReady === true && value.fontsLoaded === true,
     'Startup needs a committed fonts-ready navigation root, not bootstrap completion alone')
   assert(value.hermes === true && value.dev === false && value.initialErrors === 0,
     'Root startup must succeed on optimized Hermes')
@@ -120,17 +146,39 @@ function assertQualificationStartupReady(value) {
   return true
 }
 
+function assertAppStateOwner(runId, start, current) {
+  assert(typeof runId === 'string' && runId.length > 0 && Number.isSafeInteger(start) && start >= 0
+    && Array.isArray(current) && current.length > 0 && current.every(event => event?.runId === runId
+    && event.processStartUptimeMs === start && Number.isSafeInteger(event.at)), 'AppState launch or process changed')
+}
+
 // The previous file can survive a process restart. Compare the ordered history,
 // not Date.now() values: wall-clock corrections must not imply a transition.
 function assertQualificationAppStateTransition(runId, previous, current, target) {
-  assert(typeof runId === 'string' && runId.length > 0 && Array.isArray(previous) && previous.length > 0
-    && Array.isArray(current) && current.length > previous.length, 'Missing new AppState events')
-  const start = previous[0]?.processStartUptimeMs
-  assert(Number.isSafeInteger(start) && start >= 0 && current.every(event => event?.runId === runId
-    && event.processStartUptimeMs === start && Number.isSafeInteger(event.at)), 'AppState launch or process changed')
+  assert(Array.isArray(previous) && previous.length > 0 && Array.isArray(current) && current.length > previous.length,
+    'Missing new AppState events')
+  assertAppStateOwner(runId, previous[0]?.processStartUptimeMs, current)
   assert.deepEqual(current.slice(0, previous.length), previous, 'AppState history changed')
   assert.equal(previous.at(-1).state, target === 'active' ? 'background' : 'active', 'Unexpected previous AppState')
   assert.equal(current.at(-1).state, target, 'Missing target AppState')
+}
+
+function assertQualificationLifecycleLaunch(preferences, startup, previous) {
+  assert.deepEqual(preferences, { autoUpdateCheckEnabled: false, lastPreferredModel: {
+    schema: 'islemind.global-model-preference.v1', providerId: 'stage9-provider-0', model: 'fixture-preferred-model',
+  } }, 'Missing acknowledged offline preferences')
+  assert.deepEqual(startup.fixtureSettings, preferences, 'Startup changed the acknowledged offline preferences')
+  if (previous) {
+    assert(startup.runId !== previous.runId && startup.pid !== previous.pid
+      && startup.uptimeMs - startup.processElapsedMs > previous.uptimeMs, 'Expected a new process after restart')
+  }
+}
+
+function assertQualificationLifecycleRead(startup, value) {
+  // Android may reuse the launch Intent (including its runId) for a replacement process.
+  assert.deepEqual(value.observedPids, [String(startup.pid)], 'App PID changed during the lifecycle read')
+  assertAppStateOwner(startup.runId, startup.uptimeMs - startup.processElapsedMs, value.lifecycle)
+  assert.equal(value.lifecycle.at(-1).state, 'active', 'Lifecycle read requires the foreground app')
 }
 
 function assertQualificationLifecycleSeed(runId, seed) {
@@ -324,7 +372,9 @@ function validateQualificationProbe(receipt) {
 }
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
-  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
+  assertQualificationStartupReady, readAndroidPids,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,

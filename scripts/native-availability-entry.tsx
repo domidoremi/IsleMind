@@ -40,6 +40,7 @@ function failStartup(error: string) {
   if (startupReceiptWritten) return
   save(resultFile, { id: native.runId, name: 'startup', error })
   startupReceiptWritten = true
+  if (native.startupPssRequested) native.stopStartupSampling()
 }
 AppState.addEventListener('change', state => {
   if (state !== 'active') {
@@ -54,7 +55,7 @@ AppState.addEventListener('change', state => {
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 let startupBootstrapDetail: Input | undefined
 let startupRoot: { detail: Input; pending: boolean } | undefined
-type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number }
+type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number; fontsLoaded: true }
 let startupReference: StartupReference | undefined
 function checkPresentationTiming(rendered: Input, processStartUptimeMs: number, phase: string) {
   const { uptimeMs, activityElapsedMs, processElapsedMs } = rendered
@@ -87,18 +88,18 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
     const jsElapsedMs = performance.now() - started, hermes = Boolean(global.HermesInternal)
     save(resultFile, { id: runId, name: 'startup', value: { ...bootstrap, ...rendered,
       startupPhase: 'root-navigation-presented', bootstrapReady: root.detail.bootstrapReady, fontsReady: root.detail.fontsReady,
+      fontsLoaded: root.detail.fontsLoaded,
       jsElapsedMs, memory: memory(), availabilityHistoryReads: startupReads, hermes, dev: __DEV__,
       fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
     if (bootstrap.initialErrors === 0 && hermes && !__DEV__ && Number.isFinite(jsElapsedMs) && jsElapsedMs >= 0) {
-      startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs }
+      startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs, fontsLoaded: root.detail.fontsLoaded }
     }
     startupReceiptWritten = true
   } catch (error) {
     if (startupRoot === root) failStartup(error instanceof Error ? error.message : String(error))
-  } finally {
-    // A provisional commit may be replaced while its frame callback is in flight.
-    if (native.startupPssRequested && startupRoot === root && startupReceiptWritten) native.stopStartupSampling()
+    return
   }
+  if (native.startupPssRequested) native.stopStartupSampling()
 }
 global.__stage9BootstrapReady = (detail: Input) => {
   startupBootstrapDetail = { ...detail }
@@ -107,6 +108,12 @@ global.__stage9BootstrapReady = (detail: Input) => {
 global.__stage9AppReady = (detail: Input) => {
   assert(detail.bootstrapReady === true && detail.fontsReady === true, 'Startup root is not ready')
   if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
+  if (detail.fontsLoaded !== true) {
+    startupRoot = undefined
+    startupReference = undefined
+    failStartup('Startup fonts failed to load')
+    return
+  }
   const root = { detail: { ...detail }, pending: false }
   startupRoot = root
   presentStartupIfReady()

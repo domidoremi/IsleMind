@@ -135,6 +135,7 @@ test.each([
 test('builder never copies native signing files or assembles a release task', () => {
   const source = fs.readFileSync(path.join(root, 'scripts/build-native-availability-apk.js'), 'utf8')
   expect(source).toContain("['app', 'src', 'assets'")
+  expect(source).toContain("edit('src/theme/useAppFontsReady.ts', instrumentQualificationStartupFonts)")
   expect(source).toContain('app:assembleQualification')
   expect(source).not.toContain('app:assembleRelease')
   expect(source).not.toContain('configure-android-release')
@@ -223,7 +224,7 @@ function c4EvidenceFixture(elapsedMs = 1) {
   const startup = receipt([0, 500].flatMap(count => Array.from({ length: 10 }, (_, index) =>
     observation(`startup-${count}-${index}`, { activityElapsedMs: elapsedMs, processElapsedMs: elapsedMs, uptimeMs: elapsedMs,
       clock: 'android-uptime', pid: 42, startupInterrupted: false,
-      jsElapsedMs: elapsedMs, startupPhase: 'root-navigation-presented', bootstrapReady: true, fontsReady: true,
+      jsElapsedMs: elapsedMs, startupPhase: 'root-navigation-presented', bootstrapReady: true, fontsReady: true, fontsLoaded: true,
       hermes: true, dev: false, availabilityHistoryReads: [], initialErrors: 0,
       fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } }))))
   const runId = 'recovery-background'
@@ -391,6 +392,9 @@ test.each([
   }, 'Startup needs a committed fonts-ready navigation root'],
   ['fonts-pending startup', inputs => {
     inputs['startup-qualified/measurements.json'].observations[0].value.fontsReady = false
+  }, 'Startup needs a committed fonts-ready navigation root'],
+  ['legacy startup with no proof of font loading', inputs => {
+    delete inputs['startup-qualified/measurements.json'].observations[0].value.fontsLoaded
   }, 'Startup needs a committed fonts-ready navigation root'],
   ['interrupted startup', inputs => {
     inputs['startup-qualified/measurements.json'].observations[0].value.startupInterrupted = true

@@ -8,7 +8,7 @@ const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
-  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
   instrumentQualificationUsageRoute, instrumentQualificationStreamText } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
@@ -369,6 +369,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
 edit('src/hooks/useBootstrap.ts', text => replaceOnce(text,
   "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {",
   "        ;(globalThis as any).__stage9BootstrapReady?.({ initialErrors })\n        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"))
+edit('src/theme/useAppFontsReady.ts', instrumentQualificationStartupFonts)
 edit('app/_layout.tsx', instrumentQualificationStartupRoot)
 edit('src/components/settings/UsageStatisticsScreen.tsx', instrumentQualificationUsageScreen)
 edit('app/settings/usage.tsx', instrumentQualificationUsageRoute)
@@ -400,7 +401,7 @@ for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-ava
   'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts',
   'src/bootstrap/knowledgeEmbeddingProvider.ts', 'src/bootstrap/providerModelAvailabilityRuntime.ts',
   'src/modules/providers/adapters/sqliteModelAvailabilityRepository.ts', 'src/platform/storage/expoSqliteDatabase.ts',
-  'src/hooks/useBootstrap.ts',
+  'src/hooks/useBootstrap.ts', 'src/theme/useAppFontsReady.ts', 'src/theme/appFontAssets.ts',
   'android/app/build.gradle', 'android/app/src/main/AndroidManifest.xml', `${javaDir}/MainActivity.kt`, `${javaDir}/Stage9Module.kt`]) {
   receipt.files[file] = { stagedSha256: hash(path.join(stage, file)), ...(fs.existsSync(path.join(root, file)) ? { sourceSha256: hash(path.join(root, file)) } : {}) }
 }

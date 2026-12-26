@@ -4783,6 +4783,28 @@ async function run() {
     },
   }
   const writebackIntent = createWritebackIntent()
+  for (const [count, finalOutput] of [
+    [48, 'Character: Lin\nPersona: Calm.'],
+    [47, 'Character 1: Lin\nPersona: Calm.\n\nCharacter 2: Sena\nPersona: Energetic.'],
+  ]) {
+    const envelope = JSON.parse(writebackStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY))
+    envelope.scopes[0].snapshot = normalizeTavernSnapshot({
+      pendingWritebacks: Array.from({ length: count }, (_, index) => ({
+        id: 'waiting-' + index, summaryDraft: { id: 'draft-' + index, summary: 'Waiting ' + index },
+      })),
+    }, 100)
+    const original = JSON.stringify(envelope)
+    const storage = new Map([[TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY, original]])
+    const intent = createWritebackIntent({ finalOutput })
+    const changeSet = await createWritebackChangeSet(intent, { latestUserInput: '' })
+    const runtime = createKeyValueWritebackRuntime(createMapStoragePort(storage), {
+      resolve: async () => ({ status: 'ready', changeSet }),
+    })
+    const refused = await runtime.writeback(intent, { signal: new AbortController().signal })
+    assert.equal(refused.status, 'failed', count + ' pending drafts must not be evicted for a new turn')
+    assert.equal(refused.code, 'pending_full')
+    assert.equal(storage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY), original, 'overflow saves no partial drafts, summary, revision or receipt')
+  }
   writebackResolver.changeSet = await createWritebackChangeSet(writebackIntent)
   const writebackRuntime = createKeyValueWritebackRuntime(writebackPort, writebackResolver)
   const appliedKeyValueWriteback = await writebackRuntime.writeback(

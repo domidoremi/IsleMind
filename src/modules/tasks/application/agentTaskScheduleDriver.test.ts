@@ -275,16 +275,71 @@ test('a registration-time mirror callback retires its returned handle and coales
   f.driver.stop()
 })
 
-test('a very long deadline is clipped to the platform range and re-observed without inventing due work', async () => {
+test('a very long deadline checks the clock without polling the coordinator or shortening the logical deadline', async () => {
   const f = fixture(), deadline = 1_000 + 2_147_483_647 + 100
   f.readNextWakeAt.mockResolvedValue(deadline)
   await f.driver.start(true)
-  expect(f.timers[0].delay).toBe(2_147_483_647)
+  expect(f.timers[0].delay).toBe(60_000)
   f.setTime(1_000 + 2_147_483_647)
   f.timers[0].callback()
   await settle()
+  expect(f.timers[0].cancel).toHaveBeenCalledTimes(1)
   expect(f.timers[1].delay).toBe(100)
+  expect(f.tick).toHaveBeenCalledTimes(1)
+  expect(f.readNextWakeAt).toHaveBeenCalledTimes(1)
+  expect(f.readRecoveryClaimIds).toHaveBeenCalledTimes(1)
+  expect(f.onTick).toHaveBeenCalledTimes(1)
   expect(f.driver.getSnapshot().nextWakeAt).toBe(deadline)
+  f.driver.stop()
+})
+
+test('a foreground clock jump crosses a distant deadline without an AppState or task event', async () => {
+  const f = fixture(), deadline = 1_000 + 86_400_000
+  f.readNextWakeAt.mockResolvedValueOnce(deadline)
+  await f.driver.start(true)
+  expect(f.timers[0].delay).toBe(60_000)
+  f.setTime(500) // rollback during a clock check must not trigger work
+  f.timers[0].callback()
+  await settle()
+  expect(f.timers[1].delay).toBe(60_000)
+  expect(f.tick).toHaveBeenCalledTimes(1)
+  f.setTime(deadline + 1)
+  f.timers[0].callback()
+  f.timers[1].callback()
+  await settle()
+  expect(f.tick).toHaveBeenCalledTimes(2)
+  expect(f.readNextWakeAt).toHaveBeenLastCalledWith({ now: deadline + 1, signal: expect.anything(), recoveryClaimIds: [] })
+  expect(f.driver.getSnapshot()).toMatchObject({ phase: 'idle', nextWakeAt: null })
+  f.driver.stop()
+})
+
+test.each(['clock', 'timer'])('a failed foreground %s check reports once and remains recoverable', async origin => {
+  const f = fixture()
+  f.readNextWakeAt.mockResolvedValue(100_000)
+  await f.driver.start(true)
+  if (origin === 'clock') f.clock.now.mockReturnValueOnce(NaN)
+  else f.setTimer.mockImplementationOnce(() => { throw new Error('Synthetic rearm failure') })
+  f.timers[0].callback()
+  await settle()
+  expect(f.tick).toHaveBeenCalledTimes(1)
+  expect(f.driver.getSnapshot()).toMatchObject({ phase: 'failed', nextWakeAt: null, error: expect.any(Error) })
+  expect(f.onError).toHaveBeenCalledTimes(1)
+  await f.driver.refresh()
+  expect(f.driver.getSnapshot()).toMatchObject({ phase: 'scheduled', nextWakeAt: 100_000, error: undefined })
+  f.driver.stop()
+})
+
+test('backgrounding retires a pending clock check even if its callback has already been queued', async () => {
+  const f = fixture()
+  f.readNextWakeAt.mockResolvedValue(100_000)
+  await f.driver.start(true)
+  f.timers[0].callback()
+  await f.driver.setForeground(false)
+  await settle()
+  expect(f.timers).toHaveLength(1)
+  expect(f.timers[0].cancel).toHaveBeenCalledTimes(1)
+  expect(f.driver.getSnapshot().phase).toBe('background')
+  expect(f.tick).toHaveBeenCalledTimes(1)
   f.driver.stop()
 })
 
