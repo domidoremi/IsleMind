@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.373",
-  "sourceAndroidVersionCode": 498,
-  "includedThroughCommit": "be4f4931cca950af43c811c3baf8fe0e69ea39c1",
+  "sourceVersion": "1.1.374",
+  "sourceAndroidVersionCode": 499,
+  "includedThroughCommit": "51b919b7d3ef01109582b244793d36863b8d9bc8",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.372",
-    "previousVersionCommit": "a7733c2ad450f9ce6b8605f8086d08a6bb472f1e",
-    "previousIncludedThroughCommit": "8358f5f8226b9d8fce588aab23b3041793780bf4",
+    "previousVersion": "1.1.373",
+    "previousVersionCommit": "f0644e436b84700aa14a6abce42590deaf86e77e",
+    "previousIncludedThroughCommit": "be4f4931cca950af43c811c3baf8fe0e69ea39c1",
     "verifiedLatestPushes": [
-      "0090858634e289d7c8b939b0909f78f4e6be721e",
-      "be4f4931cca950af43c811c3baf8fe0e69ea39c1"
+      "1ef45bdd872b57986541cbf6de6e35586fb5ab76",
+      "24c34b9957bacf21ab4a9457d201fac763f23e09",
+      "51b919b7d3ef01109582b244793d36863b8d9bc8"
     ],
-    "checkpointReason": "快速切换答案时，连续写入失败会回到从未保存的版本，导致显示和新分支与重开会话不一致。切换与清空历史同时失败还可能让当前对话消失。两项旧实现回归均失败；现按成功写入更新回退位置，清空前等待已有切换结束。11 个聊天相关 Jest 套件 226 项通过，含真实文件 SQLite 只读失败、重开、重试，以及新消息和分支保护。同期进程重启验收脚本 34 项、TypeScript、架构契约、14 项边界、模块及依赖环检查通过。真机快速切换和进程重启还没验证。仅升源码版本，不更改 APK 候选。"
+    "checkpointReason": "文档撤销后立即返回，旧恢复记录清除失败时重开会再次显示已撤销的内容。已用资料库导航复现，并验证等待清除、重试重开、退出确认、编辑会话冲突及后台切换；同期周期任务保留同一计划上一轮结果，原生中断验收加强同一活动的日志核对。文档和计划宿主测试、SQLite、原生中断脚本回归、类型与架构检查通过；真机中断和实际浏览器导航还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-26",
