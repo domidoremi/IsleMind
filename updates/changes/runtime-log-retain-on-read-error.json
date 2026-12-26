@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "runtime-log-retain-on-read-error",
+  "createdAtMs": 1798268571476,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/platform/native/runtimeLog.ts",
+    "src/platform/native/runtimeLog.test.ts"
+  ],
+  "texts": {
+    "en": "If the existing runtime log cannot be read, the app skips that write to avoid overwriting earlier entries. Events larger than the log size limit are stored as a short summary with the event type, time and level.",
+    "zh-CN": "读取已有运行日志失败时，会跳过本次写入，避免覆盖历史记录。单条事件超过日志大小上限时，只保留事件类型、时间和级别等摘要。",
+    "ja": "既存の実行ログを読み込めないときは、履歴を上書きしないよう、その回の書き込みを見送ります。ログのサイズ上限を超えるイベントは、種類、時刻、レベルなどの概要だけを記録します。"
+  }
+}

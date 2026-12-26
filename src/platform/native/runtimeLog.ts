@@ -109,7 +109,7 @@ export async function readRuntimeLogText(maxBytes = 12000, options?: { throwOnEr
     if (!info.exists) return ''
     const size = 'size' in info && typeof info.size === 'number' ? info.size : 0
     const text = await readRuntimeLogTail(path, size, normalizedMax)
-    if (options?.throwOnError && size > 0 && !text) throw new Error('No complete runtime log entry in the requested range')
+    if (options?.throwOnError && size > normalizedMax && !text) throw new Error('No complete runtime log entry in the requested range')
     return text
   } catch (error) {
     if (options?.throwOnError) throw error
@@ -146,7 +146,11 @@ export async function appendRuntimeLog(event: RuntimeLogEvent, data: Record<stri
       // A clear ahead of us may still fail; decide only after it settles.
       const epoch = settingsReadEpoch.get(options)
       if (epoch !== undefined && epoch < successfulClearEpoch) return
-      await writeRuntimeLogLine(uri, `${JSON.stringify(entry)}\n`, maxBytes)
+      const line = `${JSON.stringify(entry)}\n`
+      const boundedLine = utf8ByteLength(line) <= maxBytes
+        ? line
+        : `${JSON.stringify({ schema: SCHEMA, ts: entry.ts, event, level: entry.level, truncated: true })}\n`
+      await writeRuntimeLogLine(uri, boundedLine, maxBytes)
     })
   } catch {
     // Logging must not change the chat request result.
@@ -233,6 +237,7 @@ async function readRuntimeLogTail(uri: string, size: number, maxBytes: number): 
     position: position - leadingBytes,
     length: maxBytes + leadingBytes,
   })
+  if (size > 0 && !text) throw new Error('Runtime log read returned no bytes')
   if (position === 0) return text
   const binary = trimLeadingPartialLine(atob(text))
   const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
@@ -247,9 +252,7 @@ function enqueueRuntimeLogMutation<T>(task: () => Promise<T>): Promise<T> {
 
 async function writeRuntimeLogLine(uri: string, line: string, maxBytes: number): Promise<void> {
   const info = await FileSystem.getInfoAsync(uri)
-  const existing = info.exists && 'size' in info && typeof info.size === 'number'
-    ? await readRuntimeLogTail(uri, info.size, maxBytes).catch(() => '')
-    : ''
+  const existing = info.exists ? await readRuntimeLogTail(uri, info.size, maxBytes) : ''
   const combined = trimToMaxBytes(`${existing}${line}`, maxBytes)
   await FileSystem.writeAsStringAsync(uri, combined, { encoding: FileSystem.EncodingType.UTF8 })
 }
@@ -262,7 +265,7 @@ function trimToMaxBytes(value: string, maxBytes: number): string {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const line = `${lines[index]}\n`
     const lineSize = utf8ByteLength(line)
-    if (size + lineSize > maxBytes && kept.length) break
+    if (size + lineSize > maxBytes) break
     size += lineSize
     kept.unshift(line)
   }

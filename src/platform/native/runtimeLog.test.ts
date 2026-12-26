@@ -209,6 +209,48 @@ describe('runtime log retention', () => {
     return `${JSON.stringify(record)}\n`
   }
 
+  it.each(['failure', 'empty read'] as const)('preserves existing entries on a transient %s and resumes at the next append', async outcome => {
+    setLogFile(labelledLine(0))
+    if (outcome === 'failure') jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('read unavailable'))
+    else jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('')
+
+    const failed = appendRuntimeLog('storage.operation', { marker: 'unreadable' }, { enabled: true, maxBytes })
+    const next = appendRuntimeLog('storage.operation', { marker: 'next' }, { enabled: true, maxBytes })
+    await Promise.all([failed, next])
+
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    expect(written.trimEnd().split('\n').map(line => JSON.parse(line).marker)).toEqual(['recent-0', 'next'])
+  })
+
+  it('keeps the full new event when its final newline fits exactly', async () => {
+    setLogFile(labelledLine(0))
+    const details = [...Array.from({ length: 24 }, () => 'x'.repeat(160)), '']
+    const sample = { details, schema: 'islemind.runtime-log.v1', ts: new Date().toISOString(), event: 'upstream.error', level: 'error' }
+    details[details.length - 1] = 'y'.repeat(maxBytes - Buffer.byteLength(JSON.stringify(sample)) - 1)
+
+    await appendRuntimeLog('upstream.error', { details }, { enabled: true, maxBytes })
+
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    expect(Buffer.byteLength(written)).toBe(maxBytes)
+    expect(JSON.parse(written).details).toEqual(details)
+  })
+
+  it('keeps a bounded summary rather than an oversized new entry and preserves recent history', async () => {
+    const recent = labelledLine(0)
+    setLogFile(recent)
+    const details = Array.from({ length: 20 }, () => '日志🙂'.repeat(30))
+    await appendRuntimeLog('upstream.error', { details }, { enabled: true, maxBytes })
+
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    expect(Buffer.byteLength(written)).toBeLessThanOrEqual(maxBytes)
+    expect(written.startsWith(recent)).toBe(true)
+    expect(written.endsWith('\n')).toBe(true)
+    expect(JSON.parse(written.slice(recent.length))).toEqual({
+      schema: 'islemind.runtime-log.v1', ts: expect.any(String), event: 'upstream.error', level: 'error', truncated: true,
+    })
+  })
+
   it.each([8, 9])('retains the newest complete records from an existing %i-line file at or above capacity', async count => {
     const lines = Array.from({ length: count }, (_, index) => labelledLine(index))
     const bytes = setLogFile(lines.join(''))
