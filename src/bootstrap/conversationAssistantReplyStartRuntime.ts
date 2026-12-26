@@ -1,5 +1,11 @@
 import { createAssistantConversationReplyStartRuntime } from '@/modules/assistant-runtime'
-import { filterSendableAttachments, resolveConversationContextSettings, resolveConversationSceneSettings, selectConversationRequestMessages } from '@/modules/conversations'
+import {
+  filterSendableAttachments,
+  mergeConversationAdmission,
+  resolveConversationContextSettings,
+  resolveConversationSceneSettings,
+  selectConversationRequestMessages,
+} from '@/modules/conversations'
 import { conversationAssistantContextAcquisitionRuntime } from '@/bootstrap/conversationAssistantContextAcquisitionRuntime'
 import { projectConversationAssistantFailure } from '@/bootstrap/conversationAssistantMessageProjection'
 import { conversationAssistantPlainChatHandoffRuntime } from '@/bootstrap/conversationAssistantPlainChatHandoffRuntime'
@@ -49,23 +55,16 @@ export const conversationAssistantReplyStartRuntime =
     },
     replySessionRuntime: conversationAssistantReplySessionRuntime,
     providerAdmissionRuntime: conversationAssistantProviderAdmissionRuntime,
-    async persistAdmissionConversation({ conversation, assistantMessageId }): Promise<void | false> {
-      // Admission normalizes provider-owned conversation fields, while a
-      // concurrent stop/recovery command may have already terminalized the
-      // placeholder in the live store. Persist the admitted identity with
-      // the latest message projection so an older streaming snapshot cannot
-      // overwrite cancellation or recovery state in the queued mutation.
+    async persistAdmissionConversation({ conversationId, assistantMessageId, admissionInput, conversation }): Promise<void | false> {
+      // Messages and answer selections are one live projection, including after a stop.
       const latestConversation = useChatStore
         .getState()
         .conversations
-        .find((item) => item.id === conversation.id)
+        .find((item) => item.id === conversationId)
       if (!latestConversation?.messages.some(message => message.id === assistantMessageId && message.role === 'assistant')) return false
-      return saveConversationRecord({
-        ...conversation,
-        title: latestConversation.title,
-        messages: latestConversation.messages,
-        updatedAt: latestConversation.updatedAt,
-      })
+      return saveConversationRecord(admissionInput
+        ? mergeConversationAdmission(latestConversation, admissionInput, conversation)
+        : latestConversation)
     },
     projectAdmissionPersistenceFailure({
       conversationId,

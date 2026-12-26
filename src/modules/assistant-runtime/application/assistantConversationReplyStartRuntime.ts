@@ -443,6 +443,8 @@ export interface AssistantConversationReplyStartRuntimeDependencies<
     readonly conversationId: string
     readonly assistantMessageId: string
     readonly conversation: NoInfer<TRuntimeConversation> | TConversation
+    /** Present only when admission returned a normalized preference to merge. */
+    readonly admissionInput?: NoInfer<TConversation>
   }) => Promise<void | false>
   /**
    * Terminalizes the local placeholder when the Conversations-owned admission
@@ -768,6 +770,7 @@ export function createAssistantConversationReplyStartRuntime<
         conversationId: input.conversationId,
         assistantMessageId: assistantMessage.id,
         conversation: preferenceConversation,
+        admissionInput: conversation,
       })
       if (persisted === false) requestController.abort()
     } catch (error) {
