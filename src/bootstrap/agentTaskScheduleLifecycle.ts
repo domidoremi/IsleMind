@@ -105,6 +105,9 @@ export function createAgentTaskScheduleLifecycle(
   }
 
   function setForeground(value: boolean): Promise<void> {
+    // A real return would normally make the mounted root retry start(). Keep
+    // that intent behind the reset fence; only successful release may arm it.
+    if (value && !foreground && status === 'start-failed' && (suspended || resetFailed)) status = 'active'
     foreground = value
     if (!state.isActive() || !driver) return Promise.resolve()
     return driver.setForeground(value)
