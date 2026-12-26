@@ -175,6 +175,30 @@ test('a clock rollback during preparation defers the same run until the foregrou
   } finally { await f.close() }
 })
 
+test.each(['once', 'daily', 'weekly'] as const)('%s claims once after a foreground clock jump without polling SQLite', async repeat => {
+  const f = fixture()
+  try {
+    f.time.now = firstDueAt - 86_400_000
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    f.provider.get.mockClear()
+    await f.wake()
+    expect(f.time.now).toBe(firstDueAt - 86_400_000 + 60_000)
+    expect(f.provider.get).not.toHaveBeenCalled()
+    expect(f.start).not.toHaveBeenCalled()
+    const active = f.timers.filter(timer => !timer.cancelled)
+    expect(active.map(timer => timer.delayMs)).toEqual([60_000])
+    f.time.now = firstDueAt + 1
+    active[0].callback()
+    await flush()
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    active[0].callback()
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
 test('a once deadline records durable admission, observes completion and survives owner replacement without a second launch', async () => {
   const f = fixture()
   try {
@@ -211,6 +235,10 @@ test.each(['daily', 'weekly'] as const)('%s skips missed occurrences, waits for 
     await f.emit(run(first.runId, 'failed'), 'run.failed')
     expect((await f.rows())[0].state).toBe('failed')
     expect(f.timers.filter(value => !value.cancelled)).toHaveLength(1)
+    f.time.now = nextDueAt - 60_001
+    await f.wake()
+    expect(f.time.now).toBe(nextDueAt - 1)
+    expect(f.start).toHaveBeenCalledTimes(1)
     await f.wake()
     expect(f.time.now).toBe(nextDueAt)
     expect(f.start).toHaveBeenCalledTimes(2)
