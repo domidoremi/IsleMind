@@ -5,7 +5,7 @@ import {
   type McpConversationContextTracePlan,
   type ResolvedMcpConversationTool,
 } from '@/modules/integrations'
-import { listMcpServers } from '@/bootstrap/mcpCatalog'
+import { listMcpServers, needsMcpManifestRefresh } from '@/bootstrap/mcpCatalog'
 import { completeTrace } from '@/services/chatTraceUtils'
 import { st } from '@/i18n/service'
 import type { Conversation } from '@/types/chatContracts'
@@ -43,7 +43,7 @@ export async function resolveConversationMcpContext(input: {
   }
   return {
     ...outcome,
-    traces: [projectMcpConversationContextTrace(outcome.tracePlan, input.traceId)],
+    traces: [projectMcpConversationContextTrace(outcome.tracePlan, outcome.tools, input.traceId)],
   }
 }
 
@@ -53,6 +53,7 @@ export const conversationMcpContextRuntime = {
 
 function projectMcpConversationContextTrace(
   plan: McpConversationContextTracePlan,
+  connectedTools: readonly ConversationResolvedMcpTool[],
   traceId: (prefix: string) => string,
 ): ProcessTrace {
   if (plan.kind === 'disabled') {
@@ -75,17 +76,26 @@ function projectMcpConversationContextTrace(
       startedAt: plan.startedAt,
     })
   }
+  // Freshness describes the stored manifest, not server reachability or tool admission.
+  const current: string[] = []
+  const cached: string[] = []
+  const labelsByServer = new Map<McpServerConfig, string[]>()
+  connectedTools.forEach(({ server }, index) => {
+    let labels = labelsByServer.get(server)
+    if (!labels) {
+      labels = needsMcpManifestRefresh(server) ? cached : current
+      labelsByServer.set(server, labels)
+    }
+    labels.push(plan.connectedToolLabels[index])
+  })
   return completeTrace({
     id: traceId(plan.idPrefix),
     type: plan.type,
     title: st('chatRunner.trace.mcpManifestTitle'),
     content: [
-      plan.connectedCount
-        ? st('chatRunner.trace.mcpConnectedTools', {
-          count: plan.connectedCount,
-          tools: plan.connectedToolLabels.join(', '),
-        })
-        : st('chatRunner.trace.mcpNoOnlineTools'),
+      current.length ? st('chatRunner.trace.mcpConnectedTools', { count: current.length, tools: current.join(', ') }) : '',
+      cached.length ? st('settingsSubsystem.lastConnection', { status: st('mcp.status.connected') }) + ' · ' + cached.join(', ') : '',
+      !plan.connectedCount ? st('chatRunner.trace.mcpNoOnlineTools') : '',
       plan.offlineCount
         ? st('chatRunner.trace.mcpOfflineTools', {
           count: plan.offlineCount,
