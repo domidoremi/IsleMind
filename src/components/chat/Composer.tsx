@@ -318,6 +318,15 @@ export function Composer({
   }), [cancelVoiceInput, resetDraftEditor])
   const recording = voiceInput.state.phase === 'recording'
   const voiceBusy = composerVoiceIsBusy(voiceInput.state)
+  // Sending the first message replaces this editor and cancels any unfinished recording.
+  const setupDraft = draftPersistenceKey === '__setup__'
+  const sendBusy = sending || documentSendPending
+  const sendingFirstMessage = setupDraft && sendBusy
+  const waitingForVoice = setupDraft && (recording || voiceBusy)
+  function handleVoicePress() {
+    if (recording) void voiceInput.stop()
+    else if (!setupDraft || (!sendBusy && !sendingRef.current)) void voiceInput.begin()
+  }
   const voiceHardUnavailable = voiceInput.state.phase === 'error' && (
     voiceInput.state.kind === 'unavailable' ||
     voiceInput.state.kind === 'web-insecure' ||
@@ -325,6 +334,7 @@ export function Composer({
   )
   const voiceControlDisabled = !recording && (
     disabled ||
+    sendingFirstMessage ||
     draftEditingLocked ||
     !isMultimodalEntryAvailable('voice') ||
     voiceBusy ||
@@ -341,7 +351,6 @@ export function Composer({
   const draftExcessCharacters = Math.max(0, draftCharacterCount - COMPOSER_MAX_LENGTH)
   const hasSendableDraft = !!content.trim() || attachments.length > 0
   const hasBlockedAttachment = !!blockedAttachmentPolicy
-  const sendBusy = sending || documentSendPending
   usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length, captureUnchangedDraft,
     // Stopping the reply can dispatch a queued send. Finish pending input and handoffs before a history edit.
     historyEditBusy: sendBusy || draftEditingLocked || recording || voiceBusy || pickingAttachment
@@ -350,7 +359,7 @@ export function Composer({
     removeTextAttachment: draftReady && !disabled && !sending && !draftResetPending ? removeContextTextAttachment : undefined })
   const draftReadyToSubmit = draftReady && !hasBlockedAttachment && !hasUnavailableFiles
   const hasRestoredSendableDraft = draftReadyToSubmit && hasSendableDraft && !draftOverLimit
-  const canSend = !disabled && !sendBusy && hasRestoredSendableDraft
+  const canSend = !disabled && !sendBusy && !waitingForVoice && hasRestoredSendableDraft
   const showStopAction = !disabled && !sendBusy && streaming && !hasRestoredSendableDraft
   const canPickSavedDocument = draftReady && !disabled && !sending
     && contextTextAttachments.length < CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT
@@ -566,6 +575,7 @@ export function Composer({
     if (sendBusy) return t('chat.sendingAccessibilityHint')
     if (disabled) return t('chat.sendMessageUnavailableAccessibilityHint')
     if (draftRestoreHint) return draftRestoreHint
+    if (waitingForVoice) return t('chat.finishVoiceInputBeforeSend')
     if (hasUnavailableFiles) return t('chat.composerReselectAttachments')
     if (draftWarningLabel) return draftWarningLabel
     if (!hasSendableDraft) return t('chat.sendMessageEmptyAccessibilityHint')
@@ -675,6 +685,8 @@ export function Composer({
 
   async function submit() {
     if (!draftReadyToSubmit || disabled || sending || sendingRef.current || pendingDeferredRestore() || getConversationComposerDraftResetStatus().pending) return
+    // The microphone and Send can be pressed before either state change renders.
+    if (setupDraft && (waitingForVoice || voiceInput.isActive())) return
     const isCurrentDraft = captureDraftOwner()
     if (!isCurrentDraft()) return
     // A native change event can reach the editor before React renders the new value.
@@ -688,7 +700,7 @@ export function Composer({
     setMissingDocument(undefined)
     const recovery = retainDraft ? null : editor.captureSendRecovery()
     const submission = beginDraftSubmission(text, files, retainDraft)
-    const directWorkspace = !retainDraft && draftPersistenceKey !== '__setup__' ? workspace : null
+    const directWorkspace = !retainDraft && !setupDraft ? workspace : null
     const releaseSubmission = directWorkspace?.holdDirectSubmission?.()
     let committed = false
     const confirmSubmission = () => {
@@ -948,10 +960,10 @@ export function Composer({
               label={recording ? t('chat.stopRecording') : t('chat.voiceInput')}
               accessibilityHint={recording ? t('chat.stopRecordingAccessibilityHint') : multimodalAccessibilityHint('voice', 'chat.voiceInputAccessibilityHint')}
               active={recording}
-              disabled={voiceControlDisabled || (!recording && !isMultimodalEntryAvailable('voice'))}
+              disabled={voiceControlDisabled}
               minWidth={toolsLayout.chipMinWidth}
               maxWidth={toolsLayout.chipMaxWidth}
-              onPress={() => void (recording ? voiceInput.stop() : voiceInput.begin())}
+              onPress={handleVoicePress}
             >
               <AppIcon name="microphone" color={recording ? colors.ui.tone.danger.foreground : isMultimodalEntryAvailable('voice') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
@@ -1029,7 +1041,7 @@ export function Composer({
         state={voiceInput.state}
         onStop={() => void voiceInput.stop()}
         onCancel={() => void voiceInput.cancel()}
-        onRetry={() => void voiceInput.retry()}
+        onRetry={sendingFirstMessage ? undefined : handleVoicePress}
         onOpenSettings={() => void voiceInput.openSettings()}
       />
       {showCommandPanel ? (
@@ -1231,8 +1243,8 @@ export function Composer({
             : composerGeometry.controlsStacked || showInlineUtilities || showInlineCommand ? <View style={{ flex: 1, minWidth: 0 }} /> : null}
           {showInlineVoice ? <IslePressable
             haptic
-            onPress={() => void (recording ? voiceInput.stop() : voiceInput.begin())}
-            disabled={voiceControlDisabled || (!recording && !isMultimodalEntryAvailable('voice'))}
+            onPress={handleVoicePress}
+            disabled={voiceControlDisabled}
             accessibilityRole="button"
             accessibilityLabel={recording ? t('chat.stopRecording') : t('chat.voiceInput')}
             accessibilityHint={recording ? t('chat.stopRecordingAccessibilityHint') : multimodalAccessibilityHint('voice', 'chat.voiceInputAccessibilityHint')}
@@ -1311,7 +1323,7 @@ function ComposerVoiceStatus({
   state: ComposerVoiceState
   onStop: () => void
   onCancel: () => void
-  onRetry: () => void
+  onRetry?: () => void
   onOpenSettings: () => void
 }) {
   const { colors } = useAppTheme()
@@ -1430,7 +1442,7 @@ function ComposerVoiceStatus({
           {isRecording ? (
             <ComposerVoiceAction label={t('chat.stopRecording')} hint={t('chat.stopRecordingAccessibilityHint')} icon="stop" emphasized onPress={onStop} />
           ) : null}
-          {canRetry ? (
+          {canRetry && onRetry ? (
             <ComposerVoiceAction label={t('chat.retryVoiceInput')} hint={t('chat.retryVoiceInputAccessibilityHint')} icon="retry" emphasized onPress={onRetry} />
           ) : null}
           {needsSettings ? (

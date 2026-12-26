@@ -1435,6 +1435,7 @@
     "streamingEnabled": "流式输出",
     "sendMessage": "发送消息",
     "sendMessageAccessibilityHint": "在输入可发送时发送当前消息。",
+    "finishVoiceInputBeforeSend": "请等转写完成或取消语音输入后，再发送第一条消息。",
     "sendMessageEmptyAccessibilityHint": "输入消息或添加附件后即可发送。",
     "sendMessageUnavailableAccessibilityHint": "当前会话暂时不可发送，请先检查服务商或模型配置。",
     "generating": "生成中",
