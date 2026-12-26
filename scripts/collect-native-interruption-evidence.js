@@ -384,15 +384,18 @@ async function sourceReader() {
   check('source reader: no automatic original URL or provider request', receipt.requests.length === 0)
 }
 
-function hasChatPrefix(snapshot, conversationId, responseMessageId, pauseTrace) {
+function chatReplyMatches(snapshot, conversationId, responseMessageId, matches) {
   if (snapshot.conversation?.id !== conversationId) return false
   const projected = snapshot.conversation.messages.filter(message => message.id === responseMessageId)
   const persisted = snapshot.messages.filter(row => row.id === responseMessageId).map(row => JSON.parse(row.messageJson))
-  return [projected, persisted].every(messages => {
-    if (messages.length !== 1) return false
-    const [message] = messages
+  return [projected, persisted].every(messages => messages.length === 1 && messages[0].id === responseMessageId
+    && messages[0].role === 'assistant' && matches(messages[0]))
+}
+
+function hasChatPrefix(snapshot, conversationId, responseMessageId, pauseTrace) {
+  return chatReplyMatches(snapshot, conversationId, responseMessageId, message => {
     const lifecycle = message.responseLifecycle
-    return message.id === responseMessageId && message.role === 'assistant' && message.status === 'streaming'
+    return message.status === 'streaming'
       && message.completedAt === undefined && message.content === networkPrefix && message.responseText === networkPrefix
       && lifecycle?.completedAt === undefined
       && (pauseTrace ? lifecycle?.stage === 'paused' && lifecycle.history?.at(-1)?.stage === 'paused'
@@ -401,23 +404,28 @@ function hasChatPrefix(snapshot, conversationId, responseMessageId, pauseTrace) 
   })
 }
 
-function hasAcknowledgedChat(snapshot, conversationId) {
+function hasFixtureChatRun(snapshot, conversationId, prompt) {
   if (snapshot.runs.length !== 1) return false
   const [{ run, journal }] = snapshot.runs
   const created = journal[0]
-  return run?.kind === 'chat' && run.status === 'running' && run.conversationId === conversationId
+  return run?.kind === 'chat' && run.conversationId === conversationId
     && run.providerId === 'e4-provider' && run.model === 'e4-model' && !run.parentRunId && !run.agentDefinition
-    && !!run.id && !!run.responseMessageId && !run.result && !run.failure && !run.pendingModelOperation
-    && run.completedAt === undefined && run.cancellationRequestedAt === undefined
-    && run.lifecycleCheckpoint?.phase === 'provider' && run.lifecycleCheckpoint.recovery === 'resumable'
-    && run.lifecycleCheckpoint.request.conversationId === conversationId
-    && run.lifecycleCheckpoint.request.messages.some(message => message.role === 'user' && message.text === 'E4_HOLD')
+    && !!run.id && !!run.responseMessageId && !run.failure && !run.pendingModelOperation && run.cancellationRequestedAt === undefined
+    && run.lifecycleCheckpoint?.request.conversationId === conversationId
+    && run.lifecycleCheckpoint.request.messages.some(message => message.role === 'user' && message.text === prompt)
     && run.checkpoint?.outputText === networkPrefix && run.journalSequence === journal.length
     && created?.type === 'run.created' && created.data?.conversationId === conversationId
     && created.data.responseMessageId === run.responseMessageId && journal[1]?.type === 'run.started'
     && journal.every((entry, index) => entry.runId === run.id && entry.sequence === index + 1)
     && journal.filter(entry => entry.type === 'stream.event' && entry.data?.eventType === 'text-delta')
       .map(entry => entry.data.text).join('') === networkPrefix
+}
+
+function hasAcknowledgedChat(snapshot, conversationId) {
+  if (!hasFixtureChatRun(snapshot, conversationId, 'E4_HOLD')) return false
+  const [{ run }] = snapshot.runs
+  return run.status === 'running' && !run.result && run.completedAt === undefined
+    && run.lifecycleCheckpoint.phase === 'provider' && run.lifecycleCheckpoint.recovery === 'resumable'
     && hasChatPrefix(snapshot, conversationId, run.responseMessageId)
 }
 
@@ -430,6 +438,19 @@ function hasRestartPause({ run, journal }, after) {
     && isDeepStrictEqual(recovered.journal.slice(0, -1), journal)
     && isDeepStrictEqual(recovered.run, { ...run, status: 'paused', journalSequence: pause.sequence,
       lifecycleCheckpoint: { ...run.lifecycleCheckpoint, waitingReason: 'process_restart' } })
+}
+
+async function waitForChatSnapshot(conversationId, matches, description, failureLabel) {
+  let snapshot
+  try {
+    return await until(async () => {
+      snapshot = await command('inspect-chat', { id: conversationId })
+      return matches(snapshot) && snapshot
+    }, description, 45000)
+  } catch (error) {
+    if (snapshot) observe(failureLabel, snapshot)
+    throw error
+  }
 }
 
 async function productionChat() {
@@ -463,17 +484,9 @@ async function productionChat() {
   capture('chat-ready-to-send')
   const requestOffset = receipt.requests.length
   tap(device(['exec-out', 'uiautomator', 'dump', '/dev/tty']), isEnabledSend)
-  let before, lastSnapshot
-  try {
-    before = await until(async () => {
-      lastSnapshot = await command('inspect-chat', { id: conversationId })
-      // The run may be durable before the streaming projection's first checkpoint.
-      return hasAcknowledgedChat(lastSnapshot, conversationId) && lastSnapshot
-    }, 'provider prefix is present in the running Chat journal, conversation and SQLite message', 45000)
-  } catch (error) {
-    if (lastSnapshot) observe('production-chat-missing-acknowledgement', lastSnapshot)
-    throw error
-  }
+  // The run may be durable before the streaming projection's first checkpoint.
+  const before = await waitForChatSnapshot(conversationId, snapshot => hasAcknowledgedChat(snapshot, conversationId),
+    'provider prefix is present in the running Chat journal, conversation and SQLite message', 'production-chat-missing-acknowledgement')
   observe('production-chat-before-death', before)
   capture('chat-streaming')
   const requests = receipt.requests.slice(requestOffset)
@@ -490,24 +503,46 @@ async function productionChat() {
     hasChatPrefix(after, conversationId, run.responseMessageId, `harness-pause-v1:${run.id}:${run.journalSequence + 1}`))
   check('production Chat: restart does not replay a provider request', receipt.requests.length === requestOffset + 1)
   capture('chat-reconstructed')
+  await terminalChatRecovery()
+}
 
+function hasTerminalGap({ result, conversationId, responseMessageId, snapshot }) {
+  if (!result.ok || !hasFixtureChatRun(snapshot, conversationId, 'E4_COMPLETE')) return false
+  const [{ run, journal }] = snapshot.runs
+  const terminal = journal.at(-1)
+  return run.id === result.value.id && run.responseMessageId === responseMessageId && result.value.responseMessageId === responseMessageId
+    && result.value.conversationId === conversationId && result.value.journalSequence === run.journalSequence
+    && run.status === 'succeeded' && result.value.status === 'succeeded' && run.lifecycleCheckpoint.phase === 'complete'
+    && Number.isSafeInteger(run.completedAt) && run.completedAt === result.value.completedAt
+    && isDeepStrictEqual(run.result, run.checkpoint) && isDeepStrictEqual(run.result, result.value.result)
+    && terminal.type === 'run.succeeded' && terminal.data?.outputLength === networkPrefix.length
+    && terminal.data.streamEventCount === run.result.streamEventCount
+    && !journal.slice(0, -1).some(entry => ['run.succeeded', 'run.cancelled', 'run.failed'].includes(entry.type))
+    && chatReplyMatches(snapshot, conversationId, responseMessageId, message => message.status === 'streaming'
+      && message.content === '' && (message.responseText ?? '') === '' && message.completedAt === undefined)
+}
+
+async function terminalChatRecovery() {
+  const requestOffset = receipt.requests.length
   const gap = observe('terminal-commit-before-message-projection', await command('terminal-gap'))
-  check('terminal-gap fixture really acknowledged native success before projection', gap.result.ok && gap.result.value.result.outputText === networkPrefix)
-  if (!gap.result.ok) throw new Error('Terminal-gap fixture did not establish the required precondition; reconstruction is unverified.')
-  const terminalRequests = receipt.requests.length
+  const requests = receipt.requests.slice(requestOffset)
+  const ready = requests.length === 1 && requests[0].mode === 'complete' && hasTerminalGap(gap)
+  check('terminal-gap fixture committed one provider success while both reply projections are empty', ready)
+  if (!ready) throw new Error('Terminal-gap fixture did not establish the required precondition; reconstruction is unverified.')
   await interrupt('sigkill')
   device(['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', `islemind://chat/${gap.conversationId}`, pkg])
-  await sleep(3500)
-  const gapAfter = observe('terminal-output-reconstruction-after-death', await command('inspect-chat', { id: gap.conversationId }))
-  const reconstructed = gapAfter.conversation?.messages.filter((message) => message.id === gap.responseMessageId) ?? []
-  const persisted = gapAfter.messages.filter((message) => message.id === gap.responseMessageId)
-    .map((message) => JSON.parse(message.messageJson))
-  check('acknowledged terminal output is reconstructed across the projection crash window',
-    reconstructed.length === 1 && reconstructed[0].status === 'done' && reconstructed[0].content === networkPrefix,
-    'Native run/HTTP/SQLite/restart/UI; test entry deliberately withholds the disposable projection before death.')
-  check('reconstructed terminal output is persisted exactly once', persisted.length === 1
-    && persisted[0].status === 'done' && persisted[0].content === networkPrefix)
-  check('terminal output recovery never replays its completed provider request', receipt.requests.length === terminalRequests)
+  // Unlike bootstrap recovery, projecting an already completed run starts on conversation activation.
+  const reconstructed = message => message.status === 'done' && message.content === networkPrefix
+    && message.responseText === networkPrefix && message.completedAt === gap.result.value.completedAt
+    && message.responseLifecycle?.stage === 'completed'
+  const gapAfter = await waitForChatSnapshot(gap.conversationId,
+    snapshot => chatReplyMatches(snapshot, gap.conversationId, gap.responseMessageId, reconstructed),
+    'the completed reply is reconstructed once in memory and SQLite', 'terminal-output-missing-after-death')
+  observe('terminal-output-reconstruction-after-death', gapAfter)
+  check('terminal output reconstruction preserved the original successful run and journal',
+    isDeepStrictEqual(gapAfter.runs, gap.snapshot.runs),
+    'The test entry omitted message projection before death; the conversation and SQLite reply were checked after activation.')
+  check('terminal output recovery never replays its completed provider request', receipt.requests.length === requestOffset + 1)
   capture('chat-terminal-output-reconstruction')
 }
 
