@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.387.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.388.md)
 
 ### What’s new in the source
 
+- If you stop regenerating a reply and then switch answers or delete the original, the conversation now reopens with your latest selection.
+- An earlier request no longer overwrites changes you make to the model, knowledge sources or output limit after stopping a reply.
 - A successful knowledge index rebuild in Settings is no longer reported as failed because of a second cache cleanup.
 - When the assistant reads selected knowledge documents, cancelling the current operation stops the read. Cancelling an earlier tool list request no longer interrupts it.
 - If you cancel leaving in another document, new edits in the editor you return to are saved for recovery again. Returning alone won’t restore a discarded draft.
-- If task scheduling failed to start and you return to the app during a data reset, scheduling retries once the reset succeeds.
-- Android performance checks group cold and warm starts, streaming chat updates and usage screen loads by launch. They recalculate latency and memory samples from raw records and reject mixed or incomplete runs.
 
 ## Documentation
 
