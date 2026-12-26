@@ -35,6 +35,10 @@ function collectScenarios(output) {
         throw new Error('Schedule host statistics do not match raw samples')
       }
     }
+    const { admission, settlement } = scenario.metrics
+    if (settlement.latencySamplesMs.some((time, index) => time < admission.latencySamplesMs[index])) {
+      throw new Error('Schedule host settlement precedes admission for the same sample')
+    }
     if (!Array.isArray(scenario.memorySamples) || scenario.memorySamples.length !== scenario.samples
       || scenario.memorySamples.some(value => ['rssBefore', 'rssAfter', 'heapUsedBefore', 'heapUsedAfter']
         .some(field => !Number.isFinite(value?.[field]) || value[field] < 0))
@@ -81,6 +85,7 @@ function runHostBenchmark() {
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',
       recoveryObservation: 'terminal occurrence observation after SQLite reopen; reopen/coordinator creation excluded, first claim-store initialization checks included',
+      recurrence: 'reopened plan revision, UTC repeat, next deadline and wakeup checked after measurement; no second period executed',
       setup: 'module load, initial migrations/history seeding and fixture cleanup excluded from initial admission/settlement; scheduling clock fixed at dueAt',
       memorySampling: 'Node/Jest process.memoryUsage before admission and after recovery, including intervening reopen/initialization; endpoints, not stage memory or peaks',
       sourceIdentity: 'HEAD and listed input digests; not a complete dependency graph or whole-worktree identity',

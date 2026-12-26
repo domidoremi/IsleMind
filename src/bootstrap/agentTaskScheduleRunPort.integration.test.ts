@@ -1171,6 +1171,12 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const recovered = await reopened.scheduler.tick()
         const [observed] = await reopened.claims.listLatestOccurrences(page)
         const recoveryMs = performance.now() - recoveryStarted, after = process.memoryUsage()
+        // Verify each scenario against the reopened database outside the timed
+        // window. At the first deadline all three schedules can look identical.
+        const nextDueAt = repeat === 'once' ? null : dueAt + 86_400_000 * (repeat === 'daily' ? 1 : 7)
+        expect(await f.plans().get(plan.id)).toMatchObject({ revision: 2, repeat, enabled: true,
+          timeZone: 'UTC', firstDueAt: dueAt, nextDueAt })
+        expect(await reopened.claims.readNextWakeAt({ now: dueAt })).toBe(nextDueAt)
         expect(admitted).toMatchObject({ dispatched: 1, accepted: 1, claimed: 1 })
         expect(latest.previousResult).toBeUndefined()
         expect(reconciled).toMatchObject({ dispatched: 0, reconciled: 1 })

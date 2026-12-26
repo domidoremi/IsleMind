@@ -51,6 +51,12 @@ for (const [name, field] of [['admission', 'p95Ms'], ['settlement', 'p95Ms'], ['
   })
 }
 
+test('rejects settlement before admission for the same sample even when both distributions match', () => {
+  const scenarios = fixture()
+  scenarios[1].metrics.settlement.latencySamplesMs.reverse()
+  assert.throws(() => collectScenarios(output(scenarios)), /settlement precedes admission/)
+})
+
 for (const name of ['negative', 'missing sample', 'wrong maximum']) {
   test(`rejects ${name} observed-memory records without treating endpoints as peaks`, () => {
     const scenarios = fixture()
