@@ -1,5 +1,10 @@
+import { CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS } from '@/modules/conversations'
+
 const mockStoredRecords = new Map<string, string>()
 const mockRemoveItem = jest.fn(async (key: string) => { mockStoredRecords.delete(key) })
+const mockReadDraftOwners = jest.fn(async (keys: readonly string[]) => new Map(keys.map(key => [key,
+  key === 'retired' ? null : { generation: '0', acceptsUnversionedPrimary: true },
+])))
 const draftStorageKey = '@islemind/composer-drafts'
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
@@ -10,6 +15,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 jest.mock('@/services/runtimeHealthLog', () => ({ logStorageOperationFailure: jest.fn() }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
   readComposerDraftOwner: async () => ({ generation: '0', acceptsUnversionedPrimary: true }),
+  readComposerDraftOwners: mockReadDraftOwners,
 } }))
 
 function loadBootstrap(observeReset?: (commands: typeof import('@/presentation/features/conversations/conversationComposerDraftCommand')) => void): typeof import('./conversationComposerDrafts') {
@@ -43,6 +49,7 @@ describe('conversationComposerDrafts reset orchestration', () => {
   beforeEach(() => {
     mockStoredRecords.clear()
     mockRemoveItem.mockClear()
+    mockReadDraftOwners.mockClear()
   })
 
   it('blocks draft work during reset and announces committed deletion only after removal', async () => {
@@ -128,6 +135,27 @@ describe('conversationComposerDrafts reset orchestration', () => {
       await expect(freshReader.load('old-chat')).resolves.toBeNull()
       await expect(freshReader.load('first-chat')).resolves.toMatchObject({ content: 'First draft\n\nAdded passage' })
       await expect(freshReader.load('second-chat')).resolves.toMatchObject({ content: 'Second draft' })
+    })
+  })
+
+  it('checks saved chats in one batch without losing the unsent setup draft in another tab', async () => {
+    await withWebLocks(async () => {
+      const { conversationComposerDraftPersistence: first } = loadBootstrap()
+      const { conversationComposerDraftPersistence: second } = loadBootstrap()
+      await first.save('__setup__', 'First question', Date.now() - 10_000)
+      for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+        await first.save('chat-' + index, 'Draft')
+      }
+      await first.save('retired', 'Deleted chat')
+      expect(mockReadDraftOwners).not.toHaveBeenCalled()
+      await second.append!('new', 'New source')
+      expect(mockReadDraftOwners).toHaveBeenCalledTimes(1)
+      const [keys] = mockReadDraftOwners.mock.calls[0]
+      expect(keys).toHaveLength(CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS - 1)
+      expect(keys).not.toContain('__setup__')
+      await expect(first.load('__setup__')).resolves.toMatchObject({ content: 'First question' })
+      await expect(first.load('retired')).resolves.toBeNull()
+      await expect(first.load('new')).resolves.toMatchObject({ content: 'New source' })
     })
   })
 

@@ -18,6 +18,7 @@ export const conversationComposerDraftPersistence = createConversationComposerDr
   hasAcceptedSubmission: (key, id) => conversationPersistence.hasAcceptedComposerSubmission(id, key === '__setup__' ? undefined : key),
   readDraftOwner: (key) => key === '__setup__' ? Promise.resolve({ generation: '0', acceptsUnversionedPrimary: true })
     : conversationPersistence.readComposerDraftOwner(key),
+  readDraftOwners: keys => conversationPersistence.readComposerDraftOwners(keys.filter(key => key !== '__setup__')),
   storage: {
     read: () => readApplicationDataRecord('COMPOSER_DRAFTS', (value) => {
       // Only an absent storage key, not JSON null, represents an empty store.

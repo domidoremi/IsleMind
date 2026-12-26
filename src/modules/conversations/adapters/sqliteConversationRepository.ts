@@ -29,6 +29,23 @@ interface ConversationRecordRow {
   payloadJson?: string | null
 }
 
+interface DraftOwnerRow {
+  conversationId: string
+  generation: string
+  ownerId: string | null
+  retiresUnversionedPrimary: number
+}
+
+const SELECT_DRAFT_OWNERS = `SELECT deletion.conversationId, CAST(deletion.revision AS TEXT) AS generation,
+  record.id AS ownerId, deletion.retiresUnversionedPrimary
+  FROM conversation_composer_draft_deletions AS deletion
+  LEFT JOIN conversation_records AS record ON record.id = deletion.conversationId`
+
+function draftOwner(row: DraftOwnerRow | null): ConversationComposerDraftOwner | null {
+  if (!row) return { generation: '0', acceptsUnversionedPrimary: true }
+  return row.ownerId === null ? null : { generation: row.generation, acceptsUnversionedPrimary: row.retiresUnversionedPrimary === 0 }
+}
+
 interface ConversationColumnRow {
   name: string
   notnull?: number
@@ -262,6 +279,7 @@ export function createSqliteConversationRepository(
     loadContextSummary(id: string, signal?: AbortSignal): Promise<ConversationContextSummary | undefined>
     hasAcceptedComposerSubmission(id: string, conversationId?: string): Promise<boolean>
     readComposerDraftOwner(conversationId: string): Promise<ConversationComposerDraftOwner | null>
+    readComposerDraftOwners(conversationIds: readonly string[]): Promise<ReadonlyMap<string, ConversationComposerDraftOwner | null>>
     compareAndReplaceSnapshot(
       target: readonly Conversation[],
       expected: readonly (readonly Conversation[])[],
@@ -477,14 +495,19 @@ export function createSqliteConversationRepository(
     },
     async readComposerDraftOwner(conversationId) {
       const db = await database()
-      const row = await db.getFirst<{ generation: string; ownerId: string | null; retiresUnversionedPrimary: number }>(
-        `SELECT CAST(deletion.revision AS TEXT) AS generation, record.id AS ownerId, deletion.retiresUnversionedPrimary
-         FROM conversation_composer_draft_deletions AS deletion
-         LEFT JOIN conversation_records AS record ON record.id = deletion.conversationId
-         WHERE deletion.conversationId = ?`, [conversationId],
+      return draftOwner(await db.getFirst<DraftOwnerRow>(
+        `${SELECT_DRAFT_OWNERS} WHERE deletion.conversationId = ?`, [conversationId],
+      ))
+    },
+    async readComposerDraftOwners(conversationIds) {
+      const owners = new Map(conversationIds.map(id => [id, draftOwner(null)]))
+      if (!owners.size) return owners
+      const db = await database()
+      const rows = await db.getAll<DraftOwnerRow>(
+        `${SELECT_DRAFT_OWNERS} WHERE deletion.conversationId IN (SELECT value FROM json_each(?))`, [JSON.stringify(conversationIds)],
       )
-      if (!row) return { generation: '0', acceptsUnversionedPrimary: true }
-      return row.ownerId === null ? null : { generation: row.generation, acceptsUnversionedPrimary: row.retiresUnversionedPrimary === 0 }
+      for (const row of rows) owners.set(row.conversationId, draftOwner(row))
+      return owners
     },
     async hasAcceptedComposerSubmission(id, conversationId) {
       if (!isComposerSubmissionId(id)) return false

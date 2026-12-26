@@ -124,6 +124,8 @@ export function createConversationComposerDraftPersistence(dependencies: {
   now?: () => number
   hasAcceptedSubmission?: (draftKey: string, submissionId: string) => Promise<boolean>
   readDraftOwner?: (draftKey: string) => Promise<ConversationComposerDraftOwner | null>
+  /** Optional bulk lookup for eviction. Missing keys still use readDraftOwner. */
+  readDraftOwners?: (keys: readonly string[]) => Promise<ReadonlyMap<string, ConversationComposerDraftOwner | null>>
 }): ConversationComposerDraftPersistence {
   const now = dependencies.now ?? Date.now
   const readDraftOwner = dependencies.readDraftOwner
@@ -194,8 +196,19 @@ export function createConversationComposerDraftPersistence(dependencies: {
     return admission
   }
 
-  async function confirmDraftOwner(key: string, owner: ConversationComposerDraftOwner | undefined) {
-    if (owner && owner.generation !== (await readDraftOwner?.(key))?.generation) throw new Error('draft_owner_changed')
+  async function preparePrimaryWrite(drafts: Map<string, ConversationComposerDraftRecord>, key: string, generation?: string) {
+    if (!readDraftOwner) return true
+    // A hidden draft from a deleted chat must not evict a still-recoverable one.
+    if (drafts.size > CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS) {
+      const others = [...drafts.values()].filter(record => record.key !== key)
+      const owners = await dependencies.readDraftOwners?.(others.map(record => record.key))
+      for (const record of others) {
+        const owner = owners?.get(record.key)
+        if (!matchesPrimaryOwner(record, owner === undefined ? await readDraftOwner(record.key) : owner)) drafts.delete(record.key)
+      }
+    }
+    // Deletion may also have overtaken this edit while checking the other drafts.
+    return generation === (await readDraftOwner(key))?.generation
   }
 
   async function resolveMergeBase(
@@ -225,7 +238,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
           : ignoredSubmissionIds?.has(files.submissionId) || await dependencies.hasAcceptedSubmission?.(normalizedKey, files.submissionId))
         drafts.set(normalizedKey, { key: normalizedKey, content: appendConversationDraftText(previous?.content ?? '', addition), updatedAt: now(),
           ...(previous?.documents ? { documents: previous.documents } : {}), ...(owner ? { recoveryGeneration: owner.generation } : {}) })
-        await confirmDraftOwner(normalizedKey, owner)
+        if (!await preparePrimaryWrite(drafts, normalizedKey, owner?.generation)) throw new Error('draft_owner_changed')
         await persist({ ...current, drafts }, normalizedKey)
         if (files) files.excluded = !!excludeFiles
       })
@@ -319,7 +332,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
             ...(owner ? { recoveryGeneration: owner.generation } : {}),
           })
         }
-        await confirmDraftOwner(normalizedKey, owner)
+        if (!await preparePrimaryWrite(drafts, normalizedKey, owner?.generation)) throw new Error('draft_owner_changed')
         await persist({ ...current, drafts }, normalizedKey)
         if (guardedWrite) expectedBase.commit(drafts.get(normalizedKey) ?? null)
         committedBase?.commit(drafts.get(normalizedKey) ?? null)
@@ -414,9 +427,9 @@ export function createConversationComposerDraftPersistence(dependencies: {
         }
         const { base } = await resolveMergeBase(current.drafts.get(normalizedKey), ignoredSubmissionIds)
         if (base) return null
-        if (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) return null
         const adopted = { ...parked, submissionId: adoptionId, ...(readRecoveryGeneration ? { recoveryGeneration: generation } : {}) }
         const drafts = new Map(current.drafts).set(normalizedKey, adopted)
+        if (!await preparePrimaryWrite(drafts, normalizedKey, generation)) return null
         await persist({ drafts, deferredDrafts }, normalizedKey)
         if (await isRetiredRecovery(adopted)) return null
         return copyDraft(adopted)

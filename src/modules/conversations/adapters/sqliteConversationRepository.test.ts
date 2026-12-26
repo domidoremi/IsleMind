@@ -16,7 +16,10 @@ import { draftDocumentSelections, restoreDraftDocumentSelections } from '@/prese
 import {
   bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence, replaceConversationRecords,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { CONVERSATION_COMPOSER_DRAFT_TTL_MS, createConversationComposerDraftPersistence } from '../application/conversationComposerDraft'
+import {
+  CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS, CONVERSATION_COMPOSER_DRAFT_TTL_MS, createConversationComposerDraftPersistence,
+  type ConversationComposerDraftEnvelope,
+} from '../application/conversationComposerDraft'
 import { captureConversationTextAttachments } from '../application/conversationTextAttachmentCapture'
 import { ConversationSearchChangedError } from '../contracts'
 import { createSqliteConversationRepository } from './sqliteConversationRepository'
@@ -429,6 +432,45 @@ it.each(['autosave', 'source append', 'legacy save'] as const)(
   },
 )
 
+it.each(['save', 'append', 'promote'] as const)(
+  'reclaims a deleted chat’s slot instead of evicting the oldest live draft (%s)', async action => {
+    const { native, repository, provider, queries } = referenceDatabase()
+    const removed = referenceRecord('retired')
+    let stored: ConversationComposerDraftEnvelope | null = null
+    const storage = { read: async () => stored, write: async (value: ConversationComposerDraftEnvelope) => { stored = value }, remove: async () => { stored = null } }
+    const open = (repo = repository) => createConversationComposerDraftPersistence({
+      storage, now: () => 100, readDraftOwner: repo.readComposerDraftOwner, readDraftOwners: repo.readComposerDraftOwners,
+    })
+    try {
+      await repository.save(removed)
+      const drafts = open()
+      await drafts.save('oldest', 'Unsent note', 1)
+      for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+        await drafts.save('live-' + index, 'Other draft', index)
+      }
+      const writer = action === 'promote' ? createConversationComposerDraftPersistence({ storage, now: () => 100 }) : drafts
+      await writer.save(removed.id, 'Retired note', 90)
+      await repository.remove(removed.id)
+      if (action !== 'save') await repository.save(removed)
+      const next = action === 'save' ? drafts : open(createSqliteConversationRepository(provider))
+      await expect(next.load(removed.id)).resolves.toBeNull()
+      queries.length = 0
+      if (action === 'promote') {
+        await next.defer!('new', 'composer-queued', 'New work', [])
+        await next.promoteDeferred!('new', 'composer-queued')
+      } else await next[action]!('new', 'New work')
+
+      expect(queries.filter(sql => sql.includes('conversation_composer_draft_deletions') && sql.includes('json_each'))).toHaveLength(1)
+      const keys = (await storage.read())?.drafts.map(record => record.key)
+      expect(keys).toHaveLength(CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
+      expect(keys).not.toContain(removed.id)
+      const reopened = open()
+      await expect(reopened.load('oldest')).resolves.toMatchObject({ content: 'Unsent note' })
+      await expect(reopened.load('new')).resolves.toMatchObject({ content: 'New work' })
+    } finally { native.close() }
+  },
+)
+
 it('preserves an unversioned primary created after a deletion and restore on the previous schema', async () => {
   const { native, repository, provider } = referenceDatabase()
   const chat = referenceRecord('legacy-same-id')
@@ -445,7 +487,12 @@ it('preserves an unversioned primary created after a deletion and restore on the
     await legacy.save(chat.id, 'Still-current note saved by the previous version.')
     await legacy.save('unknown-to-history', 'Legacy draft with no deletion evidence.')
     const upgraded = createSqliteConversationRepository(provider)
-    const drafts = createConversationComposerDraftPersistence({ storage, readDraftOwner: key => upgraded.readComposerDraftOwner(key) })
+    const drafts = createConversationComposerDraftPersistence({
+      storage, readDraftOwner: upgraded.readComposerDraftOwner, readDraftOwners: upgraded.readComposerDraftOwners,
+    })
+    for (let index = 0; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS - 1; index++) {
+      await drafts.save('other-' + index, 'Other draft', Date.now() - 1_000)
+    }
 
     await expect(drafts.load(chat.id)).resolves.toMatchObject({ content: 'Still-current note saved by the previous version.' })
     await expect(drafts.load('unknown-to-history')).resolves.toMatchObject({ content: 'Legacy draft with no deletion evidence.' })

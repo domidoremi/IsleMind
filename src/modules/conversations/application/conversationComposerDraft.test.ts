@@ -407,6 +407,49 @@ describe('conversation composer draft persistence', () => {
     expect(stored.drafts[0].key).toBe(`draft-${CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS + 2}`)
   })
 
+  it('leaves full storage intact on an owner lookup failure and reclaims only retired drafts on retry', async () => {
+    const { storage } = sharedDraftStorage()
+    const live = { generation: '7', acceptsUnversionedPrimary: false }
+    const readDraftOwners = jest.fn(async () => new Map([['retired', null], ['restored', live]]))
+    const writer = createConversationComposerDraftPersistence({ storage, now: () => 100, readDraftOwners,
+      readDraftOwner: async () => live,
+    })
+    await writer.save('restored', 'New note after restore', 1)
+    for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+      await writer.save('other-' + index, 'Other content', index)
+    }
+    await writer.save('retired', 'Retired note')
+    await writer.save('other-2', 'Edited at capacity')
+    expect(readDraftOwners).not.toHaveBeenCalled()
+    const full = await storage.read()
+    readDraftOwners.mockRejectedValueOnce(new Error('lookup failed'))
+    await expect(writer.save('new', 'New note')).rejects.toThrow('lookup failed')
+    expect(await storage.read()).toEqual(full)
+    await writer.save('new', 'New note')
+    await expect(writer.load('restored')).resolves.toMatchObject({ content: 'New note after restore' })
+    await expect(writer.load('new')).resolves.toMatchObject({ content: 'New note' })
+    await expect(writer.load('retired')).resolves.toBeNull()
+  })
+
+  it.each(['save', 'append', 'promote'] as const)('does not evict another draft if the target changes during a full-store %s', async action => {
+    const drafts = Array.from({ length: CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS }, (_, index) => ({
+      key: 'other-' + index, content: 'Keep this note', updatedAt: index,
+    }))
+    const { storage } = sharedDraftStorage({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts })
+    let generation = '0'
+    const writer = createConversationComposerDraftPersistence({ storage, now: () => 100,
+      readDraftOwner: async key => {
+        if (key === 'other-0') generation = '1' // Target deleted and restored during eviction checks.
+        return { generation: key === 'new' ? generation : '0', acceptsUnversionedPrimary: true }
+      },
+    })
+    if (action === 'promote') await writer.defer!('new', 'composer-queued', 'Queued note', [])
+    const full = await storage.read()
+    if (action === 'promote') await expect(writer.promoteDeferred!('new', 'composer-queued')).resolves.toBeNull()
+    else await expect(writer[action]!('new', 'Obsolete note')).rejects.toThrow('draft_owner_changed')
+    expect(await storage.read()).toEqual(full)
+  })
+
   it.each(['save', 'append'] as const)('retains a confirmed %s at capacity when timestamps match', async method => {
     let stored: unknown = null
     const storage = { read: async () => stored, write: async (value: unknown) => { stored = value }, remove: async () => { stored = null } }
