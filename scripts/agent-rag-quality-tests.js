@@ -8,10 +8,12 @@ const { runArchitectureContractSmoke } = require('./architecture-contract-smoke'
 const root = path.resolve(__dirname, '..')
 const originalResolve = Module._resolveFilename
 const originalLoad = Module._load
+const modelOperationPorts = new Map()
 
 registerTypeScriptSupport()
 
 const {
+  KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST,
   RAG_RETRIEVAL_BENCHMARK_CASES,
   RAG_RETRIEVAL_EVAL_SCHEMA,
   RAG_RETRIEVAL_MODES,
@@ -51,6 +53,7 @@ function registerTypeScriptSupport() {
   }
 
   Module._load = function loadWithMocks(request, parent, isMain) {
+    if (modelOperationPorts.has(request)) return modelOperationPorts.get(request)
     if (request === '@/services/localDataStore') {
       return {
         localDataStore: {
@@ -197,22 +200,118 @@ async function runConversationRagRuntimeAdapterChecks() {
     'pre-aborted conversation RAG work fails with the established cancellation error',
   )
   assert.equal(cancelledRetrievalCalls, 0, 'pre-aborted conversation RAG work performs no retrieval')
+
+  const during = new AbortController()
+  const started = []
+  let advancedCalls = 0
+  const interrupted = createConversationRagRuntime({
+    settings,
+    retrieveKnowledge: async (_query, _limit, options) => {
+      started.push({ signal: options.signal, afterAbort: during.signal.aborted })
+      during.abort()
+      await Promise.resolve()
+      return [{ id: 'late', type: 'knowledge', title: 'Late', content: 'Discard this result.' }]
+    },
+    retrieveAgentic: async () => { advancedCalls += 1; return [] },
+  })
+  await assert.rejects(() => interrupted.buildContextPack(request, { signal: during.signal }), { name: 'AbortError' })
+  assert.ok(started.length > 0 && started.every(call => call.signal === during.signal && !call.afterAbort))
+  assert.equal(advancedCalls, 0, 'a late result after cancellation cannot launch advanced retrieval')
+}
+
+async function runWorkflowRagBindingCheck() {
+  const { createConversationChatWorkflowRuntimePolicy } = require('../src/modules/tasks/application/conversationChatWorkflowRuntimePolicy.ts')
+  const controller = new AbortController()
+  let runtime
+  const policy = createConversationChatWorkflowRuntimePolicy({
+    clock: { now: makeClock() },
+    chatEntry: { decideConversationChatWorkflowEntry(input) {
+      runtime = input.ragRuntime
+      return { shouldHandle: true, classification: {}, traces: [] }
+    } },
+    workflows: { skillPolicy: {} },
+    search: { isBuiltinSearchToolRequest: () => false },
+    tools: {}, trace: {},
+    rag: { createRagQueryPlan: () => assert.fail('cancelled retrieval must not produce a context pack') },
+  })
+  policy.decideConversationChatWorkflowAssistantMessage({
+    conversation: { id: 'chat', title: 'Notes', messages: [] }, settings: { knowledgeEnabled: true },
+    retrieveContext: async (_conversation, draft, signal, configuration) => {
+      assert.equal(draft.content, 'island notes')
+      assert.equal(signal, controller.signal)
+      assert.equal(configuration.provider, null)
+      controller.abort()
+      return { sources: [], prompt: 'Late context' }
+    },
+  })
+  await assert.rejects(() => runtime.buildContextPack({ query: 'island notes' }, { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(controller.signal.aborted, true, 'the workflow reached the context retrieval callback')
+}
+
+async function runModelOperationRagChecks() {
+  const { createConversationModelOperationSession } = require('../src/bootstrap/conversationModelOperationRuntime.ts')
+  const { CHAT_REQUEST_SCHEMA } = require('../src/core/index.ts')
+  const discovery = new AbortController()
+  const task = new AbortController()
+  const retrieval = new AbortController()
+  const scopeReads = [], searches = [], hitChecks = [], indexedCalls = []
+  const hit = { id: 'chunk', documentId: 'doc', title: 'Island notes', content: 'Island notes archive', ordinal: 0, score: -4 }
+  const indexed = kind => async () => { indexedCalls.push(kind); return [] }
+  let pack
+  modelOperationPorts.set('@/bootstrap/conversationToolCatalog', {
+    listConversationToolManifests: async () => [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST],
+  })
+  modelOperationPorts.set('@/bootstrap/taskBoundToolRuntime', {
+    async executeTaskBoundTool({ request, options }) {
+      pack = await options.ragRuntime.buildContextPack(request.arguments, { signal: retrieval.signal })
+      return { ok: true, output: pack.contextPrompt, metadata: { taskStatus: 'succeeded' } }
+    },
+  })
+  modelOperationPorts.set('./knowledgeRepository', {
+    knowledgeRepository: {
+      async listDocuments({ signal }) { scopeReads.push(signal); return [{ id: 'doc', title: hit.title }] },
+      async searchFts(input) { searches.push(input); return [hit] },
+      async markFtsHits(_hits, { signal }) { hitChecks.push(signal) },
+      async filterCurrentFtsHits(hits, { signal }) { hitChecks.push(signal); return hits },
+    },
+    knowledgeHybridIndex: { searchHybrid: indexed('hybrid') },
+    knowledgeAgenticIndex: { search: indexed('agentic') },
+    knowledgeColbertIndex: { search: indexed('colbert') },
+  })
+  modelOperationPorts.set('./providerRuntime', { embedProviderText: indexed('provider embedding') })
+  try {
+    const identity = { providerId: 'provider', model: 'gpt-4o' }
+    const session = await createConversationModelOperationSession({
+      conversation: { ...identity, id: 'chat', messages: [], knowledgeSources: ['doc'],
+        resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' } },
+      provider: { id: 'provider', type: 'openai', models: ['gpt-4o'], enabled: true, apiKey: 'fixture-only',
+        capabilities: { nativeTools: true, embeddings: true } },
+      settings: { language: 'en', agentWorkflowAllowReadOnlyTools: true, knowledgeEnabled: true, embeddingMode: 'provider',
+        ragMode: 'agentic', ragProfile: 'deep', ragRaptorEnabled: true, ragGraphEnabled: true, ragColbertEnabled: true },
+      signal: discovery.signal,
+    })
+    discovery.abort()
+    const request = session.prepareRequest({ ...identity, schema: CHAT_REQUEST_SCHEMA, conversationId: 'chat', messages: [], generationParameterSources: {} })
+    await session.evaluateTurn({
+      run: { ...identity, id: 'run' }, request, outputText: '', reasoningReplay: [], stepIndex: 0, signal: task.signal,
+      calls: [{ callId: 'read', name: request.toolDefinitions[0].name, arguments: { query: 'island notes' } }],
+    })
+    assert.equal(scopeReads.length, 1)
+    assert.equal(scopeReads[0], task.signal, 'the selected-document read belongs to the active operation, not catalog discovery')
+    assert.deepEqual(indexedCalls, [], 'model operations must not issue extra indexed or provider embedding requests')
+    assert.ok(searches.length > 0 && searches.every(input => input.signal === retrieval.signal))
+    for (const search of searches) assert.deepEqual(search.knowledgeScope, { ids: new Set(['doc']), terms: [] })
+    assert.equal(hitChecks.length, searches.length * 2)
+    assert.ok(hitChecks.every(signal => signal === retrieval.signal))
+    assert.deepEqual(pack.sources.map(source => source.id), ['chunk'])
+  } finally {
+    modelOperationPorts.clear()
+  }
 }
 
 async function run() {
-  const conversationChatWorkflowRuntimeSource = fs.readFileSync(path.join(root, 'src/modules/tasks/application/conversationChatWorkflowRuntimePolicy.ts'), 'utf8')
-  const modelOperationRuntimeSource = fs.readFileSync(path.join(root, 'src/bootstrap/conversationModelOperationRuntime.ts'), 'utf8')
-  assert.ok(
-    conversationChatWorkflowRuntimeSource.includes('retrieveContext(contextConversation, draftMessage, options?.signal)'),
-    'Agent context retrieval propagates the exact task cancellation signal to the underlying knowledge operation'
-  )
-  assert.ok(
-    modelOperationRuntimeSource.includes('createKnowledgeConversationRagRuntime({') &&
-      modelOperationRuntimeSource.includes('searchKnowledgeWithFallback({') &&
-      modelOperationRuntimeSource.includes('searchAgenticKnowledgeWithScope({') &&
-      modelOperationRuntimeSource.includes('signal: options?.signal,'),
-    'provider-native model-operation RAG propagates the exact signal through both Knowledge retrieval paths'
-  )
+  await runWorkflowRagBindingCheck()
+  await runModelOperationRagChecks()
   assert.ok(requiredRagCases.includes('rag:context_pack'), 'agent RAG contract covers context pack traces')
   assert.ok(requiredRagCases.includes('evidence_insufficient'), 'agent RAG contract covers evidence repair gating')
   assert.ok(requiredRagCases.includes('fallbackReasons'), 'agent RAG contract covers fallback reason evidence')

@@ -412,7 +412,8 @@ export async function createConversationModelOperationSession(
         permissionCeiling,
         confirmationStatus,
       }
-      const ragRuntime = await dependencies.createRagRuntime(input)
+      // Discovery may already be over when a turn starts or a confirmation resumes.
+      const ragRuntime = await dependencies.createRagRuntime({ ...input, signal: dispatchInput.signal })
       if (dispatchInput.signal.aborted) throw new DOMException('Operation cancelled.', 'AbortError')
       const taskInput = {
         stepId: attested.value.idempotencyKey,
