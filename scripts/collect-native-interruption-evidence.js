@@ -384,6 +384,54 @@ async function sourceReader() {
   check('source reader: no automatic original URL or provider request', receipt.requests.length === 0)
 }
 
+function hasChatPrefix(snapshot, conversationId, responseMessageId, pauseTrace) {
+  if (snapshot.conversation?.id !== conversationId) return false
+  const projected = snapshot.conversation.messages.filter(message => message.id === responseMessageId)
+  const persisted = snapshot.messages.filter(row => row.id === responseMessageId).map(row => JSON.parse(row.messageJson))
+  return [projected, persisted].every(messages => {
+    if (messages.length !== 1) return false
+    const [message] = messages
+    const lifecycle = message.responseLifecycle
+    return message.id === responseMessageId && message.role === 'assistant' && message.status === 'streaming'
+      && message.completedAt === undefined && message.content === networkPrefix && message.responseText === networkPrefix
+      && lifecycle?.completedAt === undefined
+      && (pauseTrace ? lifecycle?.stage === 'paused' && lifecycle.history?.at(-1)?.stage === 'paused'
+        && lifecycle.history.at(-1).traceId === pauseTrace
+        : lifecycle?.stage === 'generating')
+  })
+}
+
+function hasAcknowledgedChat(snapshot, conversationId) {
+  if (snapshot.runs.length !== 1) return false
+  const [{ run, journal }] = snapshot.runs
+  const created = journal[0]
+  return run?.kind === 'chat' && run.status === 'running' && run.conversationId === conversationId
+    && run.providerId === 'e4-provider' && run.model === 'e4-model' && !run.parentRunId && !run.agentDefinition
+    && !!run.id && !!run.responseMessageId && !run.result && !run.failure && !run.pendingModelOperation
+    && run.completedAt === undefined && run.cancellationRequestedAt === undefined
+    && run.lifecycleCheckpoint?.phase === 'provider' && run.lifecycleCheckpoint.recovery === 'resumable'
+    && run.lifecycleCheckpoint.request.conversationId === conversationId
+    && run.lifecycleCheckpoint.request.messages.some(message => message.role === 'user' && message.text === 'E4_HOLD')
+    && run.checkpoint?.outputText === networkPrefix && run.journalSequence === journal.length
+    && created?.type === 'run.created' && created.data?.conversationId === conversationId
+    && created.data.responseMessageId === run.responseMessageId && journal[1]?.type === 'run.started'
+    && journal.every((entry, index) => entry.runId === run.id && entry.sequence === index + 1)
+    && journal.filter(entry => entry.type === 'stream.event' && entry.data?.eventType === 'text-delta')
+      .map(entry => entry.data.text).join('') === networkPrefix
+    && hasChatPrefix(snapshot, conversationId, run.responseMessageId)
+}
+
+function hasRestartPause({ run, journal }, after) {
+  if (after.runs.length !== 1) return false
+  const [recovered] = after.runs
+  const pause = recovered.journal.at(-1)
+  return pause?.type === 'run.paused' && pause.data?.reason === 'process_restart'
+    && pause.runId === run.id && pause.sequence === run.journalSequence + 1
+    && isDeepStrictEqual(recovered.journal.slice(0, -1), journal)
+    && isDeepStrictEqual(recovered.run, { ...run, status: 'paused', journalSequence: pause.sequence,
+      lifecycleCheckpoint: { ...run.lifecycleCheckpoint, waitingReason: 'process_restart' } })
+}
+
 async function productionChat() {
   // Configure only synthetic data in the purpose-owned AVD; send through the rendered Chat UI.
   await command('release-boot')
@@ -413,30 +461,34 @@ async function productionChat() {
     return findNode(current, (node) => isInput(node) && node.includes('text="E4_HOLD"')) && findNode(current, isEnabledSend)
   }, 'exact composer text and enabled native Send control')
   capture('chat-ready-to-send')
+  const requestOffset = receipt.requests.length
   tap(device(['exec-out', 'uiautomator', 'dump', '/dev/tty']), isEnabledSend)
   let before, lastSnapshot
   try {
     before = await until(async () => {
       lastSnapshot = await command('inspect-chat', { id: conversationId })
-      return lastSnapshot.runs.some(({ run }) => run.checkpoint?.outputText === networkPrefix) && lastSnapshot
-    }, 'real provider text is acknowledged by native run persistence', 45000)
+      // The run may be durable before the streaming projection's first checkpoint.
+      return hasAcknowledgedChat(lastSnapshot, conversationId) && lastSnapshot
+    }, 'provider prefix is present in the running Chat journal, conversation and SQLite message', 45000)
   } catch (error) {
     if (lastSnapshot) observe('production-chat-missing-acknowledgement', lastSnapshot)
     throw error
   }
   observe('production-chat-before-death', before)
   capture('chat-streaming')
-  const count = receipt.requests.length
+  const requests = receipt.requests.slice(requestOffset)
+  assert(requests.length === 1 && requests[0].mode === 'hold' && !requests[0].closedAt,
+    'Expected one open Chat provider request before force-stop')
   await interrupt('force-stop')
-  await command('release-boot')
-  const after = await until(async () => {
-    const current = await command('inspect-chat', { id: conversationId })
-    return current.runs.some(({ run }) => run.status === 'failed') && current.conversation && current
-  }, 'real bootstrap recovers an interrupted Chat run', 45000)
-  observe('production-chat-after-restart', after)
-  check('production Chat: interrupted SSE is not falsely successful', after.runs.every(({ run }) => run.status === 'failed' && run.failure?.code === 'interrupted'))
-  check('production Chat: acknowledged output is reconstructed exactly', after.runs[0].run.checkpoint.outputText === networkPrefix && after.conversation.messages.some((message) => message.role === 'assistant' && message.content === networkPrefix))
-  check('production Chat: restart does not replay a provider request', receipt.requests.length === count)
+  // interrupt waits for bootstrap recovery. A resumable provider run pauses;
+  // only an activity without a lifecycle checkpoint fails as interrupted.
+  const after = observe('production-chat-after-restart', await command('inspect-chat', { id: conversationId }))
+  const [{ run }] = before.runs
+  check('production Chat: restart appends one pause without replacing the run or its checkpoint',
+    hasRestartPause(before.runs[0], after))
+  check('production Chat: the same paused reply retains the exact prefix in memory and SQLite',
+    hasChatPrefix(after, conversationId, run.responseMessageId, `harness-pause-v1:${run.id}:${run.journalSequence + 1}`))
+  check('production Chat: restart does not replay a provider request', receipt.requests.length === requestOffset + 1)
   capture('chat-reconstructed')
 
   const gap = observe('terminal-commit-before-message-projection', await command('terminal-gap'))

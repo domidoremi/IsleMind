@@ -245,6 +245,132 @@ describe('process identity across an interruption', () => {
   })
 })
 
+describe('production Chat process interruption', () => {
+  const id = 'e4-production-chat', conversationId = 'e4-conversation', responseMessageId = 'e4-reply'
+  const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
+  afterAll(() => native.close())
+  let snapshots
+  beforeAll(async () => {
+    const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+    const { CHAT_REQUEST_SCHEMA } = require('../src/core')
+    const prefix = vm.runInContext('networkPrefix', runEntry({ args: [], entry: false }).context)
+    const store = createSqliteAssistantRunPersistence(provider)
+    const ready = Promise.withResolvers()
+    const runtime = () => createAssistantRuntime({ persistence: store, clock: { now: Date.now }, ids: { next: () => id },
+      providerGateway: { describe: () => undefined, async *stream() {
+        yield { type: 'text-delta', text: prefix }
+        await new Promise(() => {})
+      } } })
+    const execution = runtime().execute({ runId: id, responseMessageId,
+      request: { schema: CHAT_REQUEST_SCHEMA, conversationId, providerId: 'e4-provider', model: 'e4-model',
+        messages: [{ id: 'user', role: 'user', text: 'E4_HOLD' }], generationParameterSources: {} },
+      context: { schema: 'islemind.context-snapshot.v1', id: 'context', createdAt: Date.now(),
+        conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+      onPersisted({ journalEntry }) { if (journalEntry.data?.eventType === 'text-delta') ready.resolve() },
+    })
+    await Promise.race([ready.promise, execution.then(result => { throw new Error(JSON.stringify(result)) })])
+    const read = async stage => {
+      const run = await store.get(id)
+      const entry = stage === 'paused' ? { stage, traceId: `harness-pause-v1:${id}:${run.journalSequence}` } : { stage }
+      const message = { id: responseMessageId, role: 'assistant', status: 'streaming', content: prefix, responseText: prefix,
+        responseLifecycle: { stage, history: [entry] } }
+      return { conversation: { id: conversationId, messages: [message] }, runs: [{ run, journal: await store.list(id) }],
+        messages: [{ id: responseMessageId, ordinal: 1, messageJson: JSON.stringify(message) }] }
+    }
+    const before = await read('generating')
+    expect((await runtime().recoverInterruptedRuns()).ok).toBe(true)
+    snapshots = { before, after: await read('paused'), requests: [{ mode: 'hold' }] }
+  })
+
+  async function collect(change = () => {}) {
+    const host = runEntry({ args: [], entry: false })
+    const { receipt, parse } = vm.runInContext('({ receipt, parse: JSON.parse })', host.context)
+    const evidence = parse(JSON.stringify(snapshots))
+    receipt.requests.push({ mode: 'earlier-scenario' })
+    change(evidence)
+    const finished = new Error('Next scenario')
+    let interrupted = false, reads = 0
+    host.context.command = async (name, args) => {
+      if (name === 'release-boot') return
+      if (name === 'inspect-boot') return { ready: true }
+      if (name === 'setup-chat') return { conversationId, title: 'E4' }
+      if (name === 'terminal-gap') throw finished
+      if (name === 'inspect-chat' && args.id === conversationId) {
+        if (interrupted) return evidence.after
+        if (++reads === 1) return { ...evidence.before, messages: [] } // SQLite projection lags the run.
+        return evidence.before
+      }
+      throw new Error('Unexpected command: ' + name)
+    }
+    host.context.capture = () => {}
+    host.context.device = args => {
+      if (args[2] === 'tap') receipt.requests.push(...evidence.requests)
+      return '<node text="E4"/><node resource-id="message-input" enabled="true" focused="true" text="E4_HOLD"/>'
+        + '<node resource-id="send-button" enabled="true" bounds="[0,0][10,10]"/>'
+    }
+    host.context.until = async (work, description) => {
+      const found = await work() || await work()
+      if (!found) throw new Error('Timed out: ' + description)
+      return found
+    }
+    host.context.interrupt = async mechanism => {
+      expect(mechanism).toBe('force-stop')
+      interrupted = true
+      if (evidence.replay) receipt.requests.push({ mode: 'hold' })
+    }
+    try { await host.context.productionChat() } catch (error) {
+      if (error !== finished) throw error
+    } finally { expectReadOnly(host) }
+    return { reads, interrupted, failures: receipt.checks.filter(check => check.outcome === 'fail').map(check => check.name) }
+  }
+
+  it('waits for the message checkpoint and accepts the real Harness process_restart pause', async () => {
+    expect(await collect()).toEqual({ reads: 2, interrupted: true, failures: [] })
+  })
+
+  it.each([
+    ['missing message row', e => { e.before.messages = [] }],
+    ['different request', e => { e.before.runs[0].run.lifecycleCheckpoint.request.messages[0].text = 'other' }],
+    ['missing provider checkpoint', e => { delete e.before.runs[0].run.lifecycleCheckpoint }],
+    ['foreign reply in run.created', e => { e.before.runs[0].journal[0].data.responseMessageId = 'other' }],
+    ['missing journal text', e => { e.before.runs[0].journal.at(-1).data.text = '' }],
+    ['wrong conversation', e => { e.before.conversation.id = 'other' }],
+    ['lost request', e => { e.requests = [] }],
+    ['closed request', e => { e.requests[0].closedAt = 'closed' }],
+    ['duplicate request', e => { e.requests.push({ mode: 'hold' }) }],
+  ])('does not force-stop without an acknowledged prefix: %s', async (_, change) => {
+    await expect(collect(change)).rejects.toThrow(/Timed out: provider prefix|one open Chat provider request/)
+  })
+
+  it.each([
+    ['failed run with a different completed same-text reply and no persisted message', ({ after }) => {
+      Object.assign(after.runs[0].run, { status: 'failed', failure: { code: 'interrupted' } })
+      Object.assign(after.conversation.messages[0], { id: 'other', status: 'done' })
+      after.messages = []
+    }],
+    ['unrelated run', e => { e.after.runs[0].run.id = 'other' }],
+    ['duplicate run', e => { e.after.runs.push(e.after.runs[0]) }],
+    ['spurious result', e => { e.after.runs[0].run.result = { outputText: 'done' } }],
+    ['missing checkpoint', e => { delete e.after.runs[0].run.checkpoint }],
+    ['rewritten journal', e => { e.after.runs[0].journal[0].occurredAt++ }],
+    ['second pause', e => { e.after.runs[0].journal.push(e.after.runs[0].journal.at(-1)) }],
+    ['unrelated pause', e => { e.after.runs[0].journal.at(-1).data.reason = 'budget_exhausted' }],
+    ['different same-text reply', e => { e.after.conversation.messages[0].id = 'other' }],
+    ['wrong SQLite row', e => { e.after.messages[0].id = 'other' }],
+    ['wrong persisted message', e => {
+      const row = e.after.messages[0]
+      row.messageJson = JSON.stringify({ ...JSON.parse(row.messageJson), id: 'other' })
+    }],
+    ['unflushed pause', e => { e.after.messages = e.before.messages }],
+    ['duplicate persisted message', e => { e.after.messages.push(e.after.messages[0]) }],
+    ['truncated response', e => { e.after.conversation.messages[0].responseText = 'short' }],
+    ['unrelated pause trace', e => { e.after.conversation.messages[0].responseLifecycle.history[0].traceId = 'other' }],
+    ['provider replay', e => { e.replay = true }],
+  ])('does not certify an invalid restart: %s', async (_, change) => {
+    expect((await collect(change)).failures.length).toBeGreaterThan(0)
+  })
+})
+
 describe('background process interruption', () => {
   const id = 'e4-background'
   const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
