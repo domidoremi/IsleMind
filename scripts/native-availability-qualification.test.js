@@ -195,6 +195,18 @@ test.each([
   expect(() => assertC4Preservation(before, after)).toThrow()
 })
 
+const sqliteTargets = require('../package.json').scripts['test:sqlite'].split(' ').filter(arg => arg.startsWith('./src/'))
+const sqliteCheck = 'real SQLite partition ran without failures/skips'
+const jestCheck = 'no skipped/failed Jest tests'
+
+function sqliteTestLog(files = sqliteTargets) {
+  return [
+    'bun test v1.4.2', ...files.map(name => `${name.slice(2)}:`),
+    ' 60 pass', ' 0 fail', ' 100 expect() calls', `Ran 60 tests across ${files.length} files. [1.20s]`,
+    'PASS scripts/native-availability-qualification.test.js', 'Tests: 1 passed, 1 total',
+  ].join('\n')
+}
+
 function c4EvidenceFixture(elapsedMs = 1) {
   const samples = count => Array(count).fill(elapsedMs)
   const heap = () => ({ usedJSHeapSize: 1024, totalJSHeapSize: 2048 })
@@ -249,8 +261,10 @@ function c4EvidenceFixture(elapsedMs = 1) {
       identity: { sha256: 'd'.repeat(64), internet: false, backup: false, sharedUid: false } },
     // These are synthetic receipt fields, not claims that host/device gates were run.
     'gates/gates.json': Array.from({ length: 24 }, (_, index) => ({ name: `synthetic-gate-${index}`, exitCode: 0 })),
-    'gates/jest.json': { numFailedTests: 0, numPendingTests: 0, numPassedTests: 1, numPassedTestSuites: 1 },
-    'gates/test.log': '30 pass\n0 fail\nRan 30 tests across 6 files\n',
+    'gates/jest.json': { success: true, wasInterrupted: false, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
+      numPassedTests: 1, numTotalTests: 1, numPassedTestSuites: 1, numTotalTestSuites: 1,
+      numFailedTestSuites: 0, numRuntimeErrorTestSuites: 0, numPendingTestSuites: 0 },
+    'gates/test.log': sqliteTestLog(),
     'install/preservation-before.json': preservationSnapshot(),
     'preservation/preservation-final.json': preservationSnapshot(),
     'retention/measurements.json': receipt([observation('age-only-cleanup', {
@@ -305,9 +319,57 @@ test('C4 CLI accepts a complete positive synthetic baseline', () => {
     expect(verdict.schema).toBe('islemind.native-availability-verdict.v1')
     expect(verdict.passed).toBe(true)
     expect(verdict.checks.every(check => check.passed)).toBe(true)
+    expect(verdict.checks.find(check => check.name === sqliteCheck).evidence).toMatchObject({ suites: sqliteTargets.length, passed: 60 })
     for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
       expect(verdict.metrics[name]).toMatchObject({ n: 100, min: 1, p95: 1, max: 1, over50MsFraction: 0 })
     }
+  })
+})
+
+test('C4 CLI reads the exact SQLite partition from a colored Windows log in a different file order', () => {
+  const inputs = c4EvidenceFixture()
+  inputs['gates/test.log'] = sqliteTestLog([...sqliteTargets].reverse()).replaceAll('/', '\\')
+    .replace('60 pass', '\x1b[32m60 pass\x1b[0m').replaceAll('\n', '\r\n')
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(0)
+    expect(verdict.checks.find(check => check.name === sqliteCheck)).toMatchObject({ passed: true,
+      evidence: { suites: sqliteTargets.length, passed: 60 } })
+  })
+})
+
+test.each([
+  ['historical subset', '30 pass\n0 fail\nRan 30 tests across 6 files\n'],
+  ['failure ending in zero', '30 pass\n10 fail\nRan 30 tests across 6 files\n'],
+  ['omitted file', sqliteTestLog(sqliteTargets.slice(1))],
+  ['duplicate file', sqliteTestLog([sqliteTargets[1], ...sqliteTargets.slice(1)])],
+  ['different file', sqliteTestLog(['./src/unrelated.test.ts', ...sqliteTargets.slice(1)])],
+  ['mismatched file count', sqliteTestLog().replace(/across \d+ files/, 'across 6 files')],
+  ['mismatched test count', sqliteTestLog().replace('60 pass', '59 pass')],
+  ['incomplete run', sqliteTestLog().replaceAll('60 ', '2 ')],
+  ['nonzero failures', sqliteTestLog().replace('0 fail', '10 fail')],
+  ['missing failures count', sqliteTestLog().replace('0 fail', '')],
+  ['conflicting pass counts', sqliteTestLog().replace('60 pass', '61 pass\n60 pass')],
+  ['unfinished tests', sqliteTestLog().replace('0 fail', '1 todo\n0 fail')],
+  ['skipped tests', sqliteTestLog().replace('0 fail', '2 skip\n0 fail')],
+  ['additional summary', sqliteTestLog() + '\n30 pass\n0 fail\nRan 30 tests across 6 files\n'],
+])('C4 CLI rejects an invalid SQLite partition: %s', (_, log) => {
+  const inputs = c4EvidenceFixture()
+  inputs['gates/test.log'] = log
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([sqliteCheck])
+  })
+})
+
+test.each([
+  { success: false }, { wasInterrupted: true }, { numFailedTestSuites: 1, numRuntimeErrorTestSuites: 1 },
+  { numPendingTestSuites: 1 }, { numTodoTests: 1 }, { numTotalTests: 2 }, { numTotalTestSuites: 2 },
+])('C4 CLI rejects incomplete Jest results despite a passing test: %j', fields => {
+  const inputs = c4EvidenceFixture()
+  Object.assign(inputs['gates/jest.json'], fields)
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([jestCheck])
   })
 })
 

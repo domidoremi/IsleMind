@@ -3,6 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const { stripVTControlCharacters } = require('node:util')
 const { C4_ACCEPTANCE, assertC4Preservation, assertQualificationStartupReady,
   assertQualificationAppStateTransition } = require('./native-availability-qualification')
 const base = path.resolve(process.argv[2])
@@ -41,11 +42,38 @@ check('original private files and installed code unchanged', assertC4Preservatio
 { files: baseline.files.length, sha256: preserved.manifestSha256 })
 check('23 required host gates plus combined unit suite', gates.length === 24 && gates.every(g => g.exitCode === 0), gates)
 const jest = load('gates/jest.json')
-check('no skipped/failed Jest tests', jest.numFailedTests === 0 && jest.numPendingTests === 0 && jest.numPassedTests > 0,
-  { suites: jest.numPassedTestSuites, passed: jest.numPassedTests, pending: jest.numPendingTests })
-const unitLog = fs.readFileSync(path.join(base, 'gates/test.log'), 'utf8')
-check('real SQLite partition ran without failures/skips', /30 pass/.test(unitLog) && /0 fail/.test(unitLog)
-  && /Ran 30 tests across 6 files/.test(unitLog) && !/\b[1-9]\d* skip/.test(unitLog), { suites: 6, passed: 30 })
+check('no skipped/failed Jest tests', jest.success === true && jest.wasInterrupted === false
+  && jest.numFailedTests === 0 && jest.numPendingTests === 0 && jest.numTodoTests === 0
+  && jest.numFailedTestSuites === 0 && jest.numPendingTestSuites === 0 && jest.numRuntimeErrorTestSuites === 0
+  && Number.isSafeInteger(jest.numPassedTests) && jest.numPassedTests > 0 && jest.numPassedTests === jest.numTotalTests
+  && Number.isSafeInteger(jest.numPassedTestSuites) && jest.numPassedTestSuites > 0 && jest.numPassedTestSuites === jest.numTotalTestSuites,
+  { suites: jest.numPassedTestSuites, totalSuites: jest.numTotalTestSuites, failedSuites: jest.numFailedTestSuites,
+    passed: jest.numPassedTests, total: jest.numTotalTests, pending: jest.numPendingTests, todo: jest.numTodoTests,
+    interrupted: jest.wasInterrupted, success: jest.success })
+
+// The combined log includes Jest after Bun. Require one complete run of the
+// current SQLite partition and keep the original 30-test minimum.
+const sqliteTargets = require('../package.json').scripts['test:sqlite'].split(/\s+/)
+  .filter(arg => arg.startsWith('./src/')).map(arg => arg.slice(2))
+const unitLines = stripVTControlCharacters(fs.readFileSync(path.join(base, 'gates/test.log'), 'utf8'))
+  .split(/\r?\n/).map(line => line.trim().replaceAll('\\', '/'))
+const sqliteFiles = unitLines.filter(line => /^(?:\.\/)?src\/.+\.test\.ts:$/.test(line))
+  .map(line => line.replace(/^\.\//, '').slice(0, -1)).sort()
+const filesMatch = new Set(sqliteTargets).size === sqliteTargets.length && sqliteFiles.length === sqliteTargets.length
+  && sqliteTargets.sort().every((file, index) => file === sqliteFiles[index])
+const totals = unitLines.map(line => /^Ran (\d+) tests? across (\d+) files?\.?(?: \[.+\])?$/.exec(line)).filter(Boolean)
+const counts = unitLines.map(line => /^(\d+) (pass|fail|skip|todo)$/.exec(line)).filter(Boolean)
+function count(label, missing = null) {
+  const rows = counts.filter(match => match[2] === label)
+  if (!rows.length) return missing
+  return rows.length === 1 ? Number(rows[0][1]) : null
+}
+const passed = count('pass'), failed = count('fail'), skipped = count('skip', 0), todo = count('todo', 0)
+const suites = totals.length === 1 ? Number(totals[0][2]) : null
+check('real SQLite partition ran without failures/skips', filesMatch && suites > 0 && suites === sqliteTargets.length
+  && failed === 0 && skipped === 0 && todo === 0
+  && Number.isSafeInteger(passed) && passed >= 30 && passed === Number(totals[0][1]),
+  { suites, passed, failed, skipped, todo, expectedSuites: sqliteTargets.length, filesMatch, summaries: totals.length })
 const query = get(final, 'queries')
 for (const [field, limit] of [['first', policy.detailSqlP95Ms], ['detail', policy.detailSqlP95Ms],
   ['filtered', policy.filteredSqlP95Ms], ['aggregates', policy.aggregateP95Ms]]) {
