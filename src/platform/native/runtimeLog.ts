@@ -12,6 +12,10 @@ const SENSITIVE_QUERY_PARAM_PATTERN = /([?&]([^=&#\s]+)=)([^&#\s]+)/gi
 const SENSITIVE_ASSIGNMENT_PATTERN = /((?:^|[\s,;])(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|secret|token|password|credential)\s*[:=]\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})/gi
 const SETTINGS_STORAGE_KEY = '@islemind/settings'
 let runtimeLogMutationChain: Promise<unknown> = Promise.resolve()
+// Track when a stored settings read began without adding fields to the caller's options.
+const settingsReadEpoch = new WeakMap<RuntimeLogOptions, number>()
+let requestedClearEpoch = 0
+let successfulClearEpoch = 0
 
 export type RuntimeLogEvent =
   | 'upstream.request'
@@ -62,14 +66,17 @@ export interface RuntimeLogInfo {
 }
 
 export async function readStoredRuntimeLogOptions(): Promise<RuntimeLogOptions> {
+  const epoch = requestedClearEpoch
   try {
     const raw = await AsyncStorage.getItem(SETTINGS_STORAGE_KEY)
     if (!raw) return { enabled: false }
     const settings = JSON.parse(raw) as Partial<Settings>
-    return {
+    const options: RuntimeLogOptions = {
       enabled: settings.runtimeLogEnabled === true,
       maxBytes: typeof settings.runtimeLogMaxBytes === 'number' ? settings.runtimeLogMaxBytes : undefined,
     }
+    settingsReadEpoch.set(options, epoch)
+    return options
   } catch {
     return { enabled: false }
   }
@@ -108,10 +115,11 @@ export async function readRuntimeLogText(maxBytes = 12000): Promise<string> {
 
 export async function clearRuntimeLog(): Promise<void> {
   const path = getRuntimeLogPath()
+  const epoch = ++requestedClearEpoch
   await enqueueRuntimeLogMutation(async () => {
     const info = await FileSystem.getInfoAsync(path)
-    if (!info.exists) return
-    await FileSystem.deleteAsync(path, { idempotent: true })
+    if (info.exists) await FileSystem.deleteAsync(path, { idempotent: true })
+    successfulClearEpoch = epoch
   })
 }
 
@@ -130,7 +138,12 @@ export async function appendRuntimeLog(event: RuntimeLogEvent, data: Record<stri
     level: resolveRuntimeLogLevel(event, redactedData),
   }
   try {
-    await enqueueRuntimeLogMutation(() => writeRuntimeLogLine(uri, `${JSON.stringify(entry)}\n`, maxBytes))
+    await enqueueRuntimeLogMutation(async () => {
+      // A clear ahead of us may still fail; decide only after it settles.
+      const epoch = settingsReadEpoch.get(options)
+      if (epoch !== undefined && epoch < successfulClearEpoch) return
+      await writeRuntimeLogLine(uri, `${JSON.stringify(entry)}\n`, maxBytes)
+    })
   } catch {
     // Logging must not change the chat request result.
   }

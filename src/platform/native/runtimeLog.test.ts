@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer'
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as FileSystem from 'expo-file-system/legacy'
-import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogPath, readRuntimeLogText } from './runtimeLog'
+import { logMcpOperation } from '@/services/runtimeHealthLog'
+import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogPath, readRuntimeLogText, readStoredRuntimeLogOptions } from './runtimeLog'
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///documents/',
@@ -14,6 +16,7 @@ jest.mock('expo-file-system/legacy', () => ({
 const maxBytes = 4096
 
 beforeEach(() => {
+  jest.mocked(AsyncStorage.getItem).mockReset()
   jest.mocked(FileSystem.getInfoAsync).mockReset()
   jest.mocked(FileSystem.readAsStringAsync).mockReset()
   jest.mocked(FileSystem.writeAsStringAsync).mockReset()
@@ -97,6 +100,55 @@ it('returns no incomplete line when the tail contains no complete record', async
 })
 
 describe('runtime log clearing', () => {
+  const settings = JSON.stringify({ runtimeLogEnabled: true, runtimeLogMaxBytes: maxBytes })
+  const absent = { exists: false, uri: getRuntimeLogPath(), isDirectory: false } as const
+
+  it.each([true, false])('does not recreate a cleared log from a pending MCP settings read (exists: %s)', async exists => {
+    if (exists) setLogFile(jsonLine(75))
+    else jest.mocked(FileSystem.getInfoAsync).mockResolvedValue(absent)
+    const pending = Promise.withResolvers<string>()
+    jest.mocked(AsyncStorage.getItem).mockReturnValueOnce(pending.promise).mockResolvedValue(settings)
+    const log = (id: string) => logMcpOperation({
+      phase: 'manifest_refresh', status: 'done',
+      server: { id, name: id, transport: 'streamable-http', status: 'connected', url: 'https://example.invalid/' },
+    })
+
+    const previous = log('previous')
+    expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1)
+    await clearRuntimeLog()
+    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(exists ? 1 : 0)
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValue(absent)
+    pending.resolve(settings)
+    await previous
+    expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+
+    await log('current')
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1])).toMatchObject({
+      event: 'mcp.operation', serverId: 'current',
+    })
+  })
+
+  it('orders delayed appends against successful and failed clears without dropping newer events', async () => {
+    jest.mocked(AsyncStorage.getItem).mockResolvedValue(settings)
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValue(absent)
+    const previous = await readStoredRuntimeLogOptions()
+    const first = clearRuntimeLog()
+    const stale = appendRuntimeLog('storage.operation', { marker: 'before' }, previous)
+    const current = await readStoredRuntimeLogOptions()
+    await Promise.all([first, stale])
+    expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+
+    const failure = new Error('inspection failed')
+    jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(failure)
+    const second = clearRuntimeLog()
+    const retained = appendRuntimeLog('storage.operation', { marker: 'after' }, current)
+    await expect(second).rejects.toBe(failure)
+    await retained
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]).marker).toBe('after')
+  })
+
   it.each(['inspection', 'deletion'] as const)('reports a failed %s and keeps subsequent log operations usable', async stage => {
     const original = `${JSON.stringify({ marker: 'retained log' })}\n`
     const error = new Error(`Synthetic log ${stage} failure`)
