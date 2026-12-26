@@ -312,6 +312,57 @@ test('C4 CLI accepts a complete positive synthetic baseline', () => {
 })
 
 test.each([
+  ['queries', 'memoryBefore', value => { value.memoryBefore.usedJSHeapSize = null }],
+  ['queries', 'memoryAfter', value => { delete value.memoryAfter.totalJSHeapSize }],
+  ['refresh-0', 'memoryBefore', value => { value.memoryBefore.totalJSHeapSize = 0 }],
+  ['refresh-1', 'memoryAfter', value => { value.memoryAfter.usedJSHeapSize = '1024' }],
+  ['refresh-2', 'heapSamples[0]', value => { value.heapSamples[0].usedJSHeapSize = -1 }],
+  ['refresh-3', 'heapSamples[0]', value => { value.heapSamples[0].totalJSHeapSize = null }],
+  ['refresh-while-scrolling', 'heapSamples[0]', value => {
+    value.heapSamples.unshift({ usedJSHeapSize: null, totalJSHeapSize: null })
+  }],
+])('C4 CLI rejects an invalid Hermes sample in %s %s', (name, field, mutate) => {
+  const inputs = c4EvidenceFixture()
+  mutate(finalObservation(inputs, name))
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain(`Invalid Hermes heap sample: ${name}.${field}`)
+    expect(verdict).toBeUndefined()
+  })
+})
+
+test.each([
+  ['queries', 0, true],
+  ['refresh-while-scrolling', 1, false],
+])('C4 CLI checks the Hermes budget for %s at limit + %i bytes', (name, excess, passed) => {
+  const inputs = c4EvidenceFixture()
+  const operation = finalObservation(inputs, name)
+  const increase = C4_ACCEPTANCE.additionalUsedJsHeapBytes + excess
+  const peak = operation.memoryBefore.usedJSHeapSize + increase
+  const sample = name === 'queries' ? operation.memoryAfter : operation.heapSamples[0]
+  sample.usedJSHeapSize = peak
+  sample.totalJSHeapSize = peak + 1024
+  finalObservation(inputs, 'refresh-0').memoryBefore.totalJSHeapSize = peak + 2048
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(passed ? 0 : 1)
+    expect(verdict.passed).toBe(passed)
+    expect(verdict.metrics.memory).toEqual({ operationPeakIncreaseBytes: increase,
+      absoluteRefreshPeakUsedBytes: name === 'queries' ? 1024 : peak,
+      heapCapacityPeakBytes: peak + 2048, sampleCount: 11 })
+  })
+})
+
+test('C4 CLI still requires more than ten intermediate Hermes samples', () => {
+  const inputs = c4EvidenceFixture()
+  finalObservation(inputs, 'refresh-0').heapSamples = []
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual(['Hermes JS memory (not PSS)'])
+    expect(verdict.metrics.memory.sampleCount).toBe(10)
+  })
+})
+
+test.each([
   ['old background followed by active before HOME', values => { values['actual-background'] = values['actual-foreground'].events }],
   ['unrelated launch', values => { values['pause-background'].runId = 'another-launch' }],
   ['process replacement', values => { values['actual-foreground'].events.at(-1).processStartUptimeMs++ }],

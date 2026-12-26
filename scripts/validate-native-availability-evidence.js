@@ -65,7 +65,8 @@ check('startup impact and no eager history reads', empty.length === 10 && full.l
   && starts.every(o => o.value.availabilityHistoryReads.length === 0 && o.value.initialErrors === 0), metrics.startup)
 check('restart preserves preference and offline fixture setting', starts.every(o => o.value.fixtureSettings.autoUpdateCheckEnabled === false
   && o.value.fixtureSettings.lastPreferredModel?.model === 'fixture-preferred-model'), { starts: starts.length })
-const refreshes = final.observations.filter(o => /^refresh-\d+$/.test(o.name) || o.name === 'refresh-while-scrolling').map(o => o.value)
+const refreshObservations = final.observations.filter(o => /^refresh-\d+$/.test(o.name) || o.name === 'refresh-while-scrolling')
+const refreshes = refreshObservations.map(o => o.value)
 metrics.refresh = { elapsed: stats(refreshes.map(r => r.elapsedMs)), writeBatches: stats(refreshes.flatMap(r => r.commits)),
   cleanupBatches: stats(refreshes.flatMap(r => r.cleanups)) }
 const jsFrames = refreshes.flatMap(r => r.frameIntervalsMs)
@@ -82,11 +83,25 @@ const ageOnly = get(retention, 'age-only-cleanup')
 check('seven-day age boundary independent of count ceiling', retention.completedAt && retention.apkSha256 === installation.identity.sha256
   && ageOnly.before.history.count === 64 && ageOnly.total === 28 && ageOnly.after.history.count === 36,
 { before: 64, removed: ageOnly.total, after: ageOnly.after.history.count, batches: stats(ageOnly.samples) })
+// Hermes returns null when memory is unavailable. Arithmetic would silently count it as zero bytes.
+function assertHeapSample(sample, location) {
+  assert(Number.isFinite(sample?.usedJSHeapSize) && sample.usedJSHeapSize > 0
+    && Number.isFinite(sample.totalJSHeapSize) && sample.totalJSHeapSize > 0, `Invalid Hermes heap sample: ${location}`)
+}
+assertHeapSample(query.memoryBefore, 'queries.memoryBefore')
+assertHeapSample(query.memoryAfter, 'queries.memoryAfter')
+for (const { name, value } of refreshObservations) {
+  assertHeapSample(value.memoryBefore, `${name}.memoryBefore`)
+  assertHeapSample(value.memoryAfter, `${name}.memoryAfter`)
+  assert(Array.isArray(value.heapSamples), `Missing Hermes heap samples: ${name}`)
+  value.heapSamples.forEach((sample, index) => assertHeapSample(sample, `${name}.heapSamples[${index}]`))
+}
 const deltas = refreshes.map(r => Math.max(r.memoryAfter.usedJSHeapSize, ...r.heapSamples.map(s => s.usedJSHeapSize)) - r.memoryBefore.usedJSHeapSize)
 deltas.push(query.memoryAfter.usedJSHeapSize - query.memoryBefore.usedJSHeapSize)
-metrics.memory = { operationPeakIncreaseBytes: Math.max(...deltas), absoluteRefreshPeakUsedBytes: Math.max(...refreshes.flatMap(r =>
-  [r.memoryBefore.usedJSHeapSize, r.memoryAfter.usedJSHeapSize, ...r.heapSamples.map(s => s.usedJSHeapSize)])),
-  heapCapacityPeakBytes: Math.max(...refreshes.flatMap(r => [r.memoryAfter.totalJSHeapSize, ...r.heapSamples.map(s => s.totalJSHeapSize)])),
+const refreshHeap = refreshes.flatMap(r => [r.memoryBefore, ...r.heapSamples, r.memoryAfter])
+metrics.memory = { operationPeakIncreaseBytes: Math.max(...deltas),
+  absoluteRefreshPeakUsedBytes: Math.max(...refreshHeap.map(s => s.usedJSHeapSize)),
+  heapCapacityPeakBytes: Math.max(...refreshHeap.map(s => s.totalJSHeapSize)),
   sampleCount: refreshes.reduce((sum, r) => sum + r.heapSamples.length, 0) }
 check('Hermes JS memory (not PSS)', deltas.every(Number.isFinite) && metrics.memory.sampleCount > 10
   && metrics.memory.operationPeakIncreaseBytes <= policy.additionalUsedJsHeapBytes, metrics.memory)
