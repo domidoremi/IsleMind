@@ -37,7 +37,7 @@ test('transactional portable compare-and-replace is repeatable and refuses concu
     await store.replaceSnapshot(target, [source, target])
     expect(await store.loadSnapshot()).toEqual(target)
     await store.replaceSnapshot(source, [source, target])
-    await store.save({ ...source[0], name: 'concurrent edit' }, 1)
+    await store.save({ ...source[0], name: 'concurrent edit' }, source[0])
     await expect(store.replaceSnapshot(target, [source, target])).rejects.toThrow()
     expect((await store.loadSnapshot())[0].name).toBe('concurrent edit')
     const cancelled = new AbortController(); cancelled.abort()
@@ -77,7 +77,7 @@ test('fails the current operation but allows a fresh attempt after transient ini
   } finally { native.close() }
 })
 
-test('persists, reopens, pages, detects concurrent edits and deletes by revision in real SQLite', async () => {
+test('persists, reopens, pages, detects concurrent edits and deletes only the reviewed definition in real SQLite', async () => {
   const { native, provider } = fixture()
   try {
     const store = createSqliteAgentDefinitionRepository(provider)
@@ -86,12 +86,13 @@ test('persists, reopens, pages, detects concurrent edits and deletes by revision
     expect(await createSqliteAgentDefinitionRepository(provider).get(original.id)).toEqual(original)
     expect((await store.list({ limit: 1 }))[0].id).toBe('agent-1')
     expect((await store.list({ afterId: 'agent-1', limit: 1 }))[0].id).toBe('agent-2')
-    const outcomes = await Promise.allSettled([store.save({ ...original, name: 'First' }, 1), store.save({ ...original, name: 'Stale' }, 1)])
+    const outcomes = await Promise.allSettled([store.save({ ...original, name: 'First' }, original), store.save({ ...original, name: 'Stale' }, original)])
     expect(outcomes.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
-    expect((await store.get(original.id))?.revision).toBe(2)
+    const updated = await store.get(original.id)
+    expect(updated).toEqual({ ...original, name: 'First', revision: 2 })
     await expect(store.save(original)).rejects.toThrow()
-    await expect(store.remove(original.id, 1)).rejects.toThrow()
-    await store.remove(original.id, 2)
+    await expect(store.remove(original)).rejects.toThrow()
+    await store.remove(updated!)
     expect(await store.get(original.id)).toBeUndefined()
     await store.clear()
     expect(await createSqliteAgentDefinitionRepository(provider).list()).toEqual([])
@@ -119,7 +120,8 @@ test('rejects untrusted definitions, oversized pages and corrupt storage without
     native.query('UPDATE assistant_agent_definitions SET definitionJson = ?').run('{broken')
     await expect(store.get('agent-1')).rejects.toThrow()
     await expect(store.list()).rejects.toThrow()
-    await expect(store.save(agent(), 1)).rejects.toThrow()
+    await expect(store.save(agent(), agent())).rejects.toThrow()
+    await expect(store.remove(agent())).rejects.toThrow()
     expect(native.query('SELECT definitionJson FROM assistant_agent_definitions').get().definitionJson).toBe('{broken')
   } finally { native.close() }
 })
@@ -144,7 +146,7 @@ test('cancelled editor deletion rechecks its signal after a pending database loo
     const gate = new Promise<void>(resolve => { release = resolve })
     provider.get = async () => { await gate; return database }
     const controller = new AbortController()
-    const pending = store.remove(original.id, original.revision, controller.signal)
+    const pending = store.remove(original, controller.signal)
     controller.abort()
     release()
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
@@ -153,7 +155,7 @@ test('cancelled editor deletion rechecks its signal after a pending database loo
   } finally { native.close() }
 })
 
-test('cancelled editor save rolls back when cancellation arrives during its transactional target read', async () => {
+test.each(['save', 'delete'])('cancelled editor %s rolls back when cancellation arrives during its transactional target read', async action => {
   const { native, provider, executor } = fixture()
   try {
     const store = createSqliteAgentDefinitionRepository(provider)
@@ -168,7 +170,9 @@ test('cancelled editor save rolls back when cancellation arrives during its tran
       return getFirst(...args)
     }
     const controller = new AbortController()
-    const pending = store.save({ ...original, name: 'Late draft' }, original.revision, controller.signal)
+    const pending = action === 'save'
+      ? store.save({ ...original, name: 'Late draft' }, original, controller.signal)
+      : store.remove(original, controller.signal)
     await reading
     controller.abort()
     release()

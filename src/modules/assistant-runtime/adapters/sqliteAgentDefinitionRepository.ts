@@ -1,4 +1,4 @@
-import { applySqliteMigrations, type SqliteDatabaseProvider } from '@/platform/storage'
+import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
 import { decodeAgentDefinition, parseAgentDefinition, parseAgentDefinitions, type AgentDefinition } from '../agentDefinition'
 import { AgentDefinitionConflictError, type AgentDefinitionRepository, type AgentDefinitionSnapshotRepository } from '../agentDefinitionRepository'
 
@@ -32,6 +32,12 @@ export function createSqliteAgentDefinitionRepository(provider: SqliteDatabasePr
     const definition = decodeAgentDefinition(row.definitionJson)
     if (definition.id !== row.id || definition.revision !== row.revision) throw new Error('Agent definition identity mismatch')
     return definition
+  }
+  async function assertCurrent(tx: SqliteExecutor, id: string, expected: AgentDefinition | undefined) {
+    const row = await tx.getFirst<DefinitionRow>('SELECT id, revision, definitionJson FROM assistant_agent_definitions WHERE id = ?', [id])
+    // Restoring an absent ID can reuse its revision. Compare the parsed data inside the write transaction.
+    const current = row ? decode(row) : undefined
+    if (JSON.stringify(current) !== JSON.stringify(expected)) throw new AgentDefinitionConflictError()
   }
   return {
     async loadSnapshot() {
@@ -72,18 +78,16 @@ export function createSqliteAgentDefinitionRepository(provider: SqliteDatabasePr
       const row = await (await database()).getFirst<DefinitionRow>('SELECT id, revision, definitionJson FROM assistant_agent_definitions WHERE id = ?', [id])
       return row ? decode(row) : undefined
     },
-    async save(input, expectedRevision, signal) {
+    async save(input, source, signal) {
       assertAgentDefinitionOperationActive(signal)
       const definition = parseAgentDefinition(input)
-      if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) throw new TypeError('Invalid expected revision')
+      const expected = source === undefined ? undefined : parseAgentDefinition(source)
+      if (expected && (definition.id !== expected.id || definition.revision !== expected.revision)) throw new AgentDefinitionConflictError()
       return (await database()).transaction(async (tx) => {
         assertAgentDefinitionOperationActive(signal)
-        const row = await tx.getFirst<DefinitionRow>('SELECT id, revision, definitionJson FROM assistant_agent_definitions WHERE id = ?', [definition.id])
+        await assertCurrent(tx, definition.id, expected)
         assertAgentDefinitionOperationActive(signal)
-        if (row) decode(row) // Corruption is never overwritten as if it were an empty record.
-        if (expectedRevision === undefined ? !!row : !row || row.revision !== expectedRevision) throw new AgentDefinitionConflictError()
-        if (expectedRevision !== undefined && definition.revision !== expectedRevision) throw new AgentDefinitionConflictError()
-        const saved = parseAgentDefinition({ ...definition, revision: expectedRevision === undefined ? 1 : expectedRevision + 1 })
+        const saved = parseAgentDefinition({ ...definition, revision: (expected?.revision ?? 0) + 1 })
         await tx.run(`INSERT INTO assistant_agent_definitions (id, revision, definitionJson) VALUES (?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, definitionJson = excluded.definitionJson`,
         [saved.id, saved.revision, JSON.stringify(saved)])
@@ -91,17 +95,18 @@ export function createSqliteAgentDefinitionRepository(provider: SqliteDatabasePr
         return saved
       })
     },
-    async remove(id, expectedRevision, signal) {
+    async remove(reviewed, signal) {
       assertAgentDefinitionOperationActive(signal)
-      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new TypeError('Invalid expected revision')
+      const expected = parseAgentDefinition(reviewed)
       const db = await database()
       assertAgentDefinitionOperationActive(signal)
-      const result = await db.transaction(async tx => {
-        // Recheck after the platform queue, before the delete can start.
+      await db.transaction(async tx => {
         assertAgentDefinitionOperationActive(signal)
-        return tx.run('DELETE FROM assistant_agent_definitions WHERE id = ? AND revision = ?', [id, expectedRevision])
+        await assertCurrent(tx, expected.id, expected)
+        assertAgentDefinitionOperationActive(signal)
+        const result = await tx.run('DELETE FROM assistant_agent_definitions WHERE id = ? AND revision = ?', [expected.id, expected.revision])
+        if (result.changes !== 1) throw new AgentDefinitionConflictError()
       })
-      if (result.changes !== 1) throw new AgentDefinitionConflictError()
     },
     async clear() { await (await database()).run('DELETE FROM assistant_agent_definitions') },
   }
