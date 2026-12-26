@@ -20,7 +20,7 @@ export interface AgentTaskScheduleDriverDependencies {
   readonly clock: Clock
   readonly scheduler: AgentTaskScheduler
   readonly wakeups: AgentTaskScheduleWakeupPort
-  /** Timer-originated failures must reach the application's existing feedback. */
+  /** Failures from timers and durable change events reach the existing feedback. */
   readonly onError: (error: unknown) => void
   /** Disposable feedback after a current, durable coordinator observation. */
   readonly onTick?: (result: AgentTaskSchedulerTickResult) => void
@@ -37,10 +37,11 @@ export interface AgentTaskScheduleDriverSnapshot {
 export interface AgentTaskScheduleDriver {
   start(foreground: boolean): Promise<void>
   setForeground(foreground: boolean): Promise<void>
-  /** Call after an explicit plan edit or a durable run change. Coalesces events
-   * during a tick; it does not cancel accepted work, approve, or resume a run.
-   * Explicit callers observe rejection; timer callbacks report through onError. */
+  /** Explicit callers wait for the shared worker and observe rejection. */
   refresh(): Promise<void>
+  /** A committed edit or durable run event requests reconciliation without
+   * taking over error reporting from an existing worker. */
+  notifyChange(): void
   stop(): void
   /** Stop admission and wait for the current physical worker before clearing
    * owned scheduling data. Callers serialize a replacement start with reset;
@@ -112,7 +113,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
           return
         }
       }
-      void requestWork(false).catch(error => reportError(epoch, error))
+      requestWork('timer')
     }
     scheduled = request
     try {
@@ -167,20 +168,18 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
     }
   }
 
-  function beginWork(): DriverWorker {
+  function beginWork(feedback: 'caller' | 'driver'): void {
     const context: DriverWorkerContext = { generation }
     const promise = Promise.resolve().then(() => process(context)).finally(() => {
       if (pending?.context === context) pending = undefined
       // An event at the promise-settlement boundary belongs to the current
       // lifecycle, not the completed worker. Never lose that coalesced request.
-      if (!pending && requested && started && foreground) {
-        const epoch = generation
-        void beginWork().promise.catch(error => reportError(epoch, error))
-      }
+      if (!pending && requested && started && foreground) beginWork('driver')
     })
-    const worker = { context, promise }
-    pending = worker
-    return worker
+    pending = { context, promise }
+    // One automatic reporter per worker, not per event. Explicit starts and
+    // foreground returns already have a caller responsible for their failure.
+    if (feedback === 'driver') void promise.catch(error => reportError(context.generation, error))
   }
 
   function awaitLifecycle(worker: DriverWorker, epoch: number): Promise<void> {
@@ -201,16 +200,18 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
     return pending.context.generation === generation ? pending.promise : awaitLifecycle(pending, generation)
   }
 
-  function requestWork(reconcile: boolean): Promise<void> {
+  function requestWork(source: 'timer' | 'change' | 'explicit'): void {
     clearDeadline()
-    if (!started || !foreground) return Promise.resolve()
+    if (!started || !foreground) return
     requested = true
-    if (reconcile) recoveryRequested = true
-    if (!pending) beginWork()
-    return currentWork()
+    if (source !== 'timer') recoveryRequested = true
+    if (!pending) beginWork(source === 'explicit' ? 'caller' : 'driver')
   }
 
-  function refresh(): Promise<void> { return requestWork(true) }
+  function refresh(): Promise<void> {
+    requestWork('explicit')
+    return currentWork()
+  }
 
   function setForeground(value: boolean): Promise<void> {
     if (value === foreground) return currentWork()
@@ -246,6 +247,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
     },
     setForeground,
     refresh,
+    notifyChange: () => requestWork('change'),
     stop,
     stopAndWait() {
       const worker = pending

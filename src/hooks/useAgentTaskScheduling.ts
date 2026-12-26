@@ -46,11 +46,11 @@ export function useAgentTaskScheduling(ready: boolean): void {
       finally { starting = false }
     }
     const subscription = AppState.addEventListener('change', state => {
-      if (disposed) return
-      const returning = !foreground && state === 'active'
-      foreground = state === 'active'
-      // Duplicate active events must never trigger a retry.
-      if (returning && !starting && (!runtime || runtime.shouldRetryStart())) void startRuntime()
+      const nextForeground = state === 'active'
+      // Duplicate active events must not retry or observe the same failure again.
+      if (disposed || foreground === nextForeground) return
+      foreground = nextForeground
+      if (foreground && !starting && (!runtime || runtime.shouldRetryStart())) void startRuntime()
       else if (runtime) void runtime.setForeground(foreground).catch(report)
     })
     void startRuntime()

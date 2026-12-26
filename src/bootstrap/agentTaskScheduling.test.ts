@@ -358,6 +358,54 @@ test.each(['once', 'daily', 'weekly'] as const)('%s interrupted success stays st
   } finally { await f.close() }
 })
 
+test.each(['event', 'timer'])('one failed %s refresh reports once across coalesced run events and still rejects explicit callers', async source => {
+  const f = fixture(), failure = new Error('Synthetic schedule observation failed')
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(f.runtime.observationRecovery.needed()) })
+    f.provider.get.mockClear().mockRejectedValueOnce(failure)
+    const activity = run('another-agent', 'running')
+    const wake = source === 'timer' ? f.wake() : undefined
+    const created = f.emit(activity, 'run.created')
+    const started = f.emit(activity, 'run.started')
+    await Promise.all([wake, created, started, expect(f.runtime.refresh()).rejects.toBe(failure)])
+    expect(f.provider.get).toHaveBeenCalledTimes(1)
+    expect(f.onError.mock.calls).toEqual([[failure]])
+    expect(changes).toEqual([true])
+
+    // The same cause on a later worker is a new failure, not a duplicate.
+    f.provider.get.mockRejectedValueOnce(failure)
+    await f.emit(activity, 'run.paused')
+    expect(f.onError.mock.calls).toEqual([[failure], [failure]])
+    expect(changes).toEqual([true, true])
+    await f.emit(activity, 'run.resumed')
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    expect(f.start).toHaveBeenCalledTimes(source === 'timer' ? 1 : 0)
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('run events sharing a worker across background return leave failure feedback to the current root', async () => {
+  const f = fixture(), failure = new Error('Synthetic foreground schedule read failed')
+  try {
+    await f.runtime.start(true)
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(f.runtime.observationRecovery.needed()) })
+    const activity = run('another-agent', 'running')
+    const created = f.emit(activity, 'run.created')
+    const hidden = f.runtime.setForeground(false)
+    f.provider.get.mockRejectedValueOnce(failure)
+    const returning = f.runtime.setForeground(true)
+    const started = f.emit(activity, 'run.started')
+    await Promise.all([created, hidden, started, expect(returning).rejects.toBe(failure)])
+    expect(f.onError).not.toHaveBeenCalled()
+    expect(changes).toEqual([true])
+    unsubscribe()
+  } finally { await f.close() }
+})
+
 test('a missed foreground observation notifies the mounted page and cannot be retried behind the root', async () => {
   const f = fixture(), failure = new Error('Synthetic foreground schedule read failed')
   try {

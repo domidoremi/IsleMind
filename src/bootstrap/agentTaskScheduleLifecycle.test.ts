@@ -15,6 +15,7 @@ function fixture() {
     start: jest.fn(async (_foreground: boolean) => {}),
     setForeground: jest.fn(async (_foreground: boolean) => {}),
     refresh: jest.fn(async () => {}),
+    notifyChange: jest.fn(),
     stop: jest.fn(),
     stopAndWait: jest.fn(async () => {}),
     getSnapshot: jest.fn(() => ({ phase: 'inactive', nextWakeAt: null })),
@@ -29,6 +30,7 @@ test('foreground and durable-event updates cannot activate or initialize an inac
   const f = fixture()
   await f.lifecycle.setForeground(true)
   await f.lifecycle.refresh()
+  f.lifecycle.notifyChange()
   expect(f.lifecycle.isActive()).toBe(false)
   expect(f.lifecycle.isForeground()).toBe(false)
   expect(f.createDriver).not.toHaveBeenCalled()
@@ -123,13 +125,19 @@ test('an old startup completion cannot deactivate the replacement owner', async 
 test('active foreground and event updates delegate to the existing driver only', async () => {
   const f = fixture()
   await f.lifecycle.start(true)
+  f.lifecycle.notifyChange()
+  expect(f.driver.notifyChange).toHaveBeenCalledTimes(1)
   await f.lifecycle.setForeground(false)
+  f.lifecycle.notifyChange()
   await f.lifecycle.refresh()
+  expect(f.driver.notifyChange).toHaveBeenCalledTimes(1)
   expect(f.driver.setForeground).toHaveBeenCalledWith(false)
   expect(f.driver.refresh).toHaveBeenCalledTimes(1)
   f.lifecycle.stop()
   await f.lifecycle.setForeground(true)
+  f.lifecycle.notifyChange()
   await f.lifecycle.refresh()
+  expect(f.driver.notifyChange).toHaveBeenCalledTimes(1)
   expect(f.driver.setForeground).toHaveBeenCalledTimes(1)
   expect(f.driver.refresh).toHaveBeenCalledTimes(1)
 })

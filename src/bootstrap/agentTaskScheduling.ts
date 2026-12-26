@@ -70,7 +70,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     // A committed edit must not appear to fail merely because its subsequent
     // scheduling observation failed. Report that separate failure locally.
     publish()
-    void lifecycle.refresh().catch(report)
+    lifecycle.notifyChange()
   }
   const plans: AgentTaskExecutionPlansPort = {
     get: repository.get,
@@ -90,9 +90,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   }
 
   function observeRun({ run, journalEntry }: AssistantRunProjectionEvent) {
-    if (!run.agentDefinition || run.parentRunId || !lifecycleEvents.has(journalEntry.type)
-      || !lifecycle.isActive() || !lifecycle.isForeground()) return
-    void lifecycle.refresh().catch(report)
+    if (!run.agentDefinition || run.parentRunId || !lifecycleEvents.has(journalEntry.type)) return
+    lifecycle.notifyChange()
   }
 
   return {

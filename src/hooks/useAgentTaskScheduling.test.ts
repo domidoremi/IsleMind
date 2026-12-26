@@ -140,6 +140,18 @@ test('observes foreground changes and reports a current failure once', async () 
   expect(report).toHaveBeenCalledWith(error)
 })
 
+test('duplicate active events do not report the same pending foreground failure twice', async () => {
+  await renderHook(() => useAgentTaskScheduling(true))
+  await emit('background')
+  const pending = deferred(), error = new Error('Synthetic foreground reconciliation failure')
+  setForeground.mockReturnValue(pending.promise)
+  await emit('active')
+  await emit('active')
+  await act(async () => { pending.reject(error) })
+  expect(report.mock.calls).toEqual([[error]])
+  expect(setForeground.mock.calls).toEqual([[false], [true]])
+})
+
 test('reports module-loading failure without starting or leaving a task owner', async () => {
   const error = new Error('Synthetic module-loading failure')
   load.mockImplementationOnce(() => { throw error })

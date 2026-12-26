@@ -20,6 +20,7 @@ export interface AgentTaskScheduleLifecycle extends AgentTaskScheduleLifecycleSt
   start(foreground: boolean): Promise<void>
   setForeground(foreground: boolean): Promise<void>
   refresh(): Promise<void>
+  notifyChange(): void
   stop(): void
   /** Overlapping/nested suspended work is rejected, not queued behind itself.
    * Call outside tracked mutation work: the scope must drain those promises. */
@@ -118,6 +119,10 @@ export function createAgentTaskScheduleLifecycle(
     return driver.refresh()
   }
 
+  function notifyChange(): void {
+    if (state.isForeground()) driver?.notifyChange()
+  }
+
   function stop(): void {
     status = 'inactive'
     resetFailed = false
@@ -169,5 +174,5 @@ export function createAgentTaskScheduleLifecycle(
   return { ...state, shouldRetryStart: () => status === 'start-failed' && !suspended && !resetFailed,
     hasFailedReset: () => resetFailed,
     hasFailedObservation: () => state.isForeground() && driver?.getSnapshot().phase === 'failed',
-    start, setForeground, refresh, stop, withSuspended, trackMutation }
+    start, setForeground, refresh, notifyChange, stop, withSuspended, trackMutation }
 }
