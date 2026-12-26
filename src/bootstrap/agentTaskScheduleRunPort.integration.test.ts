@@ -383,6 +383,67 @@ test.each(['cancelled', 'background'] as const)('interrupted preparation lease r
   } finally { await f.dispose() }
 }, 10_000)
 
+test.each(['initial', 'renewed'] as const)('clock rollback before the %s dispatch CAS defers only until the original deadline', async lease => {
+  const f = await fixture()
+  try {
+    const first = await f.coordinator('clock-rollback')
+    if (lease === 'initial') {
+      const launch = first.runs.launch
+      jest.spyOn(first.runs, 'launch').mockImplementationOnce((input, { signal, beginDispatch }) =>
+        launch(input, { signal, beginDispatch: async () => {
+          f.setNow(dueAt - 1000)
+          return beginDispatch ? beginDispatch() : false
+        } }))
+    } else {
+      mockDefinitionRead = async () => { f.setNow(dueAt + 101); return mockDefinition }
+      const reclaim = first.claims.reclaimPrepared
+      jest.spyOn(first.claims, 'reclaimPrepared').mockImplementationOnce(async (...args) => {
+        const fresh = await reclaim(...args)
+        f.setNow(dueAt - 1000)
+        return fresh
+      })
+    }
+    expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0, conflicts: 1 })
+    const [original] = await f.claims()
+    expect(original.state).toBe('claimed')
+    expect(await first.claims.readNextWakeAt({ now: f.now() })).toBe(dueAt)
+    mockDefinitionRead = async () => mockDefinition
+    await f.reopen()
+    const restarted = await f.coordinator('after-rollback')
+    expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    expect(await f.persistence().get(asAssistantRunId(original.runId))).toBeUndefined()
+    expect(f.stream).not.toHaveBeenCalled()
+    f.setNow(dueAt)
+    expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, accepted: 1, reconciled: 1 })
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect(await f.claims()).toEqual([expect.objectContaining({ id: original.id, runId: original.runId, state: 'succeeded' })])
+    expect(f.stream).toHaveBeenCalledTimes(1)
+  } finally { await f.dispose() }
+}, 10_000)
+
+test.each(['replaced', 'mismatched', 'unknown'] as const)('a rejected dispatch cannot release a lease on %s evidence', async kind => {
+  const f = await fixture()
+  try {
+    const first = await f.coordinator('rejected-dispatch'), peer = await f.coordinator('replacement')
+    let reserved: boolean | undefined
+    jest.spyOn(first.runs, 'launch').mockImplementationOnce(async (input, { beginDispatch }) => {
+      if (kind === 'replaced') {
+        f.setNow(dueAt + 101)
+        await peer.claims.claimUnsettled({ now: f.now(), limit: 1 })
+      } else f.setNow(dueAt - 1000)
+      reserved = await beginDispatch?.()
+      if (kind === 'unknown') throw new Error('Synthetic missing receipt')
+      return { runId: kind === 'replaced' ? input.runId : 'other-run', kind: 'not-started' }
+    })
+    expect(await first.scheduler.tick()).toMatchObject({ accepted: 0, needsReview: 0, conflicts: 1 })
+    expect(reserved).toBe(false)
+    expect(await first.claims.readNextWakeAt({ now: f.now() })).toBe(dueAt + (kind === 'replaced' ? 201 : 100))
+    expect(f.stream).not.toHaveBeenCalled()
+  } finally { await f.dispose() }
+})
+
 test('a second owner taking the expired lease during preparation fences the late starter before Harness', async () => {
   const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
   mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
