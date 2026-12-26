@@ -4,14 +4,16 @@ import { AppState, type AppStateStatus } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
-import type { AgentTaskExecutionPlanInput } from '@/modules/tasks'
+import { createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 import * as scheduling from './agentTaskScheduling'
+import { createAssistantExecutionHost } from './assistantExecutionHost'
 
 // The composition uses its injected public launcher. These tests execute real
 // plan/claim SQLite owners and driver, not a model, native host or user data.
 jest.mock('./agentTaskRuntime', () => ({ agentTaskRuntime: {} }))
+jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: { prepareUserResume: jest.fn() } }))
 jest.mock('./agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
 
 const firstDueAt = Date.UTC(2027, 0, 30, 12, 15)
@@ -36,7 +38,7 @@ function run(id: string, status: AssistantRun['status']): AssistantRun {
     agentDefinition: { id: plan.agentId, revision: plan.agentRevision } as AssistantRun['agentDefinition'] }
 }
 
-function fixture() {
+function fixture(prepareManualStart?: () => void) {
   const native = new DatabaseSync(':memory:')
   let latestReadGate: { entered: () => void; promise: Promise<void> } | undefined
   const parameters = (values: readonly SqliteValue[]) => values.map(value => typeof value === 'boolean' ? Number(value) : value)
@@ -93,7 +95,7 @@ function fixture() {
   const timers: { callback: () => void; delayMs: number; cancelled: boolean }[] = []
   const time = { now: firstDueAt - 60_000 }
   let sequence = 0
-  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe },
+  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe }, prepareManualStart,
     clock: { now: () => time.now }, ids: { next: prefix => `${prefix}-${++sequence}` }, leaseMs: 100, onError,
     setTimer(callback, delayMs) {
       const timer = { callback, delayMs, cancelled: false }
@@ -747,6 +749,68 @@ test('feedback observer failure cannot fail durable admission or create a retry 
     expect(f.start).toHaveBeenCalledTimes(1)
     unsubscribe()
   } finally { await f.close() }
+})
+
+function pressureFixture() {
+  const resources = createExecutionResources()
+  const host = createAssistantExecutionHost({ resources, pause: async () => undefined, port: {
+    isAvailable: () => true,
+    getState: async () => ({ available: true, reason: 'ready', androidApiLevel: 37, elapsedRealtimeMs: 1000,
+      leaseTtlMs: 15000, renewIntervalMs: 5000, foregroundServiceRunning: false, wakeLockHeld: false,
+      runningCriticalCallbacksReliable: false, leases: [], controls: [], lastControlSequence: 0,
+      pressure: { sequence: 1, level: 'critical', source: 'low_memory', androidTrimLevel: 0,
+        cacheTrimOnly: false, observedAtElapsedMs: 500 } }),
+    acquire: jest.fn(), renew: jest.fn(), release: jest.fn(),
+    subscribeControl: () => () => {}, subscribeMemoryPressure: () => () => {},
+  } })
+  const f = fixture(() => host.prepareUserResume())
+  f.start.mockImplementation(async () => {
+    resources.assertAdmission()
+    return run('manual-retry', 'running')
+  })
+  return { ...f, host, resources }
+}
+
+test('an explicit foreground start rechecks pressure without resuming a previously paused run', async () => {
+  const f = pressureFixture(), id = asAssistantRunId('previous')
+  const finish = f.host.executionStarted({ runId: id, rootRunId: id })
+  try {
+    await f.host.persisted({ id, status: 'running', sequence: 1, waiting: false, pendingSteeringCount: 0 })
+    f.host.start()
+    await flush()
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    await f.host.persisted({ id, status: 'paused', sequence: 2, waiting: true, pendingSteeringCount: 0 })
+    finish()
+    await expect(f.runtime.startTask({ conversationId: plan.conversationId, agentId: plan.agentId,
+      text: plan.text, background: true })).resolves.toMatchObject({ id: 'manual-retry' })
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(() => f.host.assertAdmission('manual-retry')).not.toThrow()
+    expect(() => f.host.assertAdmission(id)).toThrow('memory_pressure')
+  } finally { finish(); f.host.stop(); await f.close() }
+})
+
+test('hidden, reset-rejected and automatic starts cannot clear memory pressure', async () => {
+  const f = pressureFixture()
+  const input = { conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text }
+  try {
+    f.host.start()
+    await flush()
+    f.host.setVisible(false)
+    await expect(f.runtime.startTask(input)).rejects.toThrow('visible Activity')
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    f.host.setVisible(true)
+    await f.runtime.withSuspended(async () => {
+      await expect(f.runtime.startTask(input)).rejects.toThrow('agent_task_schedule_mutation_suspended')
+    })
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.resources.assertAdmission).toThrow('memory_pressure')
+    expect(await f.rows()).toMatchObject([{ state: 'failed', reason: 'preparation-failed' }])
+  } finally { f.host.stop(); await f.close() }
 })
 
 test('manual start forwards the complete public input and admission receipt without starting the scheduler', async () => {

@@ -13,10 +13,12 @@ import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleLifecycle } from './agentTaskScheduleLifecycle'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
+import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 
 interface AgentTaskSchedulingDependencies {
   readonly provider: SqliteDatabaseProvider
   readonly tasks: Pick<AgentTaskRuntime, 'get' | 'start' | 'subscribe'>
+  readonly prepareManualStart?: () => void
   readonly clock: Clock
   readonly ids: IdGenerator
   readonly onError: (error: unknown) => void
@@ -98,7 +100,12 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     /** Manual task preparation shares the reset admission barrier. This waits
      * only for the public launch reply, never an accepted Harness's completion. */
     startTask(input: Parameters<AgentTaskRuntime['start']>[0]) {
-      return lifecycle.trackMutation(() => dependencies.tasks.start(input))
+      return lifecycle.trackMutation(() => {
+        // Only an explicit foreground action can retry after memory pressure.
+        // The background preference does not describe the Activity's visibility.
+        dependencies.prepareManualStart?.()
+        return dependencies.tasks.start(input)
+      })
     },
     create(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>) {
       return lifecycle.trackMutation(async () => {
@@ -173,6 +180,7 @@ export type AgentTaskScheduling = ReturnType<typeof createAgentTaskScheduling>
 
 export const agentTaskScheduling = createAgentTaskScheduling({
   provider: createExpoSqliteDatabaseProvider(), tasks: agentTaskRuntime,
+  prepareManualStart: () => assistantExecutionHost.prepareUserResume(),
   clock: systemClock, ids: { next: prefix => `${prefix}-${Crypto.randomUUID()}` },
   onError: reportAgentTaskScheduleFailure,
 })
