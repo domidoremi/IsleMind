@@ -92,6 +92,14 @@ function instrumentQualificationStartupActivity(source) {
   ].join(newline))
 }
 
+function instrumentQualificationStartupBootstrap(source) {
+  const anchor = "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"
+  assert.equal(source.split(anchor).length, 2, 'Qualification bootstrap anchor changed')
+  assert(!source.includes('__stage9BootstrapReady'), 'Qualification bootstrap must start from uninstrumented source')
+  const callback = '        ;(globalThis as any).__stage9BootstrapReady?.({ initialErrors }, useChatStore.getState())'
+  return source.replace(anchor, [callback, anchor].join(source.includes('\r\n') ? '\r\n' : '\n'))
+}
+
 // The production hook deliberately unblocks navigation on a font error. Expose
 // the outcome from that same useFonts call only in the disposable Android copy.
 function instrumentQualificationStartupFonts(source) {
@@ -372,7 +380,7 @@ function validateQualificationProbe(receipt) {
 }
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
-  instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   assertQualificationStartupReady, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,

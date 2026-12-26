@@ -5,7 +5,7 @@ const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
 const { collectColdStartup, collectWarmStartup } = require('./native-startup-measurement')
-const { instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+const { instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   assertQualificationAppStateTransition, assertQualificationLifecycleLaunch,
   assertQualificationLifecycleRead } = require('./native-availability-qualification')
 
@@ -61,7 +61,7 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
     },
   })
   vm.runInContext(entry, context, { filename })
-  return { context, writes, presentations, native, stops, timers,
+  return { context, imports, writes, presentations, native, stops, timers,
     arm(sampleId = 'warm-sample') {
       context.input = { sampleId }
       return vm.runInContext("command('warm-start-arm', input)", context)
@@ -80,6 +80,133 @@ const firstPoint = { clock: 'android-uptime', atMs: 85, bytes: 4096 }
 const sampled = { ...rendered, memorySampleIntervalMs: 100, memorySamples: [firstPoint] }
 const resumed = { ...sampled, uptimeMs: 180, activityElapsedMs: 100, processElapsedMs: 110, resumeUptimeMs: 155,
   memorySamples: [{ ...firstPoint, atMs: 160 }] }
+
+const historyInput = { fixtureId: 'c'.repeat(32), expectedMessages: 3 }
+const historyFile = path.join(root, 'scripts/native-history-fixture.ts')
+const historyCode = transformTypeScriptModule(fs.readFileSync(historyFile, 'utf8'), historyFile)
+function historyFixture(mode, data = { rows: [], selected: null, reads: 0 }) {
+  const f = fixture('active', mode), history = {}
+  new Function('require', 'exports', historyCode)(name => {
+    assert.equal(name, '../src/modules/conversations')
+    return { sameConversationReplacementSnapshot: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+  }, history)
+  f.imports['./native-history-fixture'] = history
+  f.imports['../src/bootstrap/conversationPersistence'] = { conversationPersistence: {
+    async loadReplacementSnapshot() { data.reads++; return data.rows },
+    async compareAndReplaceSnapshot(target, expected, check) {
+      if (!expected.some(row => JSON.stringify(row) === JSON.stringify(data.rows))) return false
+      await check()
+      data.rows = target
+      return true
+    },
+  } }
+  f.imports['../src/bootstrap/conversationStorePersistence'] = { conversationStorePersistence: {
+    async readActiveSelection() { data.reads++; return data.selected },
+    async writeActiveSelection(id) { data.selected = id },
+  } }
+  f.context.historyInput = historyInput
+  f.history = action => {
+    f.context.action = 'history-fixture-' + action
+    return vm.runInContext('command(action, historyInput)', f.context)
+  }
+  if (mode === 'bench') vm.runInContext('ui = () => {}', f.context)
+  return { ...f, data }
+}
+
+function bootstrapHistory(f, chat) {
+  const file = path.join(root, 'src/hooks/useBootstrap.ts')
+  const source = instrumentQualificationStartupBootstrap(fs.readFileSync(file, 'utf8'))
+  const line = source.split('\n').find(value => value.includes('__stage9BootstrapReady'))
+  assert(source.indexOf(line) > source.indexOf('await recoverStartupRuntimeState()'))
+  new Function('globalThis', 'initialErrors', 'useChatStore', transformTypeScriptModule(line, file))(
+    f.context, 0, { getState: () => chat })
+}
+
+async function hydratedHistory() {
+  const bench = historyFixture('bench')
+  const seeded = await bench.history('seed')
+  assert.equal(seeded.state, 'seeded')
+  const app = historyFixture('app', bench.data), [record] = app.data.rows
+  app.native.runId = 'synthetic-history-launch'
+  app.data.selected = record.id
+  app.data.reads = 0
+  const chat = { currentId: record.id, hasLoadedHistoryPage: true, historyRows: [{ id: record.id }],
+    draftConversationIds: new Set(), conversations: [structuredClone(record)] }
+  bootstrapHistory(app, chat)
+  const dispose = app.context.__stage9AppReady(ready)
+  app.presentations.shift().resolve(rendered)
+  await flush()
+  return { app, bench, chat, dispose }
+}
+
+test('offline history is captured at bootstrap, verified outside presentation, and removed only in bench', async () => {
+  const { app, bench, chat } = await hydratedHistory()
+  assert.equal(app.data.reads, 0)
+  assert.doesNotMatch(JSON.stringify(app.receipts()), /Offline sample|stage9-history|conversations/)
+  chat.conversations[0].messages.length = 0
+  bootstrapHistory(app, chat)
+  const receipt = await app.history('inspect')
+  assert.equal(receipt.state, 'verified')
+  assert.equal(receipt.nativeQualified, false)
+  assert.equal(receipt.historyMessages, 3)
+  assert.equal(receipt.activeMessages, 3)
+  assert.equal(receipt.historyRows, 1)
+  assert.equal(receipt.startupReference.runId, app.native.runId)
+  assert.equal(receipt.startupReference.pid, rendered.pid)
+  assert.equal(receipt.startupReference.uptimeMs, rendered.uptimeMs)
+  assert.doesNotMatch(JSON.stringify(receipt), /Offline sample|content|conversations/)
+  await assert.rejects(app.history('remove'), /offline bench/)
+  assert.equal((await bench.history('remove')).state, 'removed')
+  assert.equal(bench.data.rows.length, 0)
+  assert.equal(bench.data.selected, null)
+})
+
+test('late chat selection or a replacement root cannot supply a missing startup workload', async () => {
+  const { app, chat, dispose } = await hydratedHistory()
+  const other = await warmFixture()
+  bootstrapHistory(other, chat)
+  await assert.rejects(vm.runInContext("command('history-fixture-inspect', {})", other.context), /did not hydrate/)
+  dispose()
+  app.context.__stage9AppReady(ready)
+  await assert.rejects(app.history('inspect'), /did not hydrate/)
+  assert.equal(app.data.reads, 0)
+})
+
+test('history requires an idle foreground offline launch with the right mode before storage access', async () => {
+  const f = historyFixture('bench')
+  await assert.rejects(f.history('inspect'), /ready foreground/)
+  for (const change of [{ mode: 'app' }, { packageName: 'com.islemind.stage9.network' }, { runId: 'manual' }]) {
+    const previous = { ...f.native }
+    Object.assign(f.native, change)
+    await assert.rejects(f.history('seed'), /offline bench|unique idle/)
+    Object.assign(f.native, previous)
+  }
+  f.transition('background')
+  await assert.rejects(f.history('seed'), /offline bench/)
+  f.transition('active')
+  f.context.__DEV__ = true
+  await assert.rejects(f.history('seed'), /offline bench/)
+  f.context.__DEV__ = false
+  f.context.HermesInternal = undefined
+  await assert.rejects(f.history('seed'), /offline bench/)
+  assert.equal(f.data.reads, 0)
+  const { app } = await hydratedHistory()
+  await app.arm()
+  await assert.rejects(app.history('inspect'), /warm start measurement/)
+  assert.equal(app.data.reads, 0)
+})
+
+test('interruption, launch change and concurrent sampling invalidate or refuse history work', async () => {
+  const { app } = await hydratedHistory()
+  const pending = app.history('inspect')
+  const overlap = app.arm()
+  app.transition('background'); app.transition('active')
+  await assert.rejects(overlap, /history command/)
+  await assert.rejects(pending, /same foreground/)
+  const second = app.history('inspect')
+  app.native.runId = 'different-launch'
+  await assert.rejects(second, /same foreground/)
+})
 
 async function warmFixture(initialState = 'active') {
   const f = fixture(initialState)

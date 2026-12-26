@@ -8,7 +8,7 @@ const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
-  instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
   instrumentQualificationUsageRoute, instrumentQualificationStreamText } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
@@ -366,9 +366,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
 }
 `)
 // Source-copy callbacks measure production bootstrap; the isolated SQL inspector owns its UI callbacks.
-edit('src/hooks/useBootstrap.ts', text => replaceOnce(text,
-  "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {",
-  "        ;(globalThis as any).__stage9BootstrapReady?.({ initialErrors })\n        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"))
+edit('src/hooks/useBootstrap.ts', instrumentQualificationStartupBootstrap)
 edit('src/theme/useAppFontsReady.ts', instrumentQualificationStartupFonts)
 edit('app/_layout.tsx', instrumentQualificationStartupRoot)
 edit('src/components/settings/UsageStatisticsScreen.tsx', instrumentQualificationUsageScreen)
@@ -391,6 +389,8 @@ edit('src/bootstrap/knowledgeEmbeddingProvider.ts', text => {
 })
 
 for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-availability-qualification.js', 'app/_layout.tsx',
+  'scripts/native-history-fixture.ts', 'src/store/chatStore.ts', 'src/bootstrap/conversationStorePersistence.ts',
+  'src/bootstrap/conversationPersistence.ts', 'src/modules/conversations/adapters/sqliteConversationRepository.ts',
   'scripts/native-usage-fixture.ts', 'scripts/Stage9ProcessSampler.kt', `${javaDir}/Stage9ProcessSampler.kt`, 'src/bootstrap/usageStatisticsRuntime.ts',
   'src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts', 'src/modules/diagnostics/application/usageStatistics.ts',
   'src/components/settings/UsageStatisticsScreen.tsx', 'app/settings/usage.tsx',

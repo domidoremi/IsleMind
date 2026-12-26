@@ -7,6 +7,7 @@ import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValu
 import type { ProviderModelAvailabilityRepository, ProviderModelObservationInput, ProviderModelScopeIdentity } from '../src/modules/providers/providerModelAvailabilityContracts'
 import type { ProviderModelAvailabilityPort } from '../src/modules/providers/providerModelAvailabilityRuntime'
 import type { StreamSurface } from './native-stream-fixture'
+import type { captureStartupHistory } from './native-history-fixture'
 
 type Input = Record<string, any>
 const native = NativeModules.Stage9
@@ -32,7 +33,7 @@ function memory() {
   const info = (performance as any).memory
   return { usedJSHeapSize: info?.usedJSHeapSize ?? null, totalJSHeapSize: info?.totalJSHeapSize ?? null }
 }
-let usageLifecycleGeneration = 0
+let foregroundGeneration = 0
 let interruptUsageCommand: (() => void) | undefined
 let interruptStream: (() => void) | undefined
 let startupReceiptWritten = false
@@ -44,7 +45,7 @@ function failStartup(error: string) {
 }
 AppState.addEventListener('change', state => {
   if (state !== 'active') {
-    usageLifecycleGeneration += 1
+    foregroundGeneration += 1
     interruptUsageCommand?.()
     interruptStream?.()
     if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
@@ -53,8 +54,10 @@ AppState.addEventListener('change', state => {
   if (warmStart) observeWarmTransition(warmStart, state)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
-let startupBootstrapDetail: Input | undefined
-let startupRoot: { detail: Input; pending: boolean } | undefined
+type StartupHistory = ReturnType<typeof captureStartupHistory>
+type BootstrapDetail = { initialErrors: number; history?: StartupHistory }
+let startupBootstrapDetail: BootstrapDetail | undefined
+let startupRoot: { detail: Input; pending: boolean; history?: StartupHistory } | undefined
 type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number; fontsLoaded: true }
 let startupReference: StartupReference | undefined
 function checkPresentationTiming(rendered: Input, processStartUptimeMs: number, phase: string) {
@@ -69,7 +72,7 @@ function presentStartupIfReady() {
   root.pending = true
   void completeStartup(bootstrap, root)
 }
-async function completeStartup(bootstrap: Input, root: NonNullable<typeof startupRoot>) {
+async function completeStartup(bootstrap: BootstrapDetail, root: NonNullable<typeof startupRoot>) {
   try {
     const { runId, processStartUptimeMs } = native
     const rendered = await native.presented()
@@ -86,13 +89,14 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
     }
     const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
     const jsElapsedMs = performance.now() - started, hermes = Boolean(global.HermesInternal)
-    save(resultFile, { id: runId, name: 'startup', value: { ...bootstrap, ...rendered,
+    save(resultFile, { id: runId, name: 'startup', value: { initialErrors: bootstrap.initialErrors, ...rendered,
       startupPhase: 'root-navigation-presented', bootstrapReady: root.detail.bootstrapReady, fontsReady: root.detail.fontsReady,
       fontsLoaded: root.detail.fontsLoaded,
       jsElapsedMs, memory: memory(), availabilityHistoryReads: startupReads, hermes, dev: __DEV__,
       fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
     if (bootstrap.initialErrors === 0 && hermes && !__DEV__ && Number.isFinite(jsElapsedMs) && jsElapsedMs >= 0) {
       startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs, fontsLoaded: root.detail.fontsLoaded }
+      root.history = bootstrap.history
     }
     startupReceiptWritten = true
   } catch (error) {
@@ -101,8 +105,13 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
   }
   if (native.startupPssRequested) native.stopStartupSampling()
 }
-global.__stage9BootstrapReady = (detail: Input) => {
-  startupBootstrapDetail = { ...detail }
+global.__stage9BootstrapReady = ({ initialErrors }: BootstrapDetail, chat?: Parameters<typeof captureStartupHistory>[0]) => {
+  if (startupReceiptWritten || startupBootstrapDetail) return
+  startupBootstrapDetail = { initialErrors }
+  if (native.packageName === 'com.islemind.stage9' && native.mode === 'app' && chat?.currentId?.startsWith('stage9-history-v1-')) {
+    const fixture = require('./native-history-fixture') as typeof import('./native-history-fixture')
+    startupBootstrapDetail.history = fixture.captureStartupHistory(chat)
+  }
   presentStartupIfReady()
 }
 global.__stage9AppReady = (detail: Input) => {
@@ -122,7 +131,7 @@ global.__stage9AppReady = (detail: Input) => {
     if (startupRoot !== root) return
     startupRoot = undefined
     if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
-    usageLifecycleGeneration += 1
+    foregroundGeneration += 1
     interruptUsageCommand?.()
   }
 }
@@ -253,11 +262,11 @@ let usageSample: { id: string; commandId: string; lifecycleGeneration: number; e
 global.__stage9UsageCommitted = (detail: Input) => {
   const sample = usageSample
   if (!sample || detail.commandId !== sample.commandId
-    || usageLifecycleGeneration !== sample.lifecycleGeneration || AppState.currentState !== 'active') return
+    || foregroundGeneration !== sample.lifecycleGeneration || AppState.currentState !== 'active') return
   const commit = {}
   sample.commit = commit
   const current = () => usageSample === sample && sample.commit === commit
-    && usageLifecycleGeneration === sample.lifecycleGeneration && AppState.currentState === 'active'
+    && foregroundGeneration === sample.lifecycleGeneration && AppState.currentState === 'active'
   if (detail.state === 'error' || detail.pricingState === 'error') {
     sample.reject(new Error('The isolated Usage page failed to load'))
   } else if (detail.state === 'ready' && detail.pricingState === 'ready') {
@@ -340,12 +349,12 @@ async function collectUsageUi(input: Input) {
     'Usage UI observation needs 1-10000 existing synthetic records')
   assert(!usageCommandActive, 'A Usage UI observation is already active')
   usageCommandActive = true
-  const lifecycleGeneration = usageLifecycleGeneration
+  const lifecycleGeneration = foregroundGeneration
   let samplingKey: string | undefined
   let sample: NonNullable<typeof usageSample> | undefined, timeout: ReturnType<typeof setTimeout> | undefined
   try {
     const fixture = await preflightUsageUi(input.expectedRecords, input.fixtureId)
-    assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during fixture preflight')
+    assert(foregroundGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during fixture preflight')
     let resolve!: (value: Input) => void, reject!: (error: Error) => void
     const result = new Promise<Input>((yes, no) => { resolve = yes; reject = no })
     assert(typeof native.startUsageSampling === 'function' && typeof native.usagePresented === 'function'
@@ -356,7 +365,7 @@ async function collectUsageUi(input: Input) {
     samplingKey = commandId
     // result can only reject before navigation; include native start in the same timeout and cancellation scope.
     const nativeStart = await Promise.race([native.startUsageSampling(commandId), result])
-    assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during sampling start')
+    assert(foregroundGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during sampling start')
     checkSamplingStart(nativeStart, commandId, 'Usage', startup.uptimeMs, startup.pid)
     const startAtMs = performance.now()
     assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
@@ -779,8 +788,39 @@ async function prepareStartup() {
   return { autoUpdateCheckEnabled: false, lastPreferredModel: stored.lastPreferredModel }
 }
 
+let historyCommandActive = false
+async function runHistoryFixture(action: 'seed' | 'inspect' | 'remove', input: Input) {
+  const { runId, processStartUptimeMs } = native
+  const mode = action === 'inspect' ? 'app' : 'bench'
+  const generation = foregroundGeneration, root = startupRoot, bench = ui
+  assert(typeof runId === 'string' && runId.trim() && runId !== 'manual' && Number.isSafeInteger(processStartUptimeMs)
+    && processStartUptimeMs >= 0 && !usageCommandActive && !interruptStream, 'History requires a unique idle launch')
+  const startup = action === 'inspect' ? requireForegroundStartup('History') : undefined
+  function assertForeground() {
+    assert(native.packageName === 'com.islemind.stage9' && native.mode === mode && !__DEV__ && global.HermesInternal
+      && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs && AppState.currentState === 'active'
+      && generation === foregroundGeneration && (startup ? root === startupRoot && startup === startupReference : bench && bench === ui),
+    'History requires the same foreground offline ' + mode)
+  }
+  assertForeground()
+  if (startup) assert(root?.history, 'Startup did not hydrate a history fixture')
+  historyCommandActive = true
+  try {
+    const { historyFixtureCommand } = require('./native-history-fixture') as typeof import('./native-history-fixture')
+    const { conversationPersistence } = require('../src/bootstrap/conversationPersistence') as typeof import('../src/bootstrap/conversationPersistence')
+    const { conversationStorePersistence } = require('../src/bootstrap/conversationStorePersistence') as typeof import('../src/bootstrap/conversationStorePersistence')
+    const receipt = await historyFixtureCommand(conversationPersistence, conversationStorePersistence, action, input, root?.history, assertForeground)
+    assertForeground()
+    return { ...receipt, runId, processStartUptimeMs, startupReference: startup }
+  } finally { historyCommandActive = false }
+}
+
 async function command(name: string, input: Input) {
   assert(!warmStart, 'A warm start measurement is already active')
+  assert(!historyCommandActive, 'A history command is already active')
+  if (name === 'history-fixture-seed') return runHistoryFixture('seed', input)
+  if (name === 'history-fixture-inspect') return runHistoryFixture('inspect', input)
+  if (name === 'history-fixture-remove') return runHistoryFixture('remove', input)
   if (name === 'stream-ui-observe') return collectStreamUi(input)
   if (name === 'warm-start-arm') return armWarmStart(input)
   if (name === 'usage-fixture-seed') return updateUsageFixture('seed', input)
