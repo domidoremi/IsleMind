@@ -7,8 +7,8 @@ import {
   bindConversationStorePersistence, CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR, deleteConversationRecord,
   notifyConversationEditorInvalidation, releaseConversationStorePersistence, withConversationStoreRestore,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import type { ConversationStorePersistencePort } from '@/modules/conversations'
-import type { Attachment, Conversation } from '@/types/chatContracts'
+import { createResponseLifecycle, isMessageResponseActive, type ConversationStorePersistencePort } from '@/modules/conversations'
+import type { Attachment, Conversation, Message } from '@/types/chatContracts'
 import { discardChatWorkspaceDraftSession, useChatWorkspaceDraftSession } from './useChatWorkspaceDraftSession'
 import { resolveComposerInitialDraft } from './composerDraftState'
 import { applyStreamingIntentDraft, cancelPendingStreamingMessage, sendActiveChatMessage, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
@@ -52,6 +52,66 @@ it('hands one unsent queue from Home to detail without leaking it into another c
   await renderHook(run, { initialProps: { id: conversation.id, active: true, streaming: false } })
   expect(sendMessage).toHaveBeenCalledTimes(1)
   expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversation, content: draft().content, attachments: [attachment] }))
+})
+
+describe('sending after the current reply', () => {
+  const replying: Message = { id: 'answer', role: 'assistant', status: 'streaming', content: 'Partial', timestamp: 1,
+    responseLifecycle: createResponseLifecycle(1, 'generating') }
+  const paused: Message = { ...replying, responseLifecycle: createResponseLifecycle(2, 'paused', { traceId: 'harness-pause-v1:run:9' }) }
+  const done: Message = { ...replying, status: 'done', responseLifecycle: createResponseLifecycle(3, 'completed') }
+  const cancelled: Message = { ...replying, id: 'discarded', status: 'cancelled', responseLifecycle: createResponseLifecycle(3, 'cancelled') }
+
+  function workspace(sendMessage: (input: ConversationMessageInput) => Promise<void>) {
+    return (messages: Message[]) => {
+      const session = useChatWorkspaceDraftSession(conversation.id)
+      usePendingStreamingMessageDispatch({ ...session, active: true, conversation: { ...conversation, messages },
+        isStreaming: messages.some(message => message.status === 'streaming' && isMessageResponseActive(message)),
+        onApplyStarter: session.applyQuickStartDraft, sendMessage })
+      return session
+    }
+  }
+
+  it('keeps the attachment queued across pause and reopen, then dispatches once after the resumed reply ends', async () => {
+    const sendMessage = jest.fn(async (input: ConversationMessageInput) => { input.onUserMessageCommitted?.('next') })
+    const run = workspace(sendMessage)
+    const home = await renderHook(run, { initialProps: [replying] })
+    await act(() => home.result.current.setPendingStreamingMessage(queued()))
+    await home.rerender([paused])
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(home.result.current.pendingStreamingMessage?.attachments).toEqual([attachment])
+    await home.unmount()
+    const detail = await renderHook(run, { initialProps: [paused, cancelled] })
+    expect(detail.result.current.pendingStreamingMessage?.content).toBe(payload().content)
+    await detail.rerender([replying])
+    expect(sendMessage).not.toHaveBeenCalled()
+    await detail.rerender([done])
+    await detail.rerender([done])
+    expect(detail.result.current.pendingStreamingMessage).toBeNull()
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ content: payload().content, attachments: [attachment] }))
+  })
+
+  it('allows cancelling an unsent queue while the reply is paused without losing its attachment', async () => {
+    const sendMessage = jest.fn(async () => undefined)
+    const owner = await renderHook(workspace(sendMessage), { initialProps: [{ ...paused, status: 'sending' as const }] })
+    await act(() => owner.result.current.setPendingStreamingMessage(queued()))
+    const session = owner.result.current
+    await act(() => {
+      expect(cancelPendingStreamingMessage({ pending: session.pendingStreamingMessage, onApplyStarter: session.applyQuickStartDraft,
+        setPendingStreamingMessage: session.setPendingStreamingMessage })).toBe(true)
+    })
+    await owner.rerender([done])
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(owner.result.current.quickStartDraft).toEqual(expect.objectContaining({ content: payload().content, attachments: [attachment] }))
+  })
+
+  it('does not wait on a historical pause superseded by a later turn', async () => {
+    const sendMessage = jest.fn(async (input: ConversationMessageInput) => { input.onUserMessageCommitted?.('next') })
+    const later: Message = { id: 'later', role: 'user', content: 'Another question', timestamp: 4, status: 'done' }
+    const owner = await renderHook(workspace(sendMessage), { initialProps: [paused, later, cancelled] })
+    await act(() => owner.result.current.setPendingStreamingMessage(queued()))
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+  })
 })
 
 it('keeps an Android queue protected through dispatch and a late receipt from a different chat', async () => {
