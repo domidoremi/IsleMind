@@ -1422,6 +1422,13 @@ it('preserves the successful file import while its restored settings are waiting
   })
 })
 
+it('still resets preferences to defaults when a full backup has no settings snapshot', async () => {
+  const { json } = await runtime().payloadRuntime.exportJson()
+  const { payloadRuntime, importedPlans } = runtime([], [], { theme: 'dark' } as Settings)
+  expect(await payloadRuntime.importJson(json)).toMatchObject({ ok: true })
+  expect(importedPlans[0]).toMatchObject({ settings: null, languagePreferenceSource: 'system' })
+})
+
 describe('portable Agent definitions', () => {
   const { createAgentDefinition } = require('@/modules/assistant-runtime/agentDefinition') as typeof import('@/modules/assistant-runtime/agentDefinition')
   const agent = createAgentDefinition({ id: 'agent-1', name: 'Research', providerId: 'provider', modelId: 'model' })

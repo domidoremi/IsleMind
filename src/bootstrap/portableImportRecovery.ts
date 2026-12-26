@@ -125,7 +125,7 @@ export interface PortableApplicationImportPlan {
   readonly preserveSecureState: boolean
   readonly conversations: readonly Conversation[]
   readonly conversationMergeBase?: readonly Conversation[]
-  readonly settings: Settings | null
+  readonly settings: Settings | null | undefined
   readonly languagePreferenceSource?: LanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
   readonly credentialProviders: readonly AIProvider[]
@@ -807,10 +807,12 @@ function createApplicationRecordParticipant(
     id,
     async prepare(plan, envelope, signal) {
       throwIfCancelled(signal)
+      // Agent definitions share this category, but can be restored without a preferences snapshot.
+      const restorePreferences = isPortableCategorySelected(plan, 'settings') && plan.settings !== undefined
       const requestedTargets = new Map<string, { selected: boolean; value: string | null; mergeBase?: string }>([
         [APPLICATION_RECORD_KEYS.settings, {
-          selected: isPortableCategorySelected(plan, 'settings'),
-          value: JSON.stringify(plan.settings),
+          selected: restorePreferences,
+          value: JSON.stringify(plan.settings ?? null),
         }],
         [APPLICATION_RECORD_KEYS.providers, {
           selected: isPortableCategorySelected(plan, 'providers') || isPortableCategorySelected(plan, 'models'),
@@ -827,7 +829,7 @@ function createApplicationRecordParticipant(
           mergeBase: JSON.stringify(plan.mcpServerMergeBase),
         }],
         [APPLICATION_RECORD_KEYS.languageSource, {
-          selected: isPortableCategorySelected(plan, 'settings'),
+          selected: restorePreferences && (plan.selection.mode === 'full' || plan.languagePreferenceSource !== undefined),
           value: plan.languagePreferenceSource ?? null,
         }],
       ])

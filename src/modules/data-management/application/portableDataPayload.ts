@@ -145,7 +145,8 @@ export interface PortableDataApplicationImportPlan {
   readonly conversations: readonly Conversation[]
   /** Local snapshot used for a selective merge or reviewed for full replacement. */
   readonly conversationMergeBase?: readonly Conversation[]
-  readonly settings: Settings | null
+  /** Undefined skips preferences (including language); null restores defaults. */
+  readonly settings: Settings | null | undefined
   readonly languagePreferenceSource?: PortableDataLanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
   readonly credentialProviders: readonly AIProvider[]
@@ -396,7 +397,7 @@ export function createPortableDataPayloadRuntime(
                 observabilitySinkApiKeyConfigured: false,
               }),
             )
-          : null
+          : selective ? undefined : null
         const importedSkills = Array.isArray(payload.skills)
           ? payload.skills
               .map(normalizeSkill)
@@ -568,9 +569,9 @@ export function createPortableDataPayloadRuntime(
               rejectedPlanReason = 'workspace_link_limit_exceeded'
               return undefined
             }
-            const [currentSettings, currentLanguageSource] = selective && has('settings')
-              ? await Promise.all([dependencies.records.loadSettings(), dependencies.records.loadLanguagePreferenceSource()])
-              : [null, 'system'] as const
+            const settings = selective && has('settings') && importedSettings
+              ? mergeSelectiveSettings(await dependencies.records.loadSettings(), importedSettings)
+              : importedSettings
             conversationCount = conversations.length
             const knowledge = payload.context ?? {}
 
@@ -580,12 +581,10 @@ export function createPortableDataPayloadRuntime(
               preserveSecureState: selective,
               conversations,
               conversationMergeBase: current?.conversations ?? reviewedFullConversations,
-              settings: selective && has('settings') && importedSettings
-                ? mergeSelectiveSettings(currentSettings, importedSettings)
-                : importedSettings,
-              languagePreferenceSource: isLanguagePreferenceSource(payload.languagePreferenceSource)
+              settings,
+              languagePreferenceSource: settings !== undefined && isLanguagePreferenceSource(payload.languagePreferenceSource)
                 ? payload.languagePreferenceSource
-                : selective && has('settings') ? currentLanguageSource : undefined,
+                : undefined,
               providerMetadata: selective
                 ? mergeProvidersForSelectiveRestore(current?.providers ?? [], importedProviders, selection)
                 : importedProviders,
