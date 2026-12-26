@@ -92,6 +92,45 @@ it.each(['', '   '])('rejects a provider with a blank ID before preview or resto
   expect(target.importedPlans).toEqual([])
 })
 
+it.each(['full', 'selective'] as const)('rejects a %s backup with missing knowledge text before preview or recovery', async mode => {
+  const exported = await runtime().payloadRuntime.exportPayload()
+  const context = {
+    memories: [],
+    documents: [{ id: 'd1', title: 'Notes', mimeType: 'text/plain', size: 12, chunkCount: 1,
+      status: 'ready' as const, createdAt: 1, updatedAt: 1 }],
+    chunks: [{ id: 'c1', documentId: 'd1', title: 'Notes', content: '', ordinal: 0, createdAt: 1 }],
+  }
+  const backup = createPortableBackupEnvelope({ ...exported, context }, { mode, categories: ['knowledge'] })
+  const target = runtime()
+  const confirmRestore = jest.fn(async () => true)
+
+  expect(await target.payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toEqual({
+    ok: false, kind: 'invalid', reason: 'invalid_structure',
+  })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(target.importedPlans).toEqual([])
+})
+
+it('requires a selected knowledge snapshot but ignores unselected data and supports legacy backups', async () => {
+  const { payloadRuntime, importedPlans } = runtime()
+  const payload = await payloadRuntime.exportPayload()
+  const selected = createPortableBackupEnvelope(payload, { mode: 'selective', categories: ['knowledge'] })
+  const confirmRestore = jest.fn(async () => true)
+  for (const context of [undefined, null, { memories: [], documents: [], chunks: {} }]) {
+    const invalid = { ...selected, payload: { ...selected.payload, context } }
+    expect(await payloadRuntime.importJson(JSON.stringify(invalid), { confirmRestore })).toMatchObject({ ok: false, reason: 'invalid_structure' })
+  }
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(importedPlans).toEqual([])
+
+  const unrelated = createPortableBackupEnvelope(payload, { mode: 'selective', categories: ['skills'] })
+  const ignored = { ...unrelated, payload: { ...unrelated.payload, context: { documents: [{}] } } }
+  expect(await payloadRuntime.importJson(JSON.stringify(ignored), { confirmRestore })).toMatchObject({ ok: true })
+  expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({ counts: expect.objectContaining({ knowledge: 0 }) }))
+  expect(importedPlans[0].knowledge).toEqual({ memories: [], documents: [], chunks: [] })
+  expect(await payloadRuntime.importJson(JSON.stringify({ ...payload, version: 1, context: undefined }))).toMatchObject({ ok: true })
+})
+
 const duplicateIdentityCases = [
   {
     label: 'provider', category: 'providers' as const,

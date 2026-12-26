@@ -36,7 +36,7 @@ import {
   type TavernWorkspaceRestoreSource,
   type TavernWorkspaceRestoreSourceOptions,
 } from '@/modules/workspaces'
-import { KnowledgeRepositoryCancelledError, type PortableKnowledgeSnapshot } from '@/modules/knowledge'
+import { assertPortableKnowledgeSnapshot, KnowledgeRepositoryCancelledError, type PortableKnowledgeSnapshot } from '@/modules/knowledge'
 import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
 import { assertCapturedTextAttachments, parseDocumentTextSnapshot, hasValidConversationAnswerVersions, normalizeConversationContextPolicy, normalizeConversationResourceScope, normalizeConversationScenePlanSource, normalizeMessageUsageExecution, normalizeResponseLifecycle } from '@/modules/conversations'
 import { parseProviderCredentialSelection, parseProviderModelParameterConfiguration } from '@/modules/providers'
@@ -359,7 +359,12 @@ export function createPortableDataPayloadRuntime(
       let importedDocuments: SavedDocument[] | undefined
       let importedAgents: AgentDefinition[] | undefined
       let importedTavernSnapshots: PortableDataExportPayload['tavernSnapshots']
+      const context = has('knowledge') ? payload.context : { memories: [], documents: [], chunks: [] }
       try {
+        if (has('knowledge')) {
+          if (context !== undefined) assertPortableKnowledgeSnapshot(context)
+          else if (selection.mode === 'selective') throw new TypeError('The selected knowledge snapshot is missing.')
+        }
         importedAgents = payload.agentDefinitions === undefined ? undefined : parseAgentDefinitions(payload.agentDefinitions)
         importedDocuments = payload.savedDocuments === undefined ? undefined : parseSavedDocuments(payload.savedDocuments)
         importedTavernSnapshots = has('workspaces') ? normalizeImportedTavernSnapshots(payload.tavernSnapshots) : undefined
@@ -425,7 +430,7 @@ export function createPortableDataPayloadRuntime(
           : undefined
 
         const createPreview = (sources: PortableRestoreSources) => planPortableBackupRestore({
-          backup: { ...backup, payload: { ...payload, tavernSnapshots: importedTavernSnapshots } },
+          backup: { ...backup, payload: { ...payload, context, tavernSnapshots: importedTavernSnapshots } },
           existing: portableRestoreExistingIds(sources, !selective),
           conflictMode: selective ? 'merge' : 'replace',
         })
@@ -560,7 +565,7 @@ export function createPortableDataPayloadRuntime(
               ? await Promise.all([dependencies.records.loadSettings(), dependencies.records.loadLanguagePreferenceSource()])
               : [null, 'system'] as const
             conversationCount = conversations.length
-            const knowledge = payload.context ?? {}
+            const knowledge = context ?? {}
 
             return {
               portableSource: json,

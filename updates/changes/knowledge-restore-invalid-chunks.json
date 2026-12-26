@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-restore-invalid-chunks",
+  "createdAtMs": 1798277971000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/modules/data-management/application/portableDataPayload.ts",
+    "src/modules/data-management/application/portableDataPayload.test.ts",
+    "src/modules/knowledge/application/portableKnowledgeSnapshot.ts",
+    "src/modules/knowledge/application/portableKnowledgeSnapshot.test.ts",
+    "src/bootstrap/portableImportSelection.test.ts"
+  ],
+  "texts": {
+    "en": "Restore now stops before changing local data if a knowledge backup has missing text, mismatched chunk counts or duplicate chunks.",
+    "zh-CN": "恢复前会核对知识备份。正文缺失、分段数量不符或分段重复时停止恢复，保留本地数据。",
+    "ja": "知識バックアップの復元前に本文と分割データを確認します。本文の欠落、分割数の不一致、重複がある場合は復元を中止し、端末のデータを保持します。"
+  }
+}

@@ -685,6 +685,31 @@ function openKnowledgeDateFixture() {
   } }
 }
 
+it('retains local knowledge after a damaged backup and accepts a corrected restore', async () => {
+  const { repository, payload, selection, close } = openKnowledgeDateFixture()
+  try {
+    const document: KnowledgeDocumentRecord = { schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: 'notes', title: 'Notes',
+      mimeType: 'text/plain', size: 12, chunkCount: 1, status: 'ready', createdAt: 10, updatedAt: 10 }
+    const chunk: KnowledgeChunkRecord = { schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: 'notes-0', documentId: document.id,
+      title: document.title, content: 'Local notes', ordinal: 0, createdAt: 10 }
+    await repository.saveDocument(document, [chunk])
+    const before = await repository.loadSnapshot()
+    const exported = await payload.exportPayload({ selection })
+    const { context } = exported
+    if (!context) throw new Error('Missing exported knowledge')
+    const backup = (content: string) => JSON.stringify(createPortableBackupEnvelope({
+      ...exported, context: { ...context, chunks: [{ ...context.chunks[0], content }] },
+    }, selection))
+
+    expect(await payload.importJson(backup('  '))).toMatchObject({ ok: false, reason: 'invalid_structure' })
+    expect(await repository.loadSnapshot()).toEqual(before)
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+    expect(await payload.importJson(backup('Restored notes'))).toMatchObject({ ok: true, kind: 'islemind' })
+    expect(await repository.listChunks(document.id)).toMatchObject([{ content: 'Restored notes' }])
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally { close() }
+})
+
 it('excludes temporary self-test documents and their chunks from backup without changing the local snapshot', async () => {
   const { repository, payload, selection, close } = openKnowledgeDateFixture()
   const title = 'Self test islemind_canary_abc_1'
