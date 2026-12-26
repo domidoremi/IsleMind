@@ -1005,7 +1005,9 @@ it.each<{
   { description: 'ignores a link to a missing workspace', linkTarget: 'missing-room', expected: priorRoom },
   { description: 'ignores a self link', linkOwner: 'primary chat', linkTarget: primaryChat, expected: priorRoom, linkHint: false },
   { description: 'ignores an invalid workspace ID', linkTarget: '!!!', expected: priorRoom, linkHint: false },
-  { description: 'still replaces associations on full restore', full: true, expected: backupRoom, expectedOther: otherChat },
+  { description: 'still replaces associations on full restore', full: true, expected: backupRoom, expectedOther: otherChat, linkHint: true },
+  { description: 'does not admit a local-only target on full restore', full: true, linkTarget: recentRoom,
+    expected: primaryChat, expectedOther: otherChat, linkHint: false },
 ])('workspace association restore: $description', async scenario => {
   const { dependencies } = runtime()
   const { now } = dependencies

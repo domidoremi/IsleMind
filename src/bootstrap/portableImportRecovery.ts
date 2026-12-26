@@ -877,7 +877,7 @@ function createConversationParticipant(
       const selected = isPortableCategorySelected(plan, 'conversations')
       const source = selected ? await conversationPersistence.loadReplacementSnapshot() : []
       if (selected && plan.conversationMergeBase && !sameConversationReplacementSnapshot(source, plan.conversationMergeBase)) {
-        // Never pair a target merged from older chats with a newer rollback snapshot.
+        // Don't replace chats changed since the full preview or the selective merge.
         throw new PortableImportPreviewChangedError('Conversations changed while preparing the import.')
       }
       const target = selected ? plan.conversations : []
@@ -1019,7 +1019,9 @@ function createDocumentParticipant(
       // Old backups have no document collection: absence is not permission to erase it.
       if (isPortableCategorySelected(plan, 'documents') && plan.savedDocuments !== undefined) {
         const source = await documentLibrary.loadSnapshot({ signal })
-        if (plan.reviewedDocumentRevisions && !matchesSavedDocumentRevisions(source, plan.reviewedDocumentRevisions)) {
+        const reviewed = plan.reviewedDocumentRevisions
+        if (reviewed && ((plan.selection.mode === 'full' && source.length !== reviewed.size) ||
+          !matchesSavedDocumentRevisions(source, reviewed))) {
           throw new PortableImportPreviewChangedError('Reviewed documents changed while preparing the import.')
         }
         const imported = parseSavedDocuments(plan.savedDocuments).map((document, index) => ({
