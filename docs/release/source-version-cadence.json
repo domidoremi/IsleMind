@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.390",
-  "sourceAndroidVersionCode": 515,
-  "includedThroughCommit": "2e3148cbb44a5953bf28bb3d14289299af1caa17",
+  "sourceVersion": "1.1.391",
+  "sourceAndroidVersionCode": 516,
+  "includedThroughCommit": "a05755df3810013547f55a82ebbc7f1fd610a0bf",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.389",
-    "previousVersionCommit": "83482b3f519917d4396ec4d48eee16bb6b500674",
-    "previousIncludedThroughCommit": "5f6f9c9f1a50f5fea6b908b790f5361a0c4be2fa",
+    "previousVersion": "1.1.390",
+    "previousVersionCommit": "26912761d290230c3b85a961d233d66d6e925e12",
+    "previousIncludedThroughCommit": "2e3148cbb44a5953bf28bb3d14289299af1caa17",
     "verifiedLatestPushes": [
-      "6a7306ae7539836bf064243eee34ef4b85729505",
-      "eeb3b1ab41f098c34914427cf87917290bfde0e7",
-      "2e3148cbb44a5953bf28bb3d14289299af1caa17"
+      "6cee90f4b3ff03606abfbf6b9226833bbc41896d",
+      "74e7abec5750dc70f8ac26838d51863994e6ef6d",
+      "6dc084f478437cc4e91bc531c535ac24a9259543",
+      "a05755df3810013547f55a82ebbc7f1fd610a0bf"
     ],
-    "checkpointReason": "酒馆备份在系统区域变化后可能误判损坏，导致导入无法重试、回滚受阻；内存压力解除后手动新建 Agent 任务也可能被持续拒绝。修前分别复现跨区域读回和手动准入失败，修后验证新旧备份、重开恢复、原始摘要、后续编辑保护，以及不可见、重置与自动调度不会解除限制。同步验证恢复定时任务沿用原请求工具范围。工作区、导入、工具和任务集成 Jest 403 项、手动调度与宿主 73 项、类型、架构契约及兼容检查通过。真机切换地区、Android 内存回调与实际后台调度还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "发送已提交但草稿清理前退出，再次打开时已送达记录可能在满额时挤掉待发送内容，或让暂存队列拒绝仍可保存的消息。修前复现 4 个应用层及 5 个 SQLite 失败，修后草稿和会话 Jest 559 项、Bun SQLite 106 项、类型、架构及兼容检查通过。同期验证定时任务防重索引与恢复：集成 38 项、SQLite 147 项、报告契约 20 项，宿主性能脚本超时后直接运行三组同一合成场景均通过；生命周期与启动夹具 59 和 45 项通过。真机重启、磁盘故障和实际后台调度还没验证。仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-27",
