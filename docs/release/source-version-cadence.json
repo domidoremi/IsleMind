@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.395",
-  "sourceAndroidVersionCode": 520,
-  "includedThroughCommit": "c92c31f82c2dbb1320a0b9b5d32d36d3a16d8d32",
+  "sourceVersion": "1.1.396",
+  "sourceAndroidVersionCode": 521,
+  "includedThroughCommit": "43ddc11f4d7652fa73b8464ac62545f050e4a05d",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.394",
-    "previousVersionCommit": "dc76ae859bb20720bed62b2b195760a6758db0b9",
-    "previousIncludedThroughCommit": "7dda8564a1c77920a85ea1e1bfe7afe0699d67a1",
+    "previousVersion": "1.1.395",
+    "previousVersionCommit": "b805889778e624b756ef361f399c9d6cc7f7d3f0",
+    "previousIncludedThroughCommit": "c92c31f82c2dbb1320a0b9b5d32d36d3a16d8d32",
     "verifiedLatestPushes": [
-      "336f7614cb022b0035466e34d12ab22fb65fb580",
-      "6848e3b702d4a41e5143533bbded52d038c67b2f",
-      "c92c31f82c2dbb1320a0b9b5d32d36d3a16d8d32"
+      "b6d381e535c90983626b4088acd981fedc711e63",
+      "ff75d65a4a3b89bdaff2676f27cbfbdd72537513",
+      "43ddc11f4d7652fa73b8464ac62545f050e4a05d"
     ],
-    "checkpointReason": "修复选择性恢复时空设置快照覆盖本机偏好、旧备份回写默认语言来源的问题。修前复现 3 例，修后备份及恢复 403 项 Jest、Agent 仓库 10 项、设置操作、类型和架构检查通过。同期覆盖时钟回拨与重启前核验：调度及生命周期 343 项 Jest、调度 SQLite 147 项和启动及采样 50 项离线测试通过。真机文件导入、重启后偏好和 Android 调度还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "原文档读取失败会阻断已校验草稿的取回，影响数据恢复。只读预览支持复制和另存，失败可重试，并发修改保留其他会话的新草稿。文档界面与控制器、宿主 SQLite 损坏原件重开、另存后继续编辑、重复点击及切换文档回归、三语资源、类型和架构检查通过；同批调度测试覆盖批次异常后未启动任务的重新调度、失败回执隔离、周期推进和配对耗时校验。真机读屏、滚动、系统剪贴板、应用重启恢复和 Android 调度还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
