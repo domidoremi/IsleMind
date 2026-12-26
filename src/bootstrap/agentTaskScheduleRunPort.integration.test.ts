@@ -347,6 +347,42 @@ test.each([true, false])('a foreground preparation slower than every lease finis
   } finally { await f.dispose() }
 }, 10_000)
 
+test.each(['cancelled', 'background'] as const)('interrupted preparation lease renewal allows immediate recovery (%s)', async kind => {
+  const f = await fixture(), controller = new AbortController()
+  const state = { active: true, foreground: true }
+  try {
+    const first = await f.coordinator('interrupted-renewal', state)
+    mockDefinitionRead = async () => { f.setNow(dueAt + 101); return mockDefinition }
+    const reclaim = first.claims.reclaimPrepared
+    jest.spyOn(first.claims, 'reclaimPrepared').mockImplementationOnce(async (...args) => {
+      const fresh = await reclaim(...args)
+      if (kind === 'cancelled') controller.abort()
+      else state.foreground = false
+      return fresh
+    })
+    const result = await first.scheduler.tick({ signal: controller.signal })
+    expect(result).toMatchObject({ kind, accepted: 0, needsReview: 0 })
+    const [original] = await f.claims()
+    expect(original.state).toBe('claimed')
+    expect(await f.persistence().get(asAssistantRunId(original.runId))).toBeUndefined()
+    expect(f.stream).not.toHaveBeenCalled()
+    expect(await first.claims.readNextWakeAt({ now: f.now() })).toBe(f.now())
+    expect(result.conflicts).toBe(0)
+
+    mockDefinitionRead = async () => mockDefinition
+    await f.reopen()
+    const foreground = await f.coordinator('after-renewal')
+    expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1, reconciled: 1 })
+    await f.entered.promise
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    expect(await foreground.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect(await f.claims()).toEqual([expect.objectContaining({ id: original.id, runId: original.runId, state: 'succeeded' })])
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+  } finally { await f.dispose() }
+}, 10_000)
+
 test('a second owner taking the expired lease during preparation fences the late starter before Harness', async () => {
   const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
   mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }

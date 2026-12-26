@@ -178,21 +178,26 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
       try {
         async function recordPreparation(claim: AgentTaskSchedulerClaim, update: AgentTaskSchedulerClaimUpdate,
           options: AgentTaskSchedulerOperationOptions) {
-          const recorded = await dependencies.claims.compareAndSet(claim, update, options)
-          if (recorded || claim.state !== 'claimed' || !dependencies.runs.dispatchAfterPreparation || blocked(signal)) return recorded
-          // Preparation itself can be longer than every lease. Avoid repeating
-          // it forever, but never use an expired revision to authorize a run.
-          const fresh = await dependencies.claims.reclaimPrepared?.(claim, operationOptions())
-          if (!fresh || blocked(signal)) return undefined
-          return dependencies.claims.compareAndSet(fresh, update, operationOptions())
+          let recorded = await dependencies.claims.compareAndSet(claim, update, options)
+          if (!recorded && claim.state === 'claimed' && dependencies.runs.dispatchAfterPreparation && !blocked(signal)) {
+            // Preparation itself can be longer than every lease. Never use an
+            // expired revision for dispatch or for cleanup after renewal.
+            const fresh = await dependencies.claims.reclaimPrepared?.(claim, operationOptions())
+            if (fresh?.state === 'claimed') {
+              if (blocked(signal)) {
+                await releaseUnstarted(fresh)
+                return undefined
+              }
+              recorded = await dependencies.claims.compareAndSet(fresh, update, operationOptions())
+            }
+          }
+          if (!recorded) counts.conflicts += 1
+          return recorded
         }
 
         async function reserveDispatch(claim: AgentTaskSchedulerClaim) {
           const dispatching = await recordPreparation(claim, { state: 'dispatching' }, operationOptions())
-          if (!dispatching) {
-            counts.conflicts += 1
-            return undefined
-          }
+          if (!dispatching) return undefined
           if (dispatching.runId !== claim.runId || dispatching.id !== claim.id
             || dispatching.planId !== claim.planId || dispatching.occurrenceId !== claim.occurrenceId
             || dispatching.state !== 'dispatching') {
@@ -257,8 +262,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             const failed = await recordPreparation(
               current, { state: 'failed', reason: 'preparation-failed' }, { now: dependencies.clock.now() },
             )
-            if (!failed) counts.conflicts += 1
-            else if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
+            if (failed && recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
             return blocked(signal)
           }
           stop = blocked(signal)
