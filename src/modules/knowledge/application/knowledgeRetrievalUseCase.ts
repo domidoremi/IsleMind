@@ -134,7 +134,7 @@ export function createKnowledgeRetrievalUseCase<
       } catch (error) {
         throwIfAborted(input.signal)
         const primaryFailure = input.ragMode === 'hybrid' ? 'hybrid_search_failed' : 'fts_search_failed'
-        await reportBestEffort(dependencies.report, {
+        await reportKnowledgeDiagnosticBestEffort(dependencies.report, {
           status: 'error',
           detail: primaryFailure,
           reason: 'fallback_attempt',
@@ -144,7 +144,7 @@ export function createKnowledgeRetrievalUseCase<
         try {
           const fallback = await dependencies.searchFts(input.query, scopedLimit, { signal: input.signal, knowledgeScope: input.knowledgeScope })
           throwIfAborted(input.signal)
-          await reportBestEffort(dependencies.report, {
+          await reportKnowledgeDiagnosticBestEffort(dependencies.report, {
             status: 'done',
             detail: 'fts_fallback_applied',
             reason: input.ragMode === 'hybrid' ? 'hybrid_search_failed' : 'primary_search_failed',
@@ -153,7 +153,7 @@ export function createKnowledgeRetrievalUseCase<
           return filterKnowledgeSources(fallback, input.knowledgeScope).slice(0, input.limit)
         } catch (fallbackError) {
           throwIfAborted(input.signal)
-          await reportBestEffort(dependencies.report, {
+          await reportKnowledgeDiagnosticBestEffort(dependencies.report, {
             status: 'error',
             detail: 'fts_fallback_failed',
             reason: 'empty_result_fallback',
@@ -181,7 +181,7 @@ export function createKnowledgeRetrievalUseCase<
         return filterKnowledgeSources(sources, input.knowledgeScope).slice(0, input.limit)
       } catch (error) {
         throwIfAborted(input.signal)
-        await reportBestEffort(dependencies.report, {
+        await reportKnowledgeDiagnosticBestEffort(dependencies.report, {
           status: 'error',
           detail: 'agentic_search_failed',
           reason: 'empty_result_fallback',
@@ -194,9 +194,10 @@ export function createKnowledgeRetrievalUseCase<
   }
 }
 
-async function reportBestEffort(
-  report: KnowledgeRetrievalUseCaseDependencies<KnowledgeScopedSource>['report'],
-  event: KnowledgeRetrievalDiagnosticEvent,
+/** Only for diagnostics after all retrieval work has settled. The caller still owns cancellation. */
+export async function reportKnowledgeDiagnosticBestEffort<Event>(
+  report: ((event: Event) => void | Promise<void>) | undefined,
+  event: NoInfer<Event>,
   signal?: AbortSignal,
 ): Promise<void> {
   if (!report) return
@@ -204,7 +205,7 @@ async function reportBestEffort(
   try {
     const pending = report(event)
     if (!pending || !signal) return await pending
-    // The index work has settled. Stop waiting only for diagnostics, observing even a late rejection.
+    // Stop waiting for diagnostics, observing even a late rejection.
     const cancelled = new Promise<void>(resolve => {
       if (signal.aborted) return resolve()
       stopWaiting = resolve

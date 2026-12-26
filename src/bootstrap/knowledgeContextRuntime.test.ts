@@ -3,13 +3,14 @@ import {
   retrieveConversationKnowledgeContext,
   retrieveConversationKnowledgeContextInLocalJob,
 } from './knowledgeContextRuntime'
+import { createExecutionResources } from '@/modules/tasks'
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 
 const mockListDocuments = jest.fn(), mockListMemories = jest.fn(), mockSearchMemories = jest.fn()
 const mockSearchKnowledge = jest.fn(), mockRag = jest.fn(), mockHydrate = jest.fn(), mockRunLocal = jest.fn()
-const mockLogEvaluation = jest.fn()
+const mockLogEvaluation = jest.fn(), mockLogContext = jest.fn()
 let mockSettings: Settings, mockProviders: AIProvider[]
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: {
@@ -24,12 +25,13 @@ jest.mock('@/bootstrap/knowledgeRetrievalRuntime', () => ({
 jest.mock('@/bootstrap/ragEvaluationRepository', () => ({
   ragEvaluationRepository: { log: (...args: unknown[]) => mockLogEvaluation(...args) },
 }))
-jest.mock('@/services/runtimeHealthLog', () => ({ logContextOperation: async () => undefined }))
+jest.mock('@/services/runtimeHealthLog', () => ({ logContextOperation: (...args: unknown[]) => mockLogContext(...args) }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('@/types/modelCatalog', () => ({ getModelConfig: () => ({ contextWindow: 4096, maxOutputTokens: 1024 }) }))
 jest.mock('@/utils/providerModels', () => ({ resolveProviderModelAlias: (_provider: unknown, model: string) => model }))
 jest.mock('@/modules/providers', () => jest.requireActual('@/modules/providers/providerConfigurationMutation'))
 jest.mock('@/modules/knowledge', () => ({
+  ...jest.requireActual('@/modules/knowledge/application/knowledgeRetrievalUseCase'),
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
   ...jest.requireActual('@/modules/knowledge/domain/memoryScope'),
   buildCompressedContextPrompt: () => '',
@@ -74,6 +76,7 @@ beforeEach(() => {
   mockSearchMemories.mockResolvedValue([])
   mockSearchKnowledge.mockResolvedValue([])
   mockLogEvaluation.mockResolvedValue(undefined)
+  mockLogContext.mockResolvedValue(undefined)
   mockHydrate.mockResolvedValue(provider())
   mockRunLocal.mockImplementation(async (_signal, work) => work())
   mockRag.mockImplementation(async input => {
@@ -245,6 +248,73 @@ it('still stops before search if an enabled repository fails to initialize', asy
   expect(mockSearchMemories).not.toHaveBeenCalled()
   expect(mockHydrate).not.toHaveBeenCalled()
   expect(mockRag).not.toHaveBeenCalled()
+})
+
+it.each(['memory failure', 'document failure', 'cancellation'] as const)(
+  'retains the local permit until both initialization reads settle after %s', async mode => {
+    const resources = createExecutionResources(), controller = new AbortController(), gate = deferred<void>()
+    mockRunLocal.mockImplementationOnce(resources.runLocal)
+    const [failed, slow] = mode === 'memory failure' ? [mockListMemories, mockListDocuments] : [mockListDocuments, mockListMemories]
+    const failure = new Error('Read failed')
+    failed.mockImplementationOnce(async () => {
+      if (mode === 'cancellation') controller.abort()
+      throw failure
+    })
+    slow.mockImplementationOnce(async () => { await gate.promise; return [] })
+    const pending = retrieveConversationKnowledgeContext(conversation(), message(), controller.signal)
+    const settled = jest.fn(), nextWork = jest.fn(async () => undefined)
+    void pending.then(settled, settled)
+    const next = resources.runLocal(new AbortController().signal, nextWork)
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(slow).toHaveBeenCalledWith({ signal: controller.signal })
+      expect(failed).toHaveBeenCalledWith({ signal: controller.signal })
+      expect(nextWork).not.toHaveBeenCalled()
+      expect(settled).not.toHaveBeenCalled()
+      expect(mockLogContext).not.toHaveBeenCalled()
+      gate.resolve()
+      if (mode === 'cancellation') {
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        expect(mockLogContext).not.toHaveBeenCalled()
+      } else {
+        await expect(pending).resolves.toEqual({ sources: [], prompt: '' })
+        expect(mockLogContext).toHaveBeenCalledWith(expect.objectContaining({ phase: 'initialize', error: failure }))
+      }
+      await next
+      expect(nextWork).toHaveBeenCalledTimes(1)
+      expect(mockSearchMemories).not.toHaveBeenCalled()
+      expect(mockHydrate).not.toHaveBeenCalled()
+      expect(mockRag).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      await Promise.allSettled([pending, next])
+    }
+  },
+)
+
+it('releases the local permit on cancellation while only initialization diagnostics remain', async () => {
+  const resources = createExecutionResources(), controller = new AbortController(), gate = deferred<void>()
+  mockRunLocal.mockImplementationOnce(resources.runLocal)
+  mockListMemories.mockRejectedValueOnce(new Error('Read failed'))
+  mockLogContext.mockImplementationOnce(async () => { await gate.promise; throw new Error('Late log failure') })
+  const pending = retrieveConversationKnowledgeContext(conversation(), message(), controller.signal)
+  const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  const nextWork = jest.fn(async () => undefined)
+  const next = resources.runLocal(new AbortController().signal, nextWork)
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockLogContext).toHaveBeenCalledTimes(1)
+    expect(nextWork).not.toHaveBeenCalled()
+    controller.abort()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(nextWork).toHaveBeenCalledTimes(1)
+    await cancelled
+    expect(mockHydrate).not.toHaveBeenCalled()
+    expect(mockRag).not.toHaveBeenCalled()
+  } finally {
+    gate.resolve()
+    await Promise.allSettled([cancelled, next])
+  }
 })
 
 it('rejects pre-cancelled retrieval before local queue or repository admission', async () => {

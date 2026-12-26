@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-context-read-permit",
+  "createdAtMs": 1798246355871,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/knowledgeContextRuntime.ts",
+    "src/bootstrap/knowledgeContextRuntime.test.ts",
+    "src/modules/knowledge/application/knowledgeRetrievalUseCase.ts"
+  ],
+  "texts": {
+    "en": "If a memory or document read fails or is cancelled, the next local task waits for any remaining read to finish. Cancelling no longer waits for the error log.",
+    "zh-CN": "读取记忆或文档失败、取消时，后续本地任务会等仍在进行的读取结束。若只剩错误日志尚未写完，取消无需再等待。",
+    "ja": "メモリや文書の読み込みが失敗またはキャンセルされたときは、進行中の読み込みが終わってから次のローカルタスクを開始します。エラーログの書き込みだけが残っている場合は、待たずにキャンセルできます。"
+  }
+}
