@@ -9,7 +9,11 @@ const mockConfirm = jest.fn()
 const mockToast = jest.fn()
 const mockClear = jest.fn()
 const mockWithSettledPortableImport = jest.fn<Promise<void>, [() => Promise<void>]>()
-const mockState = { conversations: [{ id: 'saved' }], draftConversationIds: new Set<string>(), historyHasMore: true, isLoading: false, clearAll: mockClear }
+const initialState = {
+  conversations: [{ id: 'saved' }], draftConversationIds: new Set<string>(), historyRows: [] as { id: string }[],
+  historyHasMore: true, isLoading: false, clearAll: mockClear,
+}
+let mockState = initialState
 jest.mock('@/bootstrap/applicationDataRecords', () => ({}))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {} }))
 jest.mock('@/bootstrap/portableImportRecovery', () => ({
@@ -36,6 +40,7 @@ jest.mock('@/components/ui/isle', () => {
 })
 beforeEach(() => {
   jest.clearAllMocks()
+  mockState = initialState
   mockConfirm.mockReset().mockResolvedValue(false)
   mockClear.mockReset().mockResolvedValue(undefined)
   mockWithSettledPortableImport.mockReset().mockImplementation(work => work())
@@ -56,6 +61,36 @@ it('requires confirmation and reports success only after deletion finishes', asy
   await act(async () => { finish() })
   await waitFor(() => expect(mockToast).toHaveBeenCalledWith({ title: 'conversation.deleteAll.done', tone: 'mint' }))
   await view.unmount()
+})
+
+it('allows clearing a single page of unloaded history and retrying after failure with only a draft open', async () => {
+  mockState = { ...initialState, conversations: [], historyRows: [{ id: 'saved' }], historyHasMore: false }
+  mockConfirm.mockResolvedValue(true)
+  mockClear.mockRejectedValueOnce(new Error('storage unavailable'))
+  const view = await render(<DeleteAllConversationsButton />)
+  const button = () => view.getByRole('button', { name: 'conversation.deleteAll.title' })
+  expect(button()).toBeEnabled()
+  await fireEvent.press(button())
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ message: 'conversation.deleteAll.retryHint' }))
+
+  mockState = { ...mockState, conversations: [{ id: 'draft' }], draftConversationIds: new Set(['draft']) }
+  await view.rerender(<DeleteAllConversationsButton />)
+  await fireEvent.press(button())
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockClear).toHaveBeenCalledTimes(2)
+  expect(mockToast).toHaveBeenCalledWith({ title: 'conversation.deleteAll.done', tone: 'mint' })
+})
+
+it('keeps deletion unavailable for drafts alone or while loading history', async () => {
+  mockState = { ...initialState, conversations: [{ id: 'draft' }], draftConversationIds: new Set(['draft']), historyHasMore: false }
+  const view = await render(<DeleteAllConversationsButton />)
+  const button = () => view.getByRole('button', { name: 'conversation.deleteAll.title' })
+  expect(button()).toBeDisabled()
+  mockState = { ...mockState, historyRows: [{ id: 'saved' }], isLoading: true }
+  await view.rerender(<DeleteAllConversationsButton />)
+  expect(button()).toBeDisabled()
+  await fireEvent.press(button())
+  expect(mockConfirm).not.toHaveBeenCalled()
 })
 
 it('does not delete if a pending confirmation completes after the button unmounts', async () => {
