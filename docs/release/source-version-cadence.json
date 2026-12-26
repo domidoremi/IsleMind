@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.392",
-  "sourceAndroidVersionCode": 517,
-  "includedThroughCommit": "a714a875c789e8f6f71a6f7b815c81339284c7a8",
+  "sourceVersion": "1.1.393",
+  "sourceAndroidVersionCode": 518,
+  "includedThroughCommit": "1f98c9b30917e3f0f9af8fef28989a8d383a2372",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.391",
-    "previousVersionCommit": "5e917e51d42e1487978568acf65fe554bb0c4333",
-    "previousIncludedThroughCommit": "a05755df3810013547f55a82ebbc7f1fd610a0bf",
+    "previousVersion": "1.1.392",
+    "previousVersionCommit": "3b7bb66d1c95f390e4f5fd1cbef32e03ef282f92",
+    "previousIncludedThroughCommit": "a714a875c789e8f6f71a6f7b815c81339284c7a8",
     "verifiedLatestPushes": [
-      "982ece2bca62d9864ab4925728431316462ddf48",
-      "a714a875c789e8f6f71a6f7b815c81339284c7a8"
+      "b90a4932ca28ec4ce1f1635ff9ece113fd196a77",
+      "6e32717aa5fdaa0cad9066ed38404bc482397bfb",
+      "1f98c9b30917e3f0f9af8fef28989a8d383a2372"
     ],
-    "checkpointReason": "重开后重试可能漏发临时附件，回复准入和设置等直接保存路径还可能将临时内容写回本机记录。修前复现重试与再生成 7 项、写入 5 项失败。修后 Jest 184 项、Bun SQLite 108 项、类型、架构及相关兼容检查通过，包括重开会话再重试。仅处理后续保存，不追溯清理磁盘；Android 真机重启、文件选择与真实模型发送还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "附件读取完成前可误发不含所选文件的消息，退后台时同批未执行的定时任务也可能一直占用到超时。修前复现 3 个附件选择失败用例，修后输入框相关 Jest 399 项、调度相关 Jest 116 项通过。同步语音入口的共享禁用条件检查；类型、架构及聊天能力与会话兼容检查通过。Android 启动与用量采样验收的 156 项离线测试通过。Android 真机选择文件、前后台切换、读屏和真实模型还没验证。仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-27",

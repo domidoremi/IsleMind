@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.392.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.393.md)
 
 ### What’s new in the source
 
+- Send is disabled while you select or load a file, so the message won’t go out without the attachment and leave it in the next draft. You can still stop a reply in progress.
+- When the app goes into the background, scheduled tasks that haven’t started in the current batch are released. They can resume on return without waiting for the batch to time out.
 - Retrying an answer, retrying in a branch or regenerating now prompts you to reselect missing temporary attachments instead of sending the question without them.
 - Saving a conversation no longer writes temporary file contents or local paths to chat history. Saved document text remains available.
 - Scheduled tasks can check for a previous run without scanning the entire history of the same schedule.
-- When drafts are full, sent drafts are cleared first so unsent messages survive reopening the app.
-- A full queue can now accept a new message by freeing a slot held by a delivered message or a deleted chat. Other queued messages stay in order.
 
 ## Documentation
 
