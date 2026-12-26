@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.384",
-  "sourceAndroidVersionCode": 509,
-  "includedThroughCommit": "c987275e4fbd0feb20472f56fc3577bf92ec1b13",
+  "sourceVersion": "1.1.385",
+  "sourceAndroidVersionCode": 510,
+  "includedThroughCommit": "52ca09157cfa5aaf74e75397faba7e21315720c5",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.383",
-    "previousVersionCommit": "6e8bd5392afe9315e4edf1b7b1854d046a07b629",
-    "previousIncludedThroughCommit": "ad7c18c66cd20e60e4cc8253b2c7e459521925fd",
+    "previousVersion": "1.1.384",
+    "previousVersionCommit": "9d11d4b2c67be7324f8ee3df70b633b27bb2e77a",
+    "previousIncludedThroughCommit": "c987275e4fbd0feb20472f56fc3577bf92ec1b13",
     "verifiedLatestPushes": [
-      "c987275e4fbd0feb20472f56fc3577bf92ec1b13"
+      "a3ec47276ec7d8a2d3dedbb834fcd075f89be05c",
+      "c78d6a55c88e8e3e0041feb9562c752a62c36d17",
+      "52ca09157cfa5aaf74e75397faba7e21315720c5"
     ],
-    "checkpointReason": "新会话的首次发送与录音、转写互斥，避免编辑器切换时丢失语音；已有会话仍可在转写时发送已有内容。复现同帧操作和录音中误发，修复后聊天、草稿与语音 586 项、类型、三语、布局、兼容和架构检查通过。真机麦克风权限、实际转写及读屏还没验证；仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "完整恢复会重新核对预览时的聊天和文档，拒绝覆盖预览后落盘的回复与其他更改；旧备份缺少文档时仍予保留。修前复现 7 项，修后恢复与设置 570 项、类型、布局、兼容和架构检查通过。同期任务调度 Jest 73 项与 SQLite 143 项、性能工具离线和 Kotlin 夹具 332 项通过。真机文件选择、进程中断、调度和帧耗时与内存还没验证；仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
