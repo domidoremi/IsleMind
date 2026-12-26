@@ -54,6 +54,15 @@ function occurrenceId(id: string, planRevision: number, dueAt: number): string {
   return `schedule:v1:${id}:${planRevision}:${dueAt}`
 }
 
+// Keep the two exclusions separate: SQLite can probe the partial unsettled
+// index and the unique occurrence key instead of visiting all prior results.
+const occurrenceIdSql = `'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt`
+const unclaimedSql = `
+  NOT EXISTS (SELECT 1 FROM agent_task_schedule_claims c WHERE c.planId = p.id
+    AND c.state NOT IN ('succeeded', 'failed', 'cancelled'))
+  AND NOT EXISTS (SELECT 1 FROM agent_task_schedule_claims c WHERE c.planId = p.id
+    AND c.occurrenceId = ${occurrenceIdSql})`
+
 function checkOperation(options: AgentTaskSchedulerOperationOptions): void {
   throwIfAborted(options.signal)
   v.parse(timestamp, options.now)
@@ -142,10 +151,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       throwIfAborted(options.signal)
       const row = await transaction.getFirst<{ nextDueAt: number | null }>(`
         SELECT MIN(p.nextDueAt) AS nextDueAt FROM agent_task_execution_plans p
-        WHERE p.enabled = 1 AND p.nextDueAt IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM agent_task_schedule_claims c WHERE c.planId = p.id
-            AND (c.state NOT IN ('succeeded', 'failed', 'cancelled')
-              OR c.occurrenceId = 'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt))`)
+        WHERE p.enabled = 1 AND p.nextDueAt IS NOT NULL AND ${unclaimedSql}`)
       throwIfAborted(options.signal)
       const deadline = v.safeParse(v.nullable(timestamp), row?.nextDueAt)
       if (!deadline.success) throw new AgentTaskExecutionPlanPersistenceDataError()
@@ -158,12 +164,9 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       throwIfAborted(options.signal)
       const rows = await transaction.getAll<SqliteAgentTaskScheduleOccurrence>(`
         SELECT p.id AS planId, p.revision AS planRevision, p.nextDueAt AS dueAt,
-          'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt AS occurrenceId
+          ${occurrenceIdSql} AS occurrenceId
         FROM agent_task_execution_plans p
-        WHERE p.enabled = 1 AND p.nextDueAt IS NOT NULL AND p.nextDueAt <= ?
-          AND NOT EXISTS (SELECT 1 FROM agent_task_schedule_claims c WHERE c.planId = p.id
-            AND (c.state NOT IN ('succeeded', 'failed', 'cancelled')
-              OR c.occurrenceId = 'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt))
+        WHERE p.enabled = 1 AND p.nextDueAt IS NOT NULL AND p.nextDueAt <= ? AND ${unclaimedSql}
         ORDER BY p.nextDueAt, p.id LIMIT ?`, [options.now, options.limit])
       throwIfAborted(options.signal)
       return rows

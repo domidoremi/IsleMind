@@ -234,10 +234,11 @@ export function createSqliteAgentTaskScheduleStore(
         for (const candidate of candidates.slice(0, input.limit)) {
           throwIfAborted(input.signal)
           if (candidate.dueAt > input.now) continue
-          const existing = await transaction.getFirst<{ id: string }>(`
-            SELECT id FROM agent_task_schedule_claims
-            WHERE planId = ? AND (occurrenceId = ? OR state NOT IN ('succeeded', 'failed', 'cancelled')) LIMIT 1
-          `, [candidate.planId, candidate.occurrenceId])
+          const existing = await transaction.getFirst<{ blocked: number }>(`
+            SELECT 1 AS blocked WHERE EXISTS (SELECT 1 FROM agent_task_schedule_claims
+              WHERE planId = ? AND state NOT IN ('succeeded', 'failed', 'cancelled'))
+              OR EXISTS (SELECT 1 FROM agent_task_schedule_claims WHERE planId = ? AND occurrenceId = ?)
+          `, [candidate.planId, candidate.planId, candidate.occurrenceId])
           if (existing) continue
           throwIfAborted(input.signal)
           if (!await plans.advance(transaction, candidate, input)) continue

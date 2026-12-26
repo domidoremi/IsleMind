@@ -1028,11 +1028,12 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
   const { SCHEMA, REPORT_PREFIX } = require('../../scripts/agent-task-schedule-host-performance')
   const { summarize } = require('../../scripts/provider-performance-baseline')
   test.each(['once', 'daily', 'weekly'] as const)('host-only durable schedule %s baseline', async repeat => {
-    const samples = 30, warmups = 5, retainedTerminalClaims = 1000
+    const samples = 30, warmups = 5, retainedTerminalClaims = 1000, priorRevisionClaims = 500
+    const page = { planIds: [plan.id], order: 'plan-revision' } as const
     const admission: number[] = [], settlement: number[] = [], recoveryObservation: number[] = []
     const memorySamples: { rssBefore: number; rssAfter: number; heapUsedBefore: number; heapUsedAfter: number }[] = []
     for (let index = 0; index < samples + warmups; index++) {
-      const f = await fixture('succeeded', false, repeat)
+      const f = await fixture('succeeded', false, 'daily')
       try {
         const first = await f.coordinator('host-baseline-owner')
         await first.claims.readRecoveryClaimIds({ now: dueAt })
@@ -1040,36 +1041,46 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         await mockDatabase.transaction(async transaction => {
           for (let history = 0; history < retainedTerminalClaims; history++) {
             const id = `host-history-${history}`
+            // Exercise a clock rollback: the old revision's deadlines sort
+            // after the revised one. The remaining history spans ten other plans.
+            const prior = history < priorRevisionClaims
+            const planId = prior ? plan.id : `host-old-plan-${history % 10}`
+            const deadline = dueAt + (prior ? history + 1 : history - retainedTerminalClaims) * 86_400_000
             await transaction.run(`INSERT INTO agent_task_schedule_claims
               (id, planId, planRevision, occurrenceId, runId, dueAt, revision, recoveryOrder, state, leaseOwner, leaseExpiresAt, reason)
               VALUES (?, ?, 1, ?, ?, ?, 1, ?, 'succeeded', NULL, NULL, NULL)`,
-            [id, `host-old-plan-${history % 10}`, `${id}:occurrence`, `run-${id}`, dueAt - retainedTerminalClaims + history, history + 1])
+            [id, planId, `schedule:v1:${planId}:1:${deadline}`, `run-${id}`, deadline, history + 1])
           }
         })
+        await f.plans().save({ ...plan, repeat }, 1, { now: dueAt - 1 })
         f.release.resolve(undefined)
         global.gc?.()
         const before = process.memoryUsage(), started = performance.now()
         const admitted = await first.scheduler.tick()
         const admissionMs = performance.now() - started
-        const [latest] = await first.claims.listLatestOccurrences({ planIds: [plan.id] })
-        if (!latest) throw new Error('Host schedule measurement did not admit its expected occurrence')
+        const [latest] = await first.claims.listLatestOccurrences(page)
+        if (latest?.occurrence.planRevision !== 2 || latest.occurrence.dueAt !== dueAt) {
+          throw new Error('Host schedule measurement did not admit its revised occurrence')
+        }
         await f.entered.promise
         await f.waitForTerminal(latest.claim.runId)
         await f.waitForExecution(0)
         const reconciled = await first.scheduler.tick()
-        const [settled] = await first.claims.listLatestOccurrences({ planIds: [plan.id] })
+        const [settled] = await first.claims.listLatestOccurrences(page)
         const settlementMs = performance.now() - started
         await f.reopen()
         const reopened = await f.coordinator('host-baseline-reopened-owner')
         const recoveryStarted = performance.now()
         const recovered = await reopened.scheduler.tick()
-        const [observed] = await reopened.claims.listLatestOccurrences({ planIds: [plan.id] })
+        const [observed] = await reopened.claims.listLatestOccurrences(page)
         const recoveryMs = performance.now() - recoveryStarted, after = process.memoryUsage()
         expect(admitted).toMatchObject({ dispatched: 1, accepted: 1, claimed: 1 })
+        expect(latest.previousResult).toBeUndefined()
         expect(reconciled).toMatchObject({ dispatched: 0, reconciled: 1 })
-        expect(settled.claim).toMatchObject({ runId: latest.claim.runId, state: 'succeeded' })
+        expect(settled).toMatchObject({ occurrence: latest.occurrence, claim: { runId: latest.claim.runId, state: 'succeeded' } })
         expect(recovered).toMatchObject({ dispatched: 0, claimed: 0 })
-        expect(observed.claim).toMatchObject({ runId: latest.claim.runId, state: 'succeeded' })
+        expect(observed).toEqual(settled)
+        expect((await f.persistence().get(asAssistantRunId(latest.claim.runId)))?.result?.outputText).toBe('Synthetic completed result')
         expect(f.start).toHaveBeenCalledTimes(1)
         expect(f.stream).toHaveBeenCalledTimes(1)
         expect((await f.persistence().list(asAssistantRunId(latest.claim.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
@@ -1081,7 +1092,8 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
       } finally { await f.dispose() }
     }
     console.log(`${REPORT_PREFIX}${JSON.stringify({ schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
-      repeat, samples, warmups, retainedTerminalClaims, gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
+      repeat, samples, warmups, retainedTerminalClaims, priorRevisionClaims, latestOrder: page.order,
+      gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
       metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation })
         .map(([name, latencySamplesMs]) => [name, { latencySamplesMs, ...summarize(latencySamplesMs) }])), memorySamples,
       maxObservedRssBytes: Math.max(...memorySamples.flatMap(value => [value.rssBefore, value.rssAfter])),

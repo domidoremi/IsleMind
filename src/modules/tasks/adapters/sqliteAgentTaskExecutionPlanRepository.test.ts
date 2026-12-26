@@ -35,7 +35,7 @@ function fixture() {
   }
   open()
   let runFailure: ((sql: string) => Error | undefined) | undefined
-  let readFailure: ((sql: string) => Error | undefined) | undefined
+  let readFailure: ((sql: string, values: readonly SqliteValue[]) => Error | undefined) | undefined
   const executor: SqliteExecutor = {
     async exec(sql) { native.exec(sql) },
     async run(sql, values = []) {
@@ -45,12 +45,12 @@ function fixture() {
       return { changes: result.changes, lastInsertRowId: Number(result.lastInsertRowid) }
     },
     async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
-      const failure = readFailure?.(sql)
+      const failure = readFailure?.(sql, values)
       if (failure) throw failure
       return native.query(sql).get(...values) as Row | null
     },
     async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
-      const failure = readFailure?.(sql)
+      const failure = readFailure?.(sql, values)
       if (failure) throw failure
       return native.query(sql).all(...values) as readonly Row[]
     },
@@ -519,6 +519,35 @@ test('the production deadline observes future and overdue occurrences without mo
     expect(await store.readNextWakeAt({ now: firstDueAt + 1 })).toBe(firstDueAt + 1)
     expect(await f.plans.get(input.id)).toEqual(saved)
     expect(await f.claims()).toEqual([])
+  } finally { f.dispose() }
+})
+
+test('deadline, due selection and claim recheck use indexed probes rather than walking the plan history', async () => {
+  const f = fixture()
+  try {
+    await f.save()
+    const store = await f.store(), [prior] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    const dispatching = await store.compareAndSet(prior, { state: 'dispatching' }, { now: firstDueAt })
+    await store.compareAndSet(dispatching!, { state: 'succeeded' }, { now: firstDueAt })
+    // A revised occurrence may legitimately reuse the previous deadline.
+    await f.plans.save(input, 1, { now: firstDueAt - 1 })
+    const reads: { sql: string; values: readonly SqliteValue[] }[] = []
+    f.failRead((sql, values) => {
+      if (sql.includes('agent_task_schedule_claims') && sql.includes('occurrenceId')) reads.push({ sql, values })
+      return undefined
+    })
+    expect(await store.readNextWakeAt({ now: firstDueAt - 1 })).toBe(firstDueAt)
+    const [current] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    f.failRead()
+    expect(current.occurrenceId).toBe(`schedule:v1:plan-a:2:${firstDueAt}`)
+    expect(current.runId).not.toBe(prior.runId)
+    expect(reads).toHaveLength(3)
+    for (const { sql, values } of reads) {
+      const rows = await f.database.getAll<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, values)
+      const details = rows.map(row => row.detail).join('\n')
+      expect(details).toMatch(/SEARCH .*agent_task_schedule_one_unsettled_plan \(planId=\?\)/)
+      expect(details).toMatch(/SEARCH .*\(planId=\? AND occurrenceId=\?\)/)
+    }
   } finally { f.dispose() }
 })
 

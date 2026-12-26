@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { summarize } = require('./provider-performance-baseline')
 
-const SCHEMA = 'islemind.agent-task-schedule-host-performance.v1'
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v2'
 const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
 const repeats = ['once', 'daily', 'weekly']
 const root = path.resolve(__dirname, '..')
@@ -25,13 +25,15 @@ function collectScenarios(output) {
     || repeats.some(repeat => !scenarios.some(value => value.repeat === repeat))) throw new Error('Missing or duplicate schedule host scenarios')
   for (const scenario of scenarios) {
     if (scenario.schema !== SCHEMA || scenario.scope !== 'host-synthetic-not-android' || scenario.nativeQualified !== false
-      || scenario.samples !== 30 || scenario.warmups !== 5 || scenario.retainedTerminalClaims !== 1000) {
+      || scenario.samples !== 30 || scenario.warmups !== 5 || scenario.retainedTerminalClaims !== 1000
+      || scenario.priorRevisionClaims !== 500 || scenario.latestOrder !== 'plan-revision') {
       throw new Error('Unknown schedule host measurement conditions')
     }
     for (const name of ['admission', 'settlement', 'recoveryObservation']) {
       const metric = scenario.metrics?.[name], measured = summarize(metric?.latencySamplesMs)
-      if (measured.count !== scenario.samples || metric.count !== measured.count || metric.p50Ms !== measured.p50Ms
-        || metric.p95Ms !== measured.p95Ms) throw new Error('Schedule host statistics do not match raw samples')
+      if (measured.count !== scenario.samples || Object.entries(measured).some(([key, value]) => metric[key] !== value)) {
+        throw new Error('Schedule host statistics do not match raw samples')
+      }
     }
     if (!Array.isArray(scenario.memorySamples) || scenario.memorySamples.length !== scenario.samples
       || scenario.memorySamples.some(value => ['rssBefore', 'rssAfter', 'heapUsedBefore', 'heapUsedAfter']
@@ -72,6 +74,8 @@ function runHostBenchmark() {
     environment: { platform: process.platform, arch: process.arch, osRelease: os.release(), nodeVersion: process.version,
       sqliteVersion: process.versions.sqlite, cpuModel: os.cpus()[0]?.model, cpuCount: os.cpus().length },
     conditions: { timer: 'performance.now', samples: 30, excludedWarmups: 5, retainedTerminalClaims: 1000,
+      priorRevisionClaims: 500, latestOrder: 'plan-revision',
+      history: '500 later deadlines on the prior revision after clock rollback; 500 results across ten other plans',
       repository: { driver: 'node:sqlite', journalMode: 'WAL', synchronous: 'FULL', fixture: 'fresh disposable database per sample' },
       preparation: 'synthetic conversation, settings, context and one immediate provider turn; no user data or network',
       admission: 'scheduler tick through the public launcher and durable Harness admission',

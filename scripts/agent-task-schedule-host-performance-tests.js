@@ -6,6 +6,7 @@ const { summarize } = require('./provider-performance-baseline')
 function fixture() {
   return ['once', 'daily', 'weekly'].map(repeat => ({ schema: SCHEMA, repeat,
     scope: 'host-synthetic-not-android', nativeQualified: false, samples: 30, warmups: 5, retainedTerminalClaims: 1000,
+    priorRevisionClaims: 500, latestOrder: 'plan-revision',
     metrics: Object.fromEntries(['admission', 'settlement', 'recoveryObservation'].map(name => {
       const latencySamplesMs = Array.from({ length: 30 }, (_, index) => index + 1)
       return [name, { latencySamplesMs, ...summarize(latencySamplesMs) }]
@@ -33,18 +34,19 @@ for (const name of ['missing', 'duplicate', 'unknown']) {
   })
 }
 
-for (const field of ['nativeQualified', 'samples', 'warmups', 'retainedTerminalClaims']) {
+for (const field of ['nativeQualified', 'samples', 'warmups', 'retainedTerminalClaims', 'priorRevisionClaims', 'latestOrder']) {
   test(`rejects a forged or different ${field} condition`, () => {
     const scenarios = fixture()
-    scenarios[0][field] = field === 'nativeQualified' ? true : 1
+    scenarios[0][field] = field === 'nativeQualified' ? true : field === 'latestOrder' ? 'due-at' : 1
     assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
   })
 }
 
-for (const name of ['admission', 'settlement', 'recoveryObservation']) {
-  test(`rejects ${name} statistics that disagree with the raw samples`, () => {
+for (const [name, field] of [['admission', 'p95Ms'], ['settlement', 'p95Ms'], ['recoveryObservation', 'p95Ms'],
+  ['settlement', 'p50Ms'], ['recoveryObservation', 'minMs'], ['settlement', 'maxMs'], ['admission', 'percentileMethod']]) {
+  test(`rejects ${name} ${field} that disagrees with the raw samples`, () => {
     const scenarios = fixture()
-    scenarios[0].metrics[name].p95Ms = 0
+    scenarios[0].metrics[name][field] = field === 'percentileMethod' ? 'linear' : 0
     assert.throws(() => collectScenarios(output(scenarios)), /statistics do not match/)
   })
 }
