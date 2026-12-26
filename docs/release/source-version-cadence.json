@@ -17,19 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.379",
-  "sourceAndroidVersionCode": 504,
-  "includedThroughCommit": "20cdc75523338014f1ada4f75efb9d6570338bb6",
+  "sourceVersion": "1.1.380",
+  "sourceAndroidVersionCode": 505,
+  "includedThroughCommit": "4331b05a059e25102b1333a27403e6a7edc789be",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.378",
-    "previousVersionCommit": "3ac1f70360da93ddd0e7bd836d4840934688bfff",
-    "previousIncludedThroughCommit": "8d905eb0e75476b14d7ae9add7efaeea05d2d8bd",
+    "previousVersion": "1.1.379",
+    "previousVersionCommit": "d3fcb8815689f4842319bd6881d21714cb2402c2",
+    "previousIncludedThroughCommit": "20cdc75523338014f1ada4f75efb9d6570338bb6",
     "verifiedLatestPushes": [
-      "ae5d8dfa269d20cdf5fc189835e287684bc05e10",
-      "20cdc75523338014f1ada4f75efb9d6570338bb6"
+      "c4238f41d417612be29244e5d6b13e7ba74fef63",
+      "e2922254be375c83c90b54487c4e9413646f27bf",
+      "d6a52209adfcee598cae6db0a856073f2fcd765a",
+      "085da48bfec3ebd6be7285d901c688797e7dc593",
+      "4331b05a059e25102b1333a27403e6a7edc789be"
     ],
-    "checkpointReason": "选择“回复后发送”后，当前回复即使暂停或重新打开聊天，排队消息也会继续等待，避免提前发送打断续答。排队与聊天回归 481 项、同期原生启动采样宿主检查 207 项、类型、移动布局、体验兼容和架构检查通过。真机切后台、模型暂停续答及实机附件发送还没验证；仅更新源码版本，不发包、不部署。"
+    "checkpointReason": "编辑历史问题会删除后续消息并可能替换未发草稿。现在先说明影响并确认，取消或内容变化时不再按旧范围操作。聊天回归 698 项、同期计划任务 137 项和原生启动及中断恢复脚本宿主检查通过，类型、移动布局、体验兼容和架构检查通过。真机交互、模型生成及实际进程重启还没验证；仅更新源码版本，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
