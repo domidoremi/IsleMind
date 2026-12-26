@@ -99,14 +99,66 @@ it.each(cases)('$name and saves the exact binding and remaining draft', async ({
     expect(management.save).not.toHaveBeenCalled()
     await fireEvent.changeText(screen.getByLabelText(mockTranslate('agents.fields.modelId')), 'user-entered-model-b')
   }
-  expect(screen.getByRole('combobox', { name: mockTranslate('agents.actionCapability') })).toHaveAccessibilityValue({ text: mockTranslate('agents.capabilities.text_only') })
+  const unchanged = next.id === original.modelBinding.providerId
+  const capability = unchanged ? original.modelBinding.actionCapability : 'text_only'
+  expect(screen.getByRole('combobox', { name: mockTranslate('agents.actionCapability') })).toHaveAccessibilityValue({ text: mockTranslate('agents.capabilities.' + capability) })
   await fireEvent.press(screen.getByRole('button', { name: mockTranslate('common.save') }))
   await waitFor(() => expect(management.save).toHaveBeenCalledTimes(1))
   const saved = jest.mocked(management.save).mock.calls[0][0]
-  expect(saved.modelBinding).toEqual({ providerId: next.id, modelId: expected || 'user-entered-model-b', actionCapability: 'text_only', capabilityRevision: 'unverified' })
+  expect(saved.modelBinding).toEqual(unchanged ? original.modelBinding : {
+    providerId: next.id, modelId: expected || 'user-entered-model-b', actionCapability: 'text_only', capabilityRevision: 'unverified',
+  })
   expect(saved).toMatchObject({ name: original.name, instructions: original.instructions, allowedToolIds: original.allowedToolIds,
     knowledgeIds: original.knowledgeIds, skillIds: original.skillIds, delegateAgentIds: original.delegateAgentIds,
     reviewerPolicy: original.reviewerPolicy, budget: original.budget, children: original.children,
+  })
+  await screen.unmount()
+})
+
+async function editSavedAgent() {
+  mockProviders = [provider({ models: ['model-a', 'model-b'] })]
+  const source = createAgentDefinition({ id: 'saved-agent', name: 'Research', providerId: 'provider-b', modelId: 'model-a' })
+  const original: AgentDefinition = { ...source, allowedToolIds: ['existing-tool'],
+    modelBinding: { ...source.modelBinding, actionCapability: 'native_tool_calling', capabilityRevision: 'reviewed-a' } }
+  const management: AgentDefinitionManagement = {
+    list: jest.fn().mockResolvedValue([original]), get: jest.fn().mockResolvedValue(original),
+    remove: jest.fn(), clear: jest.fn(), importDraft: jest.fn(), exportSaved: jest.fn(), newDraft: jest.fn(),
+    save: jest.fn(async (definition: AgentDefinition) => ({ ...definition, revision: definition.revision + 1 })),
+  }
+  const screen = await render(<IsleThemeProvider><AgentDefinitionsScreen management={management} /></IsleThemeProvider>)
+  await fireEvent.press(await screen.findByRole('button', { name: mockTranslate('agents.editNamed', { name: original.name }) }))
+  const save = () => screen.getByRole('button', { name: mockTranslate('common.save') })
+  await waitFor(() => expect(save()).toBeDisabled())
+  const select = async (field: 'providerId' | 'modelId', option: string) => {
+    await fireEvent.press(screen.getByRole('combobox', { name: mockTranslate('agents.fields.' + field) }))
+    await fireEvent.press(screen.getByRole('option', { name: option }))
+  }
+  return { screen, original, management, save, select }
+}
+
+it.each([['providerId', 'Connection B'], ['modelId', 'model-a']] as const)(
+  'reselecting the current %s keeps a saved Agent clean and preserves its capability on rename', async (field, option) => {
+    const { screen, original, management, save, select } = await editSavedAgent()
+    await select(field, option)
+    expect(save()).toBeDisabled()
+    await fireEvent.changeText(screen.getByLabelText(mockTranslate('agents.fields.name')), 'Renamed')
+    await select(field, option)
+    await fireEvent.press(save())
+    await waitFor(() => expect(management.save).toHaveBeenCalledTimes(1))
+    expect(jest.mocked(management.save).mock.calls[0][0]).toEqual({ ...original, name: 'Renamed' })
+    await screen.unmount()
+  },
+)
+
+it('does not restore an old capability after changing models and returning to the original model', async () => {
+  const { screen, original, management, save, select } = await editSavedAgent()
+  await select('modelId', 'model-b')
+  expect(screen.getByRole('combobox', { name: mockTranslate('agents.actionCapability') })).toHaveAccessibilityValue({ text: mockTranslate('agents.capabilities.text_only') })
+  await select('modelId', 'model-a')
+  await fireEvent.press(save())
+  await waitFor(() => expect(management.save).toHaveBeenCalledTimes(1))
+  expect(jest.mocked(management.save).mock.calls[0][0].modelBinding).toEqual({
+    ...original.modelBinding, actionCapability: 'text_only', capabilityRevision: 'unverified',
   })
   await screen.unmount()
 })
