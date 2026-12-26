@@ -1346,6 +1346,7 @@
     "workspaceReviewClearConfirmDescription": "此工作区中已保存和待确认的私密记忆将被移除，可见工作区数据不会改变。",
     "workspaceReviewStatusPending": "待审核",
     "workspaceReviewStatusAttention": "需要处理",
+    "workspaceReviewStatusDuplicate": "重复",
     "workspaceReviewStatusConflict": "冲突",
     "workspaceReviewStatusBlocked": "已阻止",
     "workspaceReviewKindSummary": "摘要",

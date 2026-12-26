@@ -32,8 +32,8 @@ function Review() {
   </>
 }
 
-async function setup(count: number, withMemoryOverflow = false) {
-  let snapshot = normalizeTavernSnapshot({
+function setup(count: number, withMemoryOverflow = false) {
+  return renderReview(normalizeTavernSnapshot({
     characters: [{ id: 'speaker', name: 'Speaker' }],
     relationshipMemories: withMemoryOverflow ? Array.from({ length: 47 }, (_, i) => ({
       id: 'saved-' + i, characterId: 'speaker', content: 'Saved ' + i, weight: 1,
@@ -46,7 +46,26 @@ async function setup(count: number, withMemoryOverflow = false) {
       }, ...(withMemoryOverflow ? [{ id: 'second', characterId: 'speaker', content: 'Second candidate' }] : [])] }
         : { summaryDraft: { id: 'summary-' + index, summary: 'Summary ' + index } }),
     })),
-  }, 100)
+  }, 100))
+}
+
+function setupReviewedMemory(reviewStatus: 'duplicate' | 'conflict', withNewPrivateMemory = false) {
+  return renderReview(normalizeTavernSnapshot({
+    characters: [{ id: 'speaker', name: 'Speaker' }],
+    relationshipMemories: [{ id: 'saved', characterId: 'speaker', kind: 'preference', content: 'Existing preference' }],
+    pendingWritebacks: [{ id: 'pending', relationshipMemoryCandidates: [{
+      id: 'reviewed', characterId: 'speaker', kind: 'preference', reviewStatus, relatedMemoryId: 'saved',
+      content: reviewStatus === 'duplicate' ? 'Existing preference' : 'Conflicting preference',
+      suggestedUserVisible: reviewStatus === 'duplicate', reason: 'Test', requiresUserConfirmation: true,
+    }, ...(withNewPrivateMemory ? [{
+      id: 'private', characterId: 'speaker', kind: 'boundary', content: 'Private candidate',
+      suggestedUserVisible: false, reason: 'Test', requiresUserConfirmation: true,
+    }] : [])] }],
+  }, 100))
+}
+
+async function renderReview(snapshot: TavernSnapshot) {
+  const count = snapshot.pendingWritebacks.length
   const original = snapshot
   let revision = 1
   runtime = createChatWorkspaceReviewRuntime({ now: () => 200, scopePort: {
@@ -68,14 +87,52 @@ async function setup(count: number, withMemoryOverflow = false) {
   await fireEvent(list, 'layout', { nativeEvent: { layout } })
   await fireEvent(view.getByTestId('chat-workspace-review-row-1'), 'layout', { nativeEvent: { layout: { ...layout, height: 120 } } })
   await fireEvent(list, 'contentSizeChange', 350, count * 120)
-  await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: (count - 2) * 120 },
+  await fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: Math.max(0, count - 2) * 120 },
     contentSize: { width: 350, height: count * 120 }, layoutMeasurement: layout } })
   const row = within(await view.findByTestId('chat-workspace-review-row-' + count))
   expect(row.getByText('Change set ' + count + ' of ' + count)).toBeTruthy()
   expect(row.getByLabelText(new RegExp('^Change set ' + count + ' of ' + count + ','))).toBeTruthy()
   expect(view.queryByText('Private candidate')).toBeNull()
-  return { view, row, original, read: () => snapshot, changeRevision: () => { revision++ } }
+  return { view, row, original, read: () => snapshot, revision: () => revision, changeRevision: () => { revision++ } }
 }
+
+it.each([['duplicate', 'Duplicate'], ['conflict', 'Conflict']] as const)(
+  'explains a %s memory and allows only confirmed dismissal', async (status, label) => {
+    const { view, row, original, read, revision } = await setupReviewedMemory(status)
+    expect(row.getByText(label)).toBeTruthy()
+    expect(row.getByLabelText(new RegExp('^Change set 1 of 1, ' + label + ','))).toBeTruthy()
+    expect(view.queryByText('Conflicting preference')).toBeNull()
+    const approve = row.getByRole('button', { name: 'Approve' })
+    expect(approve).toBeDisabled()
+    await fireEvent.press(approve)
+    await fireEvent.press(row.getByRole('button', { name: 'Dismiss' }))
+    expect(view.getByText('Dismiss this change set?')).toBeTruthy()
+    expect(read()).toBe(original)
+    await fireEvent.press(view.getByRole('button', { name: 'Confirm' }))
+    expect(read().pendingWritebacks).toHaveLength(0)
+    expect(read().relationshipMemories).toEqual(original.relationshipMemories)
+    expect(revision()).toBe(2)
+  },
+)
+
+it('confirms the new private memory once and keeps the duplicate pending without a second approval', async () => {
+  const { view, row, original, read, revision } = await setupReviewedMemory('duplicate', true)
+  expect(row.getByText('Needs attention')).toBeTruthy()
+  await fireEvent.press(row.getByRole('button', { name: 'Approve' }))
+  expect(view.getByText('Approve private changes?')).toBeTruthy()
+  expect(read()).toBe(original)
+  await fireEvent.press(view.getByRole('button', { name: 'Confirm' }))
+  expect(read().relationshipMemories).toHaveLength(2)
+  expect(read().pendingWritebacks[0].relationshipMemoryCandidates).toMatchObject([{ reviewStatus: 'duplicate' }])
+  expect(view.getByText('1 pending')).toBeTruthy()
+  expect(row.getByText('Duplicate')).toBeTruthy()
+  expect(view.queryByText('Private candidate')).toBeNull()
+  const approve = row.getByRole('button', { name: 'Approve' })
+  expect(approve).toBeDisabled()
+  await fireEvent.press(approve)
+  expect(view.queryByText('Approve private changes?')).toBeNull()
+  expect(revision()).toBe(2)
+})
 
 it.each([24, 25])('dismisses only the oldest of %i pending changes after explicit confirmation', async count => {
   const { view, row, original, read } = await setup(count)

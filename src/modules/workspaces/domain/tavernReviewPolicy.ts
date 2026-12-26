@@ -1,4 +1,5 @@
 import { extractTavernCharacterVoiceSampleLines } from './tavernInterchangePolicy'
+import { resolveRelationshipMemoryCandidateReview } from './tavernRelationshipMemoryReview'
 import {
   deleteTavernItem,
   normalizeTavernSnapshot,
@@ -527,7 +528,7 @@ export function approveTavernPendingRelationshipMemory(
     normalized,
     candidate,
   )
-  if (!resolvedCandidate.characterId) {
+  if (!resolvedCandidate.characterId || resolvedCandidate.reviewStatus !== 'new') {
     return upsertTavernPendingWriteback(normalized, {
       ...pending,
       relationshipMemoryCandidates: pending.relationshipMemoryCandidates.map((item) =>
@@ -614,11 +615,17 @@ export function resolveTavernRelationshipMemoryCandidateForApproval(
   const unresolvedCharacterRef = characterId
     ? undefined
     : characterResolution.unresolved[0] ?? candidate.unresolvedCharacterRef
-  return {
-    ...candidate,
+  const resolved = { ...candidate, characterId, unresolvedCharacterRef }
+  if (!characterId || (candidate.reviewStatus ?? 'new') !== 'new') return resolved
+
+  // Earlier approvals (including siblings in this batch) can supersede a queued proposal.
+  const review = resolveRelationshipMemoryCandidateReview({
     characterId,
-    unresolvedCharacterRef,
-  }
+    kind: candidate.kind,
+    content: candidate.content,
+    existingMemories: snapshot.relationshipMemories,
+  })
+  return { ...resolved, reviewStatus: review.status, relatedMemoryId: review.relatedMemoryId }
 }
 
 export function approveTavernPendingRelationshipMemories(

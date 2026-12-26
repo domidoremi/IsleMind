@@ -544,7 +544,7 @@ function ActionButton({
 
 function reviewStatusTone(colors: ReturnType<typeof useAppTheme>['colors'], status: ChatWorkspaceReviewStatus) {
   if (status === 'conflict') return colors.ui.tone.danger
-  if (status === 'needs-attention' || status === 'blocked') return colors.ui.tone.warning
+  if (status === 'needs-attention' || status === 'duplicate' || status === 'blocked') return colors.ui.tone.warning
   return colors.ui.tone.neutral
 }
 

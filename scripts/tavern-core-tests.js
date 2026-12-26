@@ -919,6 +919,29 @@ async function run() {
   }, 1552)
   assert.equal(conflictWritebackProposal.relationshipMemoryCandidates[0].reviewStatus, 'conflict', 'Tavern writeback marks likely conflicting relationship memory')
   assert.equal(conflictWritebackProposal.relationshipMemoryCandidates[0].relatedMemoryId, 'memory-preference-fast', 'conflicting Tavern memory points at the related existing memory')
+  for (const [current, proposal] of [
+    [duplicatePreferenceSnapshot, duplicateWritebackProposal],
+    [conflictPreferenceSnapshot, conflictWritebackProposal],
+  ]) {
+    const [candidate] = proposal.relationshipMemoryCandidates
+    const result = applyTavernTurnWritebackProposal(current, proposal, {
+      commitSummary: true, commitRelationshipMemoryCandidateIds: [candidate.id],
+    }, 1553)
+    assert.deepEqual(result.committedRelationshipMemoryIds, [], 'explicit candidate ids do not authorize memory replacement')
+    assert.deepEqual(result.snapshot.relationshipMemories, current.relationshipMemories)
+    assert.deepEqual(result.pendingRelationshipMemoryCandidateIds, [candidate.id])
+  }
+  const firstMemory = { ...duplicateWritebackProposal.relationshipMemoryCandidates[0], reviewStatus: 'new', relatedMemoryId: undefined }
+  const deferredMemory = { ...firstMemory, id: 'resolved-later', characterId: undefined, unresolvedCharacterRef: 'char-aria' }
+  const sameBatch = applyTavernTurnWritebackProposal(snapshot, {
+    ...duplicateWritebackProposal, relationshipMemoryCandidates: [firstMemory, deferredMemory],
+  }, { commitSummary: true, commitRelationshipMemoryCandidateIds: [firstMemory.id, deferredMemory.id] }, 1553)
+  assert.deepEqual(sameBatch.committedRelationshipMemoryIds, [firstMemory.id], 'resolved candidates recheck earlier approvals in the same batch')
+  assert.deepEqual(sameBatch.pendingRelationshipMemoryCandidateIds, [deferredMemory.id])
+  const deferredReview = sameBatch.snapshot.pendingWritebacks.flatMap(item => item.relationshipMemoryCandidates).find(item => item.id === deferredMemory.id)
+  assert.equal(deferredReview.characterId, 'char-aria')
+  assert.equal(deferredReview.reviewStatus, 'duplicate')
+  assert.equal(deferredReview.relatedMemoryId, firstMemory.id)
   const conflictPendingApply = applyTavernTurnWritebackProposal(conflictPreferenceSnapshot, conflictWritebackProposal, { commitSummary: true }, 1553)
   const conflictPendingWriteback = conflictPendingApply.snapshot.pendingWritebacks.find((pending) =>
     pending.relationshipMemoryCandidates.some((candidate) => candidate.id === conflictWritebackProposal.relationshipMemoryCandidates[0].id)

@@ -127,6 +127,8 @@ export interface ChatWorkspacePendingReviewCounts {
   readonly characterCount: number
   readonly lorebookCount: number
   readonly relationshipMemoryCandidateCount: number
+  readonly duplicateRelationshipMemoryCandidateCount: number
+  readonly conflictingRelationshipMemoryCandidateCount: number
   readonly privateRelationshipMemoryCandidateCount: number
   readonly persistablePrivateRelationshipMemoryCandidateCount: number
   readonly sceneCount: number
@@ -195,7 +197,7 @@ export type ChatWorkspaceReviewMutationOutcome =
     }
   | {
       readonly status: 'updated'
-      readonly operation: 'approved' | 'dismissed' | 'private_memory_cleared'
+      readonly operation: 'approved' | 'still_pending' | 'dismissed' | 'private_memory_cleared'
       readonly changed: boolean
       readonly projection: ChatWorkspaceReviewProjection
     }
@@ -450,7 +452,8 @@ export function createChatWorkspaceReviewRuntime(
       } as const
       return Object.freeze({ status: 'capacity_reached', kind: kind[error.collection] })
     }
-    return saveMutation(current, next, 'approved', options)
+    const stillPending = next.pendingWritebacks.some((pending) => pending.id === target.id)
+    return saveMutation(current, next, stillPending ? 'still_pending' : 'approved', options)
   }
 
   async function dismissPendingWriteback(
@@ -590,6 +593,10 @@ function buildPendingCounts(pending: TavernPendingWriteback): ChatWorkspacePendi
     characterCount,
     lorebookCount,
     relationshipMemoryCandidateCount,
+    duplicateRelationshipMemoryCandidateCount: pending.relationshipMemoryCandidates
+      .filter((candidate) => candidate.reviewStatus === 'duplicate').length,
+    conflictingRelationshipMemoryCandidateCount: pending.relationshipMemoryCandidates
+      .filter((candidate) => candidate.reviewStatus === 'conflict').length,
     privateRelationshipMemoryCandidateCount,
     persistablePrivateRelationshipMemoryCandidateCount,
     sceneCount,

@@ -1336,6 +1336,7 @@
     "workspaceReviewClearConfirmDescription": "Confirmed and pending private memory will be removed from this workspace. Visible workspace data stays unchanged.",
     "workspaceReviewStatusPending": "Pending",
     "workspaceReviewStatusAttention": "Needs attention",
+    "workspaceReviewStatusDuplicate": "Duplicate",
     "workspaceReviewStatusConflict": "Conflict",
     "workspaceReviewStatusBlocked": "Blocked",
     "workspaceReviewKindSummary": "Summary",

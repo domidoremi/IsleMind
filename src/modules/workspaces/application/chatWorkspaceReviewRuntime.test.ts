@@ -1,4 +1,5 @@
 import { normalizeTavernSnapshot } from '../domain/tavernSnapshotPolicy'
+import { applyTavernTurnWritebackProposal, buildTavernTurnWritebackProposal } from '../domain/tavernWritebackPolicy'
 import type { TavernSnapshot } from '../domain/tavernContracts'
 import { createChatWorkspaceReviewRuntime, type ChatWorkspaceReviewScopeCompareAndSwapInput } from './chatWorkspaceReviewRuntime'
 
@@ -52,4 +53,58 @@ it('still updates existing targets and rolls the narrative history at capacity',
   expect(next.narrativeSummaries).toHaveLength(48)
   expect(next.narrativeSummaries[0]?.id).toBe('new-turn')
   expect(next.narrativeSummaries.some(item => item.id === 't0')).toBe(false)
+})
+
+it.each([
+  ['duplicate', 'I prefer tea.', 'I prefer tea.', 'lin'],
+  ['conflict', 'I prefer fast scene changes.', 'I prefer slow scene changes.', 'lin'],
+  ['new', 'I prefer tea.', 'I prefer tea.', 'mei'],
+] as const)('rechecks queued memory against the latest approved state: %s', async (status, first, second, characterId) => {
+  let snapshot = normalizeTavernSnapshot({ characters: [{ id: 'lin', name: 'Lin' }, { id: 'mei', name: 'Mei' }] }, 100)
+  const queue = (userInput: string, character: string, now: number) => {
+    const proposal = buildTavernTurnWritebackProposal(snapshot, {
+      characterIds: [character], userInput, assistantOutput: 'Okay.', assistantMessageId: 'reply-' + now,
+    }, now)
+    expect(proposal.relationshipMemoryCandidates).toMatchObject([{ characterId: character, reviewStatus: 'new' }])
+    snapshot = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, now).snapshot
+    return snapshot.pendingWritebacks.find(item => item.sourceAssistantMessageId === 'reply-' + now)!
+  }
+  const earlier = queue(first, 'lin', 101)
+  const later = queue(second, characterId, 102)
+  let revision = 1
+  const runtime = createChatWorkspaceReviewRuntime({ now: () => 200 + revision, scopePort: {
+    loadActiveScope: async conversationId => ({ status: 'ready', conversationId, workspaceId: 'workspace', repositoryRevision: revision, snapshot }),
+    loadLinkedScope: jest.fn(),
+    compareAndSwap: async input => {
+      expect(input.expectedRepositoryRevision).toBe(revision)
+      snapshot = JSON.parse(JSON.stringify(input.snapshot))
+      return { status: 'applied', conversationId: input.conversationId, workspaceId: input.workspaceId, repositoryRevision: ++revision, snapshot }
+    },
+  } })
+  const approveItem = (id: string) => runtime.approvePendingWriteback({
+    conversationId: 'chat', expected: { workspaceId: 'workspace', revision }, pendingWritebackId: id,
+  }, { signal: new AbortController().signal })
+  expect(await approveItem(earlier.id)).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  const saved = snapshot.relationshipMemories[0]!
+  expect(saved).toMatchObject({ id: earlier.relationshipMemoryCandidates[0]!.id, characterId: 'lin' })
+  const result = await approveItem(later.id)
+  if (status === 'new') {
+    expect(result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+    expect(snapshot.relationshipMemories.map(memory => memory.characterId).sort()).toEqual(['lin', 'mei'])
+    expect(snapshot.pendingWritebacks).toHaveLength(0)
+    return
+  }
+  expect(snapshot.relationshipMemories).toEqual([saved])
+  expect(snapshot.pendingWritebacks).toMatchObject([{ id: later.id, evidence: later.evidence }])
+  expect(snapshot.pendingWritebacks[0]!.relationshipMemoryCandidates).toEqual([
+    { ...later.relationshipMemoryCandidates[0], reviewStatus: status, relatedMemoryId: saved.id },
+  ])
+  expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: true,
+    projection: { pendingWritebacks: [{ counts: {
+      duplicateRelationshipMemoryCandidateCount: status === 'duplicate' ? 1 : 0,
+      conflictingRelationshipMemoryCandidateCount: status === 'conflict' ? 1 : 0,
+    } }] },
+  })
+  expect(await approveItem(later.id)).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+  expect(revision).toBe(3)
 })

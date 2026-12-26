@@ -1329,6 +1329,7 @@
     "workspaceReviewClearConfirmDescription": "このワークスペースの保存済みおよび確認待ちの非公開メモリを削除します。公開データは変わりません。",
     "workspaceReviewStatusPending": "確認待ち",
     "workspaceReviewStatusAttention": "要確認",
+    "workspaceReviewStatusDuplicate": "重複",
     "workspaceReviewStatusConflict": "競合",
     "workspaceReviewStatusBlocked": "ブロック",
     "workspaceReviewKindSummary": "要約",
