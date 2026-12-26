@@ -16,6 +16,7 @@ const global = globalThis as typeof globalThis & Record<string, any>
 const started = performance.now()
 const commandFile = new File(Paths.document, 'stage9-command.json')
 const resultFile = new File(Paths.document, 'stage9-result.json')
+const measurementFile = new File(Paths.document, 'stage9-measurement.json')
 const statusFile = new File(Paths.document, 'stage9-status.json')
 const checkpointFile = new File(Paths.document, 'stage9-checkpoint.json')
 const releaseFile = new File(Paths.document, 'stage9-release.json')
@@ -146,10 +147,22 @@ function requireForegroundStartup(operation = 'Usage') {
 }
 type WarmStart = {
   commandId: string; sampleId: string; startup: StartupReference; armedAtMs: number
+  history?: StartupHistory
   initialEvents: number; timer: ReturnType<typeof setTimeout>
 }
+function requireWarmHistory(expected: Input) {
+  const startup = startupRoot?.history
+  assert(startup && expected && startup.conversationId === expected.conversationId && startup.activeMessages === expected.activeMessages
+    && startup.historyRows === expected.historyRows, 'Warm start needs the requested history at startup')
+  const { captureStartupHistory } = require('./native-history-fixture') as typeof import('./native-history-fixture')
+  const { useChatStore } = require('../src/store/chatStore') as typeof import('../src/store/chatStore')
+  const current = captureStartupHistory(useChatStore.getState())
+  assert(current && current.conversationId === startup.conversationId && current.activeMessages === startup.activeMessages,
+    'Warm start lost its active history')
+  return startup
+}
 let warmStart: WarmStart | undefined, warmSequence = 0
-function finishWarmStart(sample: WarmStart, result: { error: string } | { presented: Input }) {
+function finishWarmStart(sample: WarmStart, result: { error: string } | { presented: Input; history?: StartupHistory }) {
   if (warmStart !== sample) return
   warmStart = undefined
   clearTimeout(sample.timer)
@@ -179,11 +192,12 @@ async function presentWarmStart(sample: WarmStart) {
       && reply.uptimeMs - reply.activityElapsedMs <= startup.uptimeMs
       && Number.isSafeInteger(reply.memorySampleIntervalMs) && reply.memorySampleIntervalMs > 0, 'Invalid warm resume timing')
     checkMemorySamples(reply.memorySamples, startup.clock, reply.resumeUptimeMs, reply.uptimeMs, 'warm start')
+    if (sample.history) requireWarmHistory(sample.history)
   } catch (error) {
     finishWarmStart(sample, { error: String(error) })
     return
   }
-  finishWarmStart(sample, { presented: reply })
+  finishWarmStart(sample, { presented: reply, history: sample.history })
 }
 async function armWarmStart(input: Input) {
   assert(native.mode === 'app' && native.packageName === 'com.islemind.stage9' && native.runId !== 'manual',
@@ -191,6 +205,7 @@ async function armWarmStart(input: Input) {
   const startup = requireForegroundStartup('Warm start'), root = startupRoot
   assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'Invalid warm sample ID')
   assert(!usageCommandActive && !warmStart, 'A measurement is already active')
+  const history = input.history === undefined ? undefined : requireWarmHistory(input.history)
   const sampleId = input.sampleId, commandId = 'warm-' + sampleId + '-' + ++warmSequence
   const before = lifecycle.slice()
   assert(before[before.length - 1]?.state === 'active', 'Expected a foreground event before arming')
@@ -204,7 +219,7 @@ async function armWarmStart(input: Input) {
     assert(requireForegroundStartup('Warm start') === startup && root === startupRoot && lifecycle.length === before.length
       && armed?.commandId === commandId && armed.pid === startup.pid && Number.isSafeInteger(armed.armedAtMs)
       && armed.armedAtMs >= startup.uptimeMs, 'Warm start changed during preparation')
-    const sample: WarmStart = { commandId, sampleId, startup, initialEvents: before.length, armedAtMs: armed.armedAtMs,
+    const sample: WarmStart = { commandId, sampleId, startup, history, initialEvents: before.length, armedAtMs: armed.armedAtMs,
       timer: setTimeout(() => finishWarmStart(sample, { error: 'Warm start timed out' }), 30000) }
     warmStart = sample
     return { runId: startup.runId, sampleId, commandId, armedAtMs: armed.armedAtMs, startupReference: startup, lifecycle: before }
@@ -859,6 +874,12 @@ async function command(name: string, input: Input) {
     default: throw new Error(`Unknown offline qualification command: ${name}`)
   }
 }
+async function replyToCommand({ id, name, args, measurement }: Input) {
+  // Keep the cold receipt available for a following Usage batch in this launch.
+  const file = measurement === true ? measurementFile : resultFile
+  try { save(file, { id, name, value: await command(name, args ?? {}) }) }
+  catch (error) { save(file, { id, name, error: String(error), stack: error instanceof Error ? error.stack : undefined }) }
+}
 async function loop() {
   let previous = ''
   save(statusFile, { state: 'ready', runId: native.runId, mode: native.mode, processStartUptimeMs: native.processStartUptimeMs,
@@ -869,8 +890,7 @@ async function loop() {
       try { input = JSON.parse(await commandFile.text()) } catch { /* Atomic host rename normally prevents partial input. */ }
       if (input && input.id !== previous && input.runId === native.runId) {
         previous = input.id
-        try { save(resultFile, { id: input.id, name: input.name, value: await command(input.name, input.args ?? {}) }) }
-        catch (error) { save(resultFile, { id: input.id, name: input.name, error: String(error), stack: error instanceof Error ? error.stack : undefined }) }
+        await replyToCommand(input)
       }
     }
     await sleep(150)

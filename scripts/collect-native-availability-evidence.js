@@ -152,8 +152,11 @@ async function launch(mode = 'bench') {
 }
 async function command(name, args = {}, timeout = 180000) {
   const id = crypto.randomUUID()
-  write('stage9-command.json', JSON.stringify({ id, runId, name, args }))
-  const result = await until(() => { const value = read('stage9-result.json'); return value?.id === id && value }, name, timeout)
+  const measurement = name === 'history-fixture-inspect' || name === 'warm-start-arm'
+  const resultFile = measurement ? 'stage9-measurement.json' : 'stage9-result.json'
+  write('stage9-command.json', JSON.stringify({ id, runId, name, args, measurement }))
+  const result = await until(() => { const value = read(resultFile); return value?.id === id && value }, name, timeout)
+  assert.equal(result.name, name, 'Command receipt name changed')
   assert(!result.error, `${name}: ${result.error}\n${result.stack || ''}`)
   return result.value
 }
@@ -487,11 +490,15 @@ async function lifecycleQualification() {
 
 async function main() {
   const mode = option('--mode', 'inspect')
+  const history = cli.includes('--history-fixture') || cli.includes('--history-messages')
+    ? { fixtureId: option('--history-fixture'), expectedMessages: Number(option('--history-messages')) } : undefined
+  if (history) assert(mode === 'cold-start' || mode === 'warm-start', 'History inspection requires a startup measurement')
   if (mode === 'cold-start') {
     const { collectColdStartup } = require('./native-startup-measurement')
     environment()
     installedIdentity()
-    const result = await collectColdStartup({ runId: crypto.randomUUID(), shell, waitForStartup,
+    runId = crypto.randomUUID()
+    const result = await collectColdStartup({ runId, shell, waitForStartup, history, command,
       record: raw => save('cold-start-receipt.json', raw) })
     save('cold-start-summary.json', result)
     return
@@ -502,7 +509,7 @@ async function main() {
     installedIdentity()
     const status = read('stage9-status.json')
     runId = status?.runId
-    const result = await collectWarmStartup({ status, shell, command,
+    const result = await collectWarmStartup({ status, shell, command, history,
       waitForWarmStartup(id, sampleId, timeout) {
         return until(() => { const value = read('stage9-warm-start.json'); return value?.runId === id
           && value.sampleId === sampleId && value }, 'manual offline background/foreground presentation', timeout)

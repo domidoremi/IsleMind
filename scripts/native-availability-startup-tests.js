@@ -127,14 +127,15 @@ async function hydratedHistory() {
   const seeded = await bench.history('seed')
   assert.equal(seeded.state, 'seeded')
   const app = historyFixture('app', bench.data), [record] = app.data.rows
-  app.native.runId = 'synthetic-history-launch'
+  app.native.startupPssRequested = true
   app.data.selected = record.id
   app.data.reads = 0
   const chat = { currentId: record.id, hasLoadedHistoryPage: true, historyRows: [{ id: record.id }],
     draftConversationIds: new Set(), conversations: [structuredClone(record)] }
+  app.imports['../src/store/chatStore'] = { useChatStore: { getState: () => chat } }
   bootstrapHistory(app, chat)
   const dispose = app.context.__stage9AppReady(ready)
-  app.presentations.shift().resolve(rendered)
+  app.presentations.shift().resolve(sampled)
   await flush()
   return { app, bench, chat, dispose }
 }
@@ -368,7 +369,7 @@ async function coldReceipt(reply = sampled, requested = true) {
 
 function coldHost(receipt, options = {}) {
   const commands = [], raw = []
-  const collect = () => collectColdStartup({ runId: 'synthetic-startup',
+  const collect = () => collectColdStartup({ runId: 'synthetic-startup', history: options.history, command: options.command,
     shell(cmd) {
       commands.push(cmd)
       switch (cmd) {
@@ -385,6 +386,105 @@ function coldHost(receipt, options = {}) {
   })
   return { commands, raw, collect }
 }
+
+// Run just the host command envelope against the actual entry in memory. No
+// collector startup, device, filesystem access or Android process is involved.
+function measurementCommand(app) {
+  const source = fs.readFileSync(path.join(root, 'scripts/collect-native-availability-evidence.js'), 'utf8')
+  const envelope = source.slice(source.indexOf('async function command('), source.indexOf('function send('))
+  let pending, sequence = 0
+  const command = new Function('assert', 'crypto', 'runId', 'write', 'read', 'until', 'return ' + envelope)(
+    assert, { randomUUID: () => 'command-' + ++sequence }, app.native.runId,
+    (file, payload) => {
+      assert.equal(file, 'stage9-command.json')
+      app.context.request = JSON.parse(payload)
+      assert.equal(app.context.request.runId, app.native.runId)
+      pending = vm.runInContext('replyToCommand(request)', app.context)
+    },
+    file => app.writes.findLast(item => item.uri.endsWith('/' + file))?.value,
+    async read => { await pending; return read() },
+  )
+  return command
+}
+
+function warmHistoryHost(app, options = {}) {
+  const raw = [], command = measurementCommand(app)
+  const collect = () => collectWarmStartup({ history: historyInput, command,
+    status: { state: 'ready', mode: 'app', hermes: true, dev: false, runId: app.native.runId,
+      processStartUptimeMs: app.native.processStartUptimeMs, package: app.native.packageName },
+    shell(text) {
+      if (text === 'run-as com.islemind.stage9 pwd') return '/data/user/0/com.islemind.stage9'
+      if (text === 'pidof com.islemind.stage9') return '42'
+      if (text === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+      throw new Error('Unexpected warm command ' + text)
+    },
+    record(value) { raw.push(value) },
+    prompt() { app.transition('background'); options.onHidden?.(); app.transition('active') },
+    async waitForWarmStartup() {
+      app.presentations.shift().resolve(resumed)
+      await flush()
+      return { ...app.warmReceipts().at(-1), ...options.reply }
+    },
+  })
+  return { collect, raw }
+}
+
+test('cold and warm measurements use only checked history, retaining the original startup receipt for Usage', async () => {
+  const { app } = await hydratedHistory()
+  const initial = app.receipts()[0]
+  const cold = coldHost(initial, { history: historyInput, command: measurementCommand(app) })
+  const first = await cold.collect()
+  assert.equal(first.latencyMs, 30)
+  const warm = warmHistoryHost(app)
+  const second = await warm.collect()
+  assert.equal(second.latencyMs, 25)
+  for (const [host, result] of [[cold, first], [warm, second]]) {
+    assert.equal(result.nativeQualified, false)
+    assert.deepEqual(result.sample.workload, { historyMessages: 3 })
+    assert.equal(host.raw.at(-1).history.startupReference.uptimeMs, initial.value.uptimeMs)
+    assert.doesNotMatch(JSON.stringify(host.raw), /Offline sample|messages\":|conversations/)
+  }
+  assert.deepEqual(app.receipts(), [initial])
+})
+
+test('invalid or incomplete history options cannot launch or request a storage command', async () => {
+  for (const history of [{}, { ...historyInput, fixtureId: 'bad' }, { ...historyInput, expectedMessages: 10001 },
+    { ...historyInput, expectedMessages: 0 }, { ...historyInput, expectedMessages: 0.5 }]) {
+    const host = coldHost(null, { history, command: assert.fail })
+    await assert.rejects(host.collect(), /Startup history requires/)
+    assert.deepEqual(host.commands, [])
+  }
+})
+
+test('a count declaration or an inspection from another launch, process or root cannot fill the history workload', async () => {
+  const { app } = await hydratedHistory(), initial = app.receipts()[0]
+  const verified = await measurementCommand(app)('history-fixture-inspect', historyInput)
+  for (const change of [{ schema: 'old' }, { state: 'seeded' }, { nativeQualified: true }, { fixtureId: 'a'.repeat(32) },
+    { expectedMessages: 4 }, { activeMessages: 2 }, { historyMessages: 10 }, { historyRows: 2 }, { conversationId: 'other' },
+    { runId: 'other' }, { processStartUptimeMs: 71 }, { startupReference: undefined },
+    ...[{ pid: 43 }, { clock: 'other' }, { uptimeMs: 101 }, { runId: 'old' }, { processStartUptimeMs: 69 }, { fontsLoaded: false }]
+      .map(patch => ({ startupReference: { ...verified.startupReference, ...patch } }))]) {
+    const host = coldHost(initial, { history: historyInput, command: async () => ({ ...verified, ...change }) })
+    await assert.rejects(host.collect(), /History inspection/)
+    assert.equal(host.raw.at(-1).history, undefined)
+  }
+  const options = { history: historyInput, command: async () => { options.pid = '44'; return verified } }
+  await assert.rejects(coldHost(initial, options).collect(), /Process changed/)
+})
+
+test('warm measurements require the same hydrated history before arming and after resume', async () => {
+  for (const stage of ['before', 'during', 'receipt']) {
+    const { app, chat } = await hydratedHistory()
+    const change = () => { chat.conversations[0].messages.pop() }
+    if (stage === 'before') change()
+    const host = warmHistoryHost(app, { onHidden: stage === 'during' ? change : undefined,
+      reply: stage === 'receipt' ? { history: undefined } : undefined })
+    await assert.rejects(host.collect(), /history/)
+    assert.equal(app.receipts().length, 1)
+    assert.equal(app.data.reads, 0)
+    assert.equal(app.timers.size, 0)
+  }
+})
 
 test('offline cold start uses process uptime, retaining the unsampled gap before the first PSS read', async () => {
   const receipt = await coldReceipt()
