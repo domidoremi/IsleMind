@@ -1,6 +1,6 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import { StyleSheet, View, useWindowDimensions } from 'react-native'
-import { ScrollView } from '@/components/ui/AppScrollView'
+import { FlatList } from '@/components/ui/AppScrollView'
 import { Modal } from '@/components/ui/AppModal'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
@@ -242,15 +242,16 @@ export function ChatWorkspaceReviewSheet({
                 </View>
 
                 {presentation.writebacks.length > 0 ? (
-                  <ScrollView
+                  <FlatList
+                    testID="chat-workspace-review-list"
                     accessibilityRole="list"
-                    style={{ maxHeight: listMaxHeight }}
-                    contentContainerStyle={styles.listContent}
+                    accessibilityLabel={labels.pendingListTitle}
+                    data={presentation.writebacks}
+                    keyExtractor={writeback => writeback.id}
+                    style={{ maxHeight: listMaxHeight, flexGrow: 0 }}
                     showsVerticalScrollIndicator={presentation.writebacks.length > 4}
-                  >
-                    {presentation.writebacks.map((writeback, index) => (
+                    renderItem={({ item: writeback, index }) => (
                       <ReviewWritebackRow
-                        key={`${writeback.id}:${index}`}
                         writeback={writeback}
                         position={index + 1}
                         total={presentation.pendingWritebackCount}
@@ -262,8 +263,8 @@ export function ChatWorkspaceReviewSheet({
                         onApprove={() => requestApproval(writeback)}
                         onDismiss={() => onRequestConfirmation({ kind: 'dismiss-writeback', writebackId: writeback.id })}
                       />
-                    ))}
-                  </ScrollView>
+                    )}
+                  />
                 ) : (
                   <View style={styles.emptyState}>
                     <AppIcon name="check" color={colors.ui.tone.success.foreground} size={18} strokeWidth={appIconStroke.strong} />
@@ -373,14 +374,6 @@ function ReviewWritebackRow({
 
   return (
     <View
-      accessible
-      accessibilityLabel={labels.formatWritebackAccessibilityLabel({
-        position,
-        total,
-        status: writeback.status,
-        reviewUnitCount: writeback.reviewUnitCount,
-        kindCounts: writeback.kindCounts,
-      })}
       style={[
         styles.writebackRow,
         compact && styles.writebackRowCompact,
@@ -388,7 +381,17 @@ function ReviewWritebackRow({
       ]}
       testID={`chat-workspace-review-row-${position}`}
     >
-      <View style={styles.writebackCopy}>
+      <View
+        style={!compact && styles.writebackCopy}
+        accessible
+        accessibilityLabel={labels.formatWritebackAccessibilityLabel({
+          position,
+          total,
+          status: writeback.status,
+          reviewUnitCount: writeback.reviewUnitCount,
+          kindCounts: writeback.kindCounts,
+        })}
+      >
         <View style={styles.writebackHeading}>
           <Text numberOfLines={1} style={[styles.writebackPosition, { color: colors.text }]}>
             {labels.formatWritebackPosition(position, total)}
@@ -584,6 +587,7 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   body: {
+    flexShrink: 1,
     paddingHorizontal: 14,
     paddingTop: 10,
     gap: 10,
@@ -651,9 +655,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  listContent: {
-    flexGrow: 0,
   },
   sectionTitle: {
     flex: 1,
