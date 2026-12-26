@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.393",
-  "sourceAndroidVersionCode": 518,
-  "includedThroughCommit": "1f98c9b30917e3f0f9af8fef28989a8d383a2372",
+  "sourceVersion": "1.1.394",
+  "sourceAndroidVersionCode": 519,
+  "includedThroughCommit": "7dda8564a1c77920a85ea1e1bfe7afe0699d67a1",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.392",
-    "previousVersionCommit": "3b7bb66d1c95f390e4f5fd1cbef32e03ef282f92",
-    "previousIncludedThroughCommit": "a714a875c789e8f6f71a6f7b815c81339284c7a8",
+    "previousVersion": "1.1.393",
+    "previousVersionCommit": "b5e13daf8cde5e7e0bea7f0040b4792b49ad9d28",
+    "previousIncludedThroughCommit": "1f98c9b30917e3f0f9af8fef28989a8d383a2372",
     "verifiedLatestPushes": [
-      "b90a4932ca28ec4ce1f1635ff9ece113fd196a77",
-      "6e32717aa5fdaa0cad9066ed38404bc482397bfb",
-      "1f98c9b30917e3f0f9af8fef28989a8d383a2372"
+      "12f2d91b1e9a1e9fcb2abb6077096dd0e214f3b6",
+      "7dda8564a1c77920a85ea1e1bfe7afe0699d67a1"
     ],
-    "checkpointReason": "附件读取完成前可误发不含所选文件的消息，退后台时同批未执行的定时任务也可能一直占用到超时。修前复现 3 个附件选择失败用例，修后输入框相关 Jest 399 项、调度相关 Jest 116 项通过。同步语音入口的共享禁用条件检查；类型、架构及聊天能力与会话兼容检查通过。Android 启动与用量采样验收的 156 项离线测试通过。Android 真机选择文件、前后台切换、读屏和真实模型还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "同一角色的待审记忆先后获批时可能重复保存或引入冲突，已标记的记忆仍会显示无效的批准入口。修前复现 2 个重复或冲突写入和 3 个界面失败用例；修后含审核、私密确认、存储与定时任务续租后退后台在内的 187 项 Jest 测试、酒馆核心与聊天兼容、运行上下文、类型和架构检查通过。真机读屏、前后台切换和真实模型还没验证。仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-27",
