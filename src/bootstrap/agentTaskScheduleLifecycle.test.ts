@@ -367,6 +367,40 @@ test('a reset work failure preserves the error and invalidates even an in-scope 
   expect(f.driver.start).toHaveBeenCalledTimes(2)
 })
 
+test('a successful retry honors the latest foreground intent only after all reset work succeeds', async () => {
+  const f = fixture(), failure = new Error('partial clear')
+  await f.lifecycle.start(true)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(f.lifecycle.withSuspended(async () => { throw failure })).rejects.toBe(failure)
+    await f.lifecycle.setForeground(true)
+    await f.lifecycle.refresh()
+    expect(f.lifecycle.hasFailedReset()).toBe(true)
+    expect(f.driver.start).toHaveBeenCalledTimes(1)
+  }
+  await f.lifecycle.withSuspended(async () => {
+    await f.lifecycle.setForeground(false)
+    expect(f.lifecycle.isActive()).toBe(false)
+    expect(f.lifecycle.hasFailedReset()).toBe(true)
+  })
+  expect(f.lifecycle.isActive()).toBe(true)
+  expect(f.lifecycle.isForeground()).toBe(false)
+  expect(f.driver.start.mock.calls).toEqual([[true], [false]])
+})
+
+test.each(['absent', 'stopped'] as const)('a successful reset retry cannot revive an %s owner', async ownership => {
+  const f = fixture(), failure = new Error('partial clear')
+  if (ownership === 'stopped') await f.lifecycle.start(true)
+  await expect(f.lifecycle.withSuspended(async () => {
+    if (ownership === 'stopped') f.lifecycle.stop()
+    throw failure
+  })).rejects.toBe(failure)
+  await f.lifecycle.withSuspended(async () => {})
+  await f.lifecycle.setForeground(true)
+  expect(f.lifecycle.hasFailedReset()).toBe(false)
+  expect(f.lifecycle.isActive()).toBe(false)
+  expect(f.driver.start).toHaveBeenCalledTimes(ownership === 'stopped' ? 1 : 0)
+})
+
 test('synchronous reset errors release the mutation gate and remain fail-closed', async () => {
   const f = fixture(), error = new Error('reset threw')
   await f.lifecycle.start(true)

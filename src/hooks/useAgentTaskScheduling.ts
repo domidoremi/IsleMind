@@ -11,6 +11,7 @@ export function useAgentTaskScheduling(ready: boolean): void {
     let disposed = false
     let foreground = AppState.currentState === 'active'
     let runtime: AgentTaskScheduling | undefined
+    let stopWaitingForReset: (() => void) | undefined
     let starting = false
     const report = (error: unknown) => {
       if (!disposed) reportAgentTaskScheduleFailure(error)
@@ -24,7 +25,17 @@ export function useAgentTaskScheduling(ready: boolean): void {
           if (disposed) return
           runtime = module.agentTaskScheduling
           // Settings can load this same owner for a reset before the root attaches.
-          if (runtime.hasFailedReset()) return
+          if (runtime.hasFailedReset()) {
+            // A late root has no driver to re-arm. Wait for the complete reset's
+            // publication, ignoring ordinary edits and failed retries.
+            stopWaitingForReset = runtime.subscribe(() => {
+              if (disposed || !stopWaitingForReset || runtime?.hasFailedReset()) return
+              stopWaitingForReset()
+              stopWaitingForReset = undefined
+              void startRuntime()
+            })
+            return
+          }
         }
         await runtime.start(foreground)
       } catch (error) { report(error) }
@@ -42,6 +53,7 @@ export function useAgentTaskScheduling(ready: boolean): void {
     return () => {
       disposed = true
       subscription.remove()
+      stopWaitingForReset?.()
       runtime?.stop()
     }
   }, [ready])

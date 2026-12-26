@@ -35,14 +35,17 @@ export function createAgentTaskScheduleLifecycle(
 ): AgentTaskScheduleLifecycle {
   let driver: AgentTaskScheduleDriver | undefined
   let initialization: Promise<AgentTaskScheduleDriver> | undefined
-  let status: 'inactive' | 'active' | 'start-failed' | 'reset-failed' = 'inactive'
+  let status: 'inactive' | 'active' | 'start-failed' = 'inactive'
+  // Failed clears fence admission without discarding the mounted root's intent.
+  // Only a successful retry or an explicit owner change can lift the fence.
+  let resetFailed = false
   let foreground = false
   let generation = 0
   let suspended = false
   const mutations = new Set<Promise<unknown>>()
 
   const state: AgentTaskScheduleLifecycleState = {
-    isActive: () => status === 'active' && !suspended,
+    isActive: () => status === 'active' && !suspended && !resetFailed,
     isForeground: () => state.isActive() && foreground,
   }
 
@@ -93,6 +96,7 @@ export function createAgentTaskScheduleLifecycle(
 
   async function start(value: boolean): Promise<void> {
     status = 'active'
+    resetFailed = false
     foreground = value
     const owner = ++generation
     if (suspended) return
@@ -113,6 +117,7 @@ export function createAgentTaskScheduleLifecycle(
 
   function stop(): void {
     status = 'inactive'
+    resetFailed = false
     generation += 1
     if (!suspended) driver?.stop()
   }
@@ -148,8 +153,8 @@ export function createAgentTaskScheduleLifecycle(
       return value
     } finally {
       suspended = false
+      resetFailed = !succeeded
       if (!succeeded) {
-        status = 'reset-failed'
         generation += 1
       } else if (status === 'active') {
         try { await arm(generation) }
@@ -158,8 +163,8 @@ export function createAgentTaskScheduleLifecycle(
     }
   }
 
-  return { ...state, shouldRetryStart: () => status === 'start-failed' && !suspended,
-    hasFailedReset: () => status === 'reset-failed',
+  return { ...state, shouldRetryStart: () => status === 'start-failed' && !suspended && !resetFailed,
+    hasFailedReset: () => resetFailed,
     hasFailedObservation: () => state.isForeground() && driver?.getSnapshot().phase === 'failed',
     start, setForeground, refresh, stop, withSuspended, trackMutation }
 }
