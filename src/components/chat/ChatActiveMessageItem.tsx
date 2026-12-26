@@ -26,7 +26,10 @@ import { contentReporting } from '@/bootstrap/contentReporting'
 import { MessageBubble } from './MessageBubble'
 import { AnswerVersionNavigator } from './AnswerVersionNavigator'
 import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
-import { conversationAnswerGroups, selectConversationBranchMessages, type ConversationAnswerGroup } from '@/modules/conversations'
+import {
+  assertReplyAttachmentsAvailable, ConversationAttachmentUnavailableError,
+  conversationAnswerGroups, selectConversationBranchMessages, type ConversationAnswerGroup,
+} from '@/modules/conversations'
 import { resolveMessageProviderIdentity } from './messageProviderIdentity'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import {
@@ -160,15 +163,17 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
 
   async function confirmRegenerate({ signal, isCurrent }: MessageAction) {
     // An edit or failed version save can change the last answer without leaving the chat.
-    const stillSelected = () => {
+    const selectedConversation = () => {
       const current = useChatStore.getState().conversations.find(item => item.id === conversationId)
-      return current && conversationAnswerGroups(current).at(-1)?.selected === message
+      return current && conversationAnswerGroups(current).at(-1)?.selected === message ? current : undefined
     }
-    if (!stillSelected()) return
+    const current = selectedConversation()
+    if (!current) return
+    assertReplyAttachmentsAvailable(current.messages)
     const target = new AbortController()
     const promptSignal = AbortSignal.any([signal, target.signal])
     const unsubscribe = useChatStore.subscribe((state, previous) => {
-      if (state.conversations !== previous.conversations && !stillSelected()) target.abort()
+      if (state.conversations !== previous.conversations && !selectedConversation()) target.abort()
     })
     promptSignal.addEventListener('abort', unsubscribe, { once: true })
     try {
@@ -180,7 +185,10 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         tone: 'amber',
         signal: promptSignal,
       })
-      if (!confirmed || promptSignal.aborted || !isCurrent() || !stillSelected()) return
+      if (!confirmed || promptSignal.aborted || !isCurrent()) return
+      const latest = selectedConversation()
+      if (!latest) return
+      assertReplyAttachmentsAvailable(latest.messages)
     } finally {
       target.abort()
     }
@@ -203,6 +211,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     if (!current) return
     const latest = conversationAnswerGroups(current).at(-1)
     if (latest?.messages.includes(item)) {
+      assertReplyAttachmentsAvailable(current.messages)
       await retryConversationMessage(conversationId, item.id)
       return
     }
@@ -217,6 +226,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   async function confirmBranch(item: Message, action: MessageAction, retry = false) {
     const prefix = branchMessages(item)
     if (!prefix || prefix.at(-1) !== item) return
+    if (retry) assertReplyAttachmentsAvailable(prefix)
     const title = retry ? t('answerVersions.branchRetry') : t('messageBubble.branchChat')
     const confirmed = await dialog.confirm({
       title,
@@ -247,8 +257,11 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     const signal = getMessageActionSignal()
     const action = { signal, isCurrent: captureConversationFeedbackGuard(conversationId, signal) }
     if (!action.isCurrent()) return
-    void run(action).catch(() => {
-      if (action.isCurrent()) onFailure()
+    void run(action).catch(error => {
+      if (!action.isCurrent()) return
+      if (error instanceof ConversationAttachmentUnavailableError) {
+        dialog.toast({ title: t('chat.attachmentUnavailable'), message: t('chat.composerTemporaryAttachments'), tone: 'amber' })
+      } else onFailure()
     })
   }
 

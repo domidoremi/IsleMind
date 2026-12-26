@@ -309,6 +309,20 @@ it.each(['running', 'awaiting-confirmation'] as const)('does not orphan or pause
   expect(fx.ports.finishCancelledTask).not.toHaveBeenCalled()
 })
 
+it.each(['retry', 'regenerate'] as const)('rejects %s with an unavailable file before stopping a pending response', async kind => {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  conversation.messages.unshift({ id: 'question', role: 'user', content: 'Read this', status: 'done', timestamp: 1,
+    attachments: [{ id: 'photo', type: 'image', name: 'photo.png', mimeType: 'image/png', size: 4, uri: 'https://example.test/photo.png' }] })
+  const operation = kind === 'retry' ? fx.controller.retry(conversation.id, fx.message.id)
+    : fx.controller.regenerateLastAssistant(conversation.id)
+  await expect(operation).rejects.toThrow('conversation_attachment_unavailable')
+  expect(fx.ports.getLatestResponseRun).not.toHaveBeenCalled()
+  expect(fx.ports.cancelResponseRun).not.toHaveBeenCalled()
+  expect(fx.ports.startAssistantReplyAfterHistoryProjection).not.toHaveBeenCalled()
+  expect(fx.message.status).toBe('streaming')
+})
+
 it('retries without deleting any answer, and coalesces concurrent restart requests', async () => {
   const fx = fixture()
   const conversation = fx.ports.getConversation('owned-conversation')!

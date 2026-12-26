@@ -4,7 +4,7 @@ import { regenerateLastConversationAssistant, retryConversationMessage, resumePa
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { speakText } from '@/services/speech'
-import type { Conversation } from '@/types/chatContracts'
+import type { Attachment, Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 import { continueChatAgentWorkflow, continueChatMessageWorkArtifact, prepareAndroidUndoDraft } from './chatMessageBubbleActions'
 
@@ -27,7 +27,10 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: (state: o
 jest.mock('@/components/ui/ProviderBrandIcon', () => ({ resolveProviderBrand: () => undefined }))
 jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
 jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}) }))
-jest.mock('@/modules/conversations', () => jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'))
+jest.mock('@/modules/conversations', () => ({
+  ...jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'),
+  ...jest.requireActual('@/modules/conversations/application/conversationAttachmentPolicy'),
+}))
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({
   regenerateLastConversationAssistant: jest.fn(async () => {}), retryConversationMessage: jest.fn(async () => {}),
   resumePausedConversationMessage: jest.fn(), stopConversationMessage: jest.fn(),
@@ -530,8 +533,69 @@ it.each(confirmations.flatMap(input => (['page change', 'restore'] as const).map
   },
 )
 
+const missingPdf: Attachment = { id: 'pdf', type: 'pdf', name: 'Notes.pdf', mimeType: 'application/pdf', uri: '', size: 4 }
+const image: Attachment = { id: 'image', type: 'image', name: 'Photo.png', mimeType: 'image/png', uri: 'file:///photo.png', size: 3, base64: 'AQID' }
+
+it.each(['latest retry', 'branch retry', 'regenerate'] as const)('explains a missing attachment before %s without sending a partial request', async action => {
+  const { props } = fixture(action)
+  mockChatState.conversations[0].messages[0].attachments = [image, missingPdf]
+  const original = JSON.stringify(mockChatState)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: action === 'regenerate' ? action : 'branch retry' }))
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'chat.attachmentUnavailable', message: 'chat.composerTemporaryAttachments', tone: 'amber',
+    }))
+    expect(props.dialog.confirm).not.toHaveBeenCalled()
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
+    expect(retryConversationMessage).not.toHaveBeenCalled()
+    expect(branchConversationFromMessage).not.toHaveBeenCalled()
+    expect(router.push).not.toHaveBeenCalled()
+    expect(JSON.stringify(mockChatState)).toBe(original)
+  } finally { await view.unmount() }
+})
+
+it('keeps the current answer open when the file becomes unavailable during confirmation', async () => {
+  const { props } = fixture('regenerate')
+  const source = mockChatState.conversations[0]
+  source.messages[0].attachments = [image]
+  jest.mocked(props.dialog.confirm).mockImplementationOnce(async () => {
+    source.messages[0] = { ...source.messages[0], attachments: [{ ...image, base64: undefined, uri: '' }] }
+    return true
+  })
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'regenerate' }))
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'chat.attachmentUnavailable' }))
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
+    expect(mockUnsubscribe).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('allows retry with live files and saved text even if an earlier turn lost its temporary file', async () => {
+  const { props } = fixture('latest retry')
+  const { messages } = mockChatState.conversations[0]
+  messages[0].attachments = [image, {
+    id: 'text', type: 'text', name: 'Notes', mimeType: 'text/plain', uri: '', size: 5,
+    textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'doc', revision: 'r1', title: 'Notes', text: 'Saved', updatedAt: 1 },
+  }]
+  messages.unshift({ ...messages[0], id: 'earlier', attachments: [missingPdf] }, { ...props.message, id: 'previous-answer' })
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'branch retry' }))
+    expect(retryConversationMessage).toHaveBeenCalledWith('source', 'answer')
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it.each(actions)('runs a current %s confirmation against the intended conversation', async action => {
   const { props } = fixture(action)
+  // Branching alone sends nothing. Retrying a branch must ignore missing files after its endpoint.
+  if (action === 'branch') mockChatState.conversations[0].messages[0].attachments = [missingPdf]
+  if (action === 'branch retry') mockChatState.conversations[0].messages[2].attachments = [missingPdf]
   jest.mocked(props.dialog.confirm).mockResolvedValueOnce(true)
   if (action !== 'regenerate') jest.mocked(branchConversationFromMessage).mockImplementationOnce(() => {
     mockChatState.currentId = 'draft'

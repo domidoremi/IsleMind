@@ -1,4 +1,4 @@
-import { buildConversationTerminalUsage, getMessageResponseText, conversationAnswerGroups, selectConversationRequestMessages } from '@/modules/conversations'
+import { assertReplyAttachmentsAvailable, buildConversationTerminalUsage, getMessageResponseText, conversationAnswerGroups, selectConversationRequestMessages } from '@/modules/conversations'
 import type { Conversation, Message, MessageUsage } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import type { AssistantRun } from '@/modules/assistant-runtime'
@@ -245,6 +245,7 @@ export function createConversationControlController(
         throw new Error('conversation_retry_requires_branch')
       }
       if (!conversation.messages.some(message => message.role === 'user')) return
+      assertReplyAttachmentsAvailable(conversation.messages)
       await stop(conversationId)
       assertCanRestart()
       // The append owner rechecks this exact target after asynchronous stop.
