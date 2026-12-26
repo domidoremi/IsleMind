@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.389.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.390.md)
 
 ### What’s new in the source
 
+- After changing the system region, you can retry a Tavern workspace import or restore characters and conversation links from the original backup.
+- Once memory pressure eases, you can start an Agent task again in the foreground without restarting the app.
+- Manually resumed scheduled tasks stay within the tool permissions of the original request.
 - At the 24-draft limit, drafts from deleted conversations no longer cause a new draft to displace an unsent one.
 - You can clear conversations listed in history without opening them first and retry if clearing fails.
-- After you reschedule a task, the task list shows the latest plan’s result first, even if you moved the task to an earlier time.
-- If you stop regenerating a reply and then switch answers or delete the original, the conversation now reopens with your latest selection.
-- An earlier request no longer overwrites changes you make to the model, knowledge sources or output limit after stopping a reply.
 
 ## Documentation
 

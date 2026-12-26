@@ -17,23 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.389",
-  "sourceAndroidVersionCode": 514,
-  "includedThroughCommit": "5f6f9c9f1a50f5fea6b908b790f5361a0c4be2fa",
+  "sourceVersion": "1.1.390",
+  "sourceAndroidVersionCode": 515,
+  "includedThroughCommit": "2e3148cbb44a5953bf28bb3d14289299af1caa17",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.388",
-    "previousVersionCommit": "9772edb2d3e43ac81d1ae4f78ffd4116ed565307",
-    "previousIncludedThroughCommit": "9dc015ca85995d400adacb0831931fc9a8764416",
+    "previousVersion": "1.1.389",
+    "previousVersionCommit": "83482b3f519917d4396ec4d48eee16bb6b500674",
+    "previousIncludedThroughCommit": "5f6f9c9f1a50f5fea6b908b790f5361a0c4be2fa",
     "verifiedLatestPushes": [
-      "f9ddfb2acbb31fb4b35b09451a58d2055c7a29df",
-      "53125c3193a74be60ac06901c086d0dba8e3bc80",
-      "a52f48d8548458b7ed816006d9e254922f3027d2",
-      "19394b52b45050f461e17d6a2bc6cc5fb1a1c327",
-      "f421a2871538b8819364300500ec98299ed1ea08",
-      "5f6f9c9f1a50f5fea6b908b790f5361a0c4be2fa"
+      "6a7306ae7539836bf064243eee34ef4b85729505",
+      "eeb3b1ab41f098c34914427cf87917290bfde0e7",
+      "2e3148cbb44a5953bf28bb3d14289299af1caa17"
     ],
-    "checkpointReason": "草稿满额时，已删除会话的旧记录会挤掉仍可恢复的未发内容；单页历史尚未打开时也可能无法清空或在失败后重试。修前复现三条 SQLite 草稿丢失路径和清空按钮不可用，修后验证了同 ID 恢复、旧格式、跨页签、查询失败与写入并发。草稿与历史 Jest 787 项、宿主 SQLite 101 项、类型、架构及兼容检查通过。同步验证定时任务改期后的回执排序与迁移、重置（Jest 148 项、Bun SQLite 146 项），离线生命周期及可用性 165 项、暖启动采样契约 11 项通过。真机、实际跨浏览器页签和后台调度还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "酒馆备份在系统区域变化后可能误判损坏，导致导入无法重试、回滚受阻；内存压力解除后手动新建 Agent 任务也可能被持续拒绝。修前分别复现跨区域读回和手动准入失败，修后验证新旧备份、重开恢复、原始摘要、后续编辑保护，以及不可见、重置与自动调度不会解除限制。同步验证恢复定时任务沿用原请求工具范围。工作区、导入、工具和任务集成 Jest 403 项、手动调度与宿主 73 项、类型、架构契约及兼容检查通过。真机切换地区、Android 内存回调与实际后台调度还没验证。仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-27",
