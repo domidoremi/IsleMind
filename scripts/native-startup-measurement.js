@@ -59,7 +59,7 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   assert(armed?.runId === runId && armed.sampleId === sampleId
     && typeof armed.commandId === 'string' && armed.commandId.trim(), 'Missing current warm-start arm receipt')
   const startup = armed.startupReference
-  assert(startup?.runId === runId && startup.clock === 'android-uptime'
+  assert(startup?.runId === runId && startup.clock === 'android-uptime' && startup.fontsLoaded === true
     && Number.isSafeInteger(startup.pid) && startup.pid > 0
     && Number.isSafeInteger(startup.processStartUptimeMs) && startup.processStartUptimeMs >= 0
     && Number.isSafeInteger(startup.uptimeMs) && startup.uptimeMs >= startup.processStartUptimeMs,

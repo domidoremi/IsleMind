@@ -92,16 +92,29 @@ function instrumentQualificationStartupActivity(source) {
   ].join(newline))
 }
 
+// The production hook deliberately unblocks navigation on a font error. Expose
+// the outcome from that same useFonts call only in the disposable Android copy.
+function instrumentQualificationStartupFonts(source) {
+  const signature = 'export function useAppFontsReady(): boolean {'
+  const readiness = 'return loaded || Boolean(error)'
+  assert.equal(source.split(signature).length, 2, 'Qualification font hook signature changed')
+  assert.equal(source.split(readiness).length, 2, 'Qualification font readiness anchor changed')
+  return source.replace(signature, 'export function useAppFontsReady() {').replace(readiness,
+    'return { fontsReady: loaded || Boolean(error), fontsLoaded: loaded === true && !error }')
+}
+
 function instrumentQualificationStartupRoot(source) {
   const anchor = '  const appReady = boot.ready && fontsReady'
+  const fonts = '  const fontsReady = useAppFontsReady()'
   assert.equal(source.split(anchor).length, 2, 'Qualification root readiness anchor changed')
   assert(!source.includes('__stage9AppReady'), 'Qualification root must start from uninstrumented source')
+  assert.equal(source.split(fonts).length, 2, 'Qualification root font anchor changed')
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
-  return source.replace(anchor, [anchor,
+  return source.replace(fonts, '  const { fontsReady, fontsLoaded } = useAppFontsReady()').replace(anchor, [anchor,
     '  useLayoutEffect(() => {',
     '    if (!appReady) return',
-    '    return (globalThis as any).__stage9AppReady?.({ bootstrapReady: boot.ready, fontsReady })',
-    '  }, [appReady, boot.ready, fontsReady])',
+    '    return (globalThis as any).__stage9AppReady?.({ bootstrapReady: boot.ready, fontsReady, fontsLoaded })',
+    '  }, [appReady, boot.ready, fontsReady, fontsLoaded])',
   ].join(newline))
 }
 
@@ -118,7 +131,8 @@ function readAndroidPids(shell, pkg) {
 }
 
 function assertQualificationStartupReady(value) {
-  assert(value?.startupPhase === 'root-navigation-presented' && value.bootstrapReady === true && value.fontsReady === true,
+  assert(value?.startupPhase === 'root-navigation-presented' && value.bootstrapReady === true
+    && value.fontsReady === true && value.fontsLoaded === true,
     'Startup needs a committed fonts-ready navigation root, not bootstrap completion alone')
   assert(value.hermes === true && value.dev === false && value.initialErrors === 0,
     'Root startup must succeed on optimized Hermes')
@@ -358,7 +372,8 @@ function validateQualificationProbe(receipt) {
 }
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
-  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady, readAndroidPids,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
+  assertQualificationStartupReady, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,

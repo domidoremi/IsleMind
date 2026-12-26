@@ -20,8 +20,8 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   'Start a fresh offline full app and wait for its startup receipt before collecting Usage')
   assertQualificationStartupReady(startup.value)
   assert(Number.isSafeInteger(expectedRecords) && expectedRecords > 0 && expectedRecords <= 10000, 'Expected 1-10000 Usage records')
-  const { clock, pid, uptimeMs, processElapsedMs, activityElapsedMs } = startup.value
-  const startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs: uptimeMs - processElapsedMs }
+  const { clock, pid, uptimeMs, processElapsedMs, activityElapsedMs, fontsLoaded } = startup.value
+  const startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs: uptimeMs - processElapsedMs, fontsLoaded }
   assert.equal(status.processStartUptimeMs, startupReference.processStartUptimeMs, 'Usage status and startup processes differ')
   const activityStart = uptimeMs - activityElapsedMs
   const fixture = { fixtureId: randomBytes(16).toString('hex'), expectedRecords }

@@ -87,7 +87,7 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
     context, native, presentations, routes, reads, writes, timers, starts, stops,
     async ready(initialErrors = 0, overrides = {}) {
       context.__stage9BootstrapReady({ initialErrors })
-      const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true })
+      const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
       presentations.shift().resolve({ clock: 'android-uptime', pid: 42, startupInterrupted: false,
         uptimeMs: 80, activityElapsedMs: 5, processElapsedMs: 10, ...overrides })
       await flush()
@@ -272,6 +272,7 @@ for (const [reason, mutate] of [
   ['wrong fixture', result => { result.seededAt++ }],
   ['wrong sample', result => { result.sampleId = 'other' }],
   ['wrong process', result => { result.startupReference.pid++ }],
+  ['missing font proof', result => { delete result.startupReference.fontsLoaded }],
   ['another sample presentation', result => { result.presented.commandId = 'old-2' }],
   ['restarted attempt counter', result => { result.presented.commandId = result.sampleId + '-1' }],
   ['different presentation clock', result => { result.presented.clock = 'hermes-performance-now' }],
@@ -419,7 +420,7 @@ test('Usage observation waits for data, pricing and the current native presentat
   assert.equal(result.sampleId, 'sample-1')
   assert.equal(result.runId, 'synthetic-usage-run')
   assert.deepEqual(structuredClone(result.startupReference), { runId: result.runId, pid: 42,
-    clock: 'android-uptime', uptimeMs: 80, processStartUptimeMs: 70 })
+    clock: 'android-uptime', uptimeMs: 80, processStartUptimeMs: 70, fontsLoaded: true })
   assert.equal(result.startAtMs, 10)
   assert.equal(result.endAtMs, 45)
   assert.equal(result.totalRecords, 1)
@@ -477,7 +478,7 @@ for (const reason of ['timeout', 'background', 'unmount']) {
     assert.deepEqual(f.stops, f.starts)
     assert.equal(f.timers.size, 0)
     assert.equal(f.routes.length, 0)
-    if (reason === 'unmount') f.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true })
+    if (reason === 'unmount') f.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
     f.transition('active')
     const next = f.start()
     gate.resolve()
