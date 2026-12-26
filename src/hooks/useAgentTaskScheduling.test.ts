@@ -9,6 +9,7 @@ function deferred() {
 }
 
 const start = jest.fn<Promise<void>, [boolean]>()
+let retryStart: () => Promise<void>
 const shouldRetryStart = jest.fn<boolean, []>()
 const setForeground = jest.fn<Promise<void>, [boolean]>()
 const stop = jest.fn()
@@ -39,7 +40,10 @@ new Function('require', 'module', 'exports', 'Promise', transformTypeScriptModul
   if (name === '@/bootstrap/agentTaskScheduleFeedback') return { reportAgentTaskScheduleFailure: report }
   if (name === '@/bootstrap/agentTaskScheduling') {
     load()
-    return { agentTaskScheduling: { start, shouldRetryStart, hasFailedReset: () => false, setForeground, stop } }
+    return { agentTaskScheduling: {
+      start(value: boolean, retry: () => Promise<void>) { retryStart = retry; return start(value) },
+      shouldRetryStart, hasFailedReset: () => false, setForeground, stop,
+    } }
   }
   throw new Error(`Unexpected schedule hook dependency: ${name}`)
 }, hookModule, hookModule.exports, { resolve: () => importReady })
@@ -218,7 +222,7 @@ test('a late startup failure after cleanup does not report into a replacement li
   expect(stop).toHaveBeenCalledTimes(1)
 })
 
-test('a failed initial start retries only on the next real foreground return, not duplicate active events', async () => {
+test('a failed initial start retries automatically on a real foreground return, not duplicate active events', async () => {
   const error = new Error('Synthetic initial schedule read failed')
   start.mockRejectedValueOnce(error)
   shouldRetryStart.mockReturnValueOnce(true)
@@ -263,6 +267,21 @@ test('foreground events do not overlap a pending start or replay a start automat
   await emit('background')
   await emit('active')
   expect(start).toHaveBeenCalledTimes(2)
+})
+
+test('a retained retry cannot overlap startup or restart a retired root', async () => {
+  const pending = deferred()
+  start.mockReturnValueOnce(pending.promise)
+  const root = await renderHook(() => useAgentTaskScheduling(true))
+  const retry = retryStart
+  await retry()
+  expect(start).toHaveBeenCalledTimes(1)
+  await act(async () => { pending.reject(new Error('Synthetic startup failure')) })
+  await root.unmount()
+  await renderHook(() => useAgentTaskScheduling(true))
+  await retry()
+  expect(start.mock.calls).toEqual([[true], [true]])
+  expect(report).toHaveBeenCalledTimes(1)
 })
 
 test('a failed root cannot restart through its queued foreground callback after unmount', async () => {

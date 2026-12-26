@@ -7,6 +7,7 @@ import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjectio
 import { createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
+import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
 import * as scheduling from './agentTaskScheduling'
 import { createAssistantExecutionHost } from './assistantExecutionHost'
 
@@ -419,6 +420,87 @@ test('the reset participant clears the same plan/claim database while suspended 
     expect(f.runs.get(claim.runId)?.status).toBe('running')
     expect(f.start).toHaveBeenCalledTimes(1)
   } finally { await f.close() }
+})
+
+test('only an explicit retry through the foreground root recovers a failed startup and dispatches once', async () => {
+  const f = fixture(), recovery = f.runtime.observationRecovery
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const report = jest.mocked(reportAgentTaskScheduleFailure).mockClear()
+  const previousState = AppState.currentState
+  const first = new Error('Synthetic startup failure'), second = new Error('Still unavailable')
+  try {
+    AppState.currentState = 'active'
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.provider.get.mockRejectedValueOnce(first)
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    await flush()
+    expect(recovery.needed()).toBe(true)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toHaveLength(1)
+    expect(await f.runtime.listLatestOccurrences({ planIds: [plan.id] })).toEqual([])
+    change('active')
+    await flush()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(report.mock.calls).toEqual([[first]])
+
+    f.provider.get.mockRejectedValueOnce(second)
+    await recovery.retry()
+    await flush()
+    expect(report.mock.calls).toEqual([[first], [second]])
+    expect(recovery.needed()).toBe(true)
+    expect(f.start).not.toHaveBeenCalled()
+    await Promise.all([recovery.retry(), recovery.retry()])
+    expect(recovery.needed()).toBe(false)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    expect(f.onError).not.toHaveBeenCalled()
+    await root.unmount()
+  } finally {
+    AppState.currentState = previousState
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
+test('manual startup recovery cannot bypass background, reset or root teardown', async () => {
+  const f = fixture(), recovery = f.runtime.observationRecovery
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const start = jest.spyOn(f.runtime, 'start')
+  try {
+    f.provider.get.mockRejectedValueOnce(new Error('Synthetic startup failure'))
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    await flush()
+    expect(recovery.needed()).toBe(true)
+    change('background')
+    await recovery.retry()
+    expect(recovery.needed()).toBe(true)
+    expect(start).toHaveBeenCalledTimes(1)
+    f.provider.get.mockRejectedValueOnce(new Error('Synthetic return failure'))
+    change('active')
+    await flush()
+    expect(recovery.needed()).toBe(true)
+    await expect(f.runtime.withSuspended(async () => {
+      await recovery.retry()
+      throw new Error('Synthetic partial clear')
+    })).rejects.toThrow('Synthetic partial clear')
+    await recovery.retry()
+    expect(f.runtime.hasFailedReset()).toBe(true)
+    await root.unmount()
+    await recovery.retry()
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(f.provider.get).toHaveBeenCalledTimes(2)
+    expect(f.listeners.size).toBe(0)
+  } finally {
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
 })
 
 test('a real foreground return during clear retries failed startup only after release and runs the next plan once', async () => {

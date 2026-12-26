@@ -37,7 +37,11 @@ export function useAgentTaskScheduling(ready: boolean): void {
             return
           }
         }
-        await runtime.start(foreground)
+        await runtime.start(foreground, async () => {
+          // Explicit page retry uses this root's current visibility and the
+          // same single-flight and teardown guards as a foreground return.
+          if (foreground) await startRuntime()
+        })
       } catch (error) { report(error) }
       finally { starting = false }
     }
@@ -45,7 +49,7 @@ export function useAgentTaskScheduling(ready: boolean): void {
       if (disposed) return
       const returning = !foreground && state === 'active'
       foreground = state === 'active'
-      // Retry a failed lazy load or arm only on a real return, never by polling.
+      // Duplicate active events must never trigger a retry.
       if (returning && !starting && (!runtime || runtime.shouldRetryStart())) void startRuntime()
       else if (runtime) void runtime.setForeground(foreground).catch(report)
     })

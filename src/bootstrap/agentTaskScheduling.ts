@@ -64,6 +64,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     },
   })
   let unsubscribe: (() => void) | undefined
+  let retryStart: (() => Promise<void>) | undefined
 
   function refreshAfterCommit() {
     // A committed edit must not appear to fail merely because its subsequent
@@ -120,11 +121,12 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     list: plans.list,
     observationRecovery: {
       // A successful page read cannot prove that the initial run reconciliation
-      // succeeded. Only the root may restart a failed owner on foreground return.
+      // succeeded. Only the mounted root may restart a failed owner.
       needed: () => lifecycle.shouldRetryStart() || lifecycle.hasFailedObservation(),
       async retry() {
-        // The mounted root still owns admission. Never create a driver here or
-        // turn routine page reads into scheduling events.
+        // Only an explicit refresh asks the root to retry. Reads, edits and
+        // owners without a mounted root cannot arm the driver.
+        if (lifecycle.shouldRetryStart()) return retryStart?.()
         if (!lifecycle.hasFailedObservation()) return
         try { await lifecycle.refresh() }
         catch (error) { report(error); throw error }
@@ -139,7 +141,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    async start(foreground: boolean) {
+    async start(foreground: boolean, onRetryStart?: () => Promise<void>) {
+      retryStart = onRetryStart
       unsubscribe ??= dependencies.tasks.subscribe(observeRun)
       try { await lifecycle.start(foreground) }
       catch (error) {
@@ -160,6 +163,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     },
     refresh: lifecycle.refresh,
     stop() {
+      retryStart = undefined
       lifecycle.stop()
       unsubscribe?.()
       unsubscribe = undefined
