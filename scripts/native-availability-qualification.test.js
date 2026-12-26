@@ -222,8 +222,8 @@ function c4EvidenceFixture(elapsedMs = 1) {
     observation('queries', { first: samples(30), detail: samples(30), filtered: samples(30), aggregates: samples(30),
       memoryBefore: heap(), memoryAfter: heap() }),
     observation('ui', { samples: Array.from({ length: 10 }, () => ({ elapsedMs })) }),
-    ...Array.from({ length: 10 }, (_, index) => refresh(`refresh-${index}`)),
     refresh('refresh-while-scrolling'),
+    ...Array.from({ length: 10 }, (_, index) => refresh(`refresh-${index}`)),
     ...Array.from({ length: 5 }, (_, index) => observation(`cleanup-${index}`, { elapsedMs, samples: samples(1),
       total: 1, after: storage(), integrity: { foreignKeyViolations: [] } })),
     ...['scroll-frames', 'refresh-scroll-frames'].map(name => observation(name, { native: { droppedReports: 0,
@@ -233,24 +233,29 @@ function c4EvidenceFixture(elapsedMs = 1) {
     observation('maximum-payload-queries', { detail: samples(30) }),
   ])
   final.protocol = { acceptance: { ...C4_ACCEPTANCE }, uiScope: 'isolated-model-evidence-inspector' }
-  const startup = receipt([0, 500].flatMap(count => Array.from({ length: 10 }, (_, index) =>
-    observation(`startup-${count}-${index}`, { activityElapsedMs: elapsedMs, processElapsedMs: elapsedMs, uptimeMs: elapsedMs,
-      clock: 'android-uptime', pid: 42, startupInterrupted: false,
+  const startup = receipt([0, 500, 500, 0].flatMap((rows, block) => Array.from({ length: 5 }, (_, index) => {
+    const trial = block * 5 + index
+    return observation(`startup-${rows}-${block}-${index}`, { runId: `launch-${trial}`,
+      activityElapsedMs: elapsedMs, processElapsedMs: elapsedMs, uptimeMs: (elapsedMs + 1) * (trial + 1),
+      clock: 'android-uptime', pid: 42 + trial, startupInterrupted: false,
       jsElapsedMs: elapsedMs, startupPhase: 'root-navigation-presented', bootstrapReady: true, fontsReady: true, fontsLoaded: true,
       hermes: true, dev: false, availabilityHistoryReads: [], initialErrors: 0,
-      fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } }))))
+      fixtureSettings: { autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'fixture-preferred-model' } } })
+  })))
   const runId = 'recovery-background'
   const lifecycle = [null, 'active', 'background', 'active'].map((state, at) => ({ state, at, runId, processStartUptimeMs: 70 }))
   const recovery = receipt([
-    ...['between', 'transaction'].map(kind => observation(`recovery-${kind}`, { completed: true, orderAdvanced: true,
+    ...['between', 'transaction'].map(kind => observation(`recovery-${kind}`, { interruption: kind, completed: true, orderAdvanced: true,
+      after: { database: `stage9-${kind}.db`, current: { count: 201 }, history: { count: 212 } },
       trustedEvidencePreserved: true, falseSuccessPrevented: true })),
     observation('pause-background', { state: 'paused', kind: 'background', runId, lifecycle: lifecycle.slice(0, 2) }),
     observation('actual-background', lifecycle.slice(0, 3)),
     observation('actual-foreground', { events: lifecycle }),
     observation('background-result', { lifecycle, storage: { current: { count: 201 }, history: { count: 204 } } }),
     ...Array.from({ length: 5 }, (_, index) => observation(`restart-${index}`, {
-      storage: { current: { count: 201 }, history: { count: 204 } },
+      storage: { database: 'stage9-transaction.db', current: { count: 201 }, history: { count: 212 } },
       integrity: { integrity: [{ integrity_check: 'ok' }], foreignKeyViolations: [] },
+      lifecycle: [{ state: 'active', at: index, runId: `restart-fixture-${index}`, processStartUptimeMs: 71 + index }],
     })),
   ])
   return {
@@ -323,6 +328,47 @@ test('C4 CLI accepts a complete positive synthetic baseline', () => {
     for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
       expect(verdict.metrics[name]).toMatchObject({ n: 100, min: 1, p95: 1, max: 1, over50MsFraction: 0 })
     }
+  })
+})
+
+const startupCheck = 'startup impact and no eager history reads'
+const restartCheck = 'five restart/recovery integrity checks'
+test.each([
+  ['startup-qualified', 'startup-0-3-4', 'startup-0-0-4', startupCheck],
+  ['startup-qualified', 'startup-500-1-0', 'startup-500-0-0', startupCheck],
+  ['final', 'refresh-while-scrolling', 'refresh-0', 'refresh writes and bounded retention'],
+  ['final', 'refresh-9', 'refresh-10', 'refresh writes and bounded retention'],
+  ['final', 'cleanup-4', 'cleanup-0', 'bounded age/count cleanup'],
+  ['recovery', 'restart-4', 'restart-5', restartCheck],
+])('C4 CLI rejects %s replacing %s with %s despite unchanged totals', (suite, name, replacement, checkName) => {
+  const inputs = c4EvidenceFixture()
+  inputs[`${suite}/measurements.json`].observations.find(item => item.name === name).name = replacement
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([checkName])
+  })
+})
+
+test.each([
+  ['repeated startup ID', startupCheck, starts => { starts[19].runId = starts[0].runId }],
+  ['overlapping startup', startupCheck, starts => { starts[1].uptimeMs-- }],
+  ['repeated restart ID', restartCheck, (_, runs) => { runs[4].lifecycle[0].runId = runs[0].lifecycle[0].runId }],
+  ['same process as background', restartCheck, (_, runs) => { runs[0].lifecycle[0].processStartUptimeMs = 70 }],
+  ['out-of-order process', restartCheck, (_, runs) => { runs[3].lifecycle[0].processStartUptimeMs = 80 }],
+  ['wrong database', restartCheck, (_, runs) => { runs[1].storage.database = 'stage9-background.db' }],
+  ['consistent loss since recovery', restartCheck, (_, runs) => { for (const run of runs) run.storage.history.count-- }],
+  ['missing counts', restartCheck, (_, runs) => { for (const run of runs) delete run.storage.history.count }],
+  ['wrong interruption', 'interrupted refresh: transaction', (_, runs, recovery) => {
+    recovery.find(o => o.name === 'recovery-transaction').value.interruption = 'between'
+  }],
+])('C4 CLI rejects nominally complete samples with %s', (_, checkName, mutate) => {
+  const inputs = c4EvidenceFixture()
+  const recovery = inputs['recovery/measurements.json'].observations
+  mutate(inputs['startup-qualified/measurements.json'].observations.map(o => o.value),
+    recovery.filter(o => o.name.startsWith('restart-')).map(o => o.value), recovery)
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual([checkName])
   })
 })
 
@@ -500,6 +546,14 @@ test.each(['scroll-frames', 'refresh-scroll-frames'].flatMap(name => [[name, 1, 
 )
 
 test.each([
+  ['duplicate frame capture', inputs => {
+    const rows = inputs['final/measurements.json'].observations
+    rows.push(rows.find(item => item.name === 'scroll-frames'))
+  }, 'duplicate required measurement: scroll-frames'],
+  ['mixed restart processes', inputs => {
+    const events = inputs['recovery/measurements.json'].observations.find(item => item.name === 'restart-1').value.lifecycle
+    events.push({ ...events[0], processStartUptimeMs: 200 })
+  }, 'AppState launch or process changed'],
   ['bootstrap-only startup', inputs => {
     delete inputs['startup-qualified/measurements.json'].observations[0].value.startupPhase
   }, 'Startup needs a committed fonts-ready navigation root'],

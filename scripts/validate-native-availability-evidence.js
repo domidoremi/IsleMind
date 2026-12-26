@@ -5,7 +5,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const { stripVTControlCharacters } = require('node:util')
 const { C4_ACCEPTANCE, assertC4Preservation, assertQualificationStartupReady,
-  assertQualificationAppStateTransition } = require('./native-availability-qualification')
+  assertAppStateOwner, assertQualificationAppStateTransition } = require('./native-availability-qualification')
 const base = path.resolve(process.argv[2])
 const load = name => JSON.parse(fs.readFileSync(path.join(base, name), 'utf8').replace(/^\uFEFF/, ''))
 if (process.argv.includes('--qualification')) {
@@ -29,10 +29,20 @@ const retention = load('retention/measurements.json')
 const checks = [], metrics = {}, policy = final.protocol.acceptance
 assert.deepEqual(policy, C4_ACCEPTANCE, 'Receipt acceptance budgets do not match the C4 policy')
 const check = (name, pass, evidence) => checks.push({ name, passed: Boolean(pass), evidence })
+function trials(prefix, length) {
+  return Array.from({ length }, (_, index) => `${prefix}-${index}`)
+}
+function hasTrials(observations, expected) {
+  return observations.length === expected.length && observations.every(({ name }, index) => name === expected[index])
+}
+function distinctLaunches(launches) {
+  return launches.every(({ runId }) => typeof runId === 'string' && runId.trim() && runId !== 'manual')
+    && new Set(launches.map(item => item.runId)).size === launches.length
+}
 function get(receipt, name) {
-  const item = receipt.observations.find(item => item.name === name)
-  assert(item, `Missing required measurement: ${name}`)
-  return item.value
+  const matches = receipt.observations.filter(item => item.name === name)
+  assert(matches.length === 1, `Missing or duplicate required measurement: ${name}`)
+  return matches[0].value
 }
 check('final APK identity and authorized hardware', [final, startup, recovery].every(r => r.completedAt && r.apkSha256 === installation.identity.sha256
   && r.environmentBefore.model === 'M2007J3SC'), installation.identity)
@@ -86,11 +96,15 @@ const starts = startup.observations.filter(o => /^startup-/.test(o.name))
 for (const observation of starts) assertQualificationStartupReady(observation.value)
 const empty = starts.filter(o => o.name.startsWith('startup-0-')).map(o => o.value.activityElapsedMs)
 const full = starts.filter(o => o.name.startsWith('startup-500-')).map(o => o.value.activityElapsedMs)
+// Preserve the collector's ABBA order and check a new Android process per launch.
+const expectedStartups = [0, 500, 500, 0].flatMap((rows, block) => trials(`startup-${rows}-${block}`, 5))
+const launches = starts.map(o => o.value)
 metrics.startup = { empty: stats(empty), populated: stats(full) }
 metrics.startup.medianIncreaseMs = metrics.startup.populated.median - metrics.startup.empty.median
-check('startup impact and no eager history reads', empty.length === 10 && full.length === 10
+check('startup impact and no eager history reads', hasTrials(starts, expectedStartups) && distinctLaunches(launches)
+  && launches.every((item, i) => !i || item.uptimeMs - item.processElapsedMs > launches[i - 1].uptimeMs)
   && metrics.startup.medianIncreaseMs <= policy.startupPopulatedMedianIncreaseMs
-  && starts.every(o => o.value.availabilityHistoryReads.length === 0 && o.value.initialErrors === 0), metrics.startup)
+  && launches.every(item => Array.isArray(item.availabilityHistoryReads) && item.availabilityHistoryReads.length === 0), metrics.startup)
 check('restart preserves preference and offline fixture setting', starts.every(o => o.value.fixtureSettings.autoUpdateCheckEnabled === false
   && o.value.fixtureSettings.lastPreferredModel?.model === 'fixture-preferred-model'), { starts: starts.length })
 const refreshObservations = final.observations.filter(o => /^refresh-\d+$/.test(o.name) || o.name === 'refresh-while-scrolling')
@@ -101,11 +115,14 @@ const jsFrames = refreshes.flatMap(r => r.frameIntervalsMs)
 metrics.jsFrameIntervals = { ...stats(jsFrames), over50MsFraction: jsFrames.filter(ms => ms > 50).length / jsFrames.length }
 check('JS frame responsiveness during refresh', metrics.jsFrameIntervals.n > 100 && metrics.jsFrameIntervals.p95 <= policy.scrollingFrameP95Ms
   && metrics.jsFrameIntervals.over50MsFraction <= policy.scrollingFramesOver50MsFraction, metrics.jsFrameIntervals)
-check('refresh writes and bounded retention', refreshes.length === 11 && metrics.refresh.writeBatches.p95 <= policy.writeBatchP95Ms
+check('refresh writes and bounded retention', hasTrials(refreshObservations, ['refresh-while-scrolling', ...trials('refresh', 10)])
+  && metrics.refresh.writeBatches.p95 <= policy.writeBatchP95Ms
   && refreshes.every(r => r.after.history.count <= 500), metrics.refresh)
-const cleanups = final.observations.filter(o => /^cleanup-\d+$/.test(o.name)).map(o => o.value)
+const cleanupObservations = final.observations.filter(o => /^cleanup-\d+$/.test(o.name))
+const cleanups = cleanupObservations.map(o => o.value)
 metrics.cleanup = { elapsed: stats(cleanups.map(r => r.elapsedMs)), batches: stats(cleanups.flatMap(r => r.samples)), removed: cleanups.map(r => r.total) }
-check('bounded age/count cleanup', cleanups.length === 5 && metrics.cleanup.batches.p95 <= policy.cleanupBatchP95Ms
+check('bounded age/count cleanup', hasTrials(cleanupObservations, trials('cleanup', 5))
+  && metrics.cleanup.batches.p95 <= policy.cleanupBatchP95Ms
   && cleanups.every(r => r.after.history.count <= 500 && r.total > 0 && r.integrity.foreignKeyViolations.length === 0), metrics.cleanup)
 const ageOnly = get(retention, 'age-only-cleanup')
 check('seven-day age boundary independent of count ceiling', retention.completedAt && retention.apkSha256 === installation.identity.sha256
@@ -152,7 +169,8 @@ for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
 }
 for (const kind of ['between', 'transaction']) {
   const r = get(recovery, `recovery-${kind}`)
-  check(`interrupted refresh: ${kind}`, r.completed && r.orderAdvanced && r.trustedEvidencePreserved && r.falseSuccessPrevented, r)
+  check(`interrupted refresh: ${kind}`, r.interruption === kind && r.after.database === `stage9-${kind}.db`
+    && r.completed && r.orderAdvanced && r.trustedEvidencePreserved && r.falseSuccessPrevented, r)
 }
 const background = get(recovery, 'background-result'), foreground = get(recovery, 'actual-foreground')
 const pause = get(recovery, 'pause-background'), hidden = get(recovery, 'actual-background')
@@ -162,10 +180,23 @@ assertQualificationAppStateTransition(pause.runId, hidden, foreground.events, 'a
 assert.deepEqual(background.lifecycle, foreground.events, 'Refresh completion belongs to a different AppState history')
 check('actual background/foreground transition and completion',
   background.storage.current.count === 201 && background.storage.history.count === 204, foreground)
-const restarts = recovery.observations.filter(o => /^restart-/.test(o.name)).map(o => o.value)
-check('five restart/recovery integrity checks', restarts.length === 5 && restarts.every(r => r.storage.history.count === restarts[0].storage.history.count
-  && r.storage.current.count === 201 && r.integrity.integrity[0].integrity_check === 'ok' && r.integrity.foreignKeyViolations.length === 0),
-{ count: restarts.length, rows: restarts[0]?.storage.history.count })
+const restartObservations = recovery.observations.filter(o => /^restart-/.test(o.name))
+const restarts = restartObservations.map(o => o.value)
+const owners = [background.lifecycle[0]]
+for (const { lifecycle } of restarts) {
+  const owner = lifecycle?.[0]
+  assertAppStateOwner(owner?.runId, owner?.processStartUptimeMs, lifecycle)
+  owners.push(owner)
+}
+// Compare against the recovered transaction, not a possibly truncated first restart.
+const recovered = get(recovery, 'recovery-transaction').after
+const rows = recovered.history.count
+check('five restart/recovery integrity checks', hasTrials(restartObservations, trials('restart', 5)) && distinctLaunches(owners)
+  && owners.every((item, i) => !i || item.processStartUptimeMs > owners[i - 1].processStartUptimeMs)
+  && Number.isSafeInteger(rows) && rows > 0 && recovered.current.count === 201
+  && restarts.every(r => r.storage.database === recovered.database && r.storage.history.count === rows
+    && r.storage.current.count === 201 && r.integrity.integrity[0].integrity_check === 'ok' && r.integrity.foreignKeyViolations.length === 0),
+{ count: restarts.length, rows, observedRows: restarts.map(r => r.storage.history.count) })
 check('native UTF-8 boundary rejects atomically', get(final, 'payload-boundary').atomic, get(final, 'payload-boundary'))
 const maximum = get(final, 'maximum-payload-seed')
 metrics.maximumPayload = { observedNormalizedBytes: maximum.maxNormalizedBytes, storage: maximum.storage,

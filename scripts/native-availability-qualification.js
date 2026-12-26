@@ -443,7 +443,7 @@ function validateQualificationProbe(receipt) {
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
-  assertQualificationStartupReady, readAndroidPids,
+  assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
