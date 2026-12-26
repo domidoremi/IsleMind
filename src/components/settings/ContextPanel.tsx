@@ -228,7 +228,12 @@ function countKnowledgeStatuses(documents: KnowledgeDocument[]) {
   }, { ready: 0, indexing: 0, failed: 0, empty: 0 })
 }
 
-export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledge }: ContextPanelProps) {
+export function ContextPanel(props: ContextPanelProps) {
+  // A different catalog cannot settle the previous section's pending reads or writes.
+  return <ContextPanelBody key={props.section ?? 'all'} {...props} />
+}
+
+function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }: ContextPanelProps) {
   const { colors, canonicalThemeId } = useAppTheme()
   const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
@@ -641,20 +646,22 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     const readAssets = async (): Promise<'ready' | 'failed' | 'retired'> => {
       try {
         const review = pendingImportReview.current
+        // Only the shared context tools need both catalogs. A damaged record in
+        // the other library must not prevent reading or verifying a local edit.
         const [memoryItems, documentItems, jobs, debug, source] = await Promise.all([
-          listMemories(['pending', 'active', 'disabled']),
-          listKnowledgeDocuments(),
-          loadRagEmbeddingJobSummary(50),
-          loadRagDebugSnapshot(),
+          section === 'knowledge' ? null : listMemories(['pending', 'active', 'disabled']),
+          section === 'memory' ? [] : listKnowledgeDocuments(),
+          showContext ? loadRagEmbeddingJobSummary(50) : null,
+          section === 'memory' ? null : loadRagDebugSnapshot(),
           review ? knowledgeRepository.readLocalSource({ type: 'knowledge', documentId: review.identity.id }, { signal }) : undefined,
         ])
         if (signal.aborted || request !== catalogRead.current) return 'retired'
-        setMemories(memoryItems.map(snapshotKnowledgeMemory))
+        setMemories(memoryItems?.map(snapshotKnowledgeMemory) ?? [])
         setDocuments(documentItems.map(document => ({ ...document })))
         reviewInterruptedImport(documentItems, source)
-        setEmbeddingJobs({ running: jobs.running, error: jobs.error })
-        setIndexingJobs(debug.indexingJobs)
-        setRagLogs(debug.evaluations)
+        setEmbeddingJobs(jobs ? { running: jobs.running, error: jobs.error } : null)
+        setIndexingJobs(debug?.indexingJobs ?? [])
+        setRagLogs(debug?.evaluations ?? [])
         setCatalogState('ready')
         assetReadbackRequiredRef.current = false
         setAssetReadbackRequired(false)

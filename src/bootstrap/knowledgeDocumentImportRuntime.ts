@@ -278,10 +278,8 @@ function captureKnowledgeImportOptions(options: KnowledgeDocumentImportOptions):
 }
 
 async function initializeKnowledgeRepository(signal: AbortSignal): Promise<void> {
-  await Promise.all([
-    knowledgeRepository.listMemories({ signal }),
-    knowledgeRepository.listDocuments({ signal }),
-  ])
+  // Listing documents also initializes the shared schema. Import never needs memory contents.
+  await knowledgeRepository.listDocuments({ signal })
 }
 
 async function importKnowledgeDocumentThroughTarget(

@@ -30,7 +30,7 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
     mockObserveUpgrade(observe)
     return {}
   },
-  knowledgeRepository: { listMemories: () => mockInitialize(), listDocuments: async () => [] },
+  knowledgeRepository: { listDocuments: () => mockInitialize() },
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: mockSettings }) } }))
 jest.mock('@/services/runtimeHealthLog', () => ({ logContextOperation: async () => undefined }))

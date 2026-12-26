@@ -346,6 +346,7 @@ function selectedFile(text: string, name = 'Reviewed notes.md', mimeType = 'text
   return uri
 }
 const writes = (fragment: string) => host.events.filter(event => event.sql.includes(fragment))
+const isKnowledgeCatalogRead = (source: string) => source.endsWith('FROM knowledge_documents ORDER BY updatedAt DESC')
 async function reviewQueue(screen: ManagementScreen) {
   await fireEvent.press(screen.getByTestId('memory-review-disclosure'))
   await waitFor(() => expect(screen.getByTestId('memory-review-summary')).toBeTruthy())
@@ -410,6 +411,34 @@ it('skips a cancelled embedding summary and reports cancellation during a SQLite
   options.signal = new AbortController().signal
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(writes('FROM embedding_jobs')).toHaveLength(1)
+})
+
+it('commits and reloads a memory review without rewriting an unreadable knowledge document', async () => {
+  const { document, pending } = await seed()
+  host.native.prepare('UPDATE knowledge_documents SET size = -1 WHERE id = ?').run(document.id)
+  await expect(freshRepository().listDocuments()).rejects.toMatchObject({ name: 'KnowledgeRepositoryDataError' })
+  const screen = await managementScreen('memory')
+  await ready(screen, pending.content)
+  await fireEvent.press(itemRow(screen, pending.content).getByLabelText('contextPanel.confirmMemory'))
+  await waitFor(() => expect(itemRow(screen, pending.content).getByLabelText('contextPanel.disableMemory')).toBeTruthy())
+  expect(await persistedMemory(pending.id)).toMatchObject({ status: 'active' })
+  expect(host.native.prepare('SELECT size FROM knowledge_documents WHERE id = ?').get(document.id).size).toBe(-1)
+})
+
+it('imports and reloads knowledge without dropping or repairing an unreadable memory', async () => {
+  const { document, pending } = await seed()
+  host.native.prepare('UPDATE memories SET validFrom = 100, validUntil = 100 WHERE id = ?').run(pending.id)
+  await expect(freshRepository().listMemories()).rejects.toMatchObject({ name: 'KnowledgeRepositoryDataError' })
+  const screen = await managementScreen('knowledge', 'import')
+  await ready(screen, document.title)
+  await pasteDraft(screen)
+  await importText(screen)
+  await ready(screen, 'New reviewed notes')
+  expect(await freshRepository().listDocuments()).toEqual(expect.arrayContaining([
+    document, expect.objectContaining({ title: 'New reviewed notes', status: 'ready' }),
+  ]))
+  expect(host.native.prepare('SELECT validFrom, validUntil FROM memories WHERE id = ?').get(pending.id))
+    .toEqual({ validFrom: 100, validUntil: 100 })
 })
 
 it('confirms, disables and restores a nonempty memory through the actual page and reloads its SQLite status without enabling memory', async () => {
@@ -950,7 +979,7 @@ it.each([false, true])('recovers a saved text import in place after index failur
   let failRead = retryCatalog
   host.hooks.beforeSql = async source => {
     if (fail && source.includes('INSERT INTO chunk_embeddings')) { fail = false; throw new Error('Local index write failed') }
-    if (!fail && failRead && source.includes('FROM memories WHERE status')) { failRead = false; throw new Error('Catalog unavailable') }
+    if (!fail && failRead && isKnowledgeCatalogRead(source)) { failRead = false; throw new Error('Catalog unavailable') }
   }
   await importText(screen)
   if (retryCatalog) {
@@ -1001,7 +1030,7 @@ it('does not repeat a successful actual text import when catalog readback fails 
     if (source.includes('UPDATE knowledge_documents SET status')) written = true
   }
   host.hooks.beforeSql = async source => {
-    if (written && fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Import readback failed') }
+    if (written && fail && isKnowledgeCatalogRead(source)) { fail = false; throw new Error('Import readback failed') }
   }
   const baseline = writes('INSERT INTO knowledge_documents').length
   await importText(screen)
@@ -1123,7 +1152,7 @@ it('refuses a second actual pasted import until a successful catalog retry resol
     if (source.includes('UPDATE knowledge_documents SET status')) written = true
   }
   host.hooks.beforeSql = async source => {
-    if (written && fail && source.includes('FROM memories WHERE status')) {
+    if (written && fail && isKnowledgeCatalogRead(source)) {
       fail = false
       throw new Error('Committed import catalog remains unread')
     }
@@ -1343,7 +1372,7 @@ it('blocks actual file import after an initial SQL catalog failure until explici
   const saved = await seed()
   let fail = true
   host.hooks.beforeSql = async source => {
-    if (fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Initial catalog unavailable') }
+    if (fail && isKnowledgeCatalogRead(source)) { fail = false; throw new Error('Initial catalog unavailable') }
   }
   const screen = await managementScreen('knowledge')
   await waitFor(() => expect(screen.getByText('settingsSubsystem.loadFailed')).toBeTruthy())
@@ -1363,7 +1392,7 @@ it('keeps actual import admission closed while the first nonempty SQL catalog re
   const entered = deferred<void>()
   const release = deferred<void>()
   host.hooks.beforeSql = async source => {
-    if (source.includes('FROM memories WHERE status')) { entered.resolve(); await release.promise }
+    if (isKnowledgeCatalogRead(source)) { entered.resolve(); await release.promise }
   }
   const screen = await managementScreen('knowledge')
   try {
@@ -1411,23 +1440,25 @@ it('keeps actual file import readback debt through a second failed catalog retry
   await ready(screen, saved.document.title)
   selectedFile('File remains committed when acknowledgment cannot be read.')
   let written = false
-  let remainingFailures = 2
+  let failReadback = true
   host.hooks.afterSql = async source => {
     if (source.includes('UPDATE knowledge_documents SET status')) written = true
   }
   host.hooks.beforeSql = async source => {
-    if (written && remainingFailures > 0 && source.includes('FROM memories WHERE status')) {
-      remainingFailures -= 1
+    if (written && failReadback && isKnowledgeCatalogRead(source)) {
+      failReadback = false
       throw new Error('File catalog readback remains unavailable')
     }
   }
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeDisabled()
+  expect(failReadback).toBe(false)
   const documents = await freshRepository().listDocuments()
   expect(documents).toHaveLength(2)
+  failReadback = true
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
-  await waitFor(() => expect(remainingFailures).toBe(0))
+  await waitFor(() => expect(failReadback).toBe(false))
   await waitFor(() => expect(screen.getByText('settingsSubsystem.loadFailed')).toBeTruthy())
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeDisabled()
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
@@ -1504,7 +1535,7 @@ it('keeps actual cancelled-import readback debt after its adapter settles and re
   let failReadback = false
   host.hooks.beforeSql = async source => {
     if (source.includes('INSERT INTO chunk_embeddings')) { entered.resolve(); await release.promise }
-    if (failReadback && source.includes('FROM memories WHERE status')) {
+    if (failReadback && isKnowledgeCatalogRead(source)) {
       failReadback = false
       throw new Error('Cancelled import readback unavailable')
     }
@@ -1569,7 +1600,7 @@ it('distinguishes an actual canonical knowledge deletion from failed catalog rea
     if (source.startsWith('DELETE FROM knowledge_documents')) deleted = true
   }
   host.hooks.beforeSql = async source => {
-    if (deleted && fail && source.includes('FROM memories WHERE status')) { fail = false; throw new Error('Deletion catalog readback failed') }
+    if (deleted && fail && isKnowledgeCatalogRead(source)) { fail = false; throw new Error('Deletion catalog readback failed') }
   }
   await confirmDelete(screen)
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
