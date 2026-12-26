@@ -471,6 +471,80 @@ it.each(['save', 'append', 'promote'] as const)(
   },
 )
 
+function draftCapacityFixture() {
+  const { native, repository, provider } = referenceDatabase()
+  let stored: ConversationComposerDraftEnvelope | null = null
+  const storage = { read: async () => stored, write: async (value: ConversationComposerDraftEnvelope) => { stored = value }, remove: async () => { stored = null } }
+  const open = () => {
+    const repo = createSqliteConversationRepository(provider)
+    return createConversationComposerDraftPersistence({
+      storage, now: () => 100,
+      readDraftOwner: key => key === '__setup__' ? Promise.resolve({ generation: '0', acceptsUnversionedPrimary: true }) : repo.readComposerDraftOwner(key),
+      readDraftOwners: keys => repo.readComposerDraftOwners(keys.filter(key => key !== '__setup__')),
+      hasAcceptedSubmission: (key, id) => repo.hasAcceptedComposerSubmission(id, key === '__setup__' ? undefined : key),
+    })
+  }
+  return { native, repository, storage, open }
+}
+
+it.each(['save', 'append', 'promote'] as const)(
+  'reclaims a committed setup submission at draft capacity without opening setup first (%s)', async action => {
+    const { native, repository, storage, open } = draftCapacityFixture()
+    const chat = referenceRecord('first-turn')
+    const id = 'composer-setup'
+    try {
+      const drafts = open()
+      await drafts.save('oldest', 'Unsent note', 1)
+      for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+        await drafts.save('live-' + index, 'Other draft', index)
+      }
+      await drafts.save('__setup__', 'First turn', 90, [], id)
+      await repository.save({ ...chat, messages: [{ id, role: 'user', content: 'First turn', timestamp: 90, status: 'done' }] })
+      // Restart after the message commits but before the setup editor clears its submission.
+      const next = open()
+      if (action === 'promote') {
+        await next.defer!(chat.id, 'composer-queued', 'Next turn', [])
+        await next.promoteDeferred!(chat.id, 'composer-queued')
+      } else await next[action]!(chat.id, 'Next turn')
+
+      const reopened = open()
+      await expect(reopened.load('oldest')).resolves.toMatchObject({ content: 'Unsent note' })
+      await expect(reopened.load(chat.id)).resolves.toMatchObject({ content: 'Next turn' })
+      const keys = (await storage.read())?.drafts.map(record => record.key)
+      expect(keys).toHaveLength(CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
+      expect(keys).not.toContain('__setup__')
+    } finally { native.close() }
+  },
+)
+
+it.each(['deleted and restored', 'committed'] as const)(
+  'reclaims only the obsolete parked turn at draft capacity (%s)', async reason => {
+    const { native, repository, storage, open } = draftCapacityFixture()
+    const chat = referenceRecord('previous')
+    const id = 'composer-shared'
+    try {
+      await repository.save(chat)
+      const drafts = open()
+      await drafts.defer!('unrelated', id, 'Still queued', [])
+      for (let index = 0; index < 22; index++) await drafts.defer!('busy', 'composer-' + index, 'Queued ' + index, [])
+      const live = (await storage.read())!.deferredDrafts!
+      await drafts.defer!(chat.id, id, 'Previous turn', [])
+      if (reason === 'committed') {
+        await repository.save({ ...chat, messages: [...chat.messages, { id, role: 'user', content: 'Previous turn', timestamp: 90, status: 'done' }] })
+      } else {
+        await repository.remove(chat.id)
+        await repository.save(chat)
+      }
+
+      await open().defer!('new', 'composer-next', 'New turn', [])
+      expect((await storage.read())?.deferredDrafts).toEqual([...live, expect.objectContaining({ key: 'new', submissionId: 'composer-next' })])
+      const reopened = open()
+      await expect(reopened.loadDeferred!('unrelated')).resolves.toMatchObject({ submissionId: id, content: 'Still queued' })
+      await expect(reopened.loadDeferred!('new')).resolves.toMatchObject({ content: 'New turn' })
+    } finally { native.close() }
+  },
+)
+
 it('preserves an unversioned primary created after a deletion and restore on the previous schema', async () => {
   const { native, repository, provider } = referenceDatabase()
   const chat = referenceRecord('legacy-same-id')

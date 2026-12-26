@@ -431,6 +431,29 @@ describe('conversation composer draft persistence', () => {
     await expect(writer.load('retired')).resolves.toBeNull()
   })
 
+  it('checks receipts only on overflow and keeps every draft if a receipt cannot be read', async () => {
+    const { storage, create } = sharedDraftStorage()
+    const lookup = jest.fn(async (key: string, _id: string) => key === 'sent')
+    const writer = create(lookup)
+    await writer.save('oldest', 'Unsent note', 1, [], 'composer-shared')
+    for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+      await writer.save('other-' + index, 'Other draft', index)
+    }
+    await writer.save('sent', 'Submitted note', 90, [], 'composer-shared')
+    await writer.save('other-2', 'Edited at capacity')
+    expect(lookup).not.toHaveBeenCalled()
+    const full = await storage.read()
+    lookup.mockRejectedValueOnce(new Error('receipt unavailable'))
+    await expect(writer.save('next', 'New note', 100, [], 'composer-next')).rejects.toThrow('receipt unavailable')
+    expect(await storage.read()).toEqual(full)
+    await writer.save('next', 'New note', 100, [], 'composer-next')
+    expect(lookup).not.toHaveBeenCalledWith('next', 'composer-next')
+    const reopened = create()
+    await expect(reopened.load('oldest')).resolves.toMatchObject({ content: 'Unsent note' })
+    await expect(reopened.load('sent')).resolves.toBeNull()
+    await expect(reopened.load('next')).resolves.toMatchObject({ content: 'New note' })
+  })
+
   it.each(['save', 'append', 'promote'] as const)('does not evict another draft if the target changes during a full-store %s', async action => {
     const drafts = Array.from({ length: CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS }, (_, index) => ({
       key: 'other-' + index, content: 'Keep this note', updatedAt: index,
@@ -678,6 +701,53 @@ describe('failed queue recovery storage', () => {
     await expect(create(lookup).promoteDeferred!('chat', 'composer-failed')).resolves.toMatchObject({ content: 'Parked content', documents })
     await expect(create().loadDeferred!('chat')).resolves.toBeNull()
     await expect(create().load('unrelated')).resolves.toMatchObject({ content: 'Keep this primary' })
+  })
+
+  it('reclaims a confirmed turn from a full queue without reordering other recoveries or deleting the new primary on failure', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const writer = create()
+    await writer.save('next', 'New work', 100, documents, 'composer-new')
+    await writer.defer!('chat', 'composer-first', 'First', documents)
+    await writer.defer!('sent', 'composer-shared', 'Delivered', [])
+    await writer.defer!('chat', 'composer-shared', 'Still pending', [])
+    for (let index = 3; index < 24; index++) await writer.defer!('chat', 'composer-' + index, 'Pending', [])
+    const full = await storage.read()
+    const lookup = jest.fn(async (key: string, id: string) => key === 'sent' && id === 'composer-shared')
+    const reopened = create(lookup)
+    const park = () => reopened.defer!('next', 'composer-new', 'New work', documents)
+    lookup.mockRejectedValueOnce(new Error('receipt unavailable'))
+    await expect(park()).rejects.toThrow('receipt unavailable')
+    expect(await storage.read()).toEqual(full)
+    storage.write.mockRejectedValueOnce(new Error('write failed'))
+    await expect(park()).rejects.toThrow('write failed')
+    expect(await storage.read()).toEqual(full)
+    await park()
+    const result = await storage.read() as ConversationComposerDraftEnvelope
+    expect(result.drafts).toEqual([])
+    expect(result.deferredDrafts).toHaveLength(24)
+    expect(result.deferredDrafts?.slice(0, 2)).toMatchObject([
+      { key: 'chat', content: 'First', documents }, { key: 'chat', content: 'Still pending' },
+    ])
+    expect(result.deferredDrafts?.at(-1)).toMatchObject({ key: 'next', content: 'New work', documents })
+  })
+
+  it.each(['primary', 'deferred'])('rechecks the %s target after looking up a receipt at capacity', async lane => {
+    const { create, storage } = sharedDraftStorage()
+    const writer = create()
+    for (let index = 0; index < 24; index++) {
+      const id = 'composer-' + index
+      if (lane === 'primary') await writer.save('other-' + index, 'Pending', 100, [], id)
+      else await writer.defer!('other-' + index, id, 'Pending', [])
+    }
+    const full = await storage.read()
+    let generation = '0'
+    const reopened = createConversationComposerDraftPersistence({ storage, now: () => 100,
+      readDraftOwner: async key => ({ generation: key === 'new' ? generation : '0', acceptsUnversionedPrimary: true }),
+      hasAcceptedSubmission: async () => { generation = '1'; return true },
+    })
+    const attempt = lane === 'primary' ? reopened.save('new', 'Obsolete') : reopened.defer!('new', 'composer-new', 'Obsolete', [])
+    await expect(attempt).rejects.toThrow('draft_owner_changed')
+    expect(await storage.read()).toEqual(full)
   })
 
   it('keeps a separate cap without evicting recovery and frees expired capacity without a reload', async () => {

@@ -196,19 +196,39 @@ export function createConversationComposerDraftPersistence(dependencies: {
     return admission
   }
 
-  async function preparePrimaryWrite(drafts: Map<string, ConversationComposerDraftRecord>, key: string, generation?: string) {
-    if (!readDraftOwner) return true
-    // A hidden draft from a deleted chat must not evict a still-recoverable one.
-    if (drafts.size > CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS) {
-      const others = [...drafts.values()].filter(record => record.key !== key)
-      const owners = await dependencies.readDraftOwners?.(others.map(record => record.key))
-      for (const record of others) {
-        const owner = owners?.get(record.key)
-        if (!matchesPrimaryOwner(record, owner === undefined ? await readDraftOwner(record.key) : owner)) drafts.delete(record.key)
+  async function reclaimableDrafts(
+    candidates: readonly ConversationComposerDraftRecord[], matchesOwner: typeof matchesPrimaryOwner,
+  ) {
+    const retired = new Set<ConversationComposerDraftRecord>()
+    if (readDraftOwner) {
+      const keys = [...new Set(candidates.map(record => record.key))]
+      const owners = new Map(await dependencies.readDraftOwners?.(keys))
+      for (const key of keys) {
+        if (!owners.has(key)) owners.set(key, await readDraftOwner(key))
+      }
+      for (const record of candidates) {
+        if (!matchesOwner(record, owners.get(record.key) ?? null)) retired.add(record)
       }
     }
+    // A crash can leave a committed submission in either lane. Each write needs only one free slot.
+    if (!retired.size && dependencies.hasAcceptedSubmission) {
+      for (const record of candidates) {
+        if (record.submissionId && await wasAccepted(record)) {
+          retired.add(record)
+          break
+        }
+      }
+    }
+    return retired
+  }
+
+  async function preparePrimaryWrite(drafts: Map<string, ConversationComposerDraftRecord>, key: string, generation?: string) {
+    if (drafts.size > CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS) {
+      const others = [...drafts.values()].filter(record => record.key !== key)
+      for (const record of await reclaimableDrafts(others, matchesPrimaryOwner)) drafts.delete(record.key)
+    }
     // Deletion may also have overtaken this edit while checking the other drafts.
-    return generation === (await readDraftOwner(key))?.generation
+    return !readDraftOwner || generation === (await readDraftOwner(key))?.generation
   }
 
   async function resolveMergeBase(
@@ -369,11 +389,16 @@ export function createConversationComposerDraftPersistence(dependencies: {
           throw new Error('draft_owner_changed')
         }
         const active = activeDeferred(current)
-        const deferredDrafts = active.filter(record => record.key !== normalizedKey || (record.recoveryGeneration ?? '0') === generation)
+        let deferredDrafts = active.filter(record => record.key !== normalizedKey || (record.recoveryGeneration ?? '0') === generation)
         const alreadyParked = deferredDrafts.some(record => record.key === normalizedKey && record.submissionId === submissionId)
         const matchesPrimary = current.drafts.get(normalizedKey)?.submissionId === submissionId
         if (alreadyParked && !matchesPrimary && active.length === deferredDrafts.length) return
-        if (!alreadyParked && deferredDrafts.length >= MAX_DEFERRED_DRAFTS) throw new Error('deferred_draft_limit_reached')
+        if (!alreadyParked && deferredDrafts.length >= MAX_DEFERRED_DRAFTS) {
+          const retired = await reclaimableDrafts(deferredDrafts, (record, owner) => (record.recoveryGeneration ?? '0') === owner?.generation)
+          if (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) throw new Error('draft_owner_changed')
+          if (!retired.size) throw new Error('deferred_draft_limit_reached')
+          deferredDrafts = deferredDrafts.filter(record => !retired.has(record))
+        }
         const drafts = new Map(current.drafts)
         if (matchesPrimary) drafts.delete(normalizedKey)
         await persist({ drafts, deferredDrafts: alreadyParked ? deferredDrafts : [...deferredDrafts, {
