@@ -263,6 +263,30 @@ it('rejects a cache row read before another owner adds a source', async () => {
   } finally { f.close() }
 })
 
+it('invalidates cached results at both local rebuild and provider upgrade commit without a standalone clear', async () => {
+  const f = await fixture()
+  try {
+    const { chunks } = await f.repository.loadSnapshot()
+    const { signal } = f.input
+    await f.index.searchHybrid(f.input)
+    expect(f.cacheCount()).toBe(1)
+    await f.otherIndex.synchronizeEmbeddings(chunks, { embeddingMode: 'local', localEmbeddingModelSource: 'none', signal })
+    expect(f.cacheCount()).toBe(0)
+    // A search may repopulate the cache before the provider finishes.
+    await f.index.searchHybrid(f.input)
+    expect(f.cacheCount()).toBe(1)
+    const upgrade = createSqliteKnowledgeHybridIndex<string>({ get: async () => f.database }, {
+      repository: f.repository,
+      queryEmbedding: { async resolve() { throw new Error('Unexpected query') } },
+      resolveProviderEmbeddingState: () => ({ configured: true, supportsEmbeddings: true }),
+      embedWithProvider: async () => ({ embedding: [1, 0], model: 'fixture' }),
+    })
+    expect(await upgrade.upgradeProviderEmbeddings(chunks, { provider: 'fixture', signal }))
+      .toMatchObject({ attempted: 1, succeeded: 1 })
+    expect(f.cacheCount()).toBe(0)
+  } finally { f.close() }
+})
+
 it('invalidates vector updates and read repairs while retaining reuse after the repaired query', async () => {
   const f = await fixture()
   try {

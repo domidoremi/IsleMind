@@ -7,6 +7,7 @@ import {
   replaceKnowledgeContextSnapshot,
   synchronizeKnowledgeChunkIndexes,
 } from './knowledgeRepository'
+import { rebuildRagKnowledgeEmbeddings } from './knowledgeRagEvaluation'
 import {
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
@@ -386,6 +387,23 @@ it('waits for an explicit rebuild provider upgrade before acknowledging recovery
   settle()
   await pending
   expect(repository.updateDocumentStatus).toHaveBeenCalledTimes(1)
+})
+
+it('reports the completed settings rebuild without a separate fallible cache write after recovery', async () => {
+  const document = { ...reviewed, status: 'error' as const }
+  repository.loadSnapshot.mockResolvedValue({ memories: [], documents: [document], chunks: durableChunks })
+  hybrid.clearCache.mockRejectedValueOnce(new Error('Standalone cache write failed'))
+  const provider: AIProvider = { id: 'fixture', type: 'openai', name: 'Fixture', apiKey: 'fixture-only',
+    models: ['embedding'], enabled: true }
+  const signal = new AbortController().signal
+  const count = await rebuildRagKnowledgeEmbeddings({ provider }, { signal, expectedDocuments: [document] })
+  expect(count).toBe(1)
+  expect(hybrid.upgradeProviderEmbeddings).toHaveBeenCalledTimes(1)
+  expect(repository.updateDocumentStatus).toHaveBeenCalledWith(document.id, 'ready', undefined, {
+    signal, expectedDocument: document, expectedChunks: durableChunks,
+  })
+  expect(hybrid.clearCache).not.toHaveBeenCalled()
+  await expect(clearKnowledgeIndexCaches({ signal })).rejects.toThrow('Standalone cache write failed')
 })
 
 it('holds cancellation until a running upgrade settles and does not mark its source ready', async () => {
