@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.372",
-  "sourceAndroidVersionCode": 497,
-  "includedThroughCommit": "8358f5f8226b9d8fce588aab23b3041793780bf4",
+  "sourceVersion": "1.1.373",
+  "sourceAndroidVersionCode": 498,
+  "includedThroughCommit": "be4f4931cca950af43c811c3baf8fe0e69ea39c1",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.371",
-    "previousVersionCommit": "1d1d827ff10e9123e6458c0eea5c068212d2d8a6",
-    "previousIncludedThroughCommit": "870b6d9b543c662a3b73e1f4292151b9b3c93740",
+    "previousVersion": "1.1.372",
+    "previousVersionCommit": "a7733c2ad450f9ce6b8605f8086d08a6bb472f1e",
+    "previousIncludedThroughCommit": "8358f5f8226b9d8fce588aab23b3041793780bf4",
     "verifiedLatestPushes": [
-      "766576ee07eca6af5da33f4968fe725f2c08de31",
-      "647d1a1b42ecb3591fc12e52f73becabbfd97371",
-      "8358f5f8226b9d8fce588aab23b3041793780bf4"
+      "0090858634e289d7c8b939b0909f78f4e6be721e",
+      "be4f4931cca950af43c811c3baf8fe0e69ea39c1"
     ],
-    "checkpointReason": "备份恢复可能使同一智能体 ID 重用修订号，旧草稿或删除确认会改动恢复后的不同定义。两项界面与 SQLite 组合回归在旧实现均失败。保存和删除现已在事务内核对原定义，编辑冲突还可保留输入并另存副本。12 个 Jest 套件 316 项及 Bun SQLite 10 项通过，含恢复、并发、取消、副本重试及同期计划重启防重测试。同期原生流式验收脚本 28 项、TypeScript、架构契约、14 项边界、模块及依赖环检查通过。真机跨恢复导航和读屏还没验证。仅升源码版本，不更改 APK 候选。"
+    "checkpointReason": "快速切换答案时，连续写入失败会回到从未保存的版本，导致显示和新分支与重开会话不一致。切换与清空历史同时失败还可能让当前对话消失。两项旧实现回归均失败；现按成功写入更新回退位置，清空前等待已有切换结束。11 个聊天相关 Jest 套件 226 项通过，含真实文件 SQLite 只读失败、重开、重试，以及新消息和分支保护。同期进程重启验收脚本 34 项、TypeScript、架构契约、14 项边界、模块及依赖环检查通过。真机快速切换和进程重启还没验证。仅升源码版本，不更改 APK 候选。"
   },
   "lastPublication": {
     "date": "2026-12-26",
