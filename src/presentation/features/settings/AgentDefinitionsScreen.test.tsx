@@ -4,7 +4,7 @@ import { AgentDefinitionConflictError, type AgentDefinitionManagement } from '@/
 import { AgentDefinitionsScreen as AgentDefinitionsContent } from './AgentDefinitionsScreen'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
 import type { ComponentProps } from 'react'
-import { Pressable } from 'react-native'
+import { Platform, Pressable } from 'react-native'
 import { useNavigationLeave } from '@/presentation/app-shell/AppNavigationContext'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
@@ -35,7 +35,7 @@ const mockDispatch = jest.fn()
 const mockPreventRemove = jest.fn()
 let mockFocused = true
 jest.mock('expo-router', () => ({
-  useNavigation: () => ({ dispatch: mockDispatch }),
+  useNavigation: () => ({ dispatch: mockDispatch, addListener: jest.fn() }),
   useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (...args: unknown[]) => mockPreventRemove(...args) }))
@@ -81,7 +81,7 @@ function fixture() {
       .mockImplementation(async (definition, source) => ({ ...definition, revision: (source?.revision ?? 0) + 1 })),
     remove: jest.fn().mockResolvedValue(undefined), clear: jest.fn(), newDraft: jest.fn((input) => createAgentDefinition({ ...input, id: 'new-agent' })),
     importDraft: jest.fn().mockResolvedValue({ ...original, id: 'imported-agent', allowedToolIds: ['search'] }),
-    exportSaved: jest.fn().mockResolvedValue(undefined),
+    exportSaved: jest.fn().mockResolvedValue('prepared'),
   }
   return { original, management }
 }
@@ -696,6 +696,7 @@ it('refreshes a replaced definition without exporting it until the user confirms
   expect(files.exportJsonFile).not.toHaveBeenCalled()
   expect(mockConfirm.mock.calls[0][0].message).toBe('agents.exportWarning:Research:1')
   expect(view.getByRole('alert')).toHaveTextContent('agents.exportConflict')
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.exportConflict', tone: 'danger' }))
   await view.findByText('Updated')
   expect(mockConfirm).toHaveBeenCalledTimes(1)
   await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
@@ -705,6 +706,46 @@ it('refreshes a replaced definition without exporting it until the user confirms
   expect(JSON.parse(files.exportJsonFile.mock.calls[0][0])).toEqual(replacement)
   expect(view.queryByText('agents.exportConflict')).toBeNull()
   expect(view.getByText('agents.exported')).toBeTruthy()
+  expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'agents.exported', replaceKey: mockToast.mock.calls[0][0].replaceKey }))
+  await view.unmount()
+})
+
+it.each([
+  ['android', 'downloads', 'exportDownloads', 'mint'],
+  ['android', 'downloadsWithoutSharing', 'exportDownloadsWithoutSharing', 'amber'],
+  ['android', 'prepared', 'exportShareOnly', 'amber'],
+  ['web', 'prepared', 'exportBrowser', 'mint'],
+] as const)('shows the privacy warning and actual %s export result: %s', async (os, outcome, key, tone) => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  try {
+    const { management } = fixture()
+    management.exportSaved.mockResolvedValueOnce(outcome)
+    const view = await render(<AgentDefinitionsScreen management={management} />)
+    await view.findByText('Research')
+    await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+    await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
+    const warning = 'agents.exportWarning:Research:1'
+    expect(mockConfirm.mock.calls[0][0].message).toBe(os === 'android' ? warning + '\n\nagents.exportDownloadsWarning' : warning)
+    expect(management.exportSaved).toHaveBeenCalledTimes(1)
+    expect(view.getByText('agents.' + key)).toHaveProp('accessibilityLiveRegion', 'polite')
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.' + key, tone }))
+    expect(view.queryByText('agents.exported')).toBeNull()
+    await view.unmount()
+  } finally { platform.restore() }
+})
+
+it('reports a failed export without showing private file paths or claiming a saved copy', async () => {
+  const { management } = fixture()
+  management.exportSaved.mockRejectedValueOnce(new Error('file:///private/agent.json'))
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
+  expect(view.getByRole('alert')).toHaveTextContent('agents.exportFailed')
+  expect(mockToast).toHaveBeenCalledTimes(1)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.exportFailed', tone: 'danger' }))
+  expect(JSON.stringify(mockToast.mock.calls)).not.toContain('file:///private/')
+  expect(view.queryByText('agents.exportDownloads')).toBeNull()
   await view.unmount()
 })
 
@@ -717,6 +758,7 @@ it('requires confirmation for local export and deletion, and does not act after 
   await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
   await act(async () => { await Promise.resolve() })
   expect(management.exportSaved).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
   await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
   await act(async () => { await Promise.resolve() })
   expect(management.remove).not.toHaveBeenCalled()
@@ -916,9 +958,9 @@ it.each([
 
 it.each(['resolved', 'rejected'] as const)('ignores a %s export after its confirmed operation loses focus', async outcome => {
   const { management } = fixture()
-  let resolveExport!: () => void
+  let resolveExport!: (outcome: 'downloads') => void
   let rejectExport!: (error: Error) => void
-  const pendingExport = new Promise<void>((resolve, reject) => { resolveExport = resolve; rejectExport = reject })
+  const pendingExport = new Promise<'downloads'>((resolve, reject) => { resolveExport = resolve; rejectExport = reject })
   management.exportSaved.mockReturnValueOnce(pendingExport)
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await view.findByText('Research')
@@ -931,11 +973,13 @@ it.each(['resolved', 'rejected'] as const)('ignores a %s export after its confir
   mockFocused = true
   await view.rerender(<AgentDefinitionsScreen management={management} />)
   await act(async () => {
-    if (outcome === 'resolved') resolveExport()
+    if (outcome === 'resolved') resolveExport('downloads')
     else rejectExport(new Error('Retired export failed'))
     await pendingExport.catch(() => undefined)
   })
   expect(view.queryByText('agents.exported')).toBeNull()
+  expect(view.queryByText('agents.exportDownloads')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalled()
   expect(view.queryByText('agents.exportFailed')).toBeNull()
   expect(view.getByRole('button', { name: 'agents.import' })).toBeEnabled()
   await view.unmount()

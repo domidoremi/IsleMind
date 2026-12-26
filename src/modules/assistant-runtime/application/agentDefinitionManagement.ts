@@ -3,14 +3,17 @@ import { AgentDefinitionConflictError, type AgentDefinitionRepository } from '..
 
 export interface AgentDefinitionFilePort {
   selectJsonFile(options?: { signal?: AbortSignal }): Promise<{ ok: true; json: string } | { ok: false; reason: string }>
-  exportJsonFile(json: string, options?: { signal?: AbortSignal }): Promise<{ uri: string }>
+  exportJsonFile(json: string, options?: { signal?: AbortSignal }): Promise<{ uri: string; publicUri?: string; sharingFailed?: true }>
 }
+
+/** Only a Downloads receipt proves that a public copy exists. Sharing does not confirm delivery. */
+export type AgentDefinitionExportResult = 'prepared' | 'downloads' | 'downloadsWithoutSharing'
 
 export interface AgentDefinitionManagement extends AgentDefinitionRepository {
   newDraft(input: { name: string; providerId: string; modelId: string }): AgentDefinition
   /** Preview only, with a fresh local identity. Nothing is saved or enabled by importing. */
   importDraft(signal?: AbortSignal): Promise<AgentDefinition | undefined>
-  exportSaved(reviewed: AgentDefinition, signal?: AbortSignal): Promise<void>
+  exportSaved(reviewed: AgentDefinition, signal?: AbortSignal): Promise<AgentDefinitionExportResult | undefined>
 }
 
 export function createAgentDefinitionManagement({ repository, files, newId }: {
@@ -36,7 +39,9 @@ export function createAgentDefinitionManagement({ repository, files, newId }: {
       if (signal?.aborted) return
       // A restore can reuse both the ID and revision for different instructions.
       if (!saved || encodeAgentDefinition(saved) !== json) throw new AgentDefinitionConflictError()
-      await files.exportJsonFile(json, { signal })
+      const result = await files.exportJsonFile(json, { signal })
+      if (!result.publicUri) return 'prepared'
+      return result.sharingFailed ? 'downloadsWithoutSharing' : 'downloads'
     },
   }
 }

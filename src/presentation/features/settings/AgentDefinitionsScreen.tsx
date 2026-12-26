@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useFocusEffect } from 'expo-router'
-import { View } from 'react-native'
+import { Platform, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, IslePressable, IsleInput, IsleSelect, useIsleDialog } from '@/components/ui/isle'
@@ -8,7 +8,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { useSettingsStore } from '@/store/settingsStore'
 import { AGENT_ACTION_CAPABILITIES, type AgentDefinition } from '@/modules/assistant-runtime'
 import { AgentDefinitionConflictError } from '@/modules/assistant-runtime'
-import type { AgentDefinitionManagement } from '@/modules/assistant-runtime'
+import type { AgentDefinitionExportResult, AgentDefinitionManagement } from '@/modules/assistant-runtime'
 import { agentDefinitionFromForm, agentDefinitionToForm, type AgentDefinitionForm } from './agentDefinitionForm'
 import { resolveProviderConnectionLabel } from './providerPresentation'
 import type { AIProvider } from '@/types/providerContracts'
@@ -27,6 +27,14 @@ const PAGE_SIZE = 20
 const SEARCH_BATCH_SIZE = 50
 type TextField = Exclude<keyof AgentDefinitionForm, 'source' | 'actionCapability' | 'reviewerMode'>
 type AgentDraft = { form?: AgentDefinitionForm; mode?: 'new' | 'edit'; dirty: boolean }
+
+function exportFeedback(result: AgentDefinitionExportResult) {
+  if (result === 'downloadsWithoutSharing') return 'exportDownloadsWithoutSharing'
+  if (result === 'downloads') return 'exportDownloads'
+  if (Platform.OS === 'web') return 'exportBrowser'
+  if (Platform.OS === 'android') return 'exportShareOnly'
+  return 'exported'
+}
 
 type AgentPageScope = {
   management: AgentDefinitionManagement
@@ -74,6 +82,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const { colors } = useAppTheme()
   const dialog = useIsleDialog()
   const saveFeedbackKey = useId()
+  const exportFeedbackKey = useId()
   const { resetScroll } = useContext(SettingsSectionContext)
   const providers = useSettingsStore((state) => state.providers)
   const providerFallbackName = t('providerSettings.customProvider')
@@ -168,7 +177,16 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     catch (error) { if (!cycle.signal.aborted) onFailure(error instanceof AgentDefinitionConflictError ? 'conflict' : failure) }
     finally { cycle.locked = false; if (!cycle.signal.aborted) setBusy(false) }
   }
-  function listFailure(conflict: 'exportConflict' | 'deleteConflict' | 'readFailed') {
+  function showExportFeedback(key: ReturnType<typeof exportFeedback> | 'exportConflict' | 'exportFailed') {
+    setFeedback(key)
+    const warning = key === 'exportShareOnly' || key === 'exportDownloadsWithoutSharing'
+    dialog.toast({
+      title: t(`agents.${key}`),
+      tone: warning ? 'amber' : key === 'exportConflict' || key === 'exportFailed' ? 'danger' : 'mint',
+      replaceKey: exportFeedbackKey,
+    })
+  }
+  function listFailure(conflict: 'deleteConflict' | 'readFailed') {
     return (key: string) => {
       if (key !== 'conflict') return setFeedback(key)
       setFeedback(conflict)
@@ -355,11 +373,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
           openDraft(saved, 'edit')
         }, 'readFailed', listFailure('readFailed')) }} />}>
         <IsleButton compact label={t('agents.export')} disabled={busy} onPress={() => { void operation(async signal => {
-          const message = t('agents.exportWarning', { name: item.name, revision: item.revision })
+          const warning = t('agents.exportWarning', { name: item.name, revision: item.revision })
+          const message = Platform.OS === 'android' ? warning + '\n\n' + t('agents.exportDownloadsWarning') : warning
           if (!await confirmOperation({ title: t('agents.export'), message }, signal) || signal.aborted) return
-          await management.exportSaved(item, signal)
-          if (!signal.aborted) setFeedback('exported')
-        }, 'exportFailed', listFailure('exportConflict')) }} />
+          const result = await management.exportSaved(item, signal)
+          if (result && !signal.aborted) showExportFeedback(exportFeedback(result))
+        }, 'exportFailed', key => {
+          showExportFeedback(key === 'conflict' ? 'exportConflict' : 'exportFailed')
+          if (key === 'conflict') setRefresh(value => value + 1)
+        }) }} />
         <IsleButton compact tone="danger" label={t('common.delete')} disabled={busy} onPress={() => { void operation(async signal => {
           const message = t('agents.deleteMessage', { name: item.name, revision: item.revision })
           if (!await confirmOperation({ title: t('agents.deleteTitle'), message, tone: 'danger' }, signal) || signal.aborted) return
