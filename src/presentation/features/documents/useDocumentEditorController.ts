@@ -30,6 +30,8 @@ type EditorContent = {
   draft: DocumentDraft | null
   /** Validated recovery text whose saved baseline could not be read. Never an editable draft. */
   recoveryPreview?: DocumentDraft
+  /** The original is readable, but the recovery cursor is unknown. Never eligible for save or copy-as-new. */
+  savedPreview?: Pick<SavedDocument, 'title' | 'body'>
   /** One in-memory undo point; recovery stores only the current draft. */
   beforeRevision?: DocumentDraft
   saved: SavedDocument | null
@@ -110,7 +112,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const publishState = useCallback((next: EditorState) => {
     const previous = latestState.current
     if (previous.scope !== next.scope || previous.draft?.body !== next.draft?.body
-      || previous.recoveryPreview?.body !== next.recoveryPreview?.body) resetCopyFeedback()
+      || previous.recoveryPreview?.body !== next.recoveryPreview?.body || previous.savedPreview !== next.savedPreview) resetCopyFeedback()
     latestState.current = next
     setState(next)
   }, [resetCopyFeedback])
@@ -564,8 +566,23 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const session = currentSession()
     const { operation, loading, draft } = latestState.current
     if (!session || operation || loading || draft) return
-    update(session, { loading: true, error: null, recoveryError: null, recoveryPreview: undefined })
+    update(session, { loading: true, error: null, recoveryError: null, recoveryPreview: undefined, savedPreview: undefined })
     setReadAttempt(value => value + 1)
+  }
+
+  const canViewSaved = !!id && !loading && !busy && !draft && recoveryError === 'recoveryLoadFailed'
+    && !state.recoveryPreview && !state.savedPreview
+  async function viewSaved() {
+    const session = currentSession()
+    if (!session || !id || !canViewSaved || latestState.current !== state || !navigation.isFocused()) return
+    update(session, { loading: true, error: null, recoveryError: null })
+    try {
+      const original = await repository.get(id, { signal: session.lifetime.signal })
+      update(session, { loading: false, recoveryError: 'recoveryLoadFailed', error: original ? null : 'notFound',
+        savedPreview: original ? { title: original.title, body: original.body } : undefined })
+    } catch {
+      update(session, { loading: false, recoveryError: 'recoveryLoadFailed', error: 'loadFailed' })
+    }
   }
 
   async function save(asCopy = false) {
@@ -660,8 +677,9 @@ export function useDocumentEditorController(repository: DocumentRepository) {
 
   async function copyText() {
     if (!currentSession() || !navigation.isFocused()) return
-    const { draft, recoveryPreview } = latestState.current
-    const body = (draft ?? recoveryPreview)?.body
+    const { draft, recoveryPreview, savedPreview } = latestState.current
+    if (state.savedPreview !== savedPreview) return
+    const body = (draft ?? recoveryPreview ?? savedPreview)?.body
     if (!body?.length) return
     if (isWebClipboardWritePending()) return
     await copyFeedback.run(() => writeClipboardText(body))
@@ -708,6 +726,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
 
   return {
     recoveryPreview: state.scope === scope && !loading ? state.recoveryPreview : undefined,
+    savedPreview: state.scope === scope && !loading ? state.savedPreview : undefined,
+    viewSaved: canViewSaved ? viewSaved : undefined,
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
