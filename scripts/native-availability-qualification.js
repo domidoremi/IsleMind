@@ -191,11 +191,20 @@ function assertQualificationLifecycleRead(startup, value) {
 
 function assertQualificationLifecycleSeed(runId, seed) {
   assert(typeof runId === 'string' && runId.trim() && runId !== 'manual', 'Missing qualification launch ID')
-  assert(seed?.document?.id, 'Missing qualification document')
-  assert.deepEqual(seed.compact, {
+  assert.deepEqual(seed?.compact, {
     previousResponseId: 'qualification-response-' + runId,
     previousFragments: [{ id: 'fragment', sourceId: 'source', sourceHash: 'qualification-hash-' + runId }],
   }, 'Missing or stale continuation for this launch')
+  // Compute the expected payload here, independently of the device's write acknowledgement.
+  const text = runId + '\n' + 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8)
+  const { conversation, document } = seed
+  assert(conversation?.id === 'local-qualification-conversation' && Array.isArray(conversation.messages)
+    && conversation.messages.length === 1, 'Missing qualification conversation')
+  const [message] = conversation.messages
+  assert(message?.id === 'local-qualification-message' && message.role === 'assistant'
+    && message.status === 'cancelled' && message.content === text, 'Missing or stale conversation message for this launch')
+  assert(typeof document?.id === 'string' && document.id.trim() && document.title === 'Local qualification document'
+    && document.body === text, 'Missing or stale document for this launch')
 }
 
 function assertTerminalCheckpoint(terminal, checkpoint) {

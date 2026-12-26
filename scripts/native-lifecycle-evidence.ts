@@ -12,7 +12,11 @@ const database = createExpoSqliteDatabaseProvider()
 const runs = createSqliteAssistantRunPersistence(database)
 const pending = new Map<string, ReturnType<typeof createAssistantRuntime>>()
 const prefix = 'local-qualification-'
-const text = 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8)
+function launchPayload() {
+  const runId = NativeModules.Stage9.runId
+  if (typeof runId !== 'string' || !runId.trim() || runId === 'manual') throw new Error('A qualification launch ID is required')
+  return { runId, text: runId + '\n' + 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8) }
+}
 const compact = {
   conversationId: `${prefix}conversation`, providerId: `${prefix}provider`, model: 'qualification/model',
   strategy: 'native-openai-responses' as const, capabilityKind: 'native-compaction' as const,
@@ -30,8 +34,7 @@ function runtime() {
 export async function nativeLifecycleEvidence(name: string, input: Record<string, any>) {
   assertIsolated()
   if (name === 'lifecycle-seed') {
-    const runId = NativeModules.Stage9.runId
-    if (typeof runId !== 'string' || !runId.trim() || runId === 'manual') throw new Error('A qualification launch ID is required')
+    const { runId, text } = launchPayload()
     const responseId = 'qualification-response-' + runId
     const now = Date.now()
     const conversation = { id: compact.conversationId, title: 'Local qualification', providerId: null, model: null,
@@ -49,6 +52,7 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   }
   if (name === 'lifecycle-start-run') {
     if (typeof input.id !== 'string' || !input.id.startsWith(prefix)) throw new Error('A qualification run ID is required')
+    const { text } = launchPayload()
     const instance = runtime()
     pending.set(input.id, instance)
     let acknowledge!: () => void
