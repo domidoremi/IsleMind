@@ -218,6 +218,70 @@ describe('non-destructive Chat branch drafts', () => {
     expect(useChatStore.getState().conversations.find(item => item.id === source.id)?.answerVersionSelections).toEqual({ answer: 'version-2' })
   })
 
+  function addSecondAnswer() {
+    source.messages.splice(2, 0, { id: 'version-2', role: 'assistant', content: 'New answer',
+      status: 'done', timestamp: 2, answerVersionOf: 'answer' })
+  }
+
+  it.each([false, true])('branches from the last saved answer after rapid switches fail (first switch saved: %s)', async firstSaved => {
+    addSecondAnswer()
+    const store = useChatStore.getState()
+    saveRecord.mockImplementationOnce(async (record: Conversation) => {
+      if (!firstSaved) throw new Error('first write failed')
+      records.set(record.id, record)
+    }).mockRejectedValueOnce(new Error('second write failed'))
+    const first = store.selectAnswerVersion(source.id, 'answer')
+    const second = store.selectAnswerVersion(source.id, 'version-2')
+    expect(store.getCurrent()?.answerVersionSelections).toEqual({ answer: 'version-2' })
+    const results = await Promise.allSettled([first, second])
+    expect(results.map(result => result.status)).toEqual([firstSaved ? 'fulfilled' : 'rejected', 'rejected'])
+
+    const expected = firstSaved ? { answer: 'answer' } : undefined
+    expect(records.get(source.id)?.answerVersionSelections).toEqual(expected)
+    expect(store.getCurrent()?.answerVersionSelections).toEqual(expected)
+    expect(store.getCurrent()?.updatedAt).toBe(records.get(source.id)?.updatedAt)
+    const draftId = store.createBranchDraft(source.id, 'follow-up')
+    expect(store.getCurrent()?.id).toBe(draftId)
+    expect(store.getCurrent()?.messages[1].content).toBe(firstSaved ? source.messages[1].content : 'New answer')
+
+    store.select(source.id)
+    const retry = firstSaved ? 'version-2' : 'answer'
+    await store.selectAnswerVersion(source.id, retry)
+    expect(records.get(source.id)?.answerVersionSelections).toEqual({ answer: retry })
+    expect(store.getCurrent()?.answerVersionSelections).toEqual({ answer: retry })
+  })
+
+  it('keeps a later message and its saved answer choice after earlier switch writes fail', async () => {
+    addSecondAnswer()
+    const store = useChatStore.getState()
+    saveRecord.mockRejectedValueOnce(new Error('first write failed')).mockRejectedValueOnce(new Error('second write failed'))
+    const first = store.selectAnswerVersion(source.id, 'answer')
+    const second = store.selectAnswerVersion(source.id, 'version-2')
+    const message = { id: 'later', role: 'user', content: 'Keep this turn', timestamp: 6, status: 'done' } as const
+    const added = store.addMessage(source.id, message)
+    const results = await Promise.allSettled([first, second, added])
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected', 'fulfilled'])
+    for (const record of [store.getCurrent(), records.get(source.id)]) {
+      expect(record?.messages.at(-1)).toMatchObject(message)
+      expect(record?.answerVersionSelections).toEqual({ answer: 'version-2' })
+    }
+  })
+
+  it('does not restore a failed answer switch when clearing history also fails', async () => {
+    addSecondAnswer()
+    const store = useChatStore.getState()
+    saveRecord.mockRejectedValueOnce(new Error('selection failed'))
+    jest.mocked(persistence.replaceRecords).mockRejectedValueOnce(new Error('clear failed'))
+    const selection = store.selectAnswerVersion(source.id, 'answer')
+    const clear = store.clearAll()
+    await expect(selection).rejects.toThrow('selection failed')
+    await expect(clear).rejects.toThrow('clear failed')
+    expect(store.getCurrent()?.id).toBe(source.id)
+    expect(records.get(source.id)?.answerVersionSelections).toBeUndefined()
+    expect(store.getCurrent()?.answerVersionSelections).toBeUndefined()
+    expect(store.getCurrent()?.updatedAt).toBe(source.updatedAt)
+  })
+
   it('does not dispatch or damage the source if saving the new branch fails', async () => {
     const draft = branch()
     saveRecord.mockRejectedValue(new Error('disk full'))

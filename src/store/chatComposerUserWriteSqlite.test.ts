@@ -98,6 +98,7 @@ async function openSqliteFixture(rejectFirst: boolean, databasePath = ':memory:'
   jest.mocked(startConversationReplyAfterHistoryProjectionRuntime).mockClear()
   return {
     chat, firstId, started: started.promise, resume: resume.resolve,
+    makeReadOnly() { native.exec('PRAGMA query_only = ON') },
     async reopen() {
       useChatStreamingStore.getState().clearAllStreaming()
       useChatStore.setState({ conversations: [], currentId: null })
@@ -113,6 +114,32 @@ async function openSqliteFixture(rejectFirst: boolean, databasePath = ':memory:'
     },
   }
 }
+
+it('keeps the same answer before and after reopening SQLite when rapid switches cannot be written', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'islemind-answer-recovery-'))
+  const path = join(directory, 'reply.db')
+  const { chat, makeReadOnly, reopen, close } = await openSqliteFixture(false, path)
+  const store = useChatStore.getState()
+  try {
+    await store.addMessage(chat.id, { id: 'q', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+    await store.addMessage(chat.id, { id: 'a', role: 'assistant', content: 'First', status: 'done', timestamp: 2 })
+    await store.addMessage(chat.id, { id: 'b', role: 'assistant', content: 'Second', status: 'done', timestamp: 3 }, { answerVersionOf: 'a' })
+    await store.selectAnswerVersion(chat.id, 'a')
+    makeReadOnly()
+    const results = await Promise.allSettled([store.selectAnswerVersion(chat.id, 'b'), store.selectAnswerVersion(chat.id, 'a')])
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected'])
+    expect(store.getCurrent()?.answerVersionSelections).toEqual({ a: 'a' })
+    await reopen()
+    expect(useChatStore.getState().conversations[0].answerVersionSelections).toEqual({ a: 'a' })
+    await store.selectAnswerVersion(chat.id, 'b')
+    await reopen()
+    expect(useChatStore.getState().conversations[0].answerVersionSelections).toEqual({ a: 'b' })
+  } finally {
+    close()
+    unlinkSync(path)
+    rmdirSync(directory)
+  }
+})
 
 it.each([false, true])('recovers the last checkpoint without restarting the reply after reopening SQLite twice (background: %s)', async background => {
   const directory = mkdtempSync(join(tmpdir(), 'islemind-reply-recovery-'))

@@ -318,7 +318,8 @@ let conversationReadRevision = 0
 let historyReadGeneration = 0
 let historyRowRevision = 0
 let userTurnProjectionRevision = 0
-const pendingConversationProjectionWrites = new Set<Promise<Conversation | boolean>>()
+const pendingConversationProjectionWrites = new Set<Promise<Conversation | boolean | void>>()
+const pendingAnswerSelections = new WeakMap<Conversation, { committed: Conversation }>()
 const pendingConversationRemovals = new Map<string, Promise<boolean>>()
 let pendingConversationClear: Promise<void> | undefined
 // Only trust immutable lifecycle snapshots already normalized by a transition.
@@ -919,28 +920,39 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   selectAnswerVersion: async (convId, msgId) => {
-    if (isConversationStoreRestoreBlocked() || isConversationLocked(convId) || hasActiveStream(convId)) return
-    let changed = false
-    let previous: Conversation | undefined
-    let selected: Conversation | undefined
-    set(state => ({ conversations: state.conversations.map(conversation => {
-      if (conversation.id !== convId) return conversation
-      const next = selectConversationAnswerVersion(conversation, msgId)
-      if (next === conversation) return conversation
-      changed = true
-      previous = conversation
-      selected = { ...next, updatedAt: Date.now() }
-      return selected
-    }) }))
-    const draft = get().draftConversationIds.has(convId)
-    if (changed && (!draft || hasPendingConversationUserTurn(convId))) {
-      try { await persistConversationRecord(get().conversations, convId, { draft }) }
-      catch (error) {
-        // Roll back only this unchanged selection; never overwrite a later
-        // user choice, new message or active run after the awaited write.
-        set(state => ({ conversations: state.conversations.map(conversation => conversation === selected ? previous! : conversation) }))
-        throw error
-      }
+    if (isConversationStoreRestoreBlocked() || pendingConversationClear || isConversationLocked(convId) || hasActiveStream(convId)) return
+    const state = get()
+    const previous = state.conversations.find(item => item.id === convId)
+    if (!previous) return
+    const next = selectConversationAnswerVersion(previous, msgId)
+    if (next === previous) return
+    const selected = { ...next, updatedAt: Date.now() }
+    const conversations = state.conversations.map(item => item === previous ? selected : item)
+    const draft = state.draftConversationIds.has(convId)
+    if (draft && !hasPendingConversationUserTurn(convId)) {
+      set({ conversations })
+      return
+    }
+
+    // Consecutive optimistic choices share a checkpoint. The write queue settles in
+    // order, so only a successful save can advance the rollback target.
+    const checkpoint = pendingAnswerSelections.get(previous) ?? { committed: previous }
+    const writing = persistConversationRecord(conversations, convId, { draft })
+    pendingAnswerSelections.set(selected, checkpoint)
+    pendingConversationProjectionWrites.add(writing)
+    set({ conversations })
+    try {
+      await writing
+      checkpoint.committed = selected
+    } catch (error) {
+      // A newer choice, message or restored record owns a different snapshot.
+      set(current => current.conversations.includes(selected) ? {
+        conversations: current.conversations.map(item => item === selected ? checkpoint.committed : item),
+      } : current)
+      throw error
+    } finally {
+      pendingAnswerSelections.delete(selected)
+      pendingConversationProjectionWrites.delete(writing)
     }
   },
 
@@ -1134,7 +1146,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Snapshot only after pending single-record deletes settle, and prohibit
       // new ones until rollback can no longer restore a committed deletion.
       if (pendingConversationRemovals.size) await Promise.all(pendingConversationRemovals.values())
-      // A failed clear must restore the state after admitted sends and renames settle.
+      // A failed clear must restore the state after sends, renames and answer choices settle.
       if (pendingConversationProjectionWrites.size) await Promise.allSettled(pendingConversationProjectionWrites)
       assertConversationRestoreAllowsWrites(restoreRevision)
       const previous = get()
