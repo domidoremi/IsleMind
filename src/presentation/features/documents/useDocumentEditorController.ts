@@ -36,6 +36,7 @@ type EditorContent = {
   error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'reloadFailed' | 'conflict' | null
   recoveryError: RecoveryError | null
   recoveryRetrying?: boolean
+  clearingRecovery?: boolean
   operation: EditorOperation | null
   promotedId?: string
 }
@@ -112,7 +113,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     setState(next)
   }, [resetCopyFeedback])
   // Hide the former document immediately, except when adopting our own create/copy result.
-  const { draft, saved, initialDraft, loading, error, recoveryError, recoveryRetrying, operation, beforeRevision } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
+  const { draft, saved, initialDraft, loading, error, recoveryError, recoveryRetrying, clearingRecovery, operation, beforeRevision } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
   const busy = operation !== null
   const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const sessionRef = useRef<EditorSession | null>(null)
@@ -129,7 +130,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const bodyScroll = useRef(0)
   const resumeWriting = useRef<{ focus: boolean } | null>(null)
   const { dirty, canSave, status: saveStatus } = resolveDocumentDraftState({ draft, saved, initialDraft })
-  useAppUpdateBlocker(loading || dirty || busy || view.panel !== null, 'document-edit')
+  const guardLeave = dirty || busy || !!clearingRecovery
+  useAppUpdateBlocker(loading || guardLeave || view.panel !== null, 'document-edit')
 
   useEffect(() => {
     if (view.panel === 'sources' && view.sourceTab === 'review' && !draft?.reviewContext) dispatchView({ type: 'close-panel' })
@@ -181,7 +183,9 @@ export function useDocumentEditorController(repository: DocumentRepository) {
 
   function updateRecoveryError(recovery: RecoverySession, recoveryError: RecoveryError | null) {
     const session = sessionRef.current
-    if (session?.recovery === recovery) update(session, { recoveryError, recoveryRetrying: false })
+    if (session?.recovery === recovery) update(session, {
+      recoveryError, recoveryRetrying: false, clearingRecovery: !recovery.conflicted && recovery.pending === null,
+    })
   }
 
   function requestRecovery(session: EditorSession, snapshot: EditorContent = latestState.current, forceWrite = false): Promise<boolean> {
@@ -190,8 +194,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (!recovery || !store || recovery.retired || recovery.paused || recovery.conflicted) return recovery?.tail ?? Promise.resolve(true)
     const content = recoveryContent(snapshot)
     if (content === undefined) return recovery.tail
+    if (recovery.writing && content === null && snapshot.clearingRecovery) return recovery.tail
     if (!forceWrite && !recovery.writing && recovery.pending === undefined && sameRecoveryContent(recovery.content, content)) return recovery.tail
     recovery.pending = content
+    // Reverting the text is synchronous, but reopening must not recover the old edit.
+    if ((content === null) !== !!snapshot.clearingRecovery) update(session, { clearingRecovery: content === null })
     if (recovery.writing) return recovery.tail
     recovery.writing = true
     recovery.tail = Promise.resolve().then(async () => {
@@ -237,6 +244,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     session.recovery.content = null
     session.recovery.pending = undefined
     session.recovery.retired = retired
+    if (latestState.current.clearingRecovery) update(session, { clearingRecovery: false })
   }
 
   async function discardRecovery(session: EditorSession) {
@@ -380,6 +388,24 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     // Replay only against the stack that requested the discard.
     const stack = navigation.getState()
     const isApproved = () => navigation.getState() === stack && !latestState.current.operation && matchesSnapshot(session, snapshot.draft, snapshot.saved)
+    if (!resolveDocumentDraftState(snapshot).dirty) {
+      if (snapshot.operation || session.confirmation) return
+      const recovery = session.recovery
+      if (snapshot.clearingRecovery && recovery?.writing) {
+        if (!begin(session, 'discard')) return
+        try {
+          // Join this write rather than queueing a second clear or clearing a new owner's draft.
+          if (!await recovery.tail && !recovery.conflicted) return
+        } finally { finish(session) }
+      } else if (snapshot.clearingRecovery && snapshot.recoveryError === 'recoverySaveFailed') {
+        if (!await confirmCurrent(session, { title: t('documents.leaveAnyway'), message: t('documents.recoveryClearFailed'),
+          confirmLabel: t('documents.leaveAnyway'), cancelLabel: t('common.cancel'), tone: 'danger' }, snapshot, 'leave')) return
+      }
+      if (!isApproved()) return
+      stageApproval?.(isApproved)
+      action()
+      return
+    }
     const confirmed = await confirmCurrent(session, { title: t('documents.discardTitle'),
       message: t(snapshot.saved ? 'documents.discardMessage' : 'documents.discardNewMessage'),
       confirmLabel: t('documents.discard'), cancelLabel: t('common.cancel'), tone: 'danger' }, snapshot, 'leave')
@@ -411,13 +437,13 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     action()
   }
 
-  usePreventRemove(dirty || busy, ({ data }) => {
+  usePreventRemove(guardLeave, ({ data }) => {
     void confirmLeave(() => navigation.dispatch(data.action))
   })
   const guardPendingAndroidEdit = useEffectEvent((action: NavigationAction, preventDefault: () => void) => {
-    if (dirty || busy || !currentSession()) return
+    if (guardLeave || !currentSession()) return
     const current = latestState.current
-    if (!current.operation && !resolveDocumentDraftState(current).dirty) return
+    if (!current.operation && !current.clearingRecovery && !resolveDocumentDraftState(current).dirty) return
     preventDefault()
     void confirmLeave(() => navigation.dispatch(action))
   })
@@ -432,7 +458,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (!currentSession() || !navigation.isFocused() || navigation.canGoBack()) return false
     const current = latestState.current
     if (current.operation) return true
-    if (!resolveDocumentDraftState(current).dirty) return false
+    if (!current.clearingRecovery && !resolveDocumentDraftState(current).dirty) return false
     // Without a back stack Android exits without emitting beforeRemove. Use
     // the editor's fallback destination so the ordinary discard guard runs.
     const source = sourceChatParams()
@@ -446,11 +472,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => handleAndroidLeafBack())
     return () => subscription.remove()
   }, [navigation])
-  useBrowserLeaveGuard(dirty || busy, confirmLeave, () => {
+  useBrowserLeaveGuard(guardLeave, confirmLeave, () => {
     const session = currentSession()
     const current = latestState.current
     return !!session && current.scope === session.scope
-      && (current.operation !== null || resolveDocumentDraftState(current).dirty)
+      && (current.operation !== null || !!current.clearingRecovery || resolveDocumentDraftState(current).dirty)
   })
 
   function changePreview(next: boolean, focusBody = true) {

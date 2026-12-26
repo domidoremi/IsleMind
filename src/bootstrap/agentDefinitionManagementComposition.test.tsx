@@ -243,7 +243,7 @@ it('keeps a stale real Agent draft until explicit discard and refuses deletion o
   try {
     await openOriginal(view)
     await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'My local draft')
-    const concurrent = await host.repository.save({ ...host.original, name: 'Concurrent owner' }, host.original.revision)
+    const concurrent = await host.repository.save({ ...host.original, name: 'Concurrent owner' }, host.original)
     await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
     await waitFor(() => expect(page(view).getByText('agents.conflict')).toBeTruthy())
     expect(view.getByLabelText('agents.fields.name').props.value).toBe('My local draft')
@@ -258,11 +258,53 @@ it('keeps a stale real Agent draft until explicit discard and refuses deletion o
     await fireEvent.press(row.getByRole('button', { name: 'common.delete' }))
     expect(view.getByText('agents.deleteTitle')).toBeTruthy()
     await fireEvent.press(view.getByText('common.confirm'))
-    await waitFor(() => expect(page(view).getByText('agents.conflict')).toBeTruthy())
+    await waitFor(() => expect(page(view).getByText('agents.deleteConflict')).toBeTruthy())
+    await view.findByText('Concurrent owner')
     await host.idle()
     expect(await host.repository.get(host.original.id)).toEqual(concurrent)
     expect(view.queryByText('agents.deleted')).toBeNull()
     expect(view.queryByLabelText('agents.fields.name')).toBeNull()
+  } finally { await view.unmount(); await host.idle(); host.native.close() }
+})
+
+it.each(['save', 'delete'] as const)('does not let a stale %s change a restored definition with the same ID and revision', async action => {
+  const host = await fixture()
+  const view = await screen(host.management)
+  const restored = { ...host.original, instructions: 'Restored instructions' }
+  try {
+    if (action === 'save') {
+      await openOriginal(view)
+      await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Local edit')
+    } else {
+      const row = await listActions(view, host.original.id)
+      await fireEvent.press(row.getByRole('button', { name: 'common.delete' }))
+      expect(view.getByText('agents.deleteTitle')).toBeTruthy()
+    }
+    // Restoring after a snapshot without this ID starts it again at revision 1.
+    await host.repository.replaceSnapshot([], [[host.original]])
+    await host.repository.replaceSnapshot([restored], [[]])
+    if (action === 'save') await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+    else await fireEvent.press(view.getByText('common.confirm'))
+    await host.idle()
+    const reopened = createSqliteAgentDefinitionRepository(host.provider)
+    expect(await reopened.get(host.original.id)).toEqual(restored)
+    if (action === 'save') {
+      expect(page(view).getByText('agents.conflict')).toBeTruthy()
+      expect(view.getByLabelText('agents.fields.name')).toHaveProp('value', 'Local edit')
+      await fireEvent.changeText(view.getByLabelText('agents.fields.instructions'), 'Local instructions')
+      await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+      expect(page(view).getByText('agents.copyPreview')).toBeTruthy()
+      expect(await reopened.list()).toEqual([restored])
+      await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+      await waitFor(() => expect(page(view).getByText('agents.saved')).toBeTruthy())
+      expect(await reopened.get('agent-imported')).toEqual({ ...host.original, id: 'agent-imported',
+        name: 'Local edit', instructions: 'Local instructions' })
+      expect(await reopened.get(restored.id)).toEqual(restored)
+    } else {
+      expect(page(view).getByRole('alert')).toHaveTextContent('agents.deleteConflict')
+      expect(await view.findByText(restored.instructions)).toBeTruthy()
+      expect(view.queryByText('agents.deleted')).toBeNull()
+    }
   } finally { await view.unmount(); await host.idle(); host.native.close() }
 })
 
@@ -296,7 +338,7 @@ it('keeps an already-executed Agent deletion successful when cancellation arrive
   const controller = new AbortController()
   try {
     host.hooks.afterSql = async sql => { if (sql.startsWith('DELETE FROM assistant_agent_definitions')) controller.abort() }
-    await expect(host.repository.remove(host.original.id, host.original.revision, controller.signal)).resolves.toBeUndefined()
+    await expect(host.repository.remove(host.original, controller.signal)).resolves.toBeUndefined()
     expect(controller.signal.aborted).toBe(true)
     expect(await host.repository.get(host.original.id)).toBeUndefined()
     expect(host.events.filter(sql => sql.startsWith('DELETE FROM assistant_agent_definitions'))).toHaveLength(1)

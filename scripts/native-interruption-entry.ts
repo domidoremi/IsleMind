@@ -285,7 +285,10 @@ async function command(name: string, args: Record<string, string>): Promise<unkn
     const repeated = { runs: await runRuntime().recoverInterruptedRuns(), tasks: await taskRuntime().recoverInterruptedTasks() }
     return { runResults, taskResults, repeated, snapshot: await inspect() }
   }
-  if (name === 'start-run') return startRun(args.id, false)
+  if (name === 'start-run') {
+    const run = await startRun(args.id, false)
+    return { run, session, appState: AppState.currentState, lifecycle: [...lifecycle] }
+  }
   if (name === 'finish-run') {
     const pending = pendingRuns.get(args.id)!
     pending.finish()

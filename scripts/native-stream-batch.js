@@ -33,6 +33,8 @@ async function collectStreamBatch({ status, pid, command, record }) {
       assert(receipt.fixture === scope.fixture && receipt.batches === scope.batches && receipt.eventsPerBatch === scope.eventsPerBatch
         && receipt.batchDelayMs === scope.batchDelayMs && receipt.renderedCodeUnits === 1000 && receipt.finalTextVerified === true
         && Number.isSafeInteger(receipt.intermediateLayouts) && receipt.intermediateLayouts > 0 && receipt.intermediateLayouts < 1000
+        && Number.isSafeInteger(receipt.firstIntermediateLayoutBatch)
+        && receipt.firstIntermediateLayoutBatch > 0 && receipt.firstIntermediateLayoutBatch < scope.batches
         && observation?.workload?.streamEvents === scope.batches * scope.eventsPerBatch, 'Stream workload mismatch')
       assert(presented?.commandId === receipt.commandId && presented.clock === 'android-uptime' && presented.pid === pid
         && [presented.uptimeMs, presented.activityElapsedMs, presented.processElapsedMs].every(Number.isSafeInteger)

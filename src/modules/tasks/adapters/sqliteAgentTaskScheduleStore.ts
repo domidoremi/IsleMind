@@ -4,7 +4,7 @@ import * as v from 'valibot'
 import { MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
 import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
 import type {
-  AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort,
+  AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort,
   AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
   AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOccurrence, AgentTaskSchedulerOperationOptions,
 } from '../application/agentTaskScheduler'
@@ -78,6 +78,10 @@ function projectClaim(row: ClaimRow): AgentTaskSchedulerClaim {
 
 function occurrence(row: ClaimRow): SqliteAgentTaskScheduleOccurrence {
   return { planId: row.planId, planRevision: row.planRevision, occurrenceId: row.occurrenceId, dueAt: row.dueAt }
+}
+
+function snapshot(row: ClaimRow): AgentTaskScheduleOccurrenceSnapshot {
+  return { claim: projectClaim(row), occurrence: occurrence(row), reason: row.reason }
 }
 
 export function createSqliteAgentTaskScheduleStore(
@@ -296,9 +300,7 @@ export function createSqliteAgentTaskScheduleStore(
     },
     async readOccurrence(id) {
       const raw = await (await database()).getFirst<ClaimRow>('SELECT * FROM agent_task_schedule_claims WHERE id = ?', [id])
-      if (!raw) return null
-      const row = parseRow(raw)
-      return { claim: projectClaim(row), occurrence: occurrence(row), reason: row.reason }
+      return raw ? snapshot(parseRow(raw)) : null
     },
     async listLatestOccurrences(input) {
       throwIfAborted(input.signal)
@@ -306,20 +308,25 @@ export function createSqliteAgentTaskScheduleStore(
       if (!planIds.length) return []
       const value = await database()
       throwIfAborted(input.signal)
-      // One indexed LIMIT 1 lookup per requested plan, then a primary-key read.
-      // Do not rank/scan the complete occurrence history to build a UI snapshot.
+      // The partial unique index allows at most one unsettled claim per plan.
+      // Two indexed entries suffice to keep its last result in the same read.
       const rows = await value.getAll<ClaimRow>(`WITH requested(planId, position) AS (
         VALUES ${planIds.map((_, index) => `(?, ${index})`).join(', ')}
       ) SELECT selected.* FROM requested
-        JOIN agent_task_schedule_claims AS selected ON selected.id = (
+        JOIN agent_task_schedule_claims AS selected ON selected.id IN (
           SELECT latest.id FROM agent_task_schedule_claims AS latest INDEXED BY agent_task_schedule_latest_plan
-          WHERE latest.planId = requested.planId ORDER BY latest.dueAt DESC, latest.id DESC LIMIT 1
-        ) ORDER BY requested.position`, planIds, input.signal)
+          WHERE latest.planId = requested.planId ORDER BY latest.dueAt DESC, latest.id DESC LIMIT 2
+        ) ORDER BY requested.position, selected.dueAt DESC, selected.id DESC`, planIds, input.signal)
       throwIfAborted(input.signal)
-      return rows.map(raw => {
-        const row = parseRow(raw)
-        return { claim: projectClaim(row), occurrence: occurrence(row), reason: row.reason }
-      })
+      const latest = new Map<string, AgentTaskScheduleLatestOccurrence>()
+      for (const raw of rows) {
+        const current = latest.get(raw.planId)
+        if (!current) latest.set(raw.planId, snapshot(parseRow(raw)))
+        else if (!terminalStates.has(current.claim.state) && raw.planRevision === current.occurrence.planRevision) {
+          latest.set(raw.planId, { ...current, previousResult: snapshot(parseRow(raw)) })
+        }
+      }
+      return [...latest.values()]
     },
   }
 }

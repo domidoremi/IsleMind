@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { createAgentDefinition } from '@/modules/assistant-runtime'
+import { createAgentDefinition, createAgentDefinitionManagement } from '@/modules/assistant-runtime'
 import { AgentDefinitionConflictError, type AgentDefinitionManagement } from '@/modules/assistant-runtime'
 import { AgentDefinitionsScreen as AgentDefinitionsContent } from './AgentDefinitionsScreen'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
@@ -24,8 +24,11 @@ function AgentDefinitionsScreen(props: ComponentProps<typeof AgentDefinitionsCon
 }
 import type { AIProvider } from '@/types/providerContracts'
 
-const mockTranslate = (key: string, values?: Record<string, unknown>) => key === 'capabilityExperience.agentScope'
-  ? `${key}:${values?.tools}/${values?.knowledge}/${values?.skills}` : values?.name ? `${key}:${values.name}` : key
+const mockTranslate = (key: string, values?: Record<string, unknown>) => {
+  if (key === 'agents.exportWarning' || key === 'agents.deleteMessage') return `${key}:${values?.name}:${values?.revision}`
+  if (key === 'capabilityExperience.agentScope') return `${key}:${values?.tools}/${values?.knowledge}/${values?.skills}`
+  return values?.name ? `${key}:${values.name}` : key
+}
 const mockConfirm = jest.fn().mockResolvedValue(true)
 const mockToast = jest.fn()
 const mockDispatch = jest.fn()
@@ -75,7 +78,7 @@ function fixture() {
   const management = {
     list: jest.fn().mockResolvedValue([original]), get: jest.fn().mockResolvedValue(original),
     save: jest.fn<ReturnType<AgentDefinitionManagement['save']>, Parameters<AgentDefinitionManagement['save']>>()
-      .mockImplementation(async (definition, revision) => ({ ...definition, revision: revision ? revision + 1 : 1 })),
+      .mockImplementation(async (definition, source) => ({ ...definition, revision: (source?.revision ?? 0) + 1 })),
     remove: jest.fn().mockResolvedValue(undefined), clear: jest.fn(), newDraft: jest.fn((input) => createAgentDefinition({ ...input, id: 'new-agent' })),
     importDraft: jest.fn().mockResolvedValue({ ...original, id: 'imported-agent', allowedToolIds: ['search'] }),
     exportSaved: jest.fn().mockResolvedValue(undefined),
@@ -177,7 +180,8 @@ it.each(['provider', 'model', 'action capability', 'reviewer mode', 'capability 
 
 it('saves the latest live Agent draft text and selectors from one input batch', async () => {
   const { original, management } = fixture()
-  management.get.mockResolvedValue({ ...original, reviewerPolicy: { mode: 'read_only', agentId: 'synthetic-reviewer', maxReviews: 1 } })
+  const opened = { ...original, reviewerPolicy: { mode: 'read_only' as const, agentId: 'synthetic-reviewer', maxReviews: 1 } }
+  management.get.mockResolvedValue(opened)
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
   await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.advanced' }))
@@ -192,7 +196,7 @@ it('saves the latest live Agent draft text and selectors from one input batch', 
   })
   expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Latest name', instructions: 'Latest instructions',
     modelBinding: expect.objectContaining({ actionCapability: 'native_tool_calling' }), reviewerPolicy: { mode: 'off', maxReviews: 0 },
-  }), 1, expect.any(AbortSignal))
+  }), opened, expect.any(AbortSignal))
   expect(view.getByLabelText('agents.fields.name')).toHaveProp('value', 'Latest name')
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved' }))
   await act(async () => { void mockLeaveDraft(mockOpenDestination); await Promise.resolve() })
@@ -204,7 +208,7 @@ it('saves the latest live Agent draft text and selectors from one input batch', 
 it('resolves and saves the latest live Agent draft provider binding in the same batch', async () => {
   const nextProvider = { ...mockProvider, id: 'synthetic-next-provider', name: 'Next provider', modelCatalogKnown: true, models: ['next-model'] }
   mockState.providers = [mockProvider, nextProvider]
-  const { view, management, resolveModelBinding } = await renderLiveAgentDraft()
+  const { view, management, original, resolveModelBinding } = await renderLiveAgentDraft()
   await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Earlier name')
   await act(async () => {
     mockDraftSelections['agents.fields.providerId'](nextProvider.id)
@@ -215,7 +219,7 @@ it('resolves and saves the latest live Agent draft provider binding in the same 
   expect(resolveModelBinding).toHaveBeenCalledWith(nextProvider, 'next-model')
   expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ modelBinding: {
     providerId: nextProvider.id, modelId: 'next-model', actionCapability: 'native_tool_calling', capabilityRevision: 'synthetic-binding-revision',
-  } }), 1, expect.any(AbortSignal))
+  } }), original, expect.any(AbortSignal))
   await view.unmount()
 })
 
@@ -242,7 +246,8 @@ it.each([false, true])('preserves a newer live Agent draft when an earlier save 
   expect(mockConfirm).toHaveBeenCalledTimes(1)
   expect(mockOpenDestination).not.toHaveBeenCalled()
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
-  expect(management.save).toHaveBeenLastCalledWith(expect.objectContaining({ name: restored ? 'Reviewed name' : 'Newer name', revision: 2 }), 2, expect.any(AbortSignal))
+  expect(management.save).toHaveBeenLastCalledWith(expect.objectContaining({ name: restored ? 'Reviewed name' : 'Newer name', revision: 2 }),
+    { ...reviewed, revision: 2 }, expect.any(AbortSignal))
   await view.unmount()
 })
 
@@ -275,8 +280,8 @@ it('protects the same draft through global navigation and keeps the filtered cat
   expect(management.save).not.toHaveBeenCalled()
 })
 
-it('renders saved definitions and management-only disclosure; explicit Save uses the expected revision', async () => {
-  const { management } = fixture()
+it('renders saved definitions and management-only disclosure; explicit Save uses the opened definition', async () => {
+  const { original, management } = fixture()
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await waitFor(() => expect(view.getByText('Research')).toBeTruthy())
   expect(view.getByText('agents.managementOnly')).toBeTruthy()
@@ -286,7 +291,7 @@ it('renders saved definitions and management-only disclosure; explicit Save uses
   await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Updated')
   expect(management.save).not.toHaveBeenCalled()
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
-  await waitFor(() => expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Updated' }), 1, expect.anything()))
+  await waitFor(() => expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Updated' }), original, expect.anything()))
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved', tone: 'mint', replaceKey: expect.any(String) }))
   await view.unmount()
 })
@@ -376,7 +381,8 @@ it('returns to the previous search results page after deleting the only result o
   }))
   management.list.mockImplementation(async ({ afterId = '', limit = 20 }: { afterId?: string; limit?: number } = {}) =>
     saved.filter(item => item.id > afterId).slice(0, limit))
-  management.remove.mockImplementationOnce(async (id: string) => { saved = saved.filter(item => item.id !== id) })
+  const last = saved[40]
+  management.remove.mockImplementationOnce(async (reviewed: typeof original) => { saved = saved.filter(item => item.id !== reviewed.id) })
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await view.findByTestId('agent-definition-agent-20')
   const search = () => view.getByTestId('agent-definitions-search')
@@ -393,7 +399,7 @@ it('returns to the previous search results page after deleting the only result o
   await view.findByText('agents.deleted')
   await waitFor(() => expect(view.queryByTestId('agent-definition-agent-21')).not.toBeNull())
   expect(management.remove).toHaveBeenCalledTimes(1)
-  expect(management.remove).toHaveBeenCalledWith('agent-41', 1, expect.any(AbortSignal))
+  expect(management.remove).toHaveBeenCalledWith(last, expect.any(AbortSignal))
   expect(view.getByTestId('agent-definition-agent-40')).toBeTruthy()
   expect(view.queryByText('capabilityExperience.noResults')).toBeNull()
   expect(search().props.value).toBe('Assistant')
@@ -612,7 +618,7 @@ it('keeps a refocused reference catalog and draft when an older reference read f
 })
 
 it('counts and saves manually entered references with full-width commas as displayed', async () => {
-  const { management } = fixture()
+  const { original, management } = fixture()
   const loadReferences = jest.fn().mockResolvedValue({ tools: [], skills: [], agents: [], knowledge: [
     { value: 'notes', label: 'Saved notes' }, { value: 'guide', label: 'Saved guide' },
   ] })
@@ -626,7 +632,7 @@ it('counts and saves manually entered references with full-width commas as displ
   expect(view.getByText('Saved guide')).toBeTruthy()
   expect(view.getByText('capabilityExperience.agentScope:0/2/0')).toBeTruthy()
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
-  expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ knowledgeIds: ['notes', 'guide'] }), 1, expect.anything())
+  expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ knowledgeIds: ['notes', 'guide'] }), original, expect.anything())
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved' }))
   await view.unmount()
 })
@@ -657,11 +663,53 @@ it('rejects invalid draft budgets locally and preserves a conflicted edit instea
   expect(feedback.active?.title).toBe('agents.conflict')
   expect(feedback.pending).toEqual([])
   expect(view.getByLabelText('agents.fields.tokens').props.value).toBe('1000')
+  expect(view.queryByRole('button', { name: 'common.save' })).toBeNull()
+  management.newDraft.mockImplementationOnce(() => { throw new Error('Identity unavailable') })
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+  expect(view.getByRole('alert')).toHaveTextContent('agents.copyFailed')
+  expect(view.getByLabelText('agents.fields.tokens').props.value).toBe('1000')
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editCopy' }))
+  expect(view.getByText('agents.copyPreview')).toBeTruthy()
+  expect(management.save).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  expect(management.save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'new-agent',
+    budget: expect.objectContaining({ tokens: 1000 }) }), undefined, expect.any(AbortSignal))
+  await view.unmount()
+})
+
+it('refreshes a replaced definition without exporting it until the user confirms the new version', async () => {
+  const { management: repository, original } = fixture()
+  const files = { selectJsonFile: jest.fn(), exportJsonFile: jest.fn().mockResolvedValue({ uri: 'local-file' }) }
+  const management = createAgentDefinitionManagement({ repository, files, newId: () => 'unused' })
+  const replacement = { ...original, name: 'Updated', revision: 2, instructions: 'New instructions' }
+  let approve!: (accepted: boolean) => void
+  const pending = new Promise<boolean>(resolve => { approve = resolve })
+  mockConfirm.mockReturnValueOnce(pending)
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
+  repository.get.mockResolvedValue(replacement)
+  repository.list.mockResolvedValue([replacement])
+  await act(async () => { approve(true); await pending })
+
+  expect(files.exportJsonFile).not.toHaveBeenCalled()
+  expect(mockConfirm.mock.calls[0][0].message).toBe('agents.exportWarning:Research:1')
+  expect(view.getByRole('alert')).toHaveTextContent('agents.exportConflict')
+  await view.findByText('Updated')
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
+  expect(mockConfirm.mock.calls[1][0].message).toBe('agents.exportWarning:Updated:2')
+  expect(files.exportJsonFile).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(files.exportJsonFile.mock.calls[0][0])).toEqual(replacement)
+  expect(view.queryByText('agents.exportConflict')).toBeNull()
+  expect(view.getByText('agents.exported')).toBeTruthy()
   await view.unmount()
 })
 
 it('requires confirmation for local export and deletion, and does not act after cancelling', async () => {
-  const { management } = fixture()
+  const { original, management } = fixture()
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await waitFor(() => expect(view.getByText('Research')).toBeTruthy())
   mockConfirm.mockResolvedValue(false)
@@ -674,7 +722,8 @@ it('requires confirmation for local export and deletion, and does not act after 
   expect(management.remove).not.toHaveBeenCalled()
   mockConfirm.mockResolvedValue(true)
   await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
-  await waitFor(() => expect(management.remove).toHaveBeenCalledWith('agent', 1, expect.anything()))
+  expect(mockConfirm.mock.calls.at(-1)[0].message).toBe('agents.deleteMessage:Research:1')
+  await waitFor(() => expect(management.remove).toHaveBeenCalledWith(original, expect.any(AbortSignal)))
   await view.unmount()
 })
 

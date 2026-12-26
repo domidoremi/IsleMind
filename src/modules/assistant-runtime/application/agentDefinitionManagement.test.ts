@@ -3,6 +3,7 @@ import * as Sharing from 'expo-sharing'
 import { publishPortableJsonFileToDownloads } from '@/platform/native/androidDownloadsPublisher'
 import { createExpoPortableDataTransferPort } from '@/platform/native/expoPortableDataTransfer'
 import { createAgentDefinition, encodeAgentDefinition } from '../agentDefinition'
+import { AgentDefinitionConflictError } from '../agentDefinitionRepository'
 import { createAgentDefinitionManagement } from './agentDefinitionManagement'
 
 jest.mock('react-native', () => ({ Platform: { OS: 'android' } }))
@@ -51,9 +52,21 @@ test('rejects unknown authority fields before any save and handles cancellation 
 
 test('export rereads the saved definition and emits only the validated document', async () => {
   const { repository, files, management } = fixture()
-  await management.exportSaved('original')
+  await management.exportSaved({ ...definition })
   expect(repository.get).toHaveBeenCalledWith('original')
   expect(JSON.parse(files.exportJsonFile.mock.calls[0][0])).toEqual(definition)
+  expect(repository.save).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['deleted', undefined],
+  ['edited', { ...definition, revision: 2 }],
+  ['replaced at the same revision', { ...definition, instructions: 'Different private instructions' }],
+] as const)('does not write an export if the confirmed definition was %s', async (_change, current) => {
+  const { repository, files, management } = fixture()
+  repository.get.mockResolvedValueOnce(current)
+  await expect(management.exportSaved(definition)).rejects.toBeInstanceOf(AgentDefinitionConflictError)
+  expect(files.exportJsonFile).not.toHaveBeenCalled()
   expect(repository.save).not.toHaveBeenCalled()
 })
 
@@ -62,7 +75,7 @@ test('cancellation during the saved-definition read prevents a later local file 
   let resolve!: (value: typeof definition) => void
   repository.get.mockImplementationOnce(() => new Promise<typeof definition>(settle => { resolve = settle }))
   const controller = new AbortController()
-  const pending = management.exportSaved('original', controller.signal)
+  const pending = management.exportSaved(definition, controller.signal)
   controller.abort()
   resolve(definition)
   await pending
@@ -73,7 +86,7 @@ test('an already-cancelled export does not read storage or open a file operation
   const { repository, files, management } = fixture()
   const controller = new AbortController()
   controller.abort()
-  await management.exportSaved('original', controller.signal)
+  await management.exportSaved(definition, controller.signal)
   expect(repository.get).not.toHaveBeenCalled()
   expect(files.exportJsonFile).not.toHaveBeenCalled()
 })
@@ -89,7 +102,7 @@ test('passes cancellation through the real native export so an interrupted write
   const exportJsonFile = jest.fn(port.exportJsonFile)
   const management = createAgentDefinitionManagement({ repository, files: { ...port, exportJsonFile }, newId: () => 'local-copy' })
   const controller = new AbortController()
-  const exporting = management.exportSaved('original', controller.signal).then(() => undefined, error => error)
+  const exporting = management.exportSaved(definition, controller.signal).then(() => undefined, error => error)
   await writing
   controller.abort()
   finishWrite()

@@ -511,6 +511,59 @@ it('cancels an unapproved reload when another route covers the editor', async ()
   expect(view.queryByRole('alert')).toBeNull()
 })
 
+it.each(['success', 'retry'] as const)('waits for a reverted draft to clear before returning and reopening (%s)', async outcome => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const saved: SavedDocument = { schema: SAVED_DOCUMENT_SCHEMA, id: 'saved-document', revision: 'r1',
+    title: 'Document', body: 'Saved text', createdAt: 1, updatedAt: 1 }
+  let retained: DocumentRecoveryContent | null = null
+  let finishClear!: () => void
+  const clearing = new Promise<void>(resolve => { finishClear = resolve })
+  let firstClear = true
+  const write = jest.fn(async (_cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null) => {
+    if (content === null && firstClear) {
+      firstClear = false
+      await clearing
+      if (outcome === 'retry') throw new Error('Cannot clear recovery')
+    }
+    retained = content
+  })
+  const unexpectedWrite = async () => { throw new Error('The saved document must not change') }
+  const repository: DocumentRepository = {
+    get: async () => saved, list: async () => [saved], loadSnapshot: async () => [saved],
+    create: unexpectedWrite, save: unexpectedWrite, remove: unexpectedWrite, replaceSnapshot: unexpectedWrite, clear: unexpectedWrite,
+    draftRecovery: { load: async key => ({ cursor: new DocumentRecoveryCursor(key, 'generation', null), content: retained }), write },
+  }
+  const revision: DocumentRevisionPort = { listTargets: () => [], readSource: unexpectedWrite, propose: unexpectedWrite }
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'documents/index': () => <DocumentLibraryScreen repository={repository} />,
+    'documents/edit': () => <DocumentEditorScreen repository={repository} revision={revision} />,
+  }, { initialUrl: '/documents' })
+  const open = async () => {
+    await fireEvent.press(await view.findByRole('button', { name: saved.title }))
+    return view.findByTestId('document-body')
+  }
+  await fireEvent.changeText(await open(), 'Reverted text')
+  expect(retained).toMatchObject({ draft: { body: 'Reverted text' } })
+  await fireEvent.changeText(view.getByTestId('document-body'), saved.body)
+  expect(write).toHaveBeenLastCalledWith(expect.any(DocumentRecoveryCursor), null)
+  await act(() => router.back())
+  const stillEditing = view.queryByTestId('document-body')?.props.value
+  await act(async () => finishClear())
+  expect(stillEditing).toBe(saved.body)
+  if (outcome === 'retry') {
+    expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryClearFailed')
+    expect(view.getByTestId('document-body')).toHaveProp('value', saved.body)
+    await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+    expect(view.queryByRole('alert')).toBeNull()
+    await act(() => router.back())
+  }
+  expect(await open()).toHaveProp('value', saved.body)
+  expect(retained).toBeNull()
+  expect(write).toHaveBeenCalledTimes(outcome === 'retry' ? 3 : 2)
+  expect(mockConfirm).not.toHaveBeenCalled()
+})
+
 it('keeps the first unsaved edit when native Back is dispatched before it renders', async () => {
   jest.replaceProperty(Platform, 'OS', 'android')
   let resolveDiscard!: (confirmed: boolean) => void

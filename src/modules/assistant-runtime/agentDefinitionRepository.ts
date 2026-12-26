@@ -8,10 +8,10 @@ export interface AgentDefinitionRepository {
   /** Lists definitions in ID order, strictly after afterId. Allows 51 rows for a 50-row page with lookahead. */
   list(options?: { afterId?: string; limit?: number }): Promise<AgentDefinition[]>
   get(id: string): Promise<AgentDefinition | undefined>
-  /** No expected revision means insert only. Updates require the current revision and increment it once. */
-  save(definition: AgentDefinition, expectedRevision?: number, signal?: AbortSignal): Promise<AgentDefinition>
-  /** Cancellation is checked before the delete starts; a committed deletion stays successful. */
-  remove(id: string, expectedRevision: number, signal?: AbortSignal): Promise<void>
+  /** Insert only without a source. Updates must still match the complete definition opened for editing. */
+  save(definition: AgentDefinition, source?: AgentDefinition, signal?: AbortSignal): Promise<AgentDefinition>
+  /** Delete only the confirmed definition. A committed deletion stays successful after cancellation. */
+  remove(reviewed: AgentDefinition, signal?: AbortSignal): Promise<void>
   /** Used only by the application's explicitly confirmed full-data reset. */
   clear(): Promise<void>
 }

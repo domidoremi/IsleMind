@@ -403,6 +403,150 @@ it.each(['latest edit', 'reverted to saved'] as const)('stages the %s only on ac
   } finally { await view.unmount(); restore() }
 })
 
+it('offers a deliberate exit after a failed undo cleanup without discarding another edit', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const action = { type: 'GO_BACK' }
+  const leave = () => act(async () => {
+    const [blocked, onRemove] = jest.mocked(usePreventRemove).mock.lastCall!
+    expect(blocked).toBe(true)
+    onRemove({ data: { action } })
+  })
+  try {
+    const edit = (body: string) => fireEvent.changeText(view.getByTestId('document-body'), body)
+    await edit('Unsaved text')
+    recovery.write.mockRejectedValueOnce(new Error('Cannot clear recovery'))
+    await edit(f.durable().body)
+    expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryClearFailed')
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    const confirmation = deferred<boolean>()
+    mockConfirm.mockResolvedValueOnce(false).mockReturnValueOnce(confirmation.promise)
+    await leave()
+    expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'documents.recoveryClearFailed', confirmLabel: 'documents.leaveAnyway',
+    }))
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+    await leave()
+    await edit('A newer edit')
+    await act(() => confirmation.resolve(true))
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+    expect((await recovery.read()).content?.draft.body).toBe('A newer edit')
+    recovery.write.mockRejectedValueOnce(new Error('Cannot clear recovery'))
+    await edit(f.durable().body)
+    await leave()
+    expect(mockEditorNavigation.dispatch).toHaveBeenCalledTimes(1)
+    expect(mockEditorNavigation.dispatch).toHaveBeenCalledWith(action)
+    expect((await recovery.read()).content?.draft.body).toBe('A newer edit')
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['success', 'failure'] as const)('joins a retried undo cleanup on back and respects its %s', async outcome => {
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Old edit')
+    recovery.write.mockRejectedValueOnce(Error('Cannot clear recovery'))
+      .mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+    await fireEvent.changeText(view.getByTestId('document-body'), f.durable().body)
+    await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+    expect(view.getByRole('button', { name: 'common.retry' })).toBeDisabled()
+    const [blocked, onRemove] = jest.mocked(usePreventRemove).mock.lastCall!
+    expect(blocked).toBe(true)
+    await act(() => { onRemove({ data: { action: { type: 'GO_BACK' } } }) })
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    await act(() => { if (outcome === 'success') gate.resolve(); else gate.reject(Error('Still unavailable')) })
+    expect(recovery.write).toHaveBeenCalledTimes(3)
+    expect(recovery.write).toHaveBeenLastCalledWith(expect.any(DocumentRecoveryCursor), null)
+    if (outcome === 'success') {
+      expect(mockEditorNavigation.dispatch).toHaveBeenCalledTimes(1)
+      expect((await recovery.read()).content).toBeNull()
+      expect(view.queryByRole('alert')).toBeNull()
+    } else {
+      expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+      expect((await recovery.read()).content?.draft.body).toBe('Old edit')
+      expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryClearFailed')
+      expect(view.getByRole('button', { name: 'common.retry' })).toBeEnabled()
+    }
+  } finally { await act(() => gate.resolve()); await view.unmount() }
+})
+
+it('does not repeat an in-flight undo cleanup when the app goes into the background', async () => {
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  let change!: (state: AppStateStatus) => void
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => { change = listener; return { remove: jest.fn() } })
+  const write = recovery.write.getMockImplementation()!
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    await act(() => view.result.current.editDraft({ body: 'Local edit' }))
+    recovery.write.mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+    await act(() => view.result.current.editDraft({ body: f.durable().body }))
+    await act(() => change('background'))
+    await act(() => gate.resolve())
+    expect((await recovery.read()).content).toBeNull()
+    expect(recovery.write).toHaveBeenCalledTimes(2)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  } finally { await view.unmount() }
+})
+
+it('lets the user leave a reverted draft without clearing a different editor’s recovery', async () => {
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    const saved = f.durable()
+    await act(() => view.result.current.editDraft({ body: 'Local edit' }))
+    recovery.write.mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+    await act(() => view.result.current.editDraft({ body: saved.body }))
+    const action = { type: 'GO_BACK' }
+    await act(async () => jest.mocked(usePreventRemove).mock.lastCall![1]({ data: { action } }))
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+    const other = await recovery.read()
+    await recovery.write(other.cursor, { draft: { ...saved, body: 'Other editor' }, saved, initialDraft: saved })
+    await act(() => gate.resolve())
+    expect(mockEditorNavigation.dispatch).toHaveBeenCalledWith(action)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect((await recovery.read()).content?.draft.body).toBe('Other editor')
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  } finally { await view.unmount() }
+})
+
+it('guards browser traversal while an earlier edit and its undo are queued in order', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  const navigation = Object.assign(new EventTarget(), {
+    currentEntry: { key: 'editor-entry' },
+    traverseTo: jest.fn(() => ({ committed: Promise.resolve({ key: 'library-entry' }) })),
+  })
+  const dispose = installNavigationApiBrowserHistory(navigation as unknown as Navigation, () => ({ routes: [{ key: 'document-editor' }] }))
+  const { browser, restore } = installTestBrowser(navigation)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    recovery.write.mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+    await act(() => view.result.current.editDraft({ body: 'Queued text' }))
+    const back = Object.assign(new Event('navigate', { cancelable: true }), {
+      navigationType: 'traverse', destination: { sameDocument: true, key: 'library-entry' },
+    })
+    await act(() => {
+      view.result.current.editDraft({ body: f.durable().body })
+      navigation.dispatchEvent(back)
+    })
+    expect(back.defaultPrevented).toBe(true)
+    expect(navigation.traverseTo).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    await act(() => gate.resolve())
+    expect(navigation.traverseTo).toHaveBeenCalledTimes(1)
+    expect((await recovery.read()).content).toBeNull()
+    expect(recovery.write).toHaveBeenCalledTimes(2)
+    const clean = new Event('beforeunload', { cancelable: true })
+    browser.dispatchEvent(clean)
+    expect(clean.defaultPrevented).toBe(false)
+  } finally { await view.unmount(); dispose(); restore() }
+})
+
 it('does not navigate away until an explicitly discarded recovery record is cleared', async () => {
   const f = fixture(), recovery = enableRecovery(f)
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)

@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
-import type { AgentTaskExecutionPlan, AgentTaskScheduleOccurrenceSnapshot } from '@/modules/tasks'
+import type { AgentTaskExecutionPlan, AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot } from '@/modules/tasks'
 import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
 
 const PAGE_SIZE = 20
@@ -15,7 +15,7 @@ type Scope = { port: AgentTaskSchedulePort; conversationId: string; afterId?: st
 type Page = {
   scope: Scope
   plans: readonly AgentTaskExecutionPlan[]
-  latest: ReadonlyMap<string, AgentTaskScheduleOccurrenceSnapshot>
+  latest: ReadonlyMap<string, AgentTaskScheduleLatestOccurrence>
   hasNext: boolean
   loaded: boolean
   loading: boolean
@@ -28,6 +28,11 @@ type Pending = { owner: Owner; id: string }
 function pageFor(page: Page | undefined, scope: Scope): Page {
   return page?.scope === scope ? page : { scope, plans: [], latest: new Map(), hasNext: false,
     loaded: false, loading: true, loadFailed: false, observationFailed: false, changeFailed: false }
+}
+
+// Claims reserve a run ID before dispatch, even if preparation never succeeds.
+function canOpen(row: AgentTaskScheduleOccurrenceSnapshot) {
+  return row.reason === null && OPENABLE_STATES.has(row.claim.state)
 }
 
 /** A disposable view of saved intent and persisted observations, never an executor. */
@@ -163,6 +168,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
   }
   const locale = i18n?.resolvedLanguage ?? i18n?.language
   const date = (timestamp: number, timeZone: string) => new Date(timestamp).toLocaleString(locale, { timeZone })
+  const reasonText = (reason: NonNullable<AgentTaskScheduleOccurrenceSnapshot['reason']>) =>
+    t(reason === 'preparation-failed' ? 'agentTasks.activityState.notExecuted' : `agentSchedules.reason.${reason}`)
   const caption = [colors.design!.semantic.typography.caption, { color: colors.textSecondary }]
   const commandDisabled = disabled || pendingId !== undefined || read.loading || read.loadFailed || read.changeFailed
   const nextAfterId = read.hasNext ? read.plans.at(-1)?.id : undefined
@@ -186,8 +193,9 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
     {read.plans.map(plan => {
       const latest = read.latest.get(plan.id)
       const consumedOnce = plan.repeat === 'once' && plan.nextDueAt === null
-      // Claim IDs are reserved before dispatch; only acknowledged/observed runs are openable.
-      const openable = latest?.reason === null && OPENABLE_STATES.has(latest.claim.state)
+      const previous = latest?.previousResult
+      const history = previous && [t('agentTasks.history'), date(previous.occurrence.dueAt, plan.timeZone),
+        t(`agentTasks.status.${previous.claim.state}`), previous.reason && reasonText(previous.reason)].filter(Boolean).join(' · ')
       return <View key={plan.id} testID={`agent-task-schedule-${plan.id}`} style={[styles.row, { borderBottomColor: colors.ui.section.divider }]}>
         <Text numberOfLines={3} style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{plan.text}</Text>
         <Text style={caption}>{[t(`agentSchedules.repeat.${plan.repeat}`), plan.analysisOnly ? t('agentSchedules.analysisOnly') : undefined].filter(Boolean).join(' · ')}</Text>
@@ -200,15 +208,19 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
           <Text style={[caption, latest.claim.state === 'failed' || latest.reason ? { color: colors.ui.tone.danger.foreground } : undefined]}>
             {t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
           </Text>
-          {latest.reason ? <Text style={caption}>{t(latest.reason === 'preparation-failed'
-            ? 'agentTasks.activityState.notExecuted' : `agentSchedules.reason.${latest.reason}`)}</Text> : null}
+          {latest.reason ? <Text style={caption}>{reasonText(latest.reason)}</Text> : null}
         </View> : <Text style={caption}>{t('agentSchedules.noOccurrence')}</Text>}
         <View style={styles.commands}>
           {!consumedOnce ? <IsleButton compact testID={`agent-task-schedule-toggle-${plan.id}`} label={t(plan.enabled ? 'agentSchedules.pause' : 'agentSchedules.enable')}
             onPress={() => { void changeEnabled(plan) }} busy={pendingId === plan.id} disabled={commandDisabled} /> : null}
-          {openable ? <IsleButton compact testID={`agent-task-schedule-open-${plan.id}`} label={t('agentTasks.openRun')}
-            onPress={() => withOwner(() => onOpenRun(latest!.claim.runId))} disabled={disabled || pendingId !== undefined} /> : null}
+          {latest && canOpen(latest) ? <IsleButton compact testID={`agent-task-schedule-open-${plan.id}`} label={t('agentTasks.openRun')}
+            onPress={() => withOwner(() => onOpenRun(latest.claim.runId))} disabled={disabled || pendingId !== undefined} /> : null}
         </View>
+        {previous && history ? canOpen(previous)
+          ? <IsleButton compact multiline testID={`agent-task-schedule-open-previous-${plan.id}`} label={history}
+            accessibilityLabel={t('agentTasks.openRun') + ' · ' + history} disabled={disabled || pendingId !== undefined}
+            onPress={() => withOwner(() => onOpenRun(previous.claim.runId))} />
+          : <Text style={caption}>{history}</Text> : null}
       </View>
     })}
   </View>

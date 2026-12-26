@@ -138,9 +138,39 @@ test('a drained 1000-event buffer is not a presentation until the full text layo
   h.frames.shift()()
   const reply = await result
   assert.equal(reply.intermediateLayouts, 2)
+  assert.equal(reply.firstIntermediateLayoutBatch, 1)
   assert.equal(reply.androidObservation.workload.streamEvents, 1000)
   assert.deepEqual(Object.keys(reply.androidObservation.workload), ['streamEvents'])
   assert.equal(reply.nativeQualified, false)
+  h.clean()
+})
+
+test('a coalesced layout is still timely just before the last input batch', async () => {
+  const h = host(), result = h.start()
+  await h.mount()
+  for (let i = 1; i < 24; i++) h.tick(16)
+  h.layout(h.texts.at(-1))
+  h.tick(16)
+  h.layout(h.texts.at(-1))
+  await flush()
+  h.frames.shift()()
+  const reply = await result
+  assert.equal(reply.firstIntermediateLayoutBatch, 24)
+  assert.equal(reply.intermediateLayouts, 1)
+  h.clean()
+})
+
+test('catch-up layouts after the final input batch do not demonstrate streaming refresh', async () => {
+  const h = host(), rejected = assert.rejects(h.start(), /streaming refresh workload/)
+  await h.mount()
+  h.drain()
+  const full = h.texts.at(-1)
+  h.layout(full.slice(0, 550))
+  h.layout(full.slice(0, 798))
+  h.layout(full)
+  await flush()
+  assert.equal(h.frames.length, 0)
+  await rejected
   h.clean()
 })
 
@@ -204,6 +234,9 @@ test('30 serial host samples retain raw receipts and summarize the single-bubble
 for (const [fault, change] of Object.entries({
   run: r => { r.runId = 'old' }, attempt: r => { r.commandId += 'x' },
   final: r => { r.finalTextVerified = false }, events: r => { r.androidObservation.workload.streamEvents = 25 },
+  'unobserved input': r => { delete r.firstIntermediateLayoutBatch },
+  'before input': r => { r.firstIntermediateLayoutBatch = 0 },
+  'after input': r => { r.firstIntermediateLayoutBatch = r.batches },
   frames: r => { r.presented.commandId = 'another' }, pid: r => { r.androidObservation.pidAfter++ },
   activity: r => { r.presented.activityElapsedMs-- },
   overlap: r => { r.androidObservation.start.atMs-- }, sampler: r => { r.androidObservation.memorySampleIntervalMs++ },

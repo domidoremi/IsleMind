@@ -6,28 +6,7 @@ const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, 
 
 // Run the isolated commands against real run and continuation persistence.
 // No provider, native file or user data access.
-const native = new DatabaseSync(':memory:')
-let tail = Promise.resolve()
-const db = {
-  async exec(sql) { native.exec(sql) },
-  async run(sql, args = []) {
-    const result = native.prepare(sql).run(...args)
-    return { changes: result.changes, lastInsertRowId: result.lastInsertRowid }
-  },
-  async getFirst(sql, args = []) { return native.prepare(sql).get(...args) ?? null },
-  async getAll(sql, args = []) { return native.prepare(sql).all(...args) },
-  transaction(work) {
-    // lifecycle-inspect reads the two snapshots concurrently on one connection.
-    const task = tail.then(async () => {
-      native.exec('BEGIN IMMEDIATE')
-      try { const value = await work(db); native.exec('COMMIT'); return value }
-      catch (error) { native.exec('ROLLBACK'); throw error }
-    })
-    tail = task.then(() => undefined, () => undefined)
-    return task
-  },
-}
-const provider = { get: async () => db }
+const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
 const compactDb = new DatabaseSync(':memory:')
 const compactStore = createProviderCompactStateRepository({ openDatabase: async () => ({
   execAsync: async sql => compactDb.exec(sql),

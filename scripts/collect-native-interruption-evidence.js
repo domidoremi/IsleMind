@@ -6,7 +6,9 @@ const path = require('node:path')
 const http = require('node:http')
 const crypto = require('node:crypto')
 const { StringDecoder } = require('node:string_decoder')
+const { isDeepStrictEqual } = require('node:util')
 const { execFileSync, spawn } = require('node:child_process')
+const { assertInterruptedActivityRecovery } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const pkg = 'com.islemind.app'
@@ -191,7 +193,7 @@ async function interrupt(mechanism) {
   await until(async () => (await command('inspect-boot'))?.ready, 'real bootstrap completes before admitting new work', 45000)
 }
 
-function snapshotChecks(snapshot, label) {
+function snapshotChecks(snapshot, label, before) {
   check(`${label}: actual Expo connection uses WAL/FULL/foreign keys`,
     snapshot.journalMode.journal_mode === 'wal' && snapshot.synchronous.synchronous === 2 && snapshot.foreignKeys.foreign_keys === 1)
   check(`${label}: native SQLite integrity and foreign keys`,
@@ -205,6 +207,24 @@ function snapshotChecks(snapshot, label) {
   }
   for (const { task, journal } of snapshot.tasks) check(`${label}: ${task.id} journal is contiguous and matches its row`,
     journal.length === task.journalSequence && journal.every((entry, index) => entry.sequence === index + 1))
+
+  // Checking only rows that survived the restart misses a lost completed task.
+  // This fixture posts its one effect after task.started and returns no artifacts.
+  const id = 'e4-task-completed'
+  const completed = snapshot.tasks.find(row => row.task.id === id)
+  const task = completed?.task
+  const effects = receipt.effects.filter(event => event.taskId === id)
+  const effect = effects[0]
+  check(`${label}: ${id} committed its success receipt`, task?.status === 'succeeded'
+    && task.result?.summary === 'E4 local effect acknowledged' && task.journalSequence === 3
+    && ['task.created', 'task.started', 'task.succeeded'].every((type, index) =>
+      completed.journal[index]?.type === type && completed.journal[index].taskId === id))
+  check(`${label}: ${id} executed once after its durable start`, effects.length === 1
+    && effect.session === (before ?? snapshot).session && effect.durable?.id === id
+    && effect.durable.status === 'running' && effect.durable.journalSequence === 2
+    && Number.isSafeInteger(task?.startedAt) && effect.durable.startedAt === task.startedAt)
+  if (before) check(`${label}: ${id} result and journal are unchanged`,
+    Boolean(completed) && isDeepStrictEqual(completed, before.tasks.find(row => row.task.id === id)))
 }
 
 function collectWalResetProbe() {
@@ -871,6 +891,7 @@ async function main() {
     'src/presentation/features/conversations/conversationControlCommand.ts',
     'src/presentation/features/conversations/conversationMessageRuntimeBinding.ts',
     'src/presentation/features/conversations/plainChatProjection.ts', 'scripts/collect-native-interruption-evidence.js',
+    'scripts/native-availability-qualification.js',
   ]) receipt.environment.sourceHashes[file] = sha256(path.join(root, file))
   if (cli.includes('--chat-repair-only')) {
     assert.ok(!embeddingFixture && !cli.includes('--chat-only') && !cli.includes('--source-reader-only') && !cli.includes('--wal-reset-probe'),
@@ -957,7 +978,7 @@ async function main() {
   const effectsBefore = receipt.effects.length
   await interrupt('sigkill')
   const recovery = observe('concurrent-recovery-after-sigkill', await command('recover'))
-  snapshotChecks(recovery.snapshot, 'after SIGKILL')
+  snapshotChecks(recovery.snapshot, 'after SIGKILL', before)
   check('duplicate/concurrent run recovery returns compatible results', recovery.runResults.every((result) => result.ok))
   check('duplicate/concurrent task recovery returns compatible results', recovery.taskResults.every((result) => result.ok))
   check('completed run remains successful without replay', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-completed').run.status === 'succeeded')
@@ -972,21 +993,56 @@ async function main() {
   const barriers = observe('injected-barrier-failure-and-stale-write', await command('barriers'))
   check('failed durable task-start barrier prevents effect execution', barriers.effects === 0 && !barriers.result.ok, 'Injected adapter error; actual native task owner and remaining persistence.', 'Partially verified')
   check('stale write cannot overwrite a newer terminal row', barriers.staleRejected)
-  await command('start-run', { id: 'e4-background' })
-  device(['shell', 'input', 'keyevent', 'KEYCODE_HOME'])
-  await until(() => receipt.lifecycle.some((event) => event.session === session && event.state === 'background'), 'real Android AppState background')
-  observe('background-before-am-kill', await command('inspect'))
-  // Android's am kill targets only killable background processes. Allow the
-  // foreground grace period to expire; a refused kill is not process-death proof.
-  await sleep(10000)
-  await interrupt('am-kill')
-  const background = observe('recovery-after-background-am-kill', await command('recover'))
-  check('background am kill preserves committed output and fails interrupted work', background.snapshot.runs.some(({ run }) => run.id === 'e4-background' && run.failure?.code === 'interrupted' && run.checkpoint?.outputText === expectedOutput))
+  await backgroundInterruption()
   observe('uncommitted-transaction-before-death', await command('open-transaction'))
   await interrupt('sigkill')
   const atomic = observe('native-rollback-after-process-death', await command('read-transaction'))
   check('killed in-flight transaction rolls back all unacknowledged writes', atomic.length === 1 && atomic[0].id === 'committed' && atomic[0].value === 'before')
   await productionChat()
+}
+
+async function backgroundInterruption() {
+  const id = 'e4-background'
+  const start = observe('foreground-before-home', await command('start-run', { id }))
+  assert(start.session === session && start.appState === 'active', 'Expected current foreground session before HOME')
+  assert(start.run?.id === id && start.run.status === 'running' && !start.run.result && !start.run.failure
+    && start.run.cancellationRequestedAt === undefined && start.run.checkpoint?.outputText === expectedOutput,
+    'Expected the in-flight background fixture with its committed output')
+
+  // A delayed POST can arrive after HOME. Also require a new transition in the
+  // app's own ordered history, in the same process that acknowledged the run.
+  const offset = receipt.lifecycle.length
+  device(['shell', 'input', 'keyevent', 'KEYCODE_HOME'])
+  await until(() => receipt.lifecycle.slice(offset).some(event => event.session === start.session && event.state === 'background'),
+    'real Android AppState background after HOME')
+  const before = observe('background-before-am-kill', await command('inspect'))
+  assert(session === start.session && before.session === start.session && before.appState === 'background'
+    && before.lifecycle.length > start.lifecycle.length && before.lifecycle.at(-1).state === 'background'
+    && isDeepStrictEqual(before.lifecycle.slice(0, start.lifecycle.length), start.lifecycle), 'Missing native transition to background')
+  const previous = before.runs.find(row => row.run.id === id)
+  assert.deepEqual(previous?.run, start.run, 'Activity changed before am kill')
+  assert(before.segments.some(row => row.runId === id && row.count > 0), 'Missing in-flight checkpoint segments')
+  const { journal } = previous
+  assert(journal.length === start.run.journalSequence && journal.length === start.run.checkpoint.streamEventCount + 2
+    && journal.every((entry, i) => entry.runId === id && entry.sequence === i + 1
+      && entry.type === (i === 0 ? 'run.created' : i === 1 ? 'run.started' : 'stream.event'))
+    && journal.slice(2).map(entry => entry.data.text).join('') === expectedOutput, 'Invalid pre-kill stream journal')
+
+  // Inspect before Android can freeze the cached process, then allow the
+  // foreground grace period to expire without sending more work to the app.
+  await sleep(10000)
+  assert(session === before.session && receipt.lifecycle.findLast(event => event.session === session)?.state === 'background',
+    'App left the background before am kill')
+  await interrupt('am-kill')
+  const { snapshot, runResults, repeated } = observe('recovery-after-background-am-kill', await command('recover'))
+  assert(snapshot.session === session && session !== before.session, 'Recovery must come from the restarted session')
+  const recovered = snapshot.runs.find(row => row.run.id === id)
+  assert(recovered, 'Missing interrupted background activity')
+  assertInterruptedActivityRecovery(previous, recovered)
+  assert(!snapshot.segments.some(row => row.runId === id), 'Interrupted activity retained checkpoint segments')
+  check('background am kill preserves committed output and fails interrupted work',
+    runResults.length === 2 && runResults.every(result => result.ok && result.value.some(run => isDeepStrictEqual(run, recovered.run)))
+      && repeated.runs.ok && repeated.runs.value.length === 0)
 }
 
 module.exports = { collectNativeInterruptionPreflight }

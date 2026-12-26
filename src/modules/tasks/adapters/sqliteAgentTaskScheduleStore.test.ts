@@ -7,6 +7,7 @@ import { createAgentTaskScheduler, type AgentTaskSchedulerClaimsPort,
   type AgentTaskSchedulerOperationOptions, type AgentTaskSchedulerRunSnapshot } from '../application/agentTaskScheduler'
 import { createSqliteAgentTaskScheduleStore, AgentTaskSchedulePersistenceDataError,
   type SqliteAgentTaskSchedulePlansPort } from './sqliteAgentTaskScheduleStore'
+import { createSqliteAgentTaskScheduleDataReset } from './sqliteAgentTaskScheduleDataReset'
 
 interface NativeDatabase {
   exec(sql: string): void
@@ -849,6 +850,33 @@ test('latest occurrence observation selects newest dueAt then ID once per reques
     expect(f.plans.listDue).not.toHaveBeenCalled()
     expect(f.plans.nextDueAt).not.toHaveBeenCalled()
     expect(f.plans.advance).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('pending plans retain just the preceding outcome in the same revision across reopen and clear', async () => {
+  const f = fixture()
+  try {
+    await f.store().readOccurrence('initialize')
+    for (const [index, planId] of ['plan-a', 'plan-b', 'changed'].entries()) {
+      for (const dueAt of [1, 2, 3]) {
+        await insertLatestOccurrenceFixture(f.database, { id: planId + '-' + dueAt, planId, dueAt,
+          recoveryOrder: index * 3 + dueAt, planRevision: planId === 'changed' && dueAt === 3 ? 2 : 1 })
+      }
+    }
+    await f.database.run("UPDATE agent_task_schedule_claims SET state = 'running' WHERE dueAt = 3")
+    await f.database.run("UPDATE agent_task_schedule_claims SET state = 'failed', reason = 'preparation-failed' WHERE id = 'plan-b-2'")
+    const before = await f.rows()
+    f.reopen()
+    const store = f.store('observer'), input = { planIds: ['plan-b', 'missing', 'changed', 'plan-a'] }
+    const result = await store.listLatestOccurrences(input)
+    expect(result.map(row => row.claim.id)).toEqual(['plan-b-3', 'changed-3', 'plan-a-3'])
+    expect(result[0].previousResult).toEqual(await store.readOccurrence('plan-b-2'))
+    expect(result[1].previousResult).toBeUndefined()
+    expect(result[2].previousResult).toEqual(await store.readOccurrence('plan-a-2'))
+    expect(await f.rows()).toEqual(before)
+    await createSqliteAgentTaskScheduleDataReset({ get: async () => f.database }).clear()
+    expect(await store.listLatestOccurrences(input)).toEqual([])
     expect(f.launch).not.toHaveBeenCalled()
   } finally { f.dispose() }
 })

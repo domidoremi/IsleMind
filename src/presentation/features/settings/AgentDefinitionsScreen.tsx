@@ -26,7 +26,7 @@ import { WorkspaceIntro } from '@/components/ui/WorkspaceIntro'
 const PAGE_SIZE = 20
 const SEARCH_BATCH_SIZE = 50
 type TextField = Exclude<keyof AgentDefinitionForm, 'source' | 'actionCapability' | 'reviewerMode'>
-type AgentDraft = { form?: AgentDefinitionForm; expectedRevision?: number; dirty: boolean }
+type AgentDraft = { form?: AgentDefinitionForm; mode?: 'new' | 'edit'; dirty: boolean }
 
 type AgentPageScope = {
   management: AgentDefinitionManagement
@@ -102,11 +102,12 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const readFailed = currentItems === null
   const items = currentItems ?? []
   const [draft, setDraft] = useState<AgentDraft>({ dirty: false })
-  const { form, expectedRevision, dirty } = draft
+  const { form, mode, dirty } = draft
   const draftRevision = useRef(draft)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<string>()
+  const canEditCopy = feedback === 'conflict' || feedback === 'copyFailed'
   const [references, setReferences] = useState<Record<'tools' | 'knowledge' | 'skills' | 'agents', SettingsReferenceOption[]>>({ tools: [], knowledge: [], skills: [], agents: [] })
   const [referenceState, setReferenceState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [referenceRefresh, setReferenceRefresh] = useState(0)
@@ -167,6 +168,13 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     catch (error) { if (!cycle.signal.aborted) onFailure(error instanceof AgentDefinitionConflictError ? 'conflict' : failure) }
     finally { cycle.locked = false; if (!cycle.signal.aborted) setBusy(false) }
   }
+  function listFailure(conflict: 'exportConflict' | 'deleteConflict' | 'readFailed') {
+    return (key: string) => {
+      if (key !== 'conflict') return setFeedback(key)
+      setFeedback(conflict)
+      setRefresh(value => value + 1)
+    }
+  }
   async function confirmOperation(options: Parameters<typeof dialog.confirm>[0], signal: AbortSignal) {
     const accepted = await dialog.confirm({ ...options, signal })
     return accepted && !signal.aborted
@@ -185,15 +193,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     const current = draftRevision.current
     if (!current.form) return
     replaceDraft({ ...current, form: change(current.form), dirty: true })
-    setFeedback(undefined)
+    if (!canEditCopy) setFeedback(undefined)
   }
   const closeDraft = () => { resetScroll?.(true); replaceDraft({ dirty: false }); setFeedback(undefined) }
   const requestCloseDraft = useSettingsDraft(dirty, busy, closeDraft, draft,
     () => draftRevision.current, () => draftRevision.current.dirty)
-  function openDraft(definition: AgentDefinition, revision?: number) {
+  function openDraft(definition: AgentDefinition, mode: 'new' | 'edit' = 'new') {
     if (!draftRevision.current.form) resetScroll?.(false)
     setAdvancedOpen(false)
-    replaceDraft({ form: agentDefinitionToForm(definition), expectedRevision: revision, dirty: revision === undefined })
+    replaceDraft({ form: agentDefinitionToForm(definition), mode, dirty: mode === 'new' })
   }
   const update = (key: TextField, value: string) => {
     changeForm((current) => {
@@ -215,7 +223,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const configuredProvider = providers.find((provider) => provider.id === form?.providerId)
   const providerOptions = providers.map((provider) => ({ value: provider.id, label: providerLabels.get(provider.id) ?? providerFallbackName }))
   if (form && !configuredProvider) providerOptions.unshift({ value: form.providerId, label: `${form.providerId} (${t('agents.unresolved')})` })
-  const feedbackIsError = feedback === 'invalid' || feedback === 'conflict' || feedback?.endsWith('Failed')
+  const feedbackIsError = feedback === 'invalid' || feedback === 'conflict' || feedback?.endsWith('Conflict') || feedback?.endsWith('Failed')
   const feedbackNotice = feedback ? <Text accessibilityRole={feedbackIsError ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[bodyStyle, feedbackIsError ? { color: colors.ui.tone.warning.foreground } : undefined]}>{t(`agents.${feedback}`)}</Text> : null
   // Advance from the last visible match, leaving the lookahead available to the next page.
@@ -241,7 +249,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     {feedbackNotice}
     </> : null}
     {form ? <SettingsTaskWorkspace value="definition" onTaskChange={() => closeDraft()} tasks={[{
-      id: 'definition', title: t(expectedRevision === undefined ? 'agents.newDefinition' : 'agents.editDefinition'),
+      id: 'definition', title: t(mode === 'new' ? 'agents.newDefinition' : 'agents.editDefinition'),
       description: t('agents.saveHint'), icon: 'reasoning', content: <WorkspaceSurface role="reading" style={{ gap: 16 }}>
       <Text style={bodyStyle}>{t('agents.revision', { revision: form.source.revision })}</Text>
       <Text style={bodyStyle}>{t('agents.saveHint')}</Text>
@@ -296,7 +304,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       </View> : null}
       {feedbackNotice}
       <View style={rowsStyle}>
-        <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty || referencesLoading} onPress={() => {
+        {canEditCopy ? <IsleButton label={t('agents.editCopy')} tone="primary" disabled={busy} onPress={() => { void operation(async () => {
+          const current = draftRevision.current.form
+          if (!current || current.source !== form.source) return
+          const { name, modelBinding: { providerId, modelId } } = current.source
+          const source = management.newDraft({ name, providerId, modelId })
+          // Keep the live fields, including edits made since the conflict. Saving is still explicit.
+          replaceDraft({ mode: 'new', dirty: true, form: { ...current, source } })
+          setFeedback('copyPreview')
+        }, 'copyFailed') }} /> : <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty || referencesLoading} onPress={() => {
           if (referencesLoading) return
           void operation(async signal => {
           const reviewed = draftRevision.current
@@ -304,15 +320,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
           if (!reviewedForm) return
           let definition: AgentDefinition
           try { definition = agentDefinitionFromForm(reviewedForm) } catch { setAdvancedOpen(true); showSaveFeedback('invalid'); return }
-          const saved = await management.save(definition, reviewed.expectedRevision, signal)
+          const saved = await management.save(definition, reviewed.mode === 'edit' ? reviewedForm.source : undefined, signal)
           if (signal.aborted) return
           const current = draftRevision.current
-          if (current === reviewed) { openDraft(saved, saved.revision); showSaveFeedback('saved') }
+          if (current === reviewed) { openDraft(saved, 'edit'); showSaveFeedback('saved') }
           else if (current.form && current.form.source === reviewedForm.source) {
-            replaceDraft({ ...current, form: { ...current.form, source: saved }, expectedRevision: saved.revision })
+            replaceDraft({ ...current, form: { ...current.form, source: saved }, mode: 'edit' })
           }
           setRefresh((value) => value + 1)
-        }, 'saveFailed', showSaveFeedback) }} />
+        }, 'saveFailed', showSaveFeedback) }} />}
         <IsleButton label={t(dirty ? 'common.cancel' : 'capabilityExperience.backToList')} disabled={busy} onPress={() => { void requestCloseDraft(() => undefined) }} />
       </View>
     </WorkspaceSurface>,
@@ -336,20 +352,22 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
           const saved = await management.get(item.id)
           if (signal.aborted) return
           if (!saved) throw new AgentDefinitionConflictError()
-          openDraft(saved, saved.revision)
-        }, 'readFailed') }} />}>
+          openDraft(saved, 'edit')
+        }, 'readFailed', listFailure('readFailed')) }} />}>
         <IsleButton compact label={t('agents.export')} disabled={busy} onPress={() => { void operation(async signal => {
-          if (!await confirmOperation({ title: t('agents.export'), message: t('agents.exportWarning') }, signal) || signal.aborted) return
-          await management.exportSaved(item.id, signal)
+          const message = t('agents.exportWarning', { name: item.name, revision: item.revision })
+          if (!await confirmOperation({ title: t('agents.export'), message }, signal) || signal.aborted) return
+          await management.exportSaved(item, signal)
           if (!signal.aborted) setFeedback('exported')
-        }, 'exportFailed') }} />
+        }, 'exportFailed', listFailure('exportConflict')) }} />
         <IsleButton compact tone="danger" label={t('common.delete')} disabled={busy} onPress={() => { void operation(async signal => {
-          if (!await confirmOperation({ title: t('agents.deleteTitle'), message: t('agents.deleteMessage', { name: item.name }), tone: 'danger' }, signal) || signal.aborted) return
-          await management.remove(item.id, item.revision, signal)
+          const message = t('agents.deleteMessage', { name: item.name, revision: item.revision })
+          if (!await confirmOperation({ title: t('agents.deleteTitle'), message, tone: 'danger' }, signal) || signal.aborted) return
+          await management.remove(item, signal)
           if (!signal.aborted) {
             setFeedback('deleted'); setRefresh((value) => value + 1)
           }
-        }, 'deleteFailed') }} />
+        }, 'deleteFailed', listFailure('deleteConflict')) }} />
       </SettingsCapabilityActions>
     </WorkspaceSurface>)}
     <View style={rowsStyle}>

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
-import type { AgentTaskExecutionPlan, AgentTaskScheduleOccurrenceSnapshot } from '@/modules/tasks'
+import type { AgentTaskExecutionPlan, AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot } from '@/modules/tasks'
 import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
 import { AgentTaskSchedules } from './AgentTaskSchedules'
 
@@ -49,7 +49,7 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
   return { promise, resolve, reject }
 }
-function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observations: readonly AgentTaskScheduleOccurrenceSnapshot[] = [snapshot()]) {
+function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observations: readonly AgentTaskScheduleLatestOccurrence[] = [snapshot()]) {
   let plans = initial, latest = observations
   const listeners = new Set<() => void | Promise<void>>()
   const unsubscribe = jest.fn()
@@ -67,7 +67,7 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
       plans = plans.map(row => row.id === id ? receipt : row)
       return receipt
     }),
-    listLatestOccurrences: jest.fn(async ({ planIds }: Parameters<AgentTaskSchedulePort['listLatestOccurrences']>[0]): Promise<readonly AgentTaskScheduleOccurrenceSnapshot[]> =>
+    listLatestOccurrences: jest.fn(async ({ planIds }: Parameters<AgentTaskSchedulePort['listLatestOccurrences']>[0]): Promise<readonly AgentTaskScheduleLatestOccurrence[]> =>
       latest.filter(row => planIds.includes(row.occurrence.planId))),
     subscribe: jest.fn((listener: () => void | Promise<void>) => {
       listeners.add(listener)
@@ -124,6 +124,43 @@ it('shows a failed unstarted occurrence without offering a nonexistent run', asy
   expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
   expect(fx.mocks.setEnabled).not.toHaveBeenCalled()
   expect(open).not.toHaveBeenCalled()
+})
+
+it.each(['daily', 'weekly'] as const)('keeps the preceding unstarted failure visible during a new %s run only', async repeat => {
+  const value = plan({ repeat }), dueAt = DUE + (repeat === 'daily' ? 1 : 7) * 86_400_000
+  const previousResult = snapshot(value, { state: 'failed', reason: 'preparation-failed' })
+  const current = snapshot(value, { state: 'accepted', dueAt })
+  const active = { ...current, claim: { ...current.claim, id: 'next', runId: 'next-run' }, previousResult }
+  const fx = fixture([value], [active]), open = jest.fn()
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  await view.findByText('agentSchedules.state.accepted')
+  expect(view.getByText('agentSchedules.occurrenceAt: ' + localTime(dueAt))).toBeTruthy()
+  const history = ['agentTasks.history', localTime(), 'agentTasks.status.failed', 'agentTasks.activityState.notExecuted'].join(' · ')
+  expect(view.getByText(history)).toBeTruthy()
+  expect(view.queryByTestId('agent-task-schedule-open-previous-plan-a')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
+  expect(open).toHaveBeenCalledWith('next-run')
+  fx.replace([value], [{ ...current, claim: { ...active.claim, state: 'succeeded' } }])
+  await act(async () => fx.emit())
+  await view.findByText('agentTasks.status.succeeded')
+  expect(view.queryByText(history)).toBeNull()
+})
+
+it('opens a previous result by its own run ID and removes both records on reset', async () => {
+  const value = plan(), previousResult = snapshot(value, { state: 'succeeded', dueAt: DUE - 86_400_000 })
+  const current = snapshot(value, { state: 'claimed' })
+  const active = { ...current, claim: { ...current.claim, id: 'next', runId: 'reserved' }, previousResult }
+  const fx = fixture([value], [active]), open = jest.fn()
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  await view.findByText('agentSchedules.state.claimed')
+  expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-previous-plan-a'))
+  expect(open).toHaveBeenCalledWith('run-plan-a')
+  fx.replace([], [])
+  await act(async () => fx.emit())
+  await view.findByText('agentSchedules.empty')
+  expect(view.queryByText('agentSchedules.state.claimed')).toBeNull()
+  expect(view.queryByTestId('agent-task-schedule-open-previous-plan-a')).toBeNull()
 })
 
 it.each([true, false])('shows consumed once intent separately from the actual outcome without a rerun toggle (enabled=%s)', async enabled => {

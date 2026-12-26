@@ -8,12 +8,14 @@ import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRun
   type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunPersistence } from '@/modules/assistant-runtime'
 import { createAgentTaskScheduler, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
   type AgentTaskExecutionPlanInput } from '@/modules/tasks'
-import type { ProviderGateway } from '@/modules/providers'
+import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ModelOperationDescriptor } from '@/modules/integrations'
+import { DEFAULT_PROVIDER_CAPABILITIES, type ProviderGateway } from '@/modules/providers'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { createAgentTaskScheduling } from './agentTaskScheduling'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
+import { createConversationModelOperationSession, type ConversationModelOperationSessionDependencies } from './conversationModelOperationRuntime'
 
 let mockRuntime: AssistantRuntime
 let mockPersistence: AssistantRunPersistence
@@ -57,7 +59,8 @@ jest.mock('./applicationAssistantRuntime', () => ({
   },
   // Same application binding shape: one real Harness, only a per-call gateway.
   bindAssistantRuntimeGateway: (gateway: ProviderGateway) => ({ ...mockRuntime,
-    start: (input: Parameters<AssistantRuntime['start']>[0]) => mockRuntime.start({ ...input, providerGateway: gateway }) }),
+    start: (input: Parameters<AssistantRuntime['start']>[0]) => mockRuntime.start({ ...input, providerGateway: gateway }),
+    approve: (input: Parameters<AssistantRuntime['approve']>[0]) => mockRuntime.approve({ ...input, providerGateway: gateway }) }),
 }))
 jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {
   backgroundEnabled: () => false,
@@ -66,7 +69,7 @@ jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {
 } }))
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: {} }))
 jest.mock('./agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
-jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: async () => undefined }))
+jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: jest.fn() }))
 jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: () => ({}) }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
   loadRecord: async (id: string) => ({ id }),
@@ -98,8 +101,9 @@ const plan: AgentTaskExecutionPlanInput = { id: 'integration-plan', agentId: 'in
   repeat: 'once', timeZone: 'UTC', analysisOnly: true, enabled: true }
 
 async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmissionReply = false,
-  repeat: AgentTaskExecutionPlanInput['repeat'] = 'once') {
+  repeat: AgentTaskExecutionPlanInput['repeat'] = 'once', { analysisOnly = true } = {}) {
   jest.clearAllMocks()
+  jest.mocked(createConversationModelOperationSession).mockReset().mockResolvedValue(undefined)
   mockDefinitionRead = async () => mockDefinition
   mockProviderAvailable = true
   // Node's built-in SQLite keeps this test compatible with the ordinary Jest
@@ -180,7 +184,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   }
   newRuntime()
   let plans = createSqliteAgentTaskExecutionPlanRepository(provider)
-  await plans.save({ ...plan, repeat }, undefined, { now: dueAt - 60_000 })
+  await plans.save({ ...plan, repeat, analysisOnly }, undefined, { now: dueAt - 60_000 })
   const start = jest.fn<AgentTaskRuntime['start']>().mockImplementation(async (...args) => {
     const admitted = await agentTaskRuntime.start(...args)
     if (loseAdmissionReply) throw new Error('Controlled lost admission reply after real durable acceptance')
@@ -199,6 +203,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   }
   return {
     start, stream, entered, release, coordinator,
+    now: () => time.now,
     setNow(now: number) { time.now = now; runtimeTime = now },
     claims: () => mockDatabase.getAll<{ id: string; runId: string; state: string; reason: string | null }>(
       'SELECT id, runId, state, reason FROM agent_task_schedule_claims ORDER BY dueAt, id'),
@@ -619,6 +624,131 @@ test.each([
   } finally { await f.dispose() }
 }, 10_000)
 
+// Recreate the production operation session for start and approval, including
+// the frozen Agent scope, pending identity and confirmation lifetime. Only the
+// catalog and the final operation are synthetic; nothing reaches a device.
+function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>) {
+  const operation: ModelOperationDescriptor = {
+    id: 'sample-note', name: 'Synthetic note', description: 'Acknowledge a synthetic note',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }, permission: 'read-write',
+    requiresConfirmation: true, capabilityScopes: ['source:builtin', 'permission:read-write'],
+    executor: { kind: 'builtin', id: 'sample-note' }, availability: { status: 'available' },
+  }
+  const catalog = createModelOperationCatalogSnapshot([operation])
+  if (!catalog.ok) throw new Error(catalog.message)
+  const tagged = formatTaggedModelOperationPrompt(catalog.snapshot)
+  if (!tagged.ok) throw new Error(tagged.message)
+  mockDefinition.modelBinding.actionCapability = 'native_tool_calling'
+  mockDefinition.allowedToolIds = [operation.id]
+  const execute = jest.fn<ConversationModelOperationSessionDependencies['executeExternal']>().mockResolvedValue({
+    summary: 'Confirmed', observation: { ok: true, status: 'done', output: 'Confirmed', blocks: [],
+      diagnostic: { id: 'note', type: 'tool', title: 'Synthetic note', status: 'done' } },
+  })
+  const actual = jest.requireActual<typeof import('./conversationModelOperationRuntime')>('./conversationModelOperationRuntime')
+  jest.mocked(createConversationModelOperationSession).mockImplementation(input => actual.createConversationModelOperationSession({
+    ...input, provider: { ...input.provider, capabilities: { ...DEFAULT_PROVIDER_CAPABILITIES, nativeTools: true } },
+    settings: { ...input.settings, agentWorkflowAllowReadWriteTools: true },
+  }, {
+    createCatalog: async () => ({ ok: true, catalog: { snapshot: catalog.snapshot, taggedPrompt: tagged.prompt,
+      manifests: [{ ...operation, enabled: true, source: 'builtin' }] } }),
+    executeExternal: execute, executeInternal: async () => { throw new Error('Unexpected internal operation') },
+    declinePendingTask: async () => ({ ok: true }), now: f.now,
+    createRagRuntime: async () => ({ buildContextPack: async () => { throw new Error('Unexpected retrieval') } }),
+  }))
+  f.stream.mockImplementation(async function* (request) {
+    if (request.messages.some(message => message.role === 'tool')) {
+      yield { type: 'text-delta', text: 'Reviewed the operation receipt' }
+      return
+    }
+    const tool = request.toolDefinitions?.find(item => item.operationId === operation.id)
+    if (!tool) throw new Error('Missing synthetic operation')
+    yield { type: 'tool-call', toolCallId: 'synthetic-call', toolName: tool.name, arguments: {} }
+  })
+  return execute
+}
+
+test.each([
+  { repeat: 'once', expired: false }, { repeat: 'daily', expired: false },
+  { repeat: 'weekly', expired: false }, { repeat: 'daily', expired: true },
+] as const)('$repeat confirmation across restart gates the next occurrence (expired: $expired)', async ({ repeat, expired }) => {
+  const f = await fixture('succeeded', false, repeat, { analysisOnly: false })
+  const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+  const periodic = repeat !== 'once'
+  let sequence = 0
+  const settled = deferred<unknown>()
+  const onError = jest.fn(settled.resolve), setTimer = jest.fn(() => ({ cancel: jest.fn() }))
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: f.now }, ids: { next: prefix => prefix + '-confirmation-' + ++sequence }, onError, setTimer })
+  try {
+    const execute = bindConfirmationOperation(f)
+    // A late first dispatch crosses the next due time within the 15-minute
+    // confirmation lifetime. The expired case instead misses several dates.
+    f.setNow(dueAt + period - 60_000)
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
+    expect(await f.waitForExecution(0)).toMatchObject({ ok: true, value: { status: 'awaiting-confirmation' } })
+    await first.scheduler.tick()
+    const [original] = await f.claims()
+    const runId = asAssistantRunId(original.runId)
+    const pending = (await agentTaskRuntime.get(runId))?.pendingModelOperation
+    if (!pending) throw new Error('No saved confirmation')
+    expect(original.state).toBe('awaiting-confirmation')
+    expect(execute).not.toHaveBeenCalled()
+
+    await f.reopen()
+    f.setNow(dueAt + (expired ? 3 : 1) * period + 1000)
+    expect(await mockRuntime.recoverInterruptedRuns()).toEqual({ ok: true, value: [] })
+    await application.start(false)
+    await application.setForeground(true)
+    expect(await f.claims()).toEqual([original])
+    expect((await agentTaskRuntime.get(runId))?.pendingModelOperation).toEqual(pending)
+    expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect(setTimer).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+
+    const unsubscribe = application.subscribe(async () => {
+      const rows = await f.claims()
+      if (rows[0]?.state === 'succeeded' && (!periodic || rows[1]?.state === 'awaiting-confirmation')) settled.resolve(undefined)
+    })
+    jest.mocked(assistantExecutionHost.prepareUserResume).mockImplementationOnce(() => {})
+    const identity = { continuationToken: pending.continuationToken, continuationDigest: pending.continuationDigest }
+    await agentTaskRuntime.approve(runId, true, identity)
+    expect((await f.waitForTerminal(runId)).status).toBe('succeeded')
+    // Only persisted run events can advance the scheduler here.
+    expect(await settled.promise).toBeUndefined()
+    unsubscribe()
+    await application.withSuspended(async () => application.stop())
+    expect(onError).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledTimes(expired ? 0 : 1)
+    if (!expired) expect(execute.mock.calls[0][0]).toMatchObject({ assistantRunId: runId, options: { userConfirmed: true } })
+    const receipt = f.stream.mock.calls[1][0].messages.find(message => message.role === 'tool')
+    expect(JSON.parse(receipt?.text ?? 'null')).toMatchObject(expired ? { code: 'confirmation_expired' } : { status: 'succeeded' })
+    const claims = await f.claims()
+    expect(claims).toHaveLength(periodic ? 2 : 1)
+    expect(claims[0]).toMatchObject({ ...original, state: 'succeeded' })
+    if (periodic) {
+      expect(claims[1].runId).not.toBe(runId)
+      const next = await agentTaskRuntime.get(claims[1].runId)
+      expect(next?.pendingModelOperation?.continuationToken).toBeTruthy()
+      expect(next?.pendingModelOperation?.continuationToken).not.toBe(identity.continuationToken)
+    }
+    await f.reopen()
+    const reopened = await f.coordinator('integration-confirmation-reopened')
+    expect(await reopened.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    expect(await f.claims()).toEqual(claims)
+    expect((await f.plans().get(plan.id))?.nextDueAt).toBe(periodic ? dueAt + (expired ? 4 : 2) * period : null)
+    const decisions = (await f.persistence().list(runId)).filter(entry => entry.type === 'run.confirmation-resolved')
+    expect(decisions.map(entry => entry.data?.approved)).toEqual([!expired])
+    expect(f.start).toHaveBeenCalledTimes(periodic ? 2 : 1)
+    expect(f.stream).toHaveBeenCalledTimes(periodic ? 3 : 2)
+    expect(assistantExecutionHost.prepareUserResume).toHaveBeenCalledTimes(1)
+    expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
+
 test('a lost reply after real durable admission becomes needs-review, then observation reconciles without another start', async () => {
   const f = await fixture('succeeded', true)
   try {
@@ -740,11 +870,17 @@ test.each(['once', 'daily', 'weekly'] as const)(
         const [retained, next] = await f.claims()
         expect(retained).toMatchObject(failed)
         expect(next.runId).not.toBe(failed.runId)
+        const [active] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
+        expect(active.claim.runId).toBe(next.runId)
+        expect(active.previousResult).toEqual(observed)
         expect((await f.plans().get(plan.id))?.nextDueAt).toBe(dueAt + 2 * period)
         f.release.resolve(undefined)
         await f.waitForTerminal(next.runId)
         expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
         expect((await f.claims())[1]).toMatchObject({ runId: next.runId, state: 'succeeded', reason: null })
+        const [settled] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
+        expect(settled.claim.state).toBe('succeeded')
+        expect(settled.previousResult).toBeUndefined()
         expect((await f.persistence().list(asAssistantRunId(next.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
         expect(f.start).toHaveBeenCalledTimes(2)
         expect(f.stream).toHaveBeenCalledTimes(1)

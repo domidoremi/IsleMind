@@ -16,6 +16,7 @@ export function createStreamFixture() {
   const buffer = new ProviderStreamEventBuffer()
   let timer: ReturnType<typeof setTimeout> | undefined
   let content = '', events = 0, batch = 0, lastLayout = 0, intermediateLayouts = 0
+  let firstIntermediateLayoutBatch: number | undefined
   let complete: (() => void) | undefined
   let fail: ((error: Error) => void) | undefined
 
@@ -27,8 +28,15 @@ export function createStreamFixture() {
     if (!text || !content.startsWith(text)) return fail?.(new Error('Unexpected streaming text layout'))
     if (text.length <= lastLayout) return
     lastLayout = text.length
-    if (text !== expected) { intermediateLayouts++; return }
-    if (!intermediateLayouts || batch !== batches || events !== batches * eventsPerBatch || buffer.length) {
+    if (text !== expected) {
+      // A throttled bubble can keep displaying prefixes after all input has
+      // arrived. Record when we actually observed the first growing layout.
+      firstIntermediateLayoutBatch ??= batch
+      intermediateLayouts++
+      return
+    }
+    if (!firstIntermediateLayoutBatch || firstIntermediateLayoutBatch >= batches
+      || batch !== batches || events !== batches * eventsPerBatch || buffer.length) {
       return fail?.(new Error('Incomplete streaming refresh workload'))
     }
     complete()
@@ -58,7 +66,7 @@ export function createStreamFixture() {
       appendBatch()
     })
     return { fixture: 'island-text-v1', batches: batch, eventsPerBatch, batchDelayMs, streamEvents: events,
-      renderedCodeUnits: lastLayout, intermediateLayouts, finalTextVerified: true }
+      renderedCodeUnits: lastLayout, intermediateLayouts, firstIntermediateLayoutBatch, finalTextVerified: true }
   }
 
   function dispose() {

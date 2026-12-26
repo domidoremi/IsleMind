@@ -28,7 +28,7 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const editor = useDocumentEditorController(repository)
   const openLibrary = useRouteRecovery('documents')
   const { draft, saved, loading, error, recoveryError, busy, operation, preview } = editor
-  const visibleError = recoveryError ?? error
+  const visibleError = recoveryError === 'recoverySaveFailed' && !editor.dirty ? 'recoveryClearFailed' : recoveryError ?? error
   const saving = operation === 'save' || operation === 'saveCopy'
   const saveCopyDisabled = busy || !draft?.title.trim()
   const contextWide = layout.wide && editor.view.panel !== null
