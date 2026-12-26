@@ -178,6 +178,9 @@ export function usePendingStreamingMessageDispatch({
       || pendingStreamingMessage.conversationId !== conversation.id
       || pendingStreamingMessage.isCurrent?.() === false
       || dispatchedMessages.has(pendingStreamingMessage)) return
+    // A paused reply is not streaming, but committing another turn would prevent resuming it.
+    const latest = conversation.messages.findLast(message => message.status !== 'cancelled')
+    if (latest?.role === 'assistant' && (latest.status === 'streaming' || latest.status === 'sending')) return
     const queued = pendingStreamingMessage
     const epoch = resetEpoch
     const restoreRevision = getConversationStoreRestoreRevision()

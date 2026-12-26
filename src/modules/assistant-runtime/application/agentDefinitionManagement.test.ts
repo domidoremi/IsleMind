@@ -52,7 +52,7 @@ test('rejects unknown authority fields before any save and handles cancellation 
 
 test('export rereads the saved definition and emits only the validated document', async () => {
   const { repository, files, management } = fixture()
-  await management.exportSaved({ ...definition })
+  await expect(management.exportSaved({ ...definition })).resolves.toBe('prepared')
   expect(repository.get).toHaveBeenCalledWith('original')
   expect(JSON.parse(files.exportJsonFile.mock.calls[0][0])).toEqual(definition)
   expect(repository.save).not.toHaveBeenCalled()
@@ -114,4 +114,18 @@ test('passes cancellation through the real native export so an interrupted write
   expect(failure).toMatchObject({ name: 'AbortError' })
   expect(exportJsonFile).toHaveBeenCalledWith(encodeAgentDefinition(definition), { signal: controller.signal })
   expect(exportJsonFile.mock.calls[0][1]?.signal).toBe(controller.signal)
+})
+
+test.each([
+  ['available', 'downloads'],
+  ['unavailable', 'downloadsWithoutSharing'],
+  ['failed', 'downloadsWithoutSharing'],
+] as const)('reports the native Downloads copy without returning file paths when sharing is %s', async (sharing, expected) => {
+  const { repository } = fixture()
+  const files = createExpoPortableDataTransferPort({ maxImportBytes: 65536, exportDialogTitle: () => 'Export' })
+  const management = createAgentDefinitionManagement({ repository, files, newId: () => 'unused' })
+  jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce('content://media/downloads/fixture')
+  jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(sharing !== 'unavailable')
+  if (sharing === 'failed') jest.mocked(Sharing.shareAsync).mockRejectedValueOnce(new Error('Share unavailable'))
+  await expect(management.exportSaved(definition)).resolves.toBe(expected)
 })

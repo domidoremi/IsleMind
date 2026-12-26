@@ -7,7 +7,8 @@ const event = (state, at = 1000) => ({ state, at, runId: 'synthetic-warm-run', p
 const front = `mResumedActivity: ActivityRecord{123 u0 ${pkg}/.MainActivity t1}`
 
 function host(options = {}) {
-  const status = { state: 'ready', package: pkg, hermes: true, dev: false, runId: 'synthetic-warm-run', ...options.status }
+  const status = { state: 'ready', package: pkg, mode: 'app', processStartUptimeMs: 70,
+    hermes: true, dev: false, runId: 'synthetic-warm-run', ...options.status }
   const calls = [], commands = [], raw = [], prompts = [], waits = [], arms = []
   let lifecycle = structuredClone(options.lifecycle ?? [event('active')]), count = 0, pidRead = 0, frontRead = 0
   const collect = () => collectWarmStartup({ status,
@@ -100,6 +101,7 @@ test('the initial React Native unknown state can precede the active startup hist
 })
 
 for (const status of [{ state: 'starting' }, { package: 'com.islemind.stage9.network' }, { package: 'com.islemind.app' },
+  { mode: 'bench' }, { processStartUptimeMs: undefined }, { processStartUptimeMs: -1 },
   { hermes: false }, { dev: true }, { runId: '' }, { runId: ' ' }, { runId: null }, { runId: 'manual' }]) {
   test('warm status is rejected before any command: ' + JSON.stringify(status), async () => {
     const f = host({ status })
@@ -108,6 +110,14 @@ for (const status of [{ state: 'starting' }, { package: 'com.islemind.stage9.net
     assert.deepEqual(f.arms, [])
   })
 }
+
+test('warm status from a prior process cannot prompt, even when PID and run ID were reused', async () => {
+  const f = host({ status: { processStartUptimeMs: 69 } })
+  await assert.rejects(f.collect(), /process/i)
+  assert.equal(f.raw.length, 1)
+  assert.equal(f.prompts.length, 0)
+  assert.equal(f.waits.length, 0)
+})
 
 test('manual sampling requires the offline storage and one existing process', async () => {
   for (const options of [{ storage: '/data/user/0/other' }, ...['', '42 43', 'error', '0', '9007199254740992'].map(before => ({ before }))]) {

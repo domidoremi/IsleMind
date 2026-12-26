@@ -7,6 +7,7 @@ import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValu
 import type { ProviderModelAvailabilityRepository, ProviderModelObservationInput, ProviderModelScopeIdentity } from '../src/modules/providers/providerModelAvailabilityContracts'
 import type { ProviderModelAvailabilityPort } from '../src/modules/providers/providerModelAvailabilityRuntime'
 import type { StreamSurface } from './native-stream-fixture'
+import type { captureStartupHistory } from './native-history-fixture'
 
 type Input = Record<string, any>
 const native = NativeModules.Stage9
@@ -15,6 +16,7 @@ const global = globalThis as typeof globalThis & Record<string, any>
 const started = performance.now()
 const commandFile = new File(Paths.document, 'stage9-command.json')
 const resultFile = new File(Paths.document, 'stage9-result.json')
+const measurementFile = new File(Paths.document, 'stage9-measurement.json')
 const statusFile = new File(Paths.document, 'stage9-status.json')
 const checkpointFile = new File(Paths.document, 'stage9-checkpoint.json')
 const releaseFile = new File(Paths.document, 'stage9-release.json')
@@ -32,7 +34,7 @@ function memory() {
   const info = (performance as any).memory
   return { usedJSHeapSize: info?.usedJSHeapSize ?? null, totalJSHeapSize: info?.totalJSHeapSize ?? null }
 }
-let usageLifecycleGeneration = 0
+let foregroundGeneration = 0
 let interruptUsageCommand: (() => void) | undefined
 let interruptStream: (() => void) | undefined
 let startupReceiptWritten = false
@@ -44,7 +46,7 @@ function failStartup(error: string) {
 }
 AppState.addEventListener('change', state => {
   if (state !== 'active') {
-    usageLifecycleGeneration += 1
+    foregroundGeneration += 1
     interruptUsageCommand?.()
     interruptStream?.()
     if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
@@ -53,8 +55,10 @@ AppState.addEventListener('change', state => {
   if (warmStart) observeWarmTransition(warmStart, state)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
-let startupBootstrapDetail: Input | undefined
-let startupRoot: { detail: Input; pending: boolean } | undefined
+type StartupHistory = ReturnType<typeof captureStartupHistory>
+type BootstrapDetail = { initialErrors: number; history?: StartupHistory }
+let startupBootstrapDetail: BootstrapDetail | undefined
+let startupRoot: { detail: Input; pending: boolean; history?: StartupHistory } | undefined
 type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number; fontsLoaded: true }
 let startupReference: StartupReference | undefined
 function checkPresentationTiming(rendered: Input, processStartUptimeMs: number, phase: string) {
@@ -69,7 +73,7 @@ function presentStartupIfReady() {
   root.pending = true
   void completeStartup(bootstrap, root)
 }
-async function completeStartup(bootstrap: Input, root: NonNullable<typeof startupRoot>) {
+async function completeStartup(bootstrap: BootstrapDetail, root: NonNullable<typeof startupRoot>) {
   try {
     const { runId, processStartUptimeMs } = native
     const rendered = await native.presented()
@@ -86,13 +90,14 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
     }
     const settings = require('../src/store/settingsStore').useSettingsStore.getState().settings
     const jsElapsedMs = performance.now() - started, hermes = Boolean(global.HermesInternal)
-    save(resultFile, { id: runId, name: 'startup', value: { ...bootstrap, ...rendered,
+    save(resultFile, { id: runId, name: 'startup', value: { initialErrors: bootstrap.initialErrors, ...rendered,
       startupPhase: 'root-navigation-presented', bootstrapReady: root.detail.bootstrapReady, fontsReady: root.detail.fontsReady,
       fontsLoaded: root.detail.fontsLoaded,
       jsElapsedMs, memory: memory(), availabilityHistoryReads: startupReads, hermes, dev: __DEV__,
       fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
     if (bootstrap.initialErrors === 0 && hermes && !__DEV__ && Number.isFinite(jsElapsedMs) && jsElapsedMs >= 0) {
       startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs, fontsLoaded: root.detail.fontsLoaded }
+      root.history = bootstrap.history
     }
     startupReceiptWritten = true
   } catch (error) {
@@ -101,8 +106,13 @@ async function completeStartup(bootstrap: Input, root: NonNullable<typeof startu
   }
   if (native.startupPssRequested) native.stopStartupSampling()
 }
-global.__stage9BootstrapReady = (detail: Input) => {
-  startupBootstrapDetail = { ...detail }
+global.__stage9BootstrapReady = ({ initialErrors }: BootstrapDetail, chat?: Parameters<typeof captureStartupHistory>[0]) => {
+  if (startupReceiptWritten || startupBootstrapDetail) return
+  startupBootstrapDetail = { initialErrors }
+  if (native.packageName === 'com.islemind.stage9' && native.mode === 'app' && chat?.currentId?.startsWith('stage9-history-v1-')) {
+    const fixture = require('./native-history-fixture') as typeof import('./native-history-fixture')
+    startupBootstrapDetail.history = fixture.captureStartupHistory(chat)
+  }
   presentStartupIfReady()
 }
 global.__stage9AppReady = (detail: Input) => {
@@ -122,7 +132,7 @@ global.__stage9AppReady = (detail: Input) => {
     if (startupRoot !== root) return
     startupRoot = undefined
     if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
-    usageLifecycleGeneration += 1
+    foregroundGeneration += 1
     interruptUsageCommand?.()
   }
 }
@@ -137,10 +147,22 @@ function requireForegroundStartup(operation = 'Usage') {
 }
 type WarmStart = {
   commandId: string; sampleId: string; startup: StartupReference; armedAtMs: number
+  history?: StartupHistory
   initialEvents: number; timer: ReturnType<typeof setTimeout>
 }
+function requireWarmHistory(expected: Input) {
+  const startup = startupRoot?.history
+  assert(startup && expected && startup.conversationId === expected.conversationId && startup.activeMessages === expected.activeMessages
+    && startup.historyRows === expected.historyRows, 'Warm start needs the requested history at startup')
+  const { captureStartupHistory } = require('./native-history-fixture') as typeof import('./native-history-fixture')
+  const { useChatStore } = require('../src/store/chatStore') as typeof import('../src/store/chatStore')
+  const current = captureStartupHistory(useChatStore.getState())
+  assert(current && current.conversationId === startup.conversationId && current.activeMessages === startup.activeMessages,
+    'Warm start lost its active history')
+  return startup
+}
 let warmStart: WarmStart | undefined, warmSequence = 0
-function finishWarmStart(sample: WarmStart, result: { error: string } | { presented: Input }) {
+function finishWarmStart(sample: WarmStart, result: { error: string } | { presented: Input; history?: StartupHistory }) {
   if (warmStart !== sample) return
   warmStart = undefined
   clearTimeout(sample.timer)
@@ -170,11 +192,12 @@ async function presentWarmStart(sample: WarmStart) {
       && reply.uptimeMs - reply.activityElapsedMs <= startup.uptimeMs
       && Number.isSafeInteger(reply.memorySampleIntervalMs) && reply.memorySampleIntervalMs > 0, 'Invalid warm resume timing')
     checkMemorySamples(reply.memorySamples, startup.clock, reply.resumeUptimeMs, reply.uptimeMs, 'warm start')
+    if (sample.history) requireWarmHistory(sample.history)
   } catch (error) {
     finishWarmStart(sample, { error: String(error) })
     return
   }
-  finishWarmStart(sample, { presented: reply })
+  finishWarmStart(sample, { presented: reply, history: sample.history })
 }
 async function armWarmStart(input: Input) {
   assert(native.mode === 'app' && native.packageName === 'com.islemind.stage9' && native.runId !== 'manual',
@@ -182,6 +205,7 @@ async function armWarmStart(input: Input) {
   const startup = requireForegroundStartup('Warm start'), root = startupRoot
   assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'Invalid warm sample ID')
   assert(!usageCommandActive && !warmStart, 'A measurement is already active')
+  const history = input.history === undefined ? undefined : requireWarmHistory(input.history)
   const sampleId = input.sampleId, commandId = 'warm-' + sampleId + '-' + ++warmSequence
   const before = lifecycle.slice()
   assert(before[before.length - 1]?.state === 'active', 'Expected a foreground event before arming')
@@ -195,7 +219,7 @@ async function armWarmStart(input: Input) {
     assert(requireForegroundStartup('Warm start') === startup && root === startupRoot && lifecycle.length === before.length
       && armed?.commandId === commandId && armed.pid === startup.pid && Number.isSafeInteger(armed.armedAtMs)
       && armed.armedAtMs >= startup.uptimeMs, 'Warm start changed during preparation')
-    const sample: WarmStart = { commandId, sampleId, startup, initialEvents: before.length, armedAtMs: armed.armedAtMs,
+    const sample: WarmStart = { commandId, sampleId, startup, history, initialEvents: before.length, armedAtMs: armed.armedAtMs,
       timer: setTimeout(() => finishWarmStart(sample, { error: 'Warm start timed out' }), 30000) }
     warmStart = sample
     return { runId: startup.runId, sampleId, commandId, armedAtMs: armed.armedAtMs, startupReference: startup, lifecycle: before }
@@ -253,11 +277,11 @@ let usageSample: { id: string; commandId: string; lifecycleGeneration: number; e
 global.__stage9UsageCommitted = (detail: Input) => {
   const sample = usageSample
   if (!sample || detail.commandId !== sample.commandId
-    || usageLifecycleGeneration !== sample.lifecycleGeneration || AppState.currentState !== 'active') return
+    || foregroundGeneration !== sample.lifecycleGeneration || AppState.currentState !== 'active') return
   const commit = {}
   sample.commit = commit
   const current = () => usageSample === sample && sample.commit === commit
-    && usageLifecycleGeneration === sample.lifecycleGeneration && AppState.currentState === 'active'
+    && foregroundGeneration === sample.lifecycleGeneration && AppState.currentState === 'active'
   if (detail.state === 'error' || detail.pricingState === 'error') {
     sample.reject(new Error('The isolated Usage page failed to load'))
   } else if (detail.state === 'ready' && detail.pricingState === 'ready') {
@@ -340,12 +364,12 @@ async function collectUsageUi(input: Input) {
     'Usage UI observation needs 1-10000 existing synthetic records')
   assert(!usageCommandActive, 'A Usage UI observation is already active')
   usageCommandActive = true
-  const lifecycleGeneration = usageLifecycleGeneration
+  const lifecycleGeneration = foregroundGeneration
   let samplingKey: string | undefined
   let sample: NonNullable<typeof usageSample> | undefined, timeout: ReturnType<typeof setTimeout> | undefined
   try {
     const fixture = await preflightUsageUi(input.expectedRecords, input.fixtureId)
-    assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during fixture preflight')
+    assert(foregroundGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during fixture preflight')
     let resolve!: (value: Input) => void, reject!: (error: Error) => void
     const result = new Promise<Input>((yes, no) => { resolve = yes; reject = no })
     assert(typeof native.startUsageSampling === 'function' && typeof native.usagePresented === 'function'
@@ -356,7 +380,7 @@ async function collectUsageUi(input: Input) {
     samplingKey = commandId
     // result can only reject before navigation; include native start in the same timeout and cancellation scope.
     const nativeStart = await Promise.race([native.startUsageSampling(commandId), result])
-    assert(usageLifecycleGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during sampling start')
+    assert(foregroundGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during sampling start')
     checkSamplingStart(nativeStart, commandId, 'Usage', startup.uptimeMs, startup.pid)
     const startAtMs = performance.now()
     assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
@@ -779,8 +803,39 @@ async function prepareStartup() {
   return { autoUpdateCheckEnabled: false, lastPreferredModel: stored.lastPreferredModel }
 }
 
+let historyCommandActive = false
+async function runHistoryFixture(action: 'seed' | 'inspect' | 'remove', input: Input) {
+  const { runId, processStartUptimeMs } = native
+  const mode = action === 'inspect' ? 'app' : 'bench'
+  const generation = foregroundGeneration, root = startupRoot, bench = ui
+  assert(typeof runId === 'string' && runId.trim() && runId !== 'manual' && Number.isSafeInteger(processStartUptimeMs)
+    && processStartUptimeMs >= 0 && !usageCommandActive && !interruptStream, 'History requires a unique idle launch')
+  const startup = action === 'inspect' ? requireForegroundStartup('History') : undefined
+  function assertForeground() {
+    assert(native.packageName === 'com.islemind.stage9' && native.mode === mode && !__DEV__ && global.HermesInternal
+      && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs && AppState.currentState === 'active'
+      && generation === foregroundGeneration && (startup ? root === startupRoot && startup === startupReference : bench && bench === ui),
+    'History requires the same foreground offline ' + mode)
+  }
+  assertForeground()
+  if (startup) assert(root?.history, 'Startup did not hydrate a history fixture')
+  historyCommandActive = true
+  try {
+    const { historyFixtureCommand } = require('./native-history-fixture') as typeof import('./native-history-fixture')
+    const { conversationPersistence } = require('../src/bootstrap/conversationPersistence') as typeof import('../src/bootstrap/conversationPersistence')
+    const { conversationStorePersistence } = require('../src/bootstrap/conversationStorePersistence') as typeof import('../src/bootstrap/conversationStorePersistence')
+    const receipt = await historyFixtureCommand(conversationPersistence, conversationStorePersistence, action, input, root?.history, assertForeground)
+    assertForeground()
+    return { ...receipt, runId, processStartUptimeMs, startupReference: startup }
+  } finally { historyCommandActive = false }
+}
+
 async function command(name: string, input: Input) {
   assert(!warmStart, 'A warm start measurement is already active')
+  assert(!historyCommandActive, 'A history command is already active')
+  if (name === 'history-fixture-seed') return runHistoryFixture('seed', input)
+  if (name === 'history-fixture-inspect') return runHistoryFixture('inspect', input)
+  if (name === 'history-fixture-remove') return runHistoryFixture('remove', input)
   if (name === 'stream-ui-observe') return collectStreamUi(input)
   if (name === 'warm-start-arm') return armWarmStart(input)
   if (name === 'usage-fixture-seed') return updateUsageFixture('seed', input)
@@ -819,6 +874,12 @@ async function command(name: string, input: Input) {
     default: throw new Error(`Unknown offline qualification command: ${name}`)
   }
 }
+async function replyToCommand({ id, name, args, measurement }: Input) {
+  // Keep the cold receipt available for a following Usage batch in this launch.
+  const file = measurement === true ? measurementFile : resultFile
+  try { save(file, { id, name, value: await command(name, args ?? {}) }) }
+  catch (error) { save(file, { id, name, error: String(error), stack: error instanceof Error ? error.stack : undefined }) }
+}
 async function loop() {
   let previous = ''
   save(statusFile, { state: 'ready', runId: native.runId, mode: native.mode, processStartUptimeMs: native.processStartUptimeMs,
@@ -829,8 +890,7 @@ async function loop() {
       try { input = JSON.parse(await commandFile.text()) } catch { /* Atomic host rename normally prevents partial input. */ }
       if (input && input.id !== previous && input.runId === native.runId) {
         previous = input.id
-        try { save(resultFile, { id: input.id, name: input.name, value: await command(input.name, input.args ?? {}) }) }
-        catch (error) { save(resultFile, { id: input.id, name: input.name, error: String(error), stack: error instanceof Error ? error.stack : undefined }) }
+        await replyToCommand(input)
       }
     }
     await sleep(150)

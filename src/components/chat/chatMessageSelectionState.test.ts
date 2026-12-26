@@ -509,7 +509,7 @@ it.each(['success', 'failure', 'unmounted', 'restored'] as const)('does not trim
   const options = {
     conversation: mockConversation, safeStopMessage: jest.fn(() => stopping),
     setActiveActionMessageId: jest.fn(), updateConversation: jest.fn(),
-    dialog: { toast: jest.fn() }, onApplyStarter: jest.fn(), t: (key: string) => key,
+    dialog: { toast: jest.fn(), confirm: async () => true }, onApplyStarter: jest.fn(), t: (key: string) => key,
   } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
   const view = await renderHook(() => useChatMessageSelectionController(options))
   const editing = view.result.current.editUserMessage(mockUser)
@@ -526,6 +526,54 @@ it.each(['success', 'failure', 'unmounted', 'restored'] as const)('does not trim
   if (outcome === 'success') expect(mockEdit).toHaveBeenCalledWith(expect.objectContaining({ conversation: mockConversation, message: mockUser }))
 })
 
+it.each(['progress', 'restarted', 'earlier reply', 'new turn', 'lock'] as const)('checks edit consent before Stop, allowing only the same live reply (%s)', async change => {
+  const reply: Message = { ...mockUser, id: 'live', role: 'assistant', content: 'Starting', timestamp: 2, status: 'streaming' }
+  const conversation = { ...mockConversation, messages: [mockUser, reply] }
+  useChatStore.setState({ conversations: [conversation] })
+  const approval = Promise.withResolvers<boolean>()
+  const safeStopMessage = jest.fn(async () => true)
+  const onApplyStarter = jest.fn(), updateConversation = jest.fn()
+  const dialog = { toast: jest.fn(), confirm: jest.fn(() => approval.promise) }
+  const options = { conversation, safeStopMessage, onApplyStarter, updateConversation, dialog,
+    setActiveActionMessageId: jest.fn(), t: (key: string) => key,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  let unlock: (() => void) | undefined
+  mockEdit.mockImplementation(jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions').editUserChatMessageDraft)
+  jest.useFakeTimers()
+  const view = await renderHook(() => useChatMessageSelectionController(options))
+  const editing = view.result.current.editUserMessage(mockUser)
+  try {
+    expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ tone: 'danger',
+      message: 'messageBubble.editConfirmHistory\nmessageBubble.editConfirmStop' }))
+    expect(safeStopMessage).not.toHaveBeenCalled()
+    const messages: Message[] = [mockUser, { ...reply, content: 'Updated' }]
+    if (change === 'restarted') messages[1] = { ...reply, startedAt: 4 }
+    if (change === 'earlier reply') {
+      messages[1] = { ...reply, status: 'done' }
+      messages.unshift({ ...reply, id: 'earlier', timestamp: 0 })
+    }
+    if (change === 'new turn') messages.push({ ...mockUser, id: 'new', timestamp: 3 })
+    if (change === 'lock') unlock = lockConversation(conversation.id)
+    await act(async () => {
+      useChatStore.setState({ conversations: [{ ...conversation, messages }] })
+      approval.resolve(true)
+      await editing
+    })
+    await act(() => jest.runOnlyPendingTimers())
+    const expected = change === 'progress' ? 1 : 0
+    expect(safeStopMessage).toHaveBeenCalledTimes(expected)
+    expect(updateConversation).toHaveBeenCalledTimes(expected)
+    expect(onApplyStarter).toHaveBeenCalledTimes(expected)
+  } finally {
+    unlock?.()
+    approval.resolve(false)
+    await editing
+    await view.unmount()
+    mockEdit.mockReset()
+    jest.useRealTimers()
+  }
+})
+
 it.each([false, true])('uses the transcript at invocation for a retained edit while protecting later arrivals (new arrival during Stop: %s)', async newArrival => {
   jest.useFakeTimers()
   const reply: Message = { id: 'reply', role: 'assistant', content: 'Initial answer', timestamp: 2, status: 'done' }
@@ -538,7 +586,7 @@ it.each([false, true])('uses the transcript at invocation for a retained edit wh
   const stopping = new Promise<boolean>(resolve => { finishStop = resolve })
   const safeStopMessage = jest.fn(() => stopping), onApplyStarter = jest.fn(), updateConversation = jest.fn()
   const options = { conversation: initial, safeStopMessage, onApplyStarter, updateConversation,
-    dialog: { toast: jest.fn() }, setActiveActionMessageId: jest.fn(), t: (key: string) => key,
+    dialog: { toast: jest.fn(), confirm: async () => true }, setActiveActionMessageId: jest.fn(), t: (key: string) => key,
   } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
   const { editUserChatMessageDraft } = jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions')
   mockEdit.mockImplementation(editUserChatMessageDraft)
@@ -580,7 +628,7 @@ it.each([false, true])('settles the rewind animation without committing an outda
   try {
     const { editUserChatMessageDraft } = jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions')
     mockEdit.mockImplementationOnce(editUserChatMessageDraft)
-    const dialog = { toast: jest.fn() }
+    const dialog = { toast: jest.fn(), confirm: async () => true }
     const onApplyStarter = jest.fn()
     const updateConversation = jest.fn()
     const options = {
@@ -629,7 +677,7 @@ it.each(['deleted earlier', 'updated earlier', 'deleted target', 'updated target
       saveRecord, deleteRecord: jest.fn(), replaceRecords: jest.fn(),
       readActiveSelection: async () => conversation.id, writeActiveSelection: jest.fn(),
     }
-    const dialog = { toast: jest.fn() }
+    const dialog = { toast: jest.fn(), confirm: async () => true }
     const onApplyStarter = jest.fn()
     const store = useChatStore.getState()
     const options = {
@@ -987,7 +1035,8 @@ it('retires source consent when an earlier edit finishes stopping and clears the
   useChatStore.setState({ conversations: [conversation] })
   let stop!: (ok: boolean) => void, confirm!: (ok: boolean) => void
   const waiting = new Promise<boolean>(resolve => { stop = resolve })
-  const dialog = { toast: jest.fn(), confirm: jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { confirm = resolve })) }
+  const dialog = { toast: jest.fn(), confirm: jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { confirm = resolve }))
+    .mockResolvedValueOnce(true) }
   const options = {
     conversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: () => waiting,
     setActiveActionMessageId: jest.fn(), updateConversation: jest.fn(), t: (key: string) => key,
@@ -999,6 +1048,8 @@ it('retires source consent when an earlier edit finishes stopping and clears the
   const editing = view.result.current.editUserMessage(mockUser)
   let exporting: Promise<boolean> | undefined
   try {
+    expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'messageBubble.editConfirmTitle' }))
+    dialog.confirm.mockClear()
     await act(() => view.result.current.startMessageMultiSelect(answer))
     const oldExport = view.result.current.exportSelectedMessages
     exporting = oldExport()
@@ -1131,7 +1182,7 @@ it.each((['covered', 'changed conversation', 'unmounted'] as const).flatMap(depa
     let finishStop!: () => void
     const stopping = new Promise<boolean>(resolve => { finishStop = () => resolve(true) })
     const safeStopMessage = jest.fn(() => phase === 'rewinding' ? Promise.resolve(true) : stopping)
-    const dialog = { toast: jest.fn() }, onApplyStarter = jest.fn(), updateConversation = jest.fn()
+    const dialog = { toast: jest.fn(), confirm: async () => true }, onApplyStarter = jest.fn(), updateConversation = jest.fn()
     const options = {
       active: true, conversation: mockConversation, dialog, onApplyStarter, safeStopMessage,
       setActiveActionMessageId: jest.fn(), updateConversation, t: (key: string) => key,

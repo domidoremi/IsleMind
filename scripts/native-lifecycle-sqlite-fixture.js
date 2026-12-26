@@ -2,8 +2,8 @@ const { DatabaseSync } = require('node:sqlite')
 
 // Host-only persistence for lifecycle and interruption tests. Serialize the
 // transactions when multiple runtime owners share the same connection.
-function lifecycleSqliteFixture() {
-  const native = new DatabaseSync(':memory:')
+function lifecycleSqliteFixture(filename = ':memory:') {
+  const native = new DatabaseSync(filename)
   let tail = Promise.resolve()
   const db = {
     async exec(sql) { native.exec(sql) },

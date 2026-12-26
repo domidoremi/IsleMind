@@ -185,7 +185,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
     </View>
     {!disabled && read.loading ? <Text testID="agent-task-schedules-loading" style={caption}>{t('agentTasks.loading')}</Text> : null}
     {read.loadFailed || read.observationFailed ? <View accessibilityRole="alert" style={{ gap: 4 }}>
-      <Text style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.loadFailed')}</Text>
+      {read.loadFailed ? <Text style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.loadFailed')}</Text> : null}
       {read.loaded ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
     </View> : null}
     {read.changeFailed ? <Text accessibilityRole="alert" style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.changeFailed')}</Text> : null}
@@ -209,6 +209,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
             {t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
           </Text>
           {latest.reason ? <Text style={caption}>{reasonText(latest.reason)}</Text> : null}
+          {latest.observationPending && !read.loadFailed && !read.observationFailed
+            ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
         </View> : <Text style={caption}>{t('agentSchedules.noOccurrence')}</Text>}
         <View style={styles.commands}>
           {!consumedOnce ? <IsleButton compact testID={`agent-task-schedule-toggle-${plan.id}`} label={t(plan.enabled ? 'agentSchedules.pause' : 'agentSchedules.enable')}

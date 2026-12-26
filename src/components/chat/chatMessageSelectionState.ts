@@ -11,7 +11,9 @@ import {
   startChatMessageMultiSelect,
   toggleChatMessageSelection,
 } from './chatMessageDraftActions'
+import { isUnfinishedReply, matchesChatMessageEditRange } from './chatMessageEditState'
 import {
+  confirmChatMessageEdit,
   copyConversationLinkToClipboard,
   copySelectedMessagesToClipboard,
   deleteSelectedMessagesWithConfirmation,
@@ -19,13 +21,15 @@ import {
   type MessageActionDialog,
 } from './chatMessageSelectionActions'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
-import { useReadChatContextDraft } from './chatContextDraft'
+import { useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
 import { isMessageSelectable } from './messageSelectionFormatting'
 import {
   getConversationStoreRestoreRevision,
+  hasPendingConversationUserTurn,
   isConversationStoreRestoreBlocked,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { isConversationLocked } from '@/services/conversationLock'
 import { useChatStore } from '@/store/chatStore'
 
 function sameMessages(left: Message[], right: Message[]) {
@@ -56,7 +60,7 @@ export function useChatMessageSelectionController({
   const motion = useMotionPreference()
   const readDraft = useReadChatContextDraft()
   const editTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const editRequestRef = useRef(0)
+  const editRequestRef = useRef<AbortController | null>(null)
   const [multiSelectActive, setMultiSelectActive] = useState(false)
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(() => new Set())
   const [rewindingMessageIds, setRewindingMessageIds] = useState<Set<string>>(() => new Set())
@@ -65,6 +69,8 @@ export function useChatMessageSelectionController({
   useLayoutEffect(() => {
     if (!active) setRewindingMessageIds(new Set())
     return () => {
+      editRequestRef.current?.abort()
+      editRequestRef.current = null
       if (editTimerRef.current !== null) {
         clearTimeout(editTimerRef.current)
         editTimerRef.current = null
@@ -116,26 +122,63 @@ export function useChatMessageSelectionController({
   }, [dialog, onApplyStarter, selectionLifetime, setActiveActionMessageId, t])
 
   const editUserMessage = useCallback(async (message: Message) => {
-    const signal = selectionLifetime.controller.signal
-    if (signal.aborted || isConversationStoreRestoreBlocked() || message.role !== 'user') return
-    const editingConversation = useChatStore.getState().conversations.find(item => item.id === conversation.id)
-    if (!editingConversation?.messages.includes(message)) return
+    const owner = selectionLifetime.controller.signal
+    if (owner.aborted || isConversationStoreRestoreBlocked() || message.role !== 'user') return
+    const getConversation = () => {
+      const state = useChatStore.getState()
+      return state.currentId === conversation.id ? state.conversations.find(item => item.id === conversation.id) : undefined
+    }
+    const editingConversation = getConversation()
+    if (!editingConversation) return
+    const index = editingConversation.messages.indexOf(message)
+    if (index < 0) return
+    const range = editingConversation.messages.slice(index)
+    const getCurrentConversation = () => {
+      const current = getConversation()
+      return current && matchesChatMessageEditRange(range, current.messages) ? current : undefined
+    }
+    const draftBusy = (value?: ChatContextDraft) => readDraft && (!value?.ready || value.historyEditBusy)
+    const cannotStop = (current: Conversation) => {
+      // Stop targets the conversation's unfinished reply. Never redirect it to a retained turn.
+      const unfinished = current.messages.findIndex(isUnfinishedReply)
+      return (unfinished >= 0 && unfinished < current.messages.length - range.length)
+        || isConversationLocked(conversation.id) || hasPendingConversationUserTurn(conversation.id)
+    }
     const draft = readDraft?.()
-    if (readDraft && !draft?.ready) return
-    const isDraftUnchanged = draft?.captureUnchangedDraft?.()
+    if (draftBusy(draft) || cannotStop(editingConversation)) {
+      dialog.toast({ title: t('messageBubble.editBusy'), tone: 'amber' })
+      return
+    }
+    const unchanged = draft?.captureUnchangedDraft?.()
     const restoreRevision = getConversationStoreRestoreRevision()
-    const request = ++editRequestRef.current
+    editRequestRef.current?.abort()
+    const request = new AbortController()
+    editRequestRef.current = request
+    const signal = AbortSignal.any([owner, request.signal])
+    const isDraftUnchanged = () => !signal.aborted && unchanged?.() !== false && !draftBusy(readDraft?.())
     if (editTimerRef.current !== null) {
       clearTimeout(editTimerRef.current)
       editTimerRef.current = null
       setRewindingMessageIds(new Set())
     }
-    if (!await safeStopMessage(conversation.id) || signal.aborted || request !== editRequestRef.current
+    const unsubscribe = useChatStore.subscribe((state, previous) => {
+      if ((state.currentId !== previous.currentId || state.conversations !== previous.conversations)
+        && !getCurrentConversation()) request.abort()
+    })
+    try {
+      const accepted = await confirmChatMessageEdit({ range, draft, dialog, t, signal })
+      if (!accepted || !isDraftUnchanged()) return
+      const current = getCurrentConversation()
+      if (!current || cannotStop(current)) return
+    } finally {
+      unsubscribe()
+    }
+    if (!await safeStopMessage(conversation.id) || signal.aborted
       || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return
     editTimerRef.current = editUserChatMessageDraft({
       conversation: editingConversation,
       isDraftUnchanged,
-      getCurrentConversation: () => useChatStore.getState().conversations.find(item => item.id === conversation.id),
+      getCurrentConversation,
       dialog,
       message,
       onApplyStarter,
@@ -205,7 +248,6 @@ export function useChatMessageSelectionController({
   }, [clearMessageSelection, conversation.id, selectionLifetime, dialog, selectedMessageIds, selectedMessages, selection, t])
 
   useLayoutEffect(() => {
-    editRequestRef.current += 1
     clearMessageSelection()
     setActiveActionMessageId(null)
     setRewindingMessageIds(new Set())

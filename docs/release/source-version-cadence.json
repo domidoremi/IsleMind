@@ -17,26 +17,29 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.377",
-  "sourceAndroidVersionCode": 502,
-  "includedThroughCommit": "0370684f941f5c4bd49716956c114cbda51970aa",
+  "sourceVersion": "1.1.380",
+  "sourceAndroidVersionCode": 505,
+  "includedThroughCommit": "4331b05a059e25102b1333a27403e6a7edc789be",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.376",
-    "previousVersionCommit": "840559f586071cea81eeb29c8fce016b227e5b5f",
-    "previousIncludedThroughCommit": "d5ddd8d6c9c82dc247b89ee8ce5c50cd04498028",
+    "previousVersion": "1.1.379",
+    "previousVersionCommit": "d3fcb8815689f4842319bd6881d21714cb2402c2",
+    "previousIncludedThroughCommit": "20cdc75523338014f1ada4f75efb9d6570338bb6",
     "verifiedLatestPushes": [
-      "7467af93a56a5e557c10ef5f87b0ef7d99b6e2cb",
-      "0370684f941f5c4bd49716956c114cbda51970aa"
+      "c4238f41d417612be29244e5d6b13e7ba74fef63",
+      "e2922254be375c83c90b54487c4e9413646f27bf",
+      "d6a52209adfcee598cae6db0a856073f2fcd765a",
+      "085da48bfec3ebd6be7285d901c688797e7dc593",
+      "4331b05a059e25102b1333a27403e6a7edc789be"
     ],
-    "checkpointReason": "历史搜索在输入和回车连续到达时可能清掉新词、忽略新提交或打开旧会话。已用同一次事件批处理复现，在最新词的排序完成前保留提交，离开、改词或搜索上下文变化时仍会取消。搜索组件、匹配排序、调度、输入焦点、移动布局、体验兼容、类型与架构检查通过；同期字体回退采样的宿主回归通过。真机输入法、浏览器键盘时序和原生启动采样还没验证。"
+    "checkpointReason": "编辑历史问题会删除后续消息并可能替换未发草稿。现在先说明影响并确认，取消或内容变化时不再按旧范围操作。聊天回归 698 项、同期计划任务 137 项和原生启动及中断恢复脚本宿主检查通过，类型、移动布局、体验兼容和架构检查通过。真机交互、模型生成及实际进程重启还没验证；仅更新源码版本，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
-    "tag": "v1.1.376",
-    "sourceCommit": "840559f586071cea81eeb29c8fce016b227e5b5f",
-    "publishedAt": "2026-12-26T02:05:15Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.376"
+    "tag": "v1.1.380",
+    "sourceCommit": "cca9c626ef3bdf74578a9d312436910dcdf3558c",
+    "publishedAt": "2026-12-26T03:41:28Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.380"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",

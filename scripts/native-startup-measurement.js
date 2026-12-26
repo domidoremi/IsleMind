@@ -18,7 +18,37 @@ function summarizeStartup(sample) {
     ...measureNativeInterval(sample), firstSampleDelayMs: sample.memorySamples[0].atMs - sample.start.atMs }
 }
 
-async function collectColdStartup({ runId, shell, waitForStartup, record }) {
+function expectedHistory(history, command) {
+  if (history === undefined) return
+  assert(typeof command === 'function' && typeof history?.fixtureId === 'string' && /^[a-f0-9]{32}$/.test(history.fixtureId)
+    && Number.isSafeInteger(history.expectedMessages) && history.expectedMessages > 0 && history.expectedMessages <= 10000,
+  'Startup history requires --history-fixture <32 hex digits> and --history-messages <1-10000>')
+  const { fixtureId, expectedMessages } = history
+  return { input: { fixtureId, expectedMessages }, projection: {
+    conversationId: 'stage9-history-v1-' + fixtureId + '-' + expectedMessages, activeMessages: expectedMessages, historyRows: 1,
+  } }
+}
+
+// Inspect the database only after both native endpoints and PSS have settled.
+// The opaque fixture ID is not proof of either stored or loaded message count.
+async function verifyHistory(expected, startup, command, shell) {
+  const { input, projection } = expected
+  const receipt = await command('history-fixture-inspect', input)
+  assert(receipt?.schema === 'islemind.native-history-fixture.v1' && receipt.nativeQualified === false && receipt.state === 'verified'
+    && receipt.fixtureId === input.fixtureId && receipt.expectedMessages === input.expectedMessages
+    && receipt.runId === startup.runId && receipt.processStartUptimeMs === startup.processStartUptimeMs
+    && receipt.conversationId === projection.conversationId && receipt.activeMessages === projection.activeMessages
+    && receipt.historyRows === projection.historyRows && receipt.historyMessages === projection.activeMessages,
+  'History inspection did not verify the loaded and persisted startup workload')
+  assert.deepEqual(receipt.startupReference, startup, 'History inspection belongs to another startup')
+  const pkg = qualificationProfile(false).package
+  assert.equal(shell('pidof ' + pkg), String(startup.pid), 'Process changed during history inspection')
+  assertForeground(shell, pkg)
+  return receipt
+}
+
+async function collectColdStartup({ runId, shell, waitForStartup, record, history, command }) {
+  const expected = expectedHistory(history, command)
   const pkg = qualificationProfile(false).package
   assert(typeof runId === 'string' && /^[a-zA-Z0-9-]+$/.test(runId) && runId !== 'manual', 'Missing cold launch identity')
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Unexpected offline storage')
@@ -28,7 +58,8 @@ async function collectColdStartup({ runId, shell, waitForStartup, record }) {
   assert.equal(before, 'status=1', 'Cold launch requires an absent offline process')
   const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId} --es stage9StartupPss 1`)
   const receipt = await waitForStartup(runId)
-  record({ runId, before, launch, receipt })
+  const raw = { runId, before, launch, receipt }
+  record(raw)
   assert(receipt?.id === runId && receipt.name === 'startup' && !receipt.error, 'Missing successful cold launch receipt')
   const value = receipt.value
   assertQualificationStartupReady(value)
@@ -42,26 +73,34 @@ async function collectColdStartup({ runId, shell, waitForStartup, record }) {
     ...androidPss, memorySamples }
   const result = summarizeStartup(sample)
   assert(memorySamples[0].atMs >= uptimeMs - activityElapsedMs, 'Startup PSS sampling cannot precede activity creation')
+  if (expected) {
+    const startup = { runId, clock, pid, uptimeMs, processStartUptimeMs: sample.start.atMs, fontsLoaded: value.fontsLoaded }
+    const verified = await verifyHistory(expected, startup, command, shell)
+    record({ ...raw, history: verified })
+    sample.workload = { historyMessages: verified.historyMessages }
+  }
   return result
 }
 
-async function collectWarmStartup({ status, shell, command, waitForWarmStartup, record, prompt }) {
+async function collectWarmStartup({ status, shell, command, waitForWarmStartup, record, prompt, history }) {
+  const expected = expectedHistory(history, command)
   const pkg = qualificationProfile(false).package
   assert(status?.state === 'ready' && status.package === pkg && status.hermes === true && status.dev === false
+    && status.mode === 'app' && Number.isSafeInteger(status.processStartUptimeMs) && status.processStartUptimeMs >= 0
     && typeof status.runId === 'string' && status.runId.trim() && status.runId !== 'manual', 'Warm start needs the ready offline Hermes app')
   const { runId } = status, sampleId = crypto.randomUUID()
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Unexpected offline storage')
   const before = shell(`pidof ${pkg}`)
   assert(/^[1-9]\d*$/.test(before) && Number.isSafeInteger(Number(before)), 'Warm start requires one running offline process')
   assertForeground(shell, pkg)
-  const armed = await command('warm-start-arm', { sampleId })
+  const armed = await command('warm-start-arm', expected ? { sampleId, history: expected.projection } : { sampleId })
   record({ status, sampleId, before, armed })
   assert(armed?.runId === runId && armed.sampleId === sampleId
     && typeof armed.commandId === 'string' && armed.commandId.trim(), 'Missing current warm-start arm receipt')
   const startup = armed.startupReference
   assert(startup?.runId === runId && startup.clock === 'android-uptime' && startup.fontsLoaded === true
     && Number.isSafeInteger(startup.pid) && startup.pid > 0
-    && Number.isSafeInteger(startup.processStartUptimeMs) && startup.processStartUptimeMs >= 0
+    && startup.processStartUptimeMs === status.processStartUptimeMs
     && Number.isSafeInteger(startup.uptimeMs) && startup.uptimeMs >= startup.processStartUptimeMs,
   'Missing successful warm-start process reference')
   assert.equal(before, String(startup.pid), 'Warm start process changed before arming')
@@ -74,7 +113,8 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   'Warm start requires the current active AppState history')
   prompt({ runId, sampleId, commandId: armed.commandId, timeoutMs: WARM_START_TIMEOUT_MS })
   const receipt = await waitForWarmStartup(runId, sampleId, WARM_START_TIMEOUT_MS)
-  record({ status, sampleId, before, armed, receipt })
+  const raw = { status, sampleId, before, armed, receipt }
+  record(raw)
   assert(receipt?.runId === runId && receipt.sampleId === sampleId && receipt.commandId === armed.commandId,
     'Missing current warm-start presentation receipt')
   assert(receipt.error === undefined, `Warm-start presentation failed: ${receipt.error}`)
@@ -102,6 +142,12 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   const result = summarizeStartup(sample)
   assert.equal(shell(`pidof ${pkg}`), before, 'Warm start process changed after presentation')
   assertForeground(shell, pkg)
+  if (expected) {
+    assert.deepEqual(receipt.history, expected.projection, 'Warm start did not retain the hydrated history')
+    const verified = await verifyHistory(expected, startup, command, shell)
+    record({ ...raw, history: verified })
+    sample.workload = { historyMessages: verified.historyMessages }
+  }
   return result
 }
 

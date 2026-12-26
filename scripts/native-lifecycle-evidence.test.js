@@ -1,12 +1,20 @@
 const { DatabaseSync } = require('node:sqlite')
+const { mkdtempSync, rmdirSync, unlinkSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const { randomUUID } = require('node:crypto')
 const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+const { createSqliteConversationRepository } = require('../src/modules/conversations')
+const { createSqliteDocumentRepository } = require('../src/modules/documents')
 const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
 const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
 const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery } = require('./native-availability-qualification')
 
-// Run the isolated commands against real run and continuation persistence.
+// Reopen a disposable SQLite file for the run, chat and document stores.
 // No provider, native file or user data access.
-const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
+const directory = mkdtempSync(join(tmpdir(), 'islemind-lifecycle-'))
+const file = join(directory, 'fixture.db')
+const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture(file)
 const compactDb = new DatabaseSync(':memory:')
 const compactStore = createProviderCompactStateRepository({ openDatabase: async () => ({
   execAsync: async sql => compactDb.exec(sql),
@@ -19,11 +27,14 @@ const compactLifecycle = createProviderRemoteCompactLifecycle({
   emitRuntimeEvent: async () => {},
 })
 const { NativeModules } = require('react-native')
-beforeAll(() => { NativeModules.Stage9 = { packageName: 'com.islemind.stage9' } })
+const launchId = 'activity-launch'
+beforeAll(() => { NativeModules.Stage9 = { packageName: 'com.islemind.stage9', runId: launchId } })
 afterAll(() => { delete NativeModules.Stage9 })
 jest.doMock('../src/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => provider }))
-jest.doMock('../src/bootstrap/conversationPersistence', () => ({ conversationPersistence: { save: async () => {}, loadRecord: async () => undefined } }))
-jest.doMock('../src/bootstrap/documentLibrary', () => ({ documentLibrary: { create: async () => ({ id: 'document' }) } }))
+jest.doMock('../src/bootstrap/conversationPersistence', () => ({ conversationPersistence: createSqliteConversationRepository(provider) }))
+jest.doMock('../src/bootstrap/documentLibrary', () => ({ documentLibrary: createSqliteDocumentRepository({
+  databaseProvider: provider, createId: randomUUID, now: Date.now,
+}) }))
 jest.doMock('../src/bootstrap/providerRemoteCompactLifecycle', () => ({ providerRemoteCompactLifecycle: compactLifecycle }))
 jest.doMock('../src/bootstrap/providerCompactStateRepository', () => ({ providerCompactStateRepository: compactStore }))
 const { nativeLifecycleEvidence: command } = require('./native-lifecycle-evidence')
@@ -37,17 +48,46 @@ function recover() {
   }).recoverInterruptedRuns()
 }
 
-let baseline, before, after
+let seed, reopened, baseline, before, after
 beforeAll(async () => {
+  seed = copy(await command('lifecycle-seed', {}))
   const started = []
   for (const id of runIds) started.push(await command('lifecycle-start-run', { id }))
   const cancelled = await command('lifecycle-cancel-run', { id: runIds[1] })
-  baseline = copy({ runIds, started, cancelled, text: started[0].checkpoint.outputText })
+  baseline = copy({ runIds, started, cancelled, text: seed.conversation.messages[0].content })
   before = await inspect()
+  native.close()
+  native.open()
   expect(await recover()).toMatchObject({ ok: true, value: [{ id: runIds[0], status: 'failed', failure: { code: 'interrupted' } }] })
   after = await inspect()
+  reopened = copy(await command('lifecycle-inspect', { documentId: seed.document.id }))
 })
-afterAll(() => { native.close(); compactDb.close() })
+afterAll(() => {
+  if (native.isOpen) native.close()
+  compactDb.close()
+  unlinkSync(file)
+  rmdirSync(directory)
+})
+
+test('the acknowledged conversation and document survive a SQLite reopen with the complete launch text', () => {
+  assertQualificationLifecycleSeed(launchId, seed)
+  expect(reopened.conversation).toEqual(seed.conversation)
+  expect(reopened.document).toEqual(seed.document)
+  expect(reopened.document.body).toBe(baseline.text)
+})
+
+test.each([
+  ['empty document', value => { value.document.body = '' }],
+  ['changed cancellation', value => { value.conversation.messages[0].status = 'completed' }],
+  ['wrong conversation', value => { value.conversation.id = 'another-chat' }],
+  ['same normalized text on both sides', value => {
+    value.document.body = value.conversation.messages[0].content = baseline.text.normalize('NFC')
+  }],
+])('a consistent readback is insufficient for %s', (_, mutate) => {
+  const value = copy(seed)
+  mutate(value)
+  expect(() => assertQualificationLifecycleSeed(launchId, value)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+})
 
 test.each([undefined, 'manual', '  '])('a launch without a unique identity (%s) cannot seed recovery', async runId => {
   NativeModules.Stage9.runId = runId
@@ -65,6 +105,8 @@ test('a failed continuation write cannot acknowledge an earlier launch, even if 
   expect(copy(await command('lifecycle-inspect', {})).compact).toEqual(first.compact)
   const second = copy(await command('lifecycle-seed', {}))
   assertQualificationLifecycleSeed('second-launch', second)
+  expect(() => assertQualificationLifecycleSeed('second-launch', { ...second, document: first.document })).toThrow(/document/)
+  expect(() => assertQualificationLifecycleSeed('second-launch', { ...second, conversation: first.conversation })).toThrow(/conversation/)
   expect(() => assertQualificationLifecycleSeed('second-launch', first)).toThrow(/continuation/)
   const mixed = copy(second)
   mixed.compact.previousFragments = first.compact.previousFragments
@@ -90,6 +132,8 @@ test.each([
   ['journal from another run', (_, rows) => { rows[1].journal[2].runId = runIds[0] }],
   ['duplicate sequence', (_, rows) => { rows[0].journal[1].sequence = 1 }],
   ['wrong event', (_, rows) => { rows[1].journal[3].type = 'run.paused' }],
+  ['wrong cancellation output length', (_, rows) => { rows[1].journal.at(-1).data.outputLength = 0 }],
+  ['missing cancellation event count', (_, rows) => { delete rows[1].journal.at(-1).data.streamEventCount }],
 ])('pre-kill evidence rejects %s', (_, mutate) => {
   const ack = copy(baseline), rows = copy(before)
   mutate(ack, rows)
@@ -103,6 +147,8 @@ test.each([
   ['changed checkpoint', rows => { rows[0].run.checkpoint.streamEventCount++ }],
   ['changed cancellation', rows => { rows[1].run.completedAt++ }],
   ['wrong interruption', rows => { rows[0].journal.at(-1).data.recovery = 'other' }],
+  ['wrong interrupted output length', rows => { rows[0].journal.at(-1).data.outputLength = 0 }],
+  ['missing interrupted event count', rows => { delete rows[0].journal.at(-1).data.streamEventCount }],
   ['wrong final sequence', rows => { rows[0].run.journalSequence++ }],
 ])('first restart rejects %s', (_, mutate) => {
   const rows = copy(after)
@@ -111,6 +157,7 @@ test.each([
 })
 
 test('a failed terminal write is not a cancellation acknowledgement, even when restart can finish it', async () => {
+  NativeModules.Stage9.runId = 'partial-cancellation'
   const id = 'local-qualification-partial'
   await command('lifecycle-start-run', { id })
   native.exec(`CREATE TRIGGER fail_terminal BEFORE INSERT ON assistant_run_journal WHEN NEW.type = 'run.cancelled'

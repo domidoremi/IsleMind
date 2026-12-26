@@ -90,6 +90,26 @@ function validateSample(sample, conditions) {
   return metrics
 }
 
+// runId identifies one app launch. Its commands run serially; changing a
+// sampleId cannot turn one observation into multiple latency measurements.
+function checkLaunchWindows(samples) {
+  for (const launch of Map.groupBy(samples, sample => sample.runId).values()) {
+    if (launch.length === 1) continue
+    assert(launch.every(sample => sample.pidAfter === launch[0].pidAfter), 'One launch cannot span different processes')
+    // Compare only like clocks. Sort the groups, not the supplied telemetry:
+    // sample references and percentile inputs retain their original order.
+    for (const windows of Map.groupBy(launch, sample => sample.start.clock).values()) {
+      windows.sort((a, b) => a.start.atMs - b.start.atMs || a.end.atMs - b.end.atMs)
+      for (let i = 1; i < windows.length; i++) {
+        const previous = windows[i - 1], current = windows[i]
+        assert(current.scenario !== 'cold-start', 'Only the first observation of a launch can be a cold start')
+        assert(current.start.atMs >= previous.end.atMs && current.end.atMs > previous.start.atMs,
+          current.sampleId + ': overlapping or repeated native observations')
+      }
+    }
+  }
+}
+
 function buildNativeMeasurementReceipt(raw, evidencePath, evidenceSha256) {
   assert(raw?.schema === RAW_SCHEMA && raw.measurementScope === MEASUREMENT_SCOPE, 'Unknown raw native measurement protocol/scope')
   assert(Array.isArray(raw.samples) && raw.samples.length, 'Missing raw native samples')
@@ -100,6 +120,7 @@ function buildNativeMeasurementReceipt(raw, evidencePath, evidenceSha256) {
     seen.add(sample.sampleId)
     measured.get(sample.scenario).push({ sample, ...metrics })
   }
+  checkLaunchWindows(raw.samples)
   const receipt = { schema: NATIVE_SCHEMA, source: raw.source, device: raw.device, conditions: raw.conditions,
     nativeQualified: false, measurementScope: MEASUREMENT_SCOPE,
     scenarios: nativeScenarioIds.map(id => {

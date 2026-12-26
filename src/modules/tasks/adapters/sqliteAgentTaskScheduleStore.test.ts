@@ -221,6 +221,42 @@ test('recovery excludes the live dispatcher, transfers an expired lease and reje
   } finally { f.dispose() }
 })
 
+test('a long preparation can reacquire only its unchanged expired claim and must dispatch with the new revision', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const first = f.store(), peer = f.store('peer')
+    const [original] = await first.claimDue({ now: 1_000, limit: 1 })
+    expect(await first.reclaimPrepared(original, { now: 1_099 })).toBeUndefined()
+    expect(await first.compareAndSet(original, { state: 'dispatching' }, { now: 1_100 })).toBeUndefined()
+    expect(await peer.reclaimPrepared(original, { now: 1_100 })).toBeUndefined()
+    expect(await first.reclaimPrepared({ ...original, runId: 'another-run' }, { now: 1_100 })).toBeUndefined()
+    const fresh = await first.reclaimPrepared(original, { now: 1_100 })
+    if (!fresh) throw new Error('Expected the same unstarted occurrence under a fresh lease')
+    expect(fresh).toEqual({ ...original, revision: original.revision + 1 })
+    expect(await first.compareAndSet(original, { state: 'dispatching' }, { now: 1_100 })).toBeUndefined()
+    expect(await peer.claimUnsettled({ now: 1_199, limit: 1 })).toHaveLength(0)
+    const dispatch = await first.compareAndSet(fresh, { state: 'dispatching' }, { now: 1_199 })
+    if (!dispatch) throw new Error('Expected dispatch under the new lease')
+    expect(dispatch.state).toBe('dispatching')
+    expect(await first.reclaimPrepared(dispatch, { now: 1_200 })).toBeUndefined()
+    expect((await first.readOccurrence(original.id))?.claim).toEqual(dispatch)
+  } finally { f.dispose() }
+})
+
+test('a plan edit revokes expired preparation before reacquisition', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const owner = f.store(), [original] = await owner.claimDue({ now: 1_000, limit: 1 })
+    await f.database.run('UPDATE schedule_test_plans SET revision = 2 WHERE id = ?', [original.planId])
+    expect(await owner.reclaimPrepared(original, { now: 1_100 })).toBeUndefined()
+    expect((await owner.readOccurrence(original.id))?.claim).toEqual(original)
+    expect(await owner.claimUnsettled({ now: 1_100, limit: 1 })).toHaveLength(0)
+    expect((await owner.readOccurrence(original.id))?.reason).toBe('plan-unavailable')
+  } finally { f.dispose() }
+})
+
 test('the dispatch barrier rechecks the original deadline after a rollback without breaking a live lease', async () => {
   const f = fixture()
   try {
@@ -545,6 +581,9 @@ for (const state of ['claimed', 'dispatching', 'accepted', 'running', 'paused', 
       const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
       await f.database.run('UPDATE agent_task_schedule_claims SET state = ? WHERE id = ?', [state, claim.id])
       const before = await f.rows()
+      const [latest] = await store.listLatestOccurrences({ planIds: [claim.planId] })
+      expect(latest.observationPending).toBe(true)
+      expect(latest).not.toHaveProperty('leaseOwner')
       expect(await store.readNextWakeAt({ now: 1_000 })).toBe(1_100)
       expect(await store.readNextWakeAt({ now: 1_200 })).toBe(1_200)
       expect(await f.rows()).toEqual(before)
@@ -563,6 +602,8 @@ for (const state of ['dispatching', 'accepted', 'running', 'paused', 'awaiting-c
       await f.database.run('UPDATE agent_task_schedule_claims SET state = ?, leaseOwner = ?, leaseExpiresAt = ? WHERE id = ?',
         [state, terminal ? 'dispatcher-a' : null, terminal ? 1_100 : null, claim.id])
       const before = await f.rows()
+      const [latest] = await store.listLatestOccurrences({ planIds: [claim.planId] })
+      expect(latest.observationPending).toBeUndefined()
       expect(await store.readNextWakeAt({ now: 1_000 })).toBeNull()
       expect(await store.readNextWakeAt({ now: 1_200 })).toBeNull()
       expect(await f.rows()).toEqual(before)

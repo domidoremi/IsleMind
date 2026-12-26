@@ -92,6 +92,14 @@ function instrumentQualificationStartupActivity(source) {
   ].join(newline))
 }
 
+function instrumentQualificationStartupBootstrap(source) {
+  const anchor = "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"
+  assert.equal(source.split(anchor).length, 2, 'Qualification bootstrap anchor changed')
+  assert(!source.includes('__stage9BootstrapReady'), 'Qualification bootstrap must start from uninstrumented source')
+  const callback = '        ;(globalThis as any).__stage9BootstrapReady?.({ initialErrors }, useChatStore.getState())'
+  return source.replace(anchor, [callback, anchor].join(source.includes('\r\n') ? '\r\n' : '\n'))
+}
+
 // The production hook deliberately unblocks navigation on a font error. Expose
 // the outcome from that same useFonts call only in the disposable Android copy.
 function instrumentQualificationStartupFonts(source) {
@@ -183,11 +191,27 @@ function assertQualificationLifecycleRead(startup, value) {
 
 function assertQualificationLifecycleSeed(runId, seed) {
   assert(typeof runId === 'string' && runId.trim() && runId !== 'manual', 'Missing qualification launch ID')
-  assert(seed?.document?.id, 'Missing qualification document')
-  assert.deepEqual(seed.compact, {
+  assert.deepEqual(seed?.compact, {
     previousResponseId: 'qualification-response-' + runId,
     previousFragments: [{ id: 'fragment', sourceId: 'source', sourceHash: 'qualification-hash-' + runId }],
   }, 'Missing or stale continuation for this launch')
+  // Compute the expected payload here, independently of the device's write acknowledgement.
+  const text = runId + '\n' + 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8)
+  const { conversation, document } = seed
+  assert(conversation?.id === 'local-qualification-conversation' && Array.isArray(conversation.messages)
+    && conversation.messages.length === 1, 'Missing qualification conversation')
+  const [message] = conversation.messages
+  assert(message?.id === 'local-qualification-message' && message.role === 'assistant'
+    && message.status === 'cancelled' && message.content === text, 'Missing or stale conversation message for this launch')
+  assert(typeof document?.id === 'string' && document.id.trim() && document.title === 'Local qualification document'
+    && document.body === text, 'Missing or stale document for this launch')
+}
+
+function assertTerminalCheckpoint(terminal, checkpoint) {
+  // Both Harness terminal writers use JS string length (UTF-16 units),
+  // including when recovery reads a checkpoint assembled from segments.
+  assert.equal(terminal.data?.outputLength, checkpoint.outputText.length, 'Terminal output length differs from the acknowledged checkpoint')
+  assert.equal(terminal.data?.streamEventCount, checkpoint.streamEventCount, 'Terminal stream count differs from the acknowledged checkpoint')
 }
 
 // These two isolated activities emit one text delta and never call a provider.
@@ -216,6 +240,7 @@ function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text
     }
     assert.equal(journal[2].data.eventType, 'text-delta')
     assert.equal(journal[2].data.text, text)
+    if (index === 1) assertTerminalCheckpoint(journal.at(-1), start.checkpoint)
   }
   assert.equal(cancelled.status, 'cancelled')
   assert(Number.isSafeInteger(cancelled.cancellationRequestedAt) && Number.isSafeInteger(cancelled.completedAt))
@@ -235,6 +260,7 @@ function assertInterruptedActivityRecovery(previous, { run, journal }) {
   assert.equal(terminal.sequence, journal.length)
   assert.equal(terminal.type, 'run.failed')
   assert.equal(terminal.data?.recovery, 'interrupted_after_restart')
+  assertTerminalCheckpoint(terminal, previous.run.checkpoint)
   assert.equal(run.failure?.code, 'interrupted')
   assert(Number.isSafeInteger(run.completedAt))
   assert.deepEqual(run, { ...previous.run, status: 'failed', completedAt: run.completedAt,
@@ -372,7 +398,7 @@ function validateQualificationProbe(receipt) {
 }
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
-  instrumentQualificationStartupActivity, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   assertQualificationStartupReady, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,

@@ -62,6 +62,48 @@ test('computes all four latency/memory scenarios from 120 raw records without ce
   })
 })
 
+test('one launch supports successive samples in arbitrary file order without comparing different clocks', () => {
+  const raw = fixture(), warm = raw.samples.filter(sample => sample.scenario === 'warm-start')
+  for (const sample of warm) sample.runId = 'app-launch'
+  const cold = raw.samples[0]
+  cold.runId = 'app-launch'
+  cold.pidAfter = warm[0].pidAfter
+  cold.start.atMs = cold.memorySamples[0].atMs = 950
+  cold.end.atMs = cold.memorySamples[1].atMs = warm[0].start.atMs
+  // Equal timestamps on Hermes performance.now and Android uptime are unrelated.
+  raw.samples.find(sample => sample.scenario === 'usage-load').runId = cold.runId
+  raw.samples.reverse()
+  const before = structuredClone(raw.samples)
+  const result = prepare(raw).receipt.scenarios.find(value => value.id === 'warm-start')
+  assert.equal(result.count, 30)
+  assert.equal(result.sampleReferences[0].sampleId, warm.at(-1).sampleId)
+  assert.deepEqual(raw.samples, before)
+})
+
+for (const scenario of nativeScenarioIds) {
+  test('renaming one ' + scenario + ' observation cannot count it as 30 samples', () => {
+    const raw = fixture(), first = raw.samples.find(sample => sample.scenario === scenario)
+    raw.samples = raw.samples.map(sample => sample.scenario === scenario
+      ? { ...structuredClone(first), sampleId: sample.sampleId } : sample)
+    assert.throws(() => prepare(raw), /cold start|overlapping/i)
+  })
+}
+
+test('a launch cannot mix processes, record two cold starts or overlap serial operation windows', () => {
+  const raw = fixture(), [cold, another] = raw.samples
+  another.runId = cold.runId
+  assert.throws(() => prepare(raw), /process/i)
+  another.pidAfter = cold.pidAfter
+  assert.throws(() => prepare(raw), /cold start/i)
+  another.runId = 'independent'
+  const [first, next] = raw.samples.filter(sample => sample.scenario === 'usage-load')
+  next.runId = first.runId
+  first.end.atMs = next.start.atMs + 1
+  assert.throws(() => prepare(raw), /overlapping/i)
+  first.end.atMs = next.start.atMs
+  assert.equal(prepare(raw).receipt.nativeQualified, false)
+})
+
 test('fixed-delay PSS validates adjacent completed reads, not leading or trailing gaps, even on run-only metadata', () => {
   const raw = fixture()
   raw.conditions.memorySampler = 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)'

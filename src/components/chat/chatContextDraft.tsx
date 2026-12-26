@@ -4,6 +4,7 @@ import type { ComposerDraftPresence } from './composerDraftState'
 
 export interface ChatContextDraft {
   readonly ready: boolean
+  readonly historyEditBusy?: boolean
   readonly text: string
   readonly attachmentCount: number
   readonly captureUnchangedDraft?: () => () => boolean
@@ -67,7 +68,7 @@ export function usePublishChatContextDraft(draft: ChatContextDraft) {
   const access = useContext(ChatContextDraftContext)
   const latest = useRef(draft)
   // Only committed input is observable. Updating text does not rerender Chat.
-  useLayoutEffect(() => { latest.current = draft; access?.publishState() }, [access, draft.ready, draft.text, draft.attachmentCount,
+  useLayoutEffect(() => { latest.current = draft; access?.publishState() }, [access, draft.ready, draft.historyEditBusy, draft.text, draft.attachmentCount,
     draft.captureUnchangedDraft, draft.textAttachments, draft.removeTextAttachment])
   useLayoutEffect(() => access?.register(() => latest.current), [access])
 }
