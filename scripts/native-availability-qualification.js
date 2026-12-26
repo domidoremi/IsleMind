@@ -321,6 +321,8 @@ function assertQualificationRestartSchedule(runId, armed, value, previousResult)
   const launch = value.lifecycle?.[0]
   assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
     'Restart did not begin after the schedule was due')
+  assert.deepEqual(value.restartScheduleObservation, { runId: launch.runId, phase: 'idle' },
+    'Expected this launch to finish root scheduler reconciliation without another deadline')
   if (previousResult) {
     assert.deepEqual(value.restartSchedule, previousResult, 'Restart replaced the overdue schedule result')
   } else {

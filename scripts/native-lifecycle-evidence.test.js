@@ -193,8 +193,8 @@ describe('isolated once schedule across lifecycle reads', () => {
   const start = jest.fn(async () => { throw new Error('Synthetic missing Agent') })
   const onError = jest.fn()
   let owner, created, receipt, time = Date.now()
-  async function mount(autoAdvance = true) {
-    owner = scheduling.createAgentTaskScheduling({ provider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
+  async function mount(autoAdvance = true, scheduleProvider = provider) {
+    owner = scheduling.createAgentTaskScheduling({ provider: scheduleProvider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
       clock: { now: () => time }, ids: { next: kind => kind + '-' + randomUUID() }, onError,
       setTimer(callback, delay) {
         if (!autoAdvance) return { cancel() {} }
@@ -404,6 +404,10 @@ describe('isolated once schedule across lifecycle reads', () => {
       expect(snapshot.schedule).toEqual(receipt)
       const value = { ...snapshot, lifecycle: [event], restartScheduleBoundary }
       assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value, previousResult)
+      for (const observation of [undefined, { runId: restartScheduleLaunchId, phase: 'idle' }, { runId, phase: 'scheduled' }]) {
+        expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
+          { ...value, restartScheduleObservation: observation }, previousResult)).toThrow(/root scheduler/)
+      }
       await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/unclaimed/)
       if (!previousResult) {
         for (const change of [v => { delete v.restartScheduleBoundary }, v => { v.restartScheduleBoundary.row.claimCount++ },
@@ -431,6 +435,17 @@ describe('isolated once schedule across lifecycle reads', () => {
       native.open()
       expect(await launch(recovered)).toEqual(recovered)
     }
+    owner.stop()
+    native.close()
+    native.open()
+    NativeModules.Stage9.runId = randomUUID()
+    const failure = new Error('Synthetic startup read failure')
+    const get = jest.fn(provider.get).mockRejectedValueOnce(failure)
+    await expect(mount(false, { get })).rejects.toBe(failure)
+    expect(owner.shouldRetryStart()).toBe(true)
+    expect(copy(await owner.listLatestOccurrences({ planIds: [armed.plan.id] }))).toEqual([recovered.latest])
+    await expect(command('lifecycle-inspect', { restartScheduleLaunchId })).rejects.toThrow(/root scheduler/i)
+    expect(owner.shouldRetryStart()).toBe(true)
     expect(start).toHaveBeenCalledTimes(1)
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ agentId: armed.plan.agentId }),
       expect.objectContaining({ runId: recovered.latest.claim.runId }))

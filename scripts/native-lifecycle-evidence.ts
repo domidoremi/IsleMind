@@ -133,10 +133,25 @@ function waitForSchedule(owner: AgentTaskScheduling, id: string) {
     void inspect()
   })
 }
+async function waitForRestartObservation(launchId: unknown) {
+  scheduleScope('app')
+  const runId = NativeModules.Stage9.runId
+  if (launchId === runId) throw new Error('A new application launch is required')
+  const owner = scheduleOwner()
+  // Old terminal rows remain readable before (or without) a successful startup.
+  // Observe the current root in memory only; never start, refresh or retry it.
+  const deadline = performance.now() + 15000
+  do {
+    if (owner.hasFailedReset() || owner.observationRecovery.needed()) throw new Error('Root scheduler failed after restart')
+    const phase = owner.getSettledForegroundPhase()
+    if (phase) return { runId, phase }
+    await new Promise<void>(resolve => setTimeout(resolve, 50))
+  } while (performance.now() < deadline)
+  throw new Error('Root scheduler did not settle after restart')
+}
 async function inspectSchedule(launchId: unknown, scenario: ScheduleScenario) {
   scheduleScope('app')
   const { id } = scheduleIdentity(launchId, scenario)
-  if (scenario === 'restart' && launchId === NativeModules.Stage9.runId) throw new Error('A new application launch is required')
   const owner = scheduleOwner()
   // The navigation root can present before the initial reconciliation finishes.
   // Wait only for the first observation; never refresh or start the scheduler.
@@ -209,7 +224,8 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   }
   if (name === 'lifecycle-inspect') {
     const db = await database.get()
-    return { schedule: input.scheduleLaunchId === undefined ? undefined : await inspectSchedule(input.scheduleLaunchId, 'foreground'),
+    return { restartScheduleObservation: input.restartScheduleLaunchId === undefined ? undefined : await waitForRestartObservation(input.restartScheduleLaunchId),
+      schedule: input.scheduleLaunchId === undefined ? undefined : await inspectSchedule(input.scheduleLaunchId, 'foreground'),
       backgroundSchedule: input.backgroundScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.backgroundScheduleLaunchId, 'background'),
       restartSchedule: input.restartScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.restartScheduleLaunchId, 'restart'),
       conversation: await conversationPersistence.loadRecord(compact.conversationId),

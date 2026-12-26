@@ -17,6 +17,8 @@ export interface AgentTaskScheduleLifecycle extends AgentTaskScheduleLifecycleSt
   hasFailedReset(): boolean
   /** A foreground worker failed after startup. Inspection must not arm an owner. */
   hasFailedObservation(): boolean
+  /** No observation until the current foreground tick and its wakeup read have settled. */
+  getSettledForegroundPhase(): 'idle' | 'scheduled' | undefined
   start(foreground: boolean): Promise<void>
   setForeground(foreground: boolean): Promise<void>
   refresh(): Promise<void>
@@ -188,5 +190,11 @@ export function createAgentTaskScheduleLifecycle(
   return { ...state, shouldRetryStart: () => status === 'start-failed' && !suspended && !resetFailed,
     hasFailedReset: () => resetFailed,
     hasFailedObservation: () => state.isForeground() && driver?.getSnapshot().phase === 'failed',
+    getSettledForegroundPhase() {
+      if (!state.isForeground()) return
+      const snapshot = driver?.getSnapshot()
+      if (snapshot?.lastTick?.kind !== 'processed') return
+      if (snapshot.phase === 'idle' || snapshot.phase === 'scheduled') return snapshot.phase
+    },
     start, setForeground, refresh, notifyChange, stop, withSuspended, trackMutation }
 }

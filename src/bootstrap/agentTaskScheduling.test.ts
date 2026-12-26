@@ -436,6 +436,34 @@ test.each(['start', 'return'])('a foreground failure during an interrupted %s be
   } finally { release.resolve(); await f.close() }
 })
 
+test('a settled foreground phase excludes earlier ticks, in-flight work and failed returns', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  const phase = f.runtime.getSettledForegroundPhase
+  try {
+    expect(phase()).toBeUndefined()
+    expect(f.provider.get).not.toHaveBeenCalled()
+    await f.runtime.start(true)
+    expect(phase()).toBe('idle')
+    await f.runtime.setForeground(false)
+    expect(phase()).toBeUndefined()
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const returning = f.runtime.setForeground(true)
+    await entered.promise
+    expect(phase()).toBeUndefined()
+    release.resolve()
+    await returning
+    expect(phase()).toBe('scheduled')
+    await f.runtime.setForeground(false)
+    const failure = new Error('Synthetic observation failure')
+    f.provider.get.mockRejectedValueOnce(failure)
+    await expect(f.runtime.setForeground(true)).rejects.toBe(failure)
+    expect(phase()).toBeUndefined()
+    expect(f.runtime.observationRecovery.needed()).toBe(true)
+    expect(f.start).not.toHaveBeenCalled()
+  } finally { release.resolve(); await f.close() }
+})
+
 test('a missed foreground observation notifies the mounted page and cannot be retried behind the root', async () => {
   const f = fixture(), failure = new Error('Synthetic foreground schedule read failed')
   try {
