@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.376",
-  "sourceAndroidVersionCode": 501,
-  "includedThroughCommit": "d5ddd8d6c9c82dc247b89ee8ce5c50cd04498028",
+  "sourceVersion": "1.1.377",
+  "sourceAndroidVersionCode": 502,
+  "includedThroughCommit": "0370684f941f5c4bd49716956c114cbda51970aa",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.375",
-    "previousVersionCommit": "21651579accdb32237347a957267646d53eb27b7",
-    "previousIncludedThroughCommit": "e6d549e74559339afed1f8934b42f732bfbe00fb",
+    "previousVersion": "1.1.376",
+    "previousVersionCommit": "840559f586071cea81eeb29c8fce016b227e5b5f",
+    "previousIncludedThroughCommit": "d5ddd8d6c9c82dc247b89ee8ce5c50cd04498028",
     "verifiedLatestPushes": [
-      "076e5cc5a978bbec886eae3a5d48c3f43c5feb68",
-      "454c2d222f252efb4f6783706cc2e49cd3b6c5b3",
-      "87f9c3dc3f1cf210bc9e1fcece02b348237b50ea",
-      "d5ddd8d6c9c82dc247b89ee8ce5c50cd04498028"
+      "7467af93a56a5e557c10ef5f87b0ef7d99b6e2cb",
+      "0370684f941f5c4bd49716956c114cbda51970aa"
     ],
-    "checkpointReason": "工作区待审列表空间不足时，新回复的草稿会挤掉旧项；批准变更也可能挤掉已收录的内容或同批获批的记忆。已在 SQLite、键值存储和审核组件复现。现按实际新增项逐一检查，超限整次拒绝且不产生成功回执，保留同 ID 更新与历史摘要滚动。工作区、三语提示、布局、类型与架构门禁通过，同期前台时钟、调度加载重试、清除失败隔离和原生连续重启的宿主回归通过。真机审核、系统调时、返回前台与重启采样还没验证。"
+    "checkpointReason": "历史搜索在输入和回车连续到达时可能清掉新词、忽略新提交或打开旧会话。已用同一次事件批处理复现，在最新词的排序完成前保留提交，离开、改词或搜索上下文变化时仍会取消。搜索组件、匹配排序、调度、输入焦点、移动布局、体验兼容、类型与架构检查通过；同期字体回退采样的宿主回归通过。真机输入法、浏览器键盘时序和原生启动采样还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-26",
