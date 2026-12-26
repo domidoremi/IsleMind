@@ -97,7 +97,8 @@ test('the actual warm arm and presentation replies feed two successive host meas
   for (let index = 0; index < 2; index++) {
     let arm
     const summary = await collectWarmStartup({
-      status: { runId: f.native.runId, state: 'ready', dev: false, hermes: true, package: f.native.packageName },
+      status: { runId: f.native.runId, state: 'ready', dev: false, hermes: true, package: f.native.packageName,
+        mode: f.native.mode, processStartUptimeMs: f.native.processStartUptimeMs },
       shell(cmd) {
         if (cmd === 'run-as com.islemind.stage9 pwd') return '/data/user/0/com.islemind.stage9'
         if (cmd === 'pidof com.islemind.stage9') return '42'

@@ -48,6 +48,7 @@ async function collectColdStartup({ runId, shell, waitForStartup, record }) {
 async function collectWarmStartup({ status, shell, command, waitForWarmStartup, record, prompt }) {
   const pkg = qualificationProfile(false).package
   assert(status?.state === 'ready' && status.package === pkg && status.hermes === true && status.dev === false
+    && status.mode === 'app' && Number.isSafeInteger(status.processStartUptimeMs) && status.processStartUptimeMs >= 0
     && typeof status.runId === 'string' && status.runId.trim() && status.runId !== 'manual', 'Warm start needs the ready offline Hermes app')
   const { runId } = status, sampleId = crypto.randomUUID()
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Unexpected offline storage')
@@ -61,7 +62,7 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   const startup = armed.startupReference
   assert(startup?.runId === runId && startup.clock === 'android-uptime' && startup.fontsLoaded === true
     && Number.isSafeInteger(startup.pid) && startup.pid > 0
-    && Number.isSafeInteger(startup.processStartUptimeMs) && startup.processStartUptimeMs >= 0
+    && startup.processStartUptimeMs === status.processStartUptimeMs
     && Number.isSafeInteger(startup.uptimeMs) && startup.uptimeMs >= startup.processStartUptimeMs,
   'Missing successful warm-start process reference')
   assert.equal(before, String(startup.pid), 'Warm start process changed before arming')
