@@ -627,7 +627,8 @@ async function applyOperationsTool(
         }, options.signal, recordReceipt, options.effects) as unknown as NativeOperationResult
         results.push({ ...result, operationId: operation.id })
         if (!result.ok) throw androidToolError('policy_denied', 'File operation was skipped; dependent operations were not dispatched.', 'skipped')
-        if (result.ok && result.targetUri) {
+        // Reversing an undo would be a redo, not another undo of the original move.
+        if (!undo && result.targetUri) {
           undoOperations.push({
             id: `undo-${operation.id}`,
             action: 'move',

@@ -99,6 +99,31 @@ it.each(['long receipt', 'truncated tool output', 'partial failure'])(
   },
 )
 
+it.each(['metadata', 'json'] as const)('does not offer a new undo for an older undo tool result: %s', async format => {
+  const receipt = { mode: 'undo', undoOperations }
+  const request = { toolId: 'android:files.undo_operations', source: 'android' as const }
+  const result = normalizeExternalToolExecutionResult({
+    ...request, name: 'android.files.undo_operations', ok: true, output: JSON.stringify(receipt),
+    metadata: format === 'metadata' ? receipt : {},
+  })
+  const executeStep = createWorkflowStepExecutor({
+    clock: { now: () => 2 }, executeTool: async () => result.observation,
+    redactText: redactSensitiveText, projectTrace: projectProcessTrace,
+  })
+  const step = await executeStep({ id: 'undo-move', title: 'Undo move', toolRequest: request })
+  expect(step.status).toBe('done')
+  expect(buildWorkflowAndroidUndoFollowUp({ steps: [step] })).toBeUndefined()
+})
+
+it.each([{ source: 'builtin' }, { toolId: 'android:files.undo_operations' }, { mode: 'undo' }])(
+  'ignores unrelated undo lists in metadata and JSON: %p', identity => {
+    const output = JSON.stringify({ undoOperations })
+    const other = { ...identity, undoOperations }
+    expect(buildWorkflowAndroidUndoFollowUp({ steps: [{ observation: { output, metadata: other } }] })).toBeUndefined()
+    expect(buildWorkflowAndroidUndoFollowUp({ steps: [{ observation: { output: JSON.stringify(other) } }] })).toBeUndefined()
+  },
+)
+
 it.each([undefined, {}, { undoOperations: [] }])('keeps legacy completion counts when metadata has no manifest: %p', metadata => {
   expect(buildWorkflowAndroidUndoFollowUp({
     steps: [{ observation: { output: JSON.stringify({ undoOperations }), metadata } }],
@@ -116,12 +141,26 @@ it.each([undefined, [], [null], 'invalid'])('reads legacy receipt JSON when meta
 it.each([
   { source: 'builtin' },
   { toolId: 'android:files.undo_operations' },
+  { mode: 'undo' },
 ])('ignores metadata from a different tool: %p', metadata => {
   const prompt = buildAndroidUndoPromptContext(messageWithTraces([
     manifestTrace({ ...metadata, undoOperations }),
+  ], [
+    { id: 'old', type: 'system', title: 'Agent workflow', status: 'done', metadata: {
+      androidUndoOperationCount: 2, androidUndoToolName: 'android.files.undo_operations',
+      androidUndoRequiresVisibleConfirmation: true, androidUndoSummary: 'Two moves available to reverse.',
+    } },
   ]), 'Empty response')
 
   expect(prompt).not.toContain('Undo operations JSON:')
+  expect(prompt).not.toContain('Undo operations: 2')
+  expect(prompt).not.toContain('Two moves available to reverse.')
+})
+
+it.each([{ mode: 'undo' }, { source: 'builtin' }, { toolId: 'android:files.undo_operations' }])('ignores a non-apply receipt in the legacy JSON fallback: %p', identity => {
+  const trace = manifestTrace()
+  trace.content = JSON.stringify({ ...identity, undoOperations })
+  expect(buildAndroidUndoPromptContext(messageWithTraces([trace]), 'Empty response')).not.toContain('Undo operations JSON:')
 })
 
 it('redacts sensitive fields in a complete structured manifest', () => {
