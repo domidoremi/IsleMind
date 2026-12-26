@@ -171,6 +171,112 @@ it.each([
   expect(await completedTaskEvidence(change)).toEqual(expect.arrayContaining([expect.stringContaining('e4-task-completed')]))
 })
 
+describe('background process interruption', () => {
+  const id = 'e4-background'
+  const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
+  afterAll(() => native.close())
+  let activity
+  beforeAll(async () => {
+    const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+    const store = createSqliteAssistantRunPersistence(provider)
+    const runtime = (persistence = store) => createAssistantRuntime({ persistence, ids: { next: () => id }, clock: { now: Date.now },
+      providerGateway: { describe: () => undefined, async *stream() { throw new Error('Unexpected provider') } } })
+    const output = vm.runInContext('expectedOutput', runEntry({ args: [], entry: false }).context)
+    const read = async () => ({ runs: [{ run: await store.get(id), journal: await store.list(id) }],
+      segments: native.prepare('SELECT runId, COUNT(*) AS count FROM assistant_run_checkpoint_segments GROUP BY runId').all() })
+    const ready = Promise.withResolvers()
+    const execution = runtime().executeActivity({ runId: id, kind: 'chat', conversationId: 'e4-runtime-fixture',
+      context: { schema: 'islemind.context-snapshot.v1', id: 'context', createdAt: Date.now(),
+        conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+      executor: { async execute({ checkpointTextDelta }) {
+        for (let offset = 0; offset < output.length; offset += 37) await checkpointTextDelta(output.slice(offset, offset + 37))
+        ready.resolve()
+        return new Promise(() => {})
+      } } })
+    await Promise.race([ready.promise, execution.then(result => { throw new Error(JSON.stringify(result)) })])
+    const before = await read()
+    // Both new owners see the in-flight row before either can terminalize it.
+    const pending = await store.listRecoverable()
+    const recover = () => runtime({ ...store, listRecoverable: async () => pending }).recoverInterruptedRuns()
+    const runResults = await Promise.all([recover(), recover()])
+    const repeated = { runs: await runtime().recoverInterruptedRuns() }
+    activity = { before, after: await read(), runResults, repeated }
+  })
+
+  async function collect(change = () => {}) {
+    const host = runEntry({ args: [], entry: false })
+    const receipt = vm.runInContext("session = 'current'; receipt", host.context)
+    const active = { state: 'active', at: 123 }
+    const background = { session: 'current', state: 'background' }
+    receipt.lifecycle.push(background, { session: 'current', state: 'active' })
+    const evidence = JSON.parse(JSON.stringify({
+      start: { session: 'current', appState: 'active', lifecycle: [active], run: activity.before.runs[0].run },
+      events: [background],
+      before: { ...activity.before, session: 'current', appState: 'background', lifecycle: [active, { state: 'background', at: 124 }] },
+      after: { ...activity.after, session: 'new' }, runResults: activity.runResults, repeated: activity.repeated,
+    }))
+    change(evidence)
+    host.context.command = async (name, args) => {
+      if (name === 'start-run' && args.id === id) return evidence.start
+      if (name === 'inspect') return evidence.before
+      if (name === 'recover') return { snapshot: evidence.after, runResults: evidence.runResults, repeated: evidence.repeated }
+      throw new Error('Unexpected command: ' + name)
+    }
+    host.context.device = args => {
+      expect(args).toEqual(['shell', 'input', 'keyevent', 'KEYCODE_HOME'])
+      receipt.lifecycle.push(...evidence.events)
+    }
+    host.context.setTimeout = (resolve, ms) => {
+      if (ms !== 10000) throw new Error('No new background event')
+      if (evidence.resume) receipt.lifecycle.push({ session: 'current', state: 'active' })
+      resolve()
+    }
+    host.context.interrupt = async mechanism => {
+      expect(mechanism).toBe('am-kill')
+      vm.runInContext("session = 'new'", host.context)
+    }
+    try { await host.context.backgroundInterruption() } finally { expectReadOnly(host) }
+    return receipt.checks
+  }
+
+  it('accepts a fresh transition and one appended interruption after an earlier background event', async () => {
+    expect(await collect()).toContainEqual(expect.objectContaining({ outcome: 'pass', name: expect.stringContaining('background am kill') }))
+  })
+
+  it.each([
+    ['one racing recovery missed the activity', e => { e.runResults[1].value = [] }],
+    ['subsequent recovery repeated work', e => { e.repeated.runs = e.runResults[0] }],
+  ])('does not certify the run if %s', async (_, change) => {
+    expect(await collect(change)).toContainEqual(expect.objectContaining({ outcome: 'fail' }))
+  })
+
+  it.each([
+    ['only an old background event', e => { e.events = [] }],
+    ['background event from another session', e => { e.events[0].session = 'old' }],
+    ['already in background', e => { e.start.appState = 'background' }],
+    ['app returned to foreground', e => { e.before.appState = 'active' }],
+    ['app resumed during the grace period', e => { e.resume = true }],
+    ['no native transition', e => { e.before.lifecycle.pop() }],
+    ['different native history', e => { e.before.lifecycle[0].at++ }],
+    ['different initial launch', e => { e.before.session = 'other' }],
+    ['already terminal', e => { e.before.runs[0].run.status = 'failed' }],
+    ['missing checkpoint segments', e => { e.before.segments = [] }],
+    ['missing pre-kill activity', e => { e.before.runs = [] }],
+    ['lost text in pre-kill journal', e => { e.before.runs[0].journal[2].data.text = '' }],
+    ['foreign pre-kill event', e => { e.before.runs[0].journal[2].runId = 'other' }],
+    ['old recovery snapshot', e => { e.after.session = 'current' }],
+    ['missing recovery activity', e => { e.after.runs = [] }],
+    ['rewritten journal', e => { e.after.runs[0].journal[2].occurredAt++ }],
+    ['duplicate terminal event', e => { e.after.runs[0].journal.push(e.after.runs[0].journal.at(-1)) }],
+    ['unrelated failure', e => { delete e.after.runs[0].journal.at(-1).data.recovery }],
+    ['success with interrupted failure', e => { e.after.runs[0].run.status = 'succeeded' }],
+    ['spurious result', e => { e.after.runs[0].run.result = { outputText: 'done' } }],
+    ['uncleared segments', e => { e.after.segments = e.before.segments }],
+  ])('rejects unproven recovery: %s', async (_, change) => {
+    await expect(collect(change)).rejects.toThrow()
+  })
+})
+
 it('observes all online devices without selecting a collector target when no serial is supplied', () => {
   const result = runEntry({ args: ['--preflight'] })
   expect(result.report.metadataReady).toBe(false)

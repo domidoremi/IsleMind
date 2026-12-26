@@ -176,7 +176,10 @@ function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text
 function assertQualificationLifecycleRecovery(before, after) {
   assert.equal(after.length, 2)
   assert.deepEqual(after[1], before[1], 'Restart changed the acknowledged cancellation')
-  const { run, journal } = after[0], previous = before[0]
+  assertInterruptedActivityRecovery(before[0], after[0])
+}
+
+function assertInterruptedActivityRecovery(previous, { run, journal }) {
   assert.equal(journal.length, previous.journal.length + 1)
   assert.deepEqual(journal.slice(0, -1), previous.journal, 'Restart rewrote the pre-kill journal')
   const terminal = journal.at(-1)
@@ -323,5 +326,6 @@ function validateQualificationProbe(receipt) {
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
+  assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }
