@@ -37,11 +37,11 @@
     "checkpointReason": "知识库重建已在事务内清理缓存，取消重复写入以免成功后误报失败；模型操作按当前任务取消所选文档读取，受限检索仅查本地全文索引。修前复现两项失败，修后知识库与工作流 Jest 604 项、宿主 SQLite 19 项、Agent RAG 质量与检索评测、类型、布局、兼容和架构检查通过。同期 Android 中断与可用性验收工具的离线测试 235 项通过。真机重建、取消和真实供应商请求还没验证；仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
-    "date": "2026-12-26",
-    "tag": "v1.1.386",
-    "sourceCommit": "08a44c32fd8be09a4dba23306dc1468b512a1009",
-    "publishedAt": "2026-12-26T11:03:25Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.386"
+    "date": "2026-12-27",
+    "tag": "v1.1.387",
+    "sourceCommit": "4721770d23e552c23f7191cf26c1bf13bc56c2a1",
+    "publishedAt": "2026-12-26T18:51:12Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.387"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",
