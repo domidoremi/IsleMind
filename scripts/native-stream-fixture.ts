@@ -1,7 +1,7 @@
 import type { TextLayoutEvent } from 'react-native'
 import { ProviderStreamEventBuffer, streamEventCount } from '../src/modules/providers/providerStreamEventBuffer'
 
-// A fixed single-bubble workload. No provider, conversation store or persistence.
+// Identical text bursts for the isolated bubble and the full app's visible history tail.
 const batches = 25, eventsPerBatch = 40, batchDelayMs = 16
 const sentence = '海岛上的松树迎风摇曳。云影掠过浅湾，远处亮起一盏灯。'
 const expected = sentence.repeat(Math.ceil(batches * eventsPerBatch / sentence.length)).slice(0, batches * eventsPerBatch)

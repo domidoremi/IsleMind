@@ -153,7 +153,7 @@ async function launch(mode = 'bench') {
 async function command(name, args = {}, timeout = 180000) {
   const id = crypto.randomUUID()
   const measurement = name === 'history-fixture-inspect' || name === 'warm-start-arm'
-    || name === 'usage-fixture-inspect' || name === 'usage-ui-observe'
+    || name === 'usage-fixture-inspect' || name === 'usage-ui-observe' || name === 'stream-history-observe'
   const resultFile = measurement ? 'stage9-measurement.json' : 'stage9-result.json'
   write('stage9-command.json', JSON.stringify({ id, runId, name, args, measurement }))
   const result = await until(() => { const value = read(resultFile); return value?.id === id && value }, name, timeout)
@@ -493,10 +493,11 @@ async function main() {
   const mode = option('--mode', 'inspect')
   const history = cli.includes('--history-fixture') || cli.includes('--history-messages')
     ? { fixtureId: option('--history-fixture'), expectedMessages: Number(option('--history-messages')) } : undefined
-  if (history) assert(['cold-start', 'warm-start', 'usage-batch'].includes(mode), 'History inspection requires a startup or Usage measurement')
+  if (history) assert(['cold-start', 'warm-start', 'usage-batch', 'stream-batch'].includes(mode), 'History inspection requires a startup, Usage or stream measurement')
   const usage = cli.includes('--usage-fixture') || cli.includes('--usage-seeded-at')
+    || (mode === 'stream-batch' && cli.includes('--records'))
     ? { fixtureId: option('--usage-fixture'), expectedRecords: Number(option('--records')), seededAt: Number(option('--usage-seeded-at')) } : undefined
-  if (usage) assert(['cold-start', 'warm-start', 'usage-batch'].includes(mode), 'Usage inspection requires a startup or Usage measurement')
+  if (usage) assert(['cold-start', 'warm-start', 'usage-batch', 'stream-batch'].includes(mode), 'Usage inspection requires a startup, Usage or stream measurement')
   if (mode === 'cold-start') {
     const { collectColdStartup } = require('./native-startup-measurement')
     environment()
@@ -524,14 +525,18 @@ async function main() {
     return
   }
   if (mode === 'stream-batch') {
-    const { collectStreamBatch } = require('./native-stream-batch')
+    const { collectStreamBatch, collectStreamHistoryBatch } = require('./native-stream-batch')
+    const appMode = history !== undefined
+    assert.equal(appMode, usage !== undefined, 'Stream batch app mode requires both history and Usage fixture options')
     environment()
     installedIdentity()
     const status = read('stage9-status.json')
     runId = status?.runId
     const processId = () => shell('pidof ' + pkg)
     const pid = Number(processId())
-    const result = await collectStreamBatch({ status, pid,
+    const collect = appMode ? collectStreamHistoryBatch : collectStreamBatch
+    const result = await collect({ status, startup: appMode ? read('stage9-result.json') : undefined,
+      history, usage, pid, shell,
       async command(name, args) {
         assert.equal(processId(), String(pid), 'The isolated process changed')
         const reply = await command(name, args, 45000)

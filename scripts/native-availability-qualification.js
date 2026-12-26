@@ -295,6 +295,29 @@ function instrumentQualificationStreamText(source) {
   return source.replace(anchor, '          onTextLayout={(globalThis as any).__stage9StreamTextLayout}' + newline + anchor)
 }
 
+function instrumentQualificationHistoryHome(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const start = '    <ChatWorkspace', end = '      onSettings={onSettings}' + newline + '    />'
+  assert(!source.includes('HistoryHomeActive') && source.split(start).length === 2 && source.split(end).length === 2,
+    'Expected one uninstrumented Home chat workspace')
+  return "import { HistoryHomeActive } from '../../../scripts/native-history-stream'" + newline
+    + source.replace(start, '    <HistoryHomeActive.Provider value={active}>' + newline + start)
+      .replace(end, end + newline + '    </HistoryHomeActive.Provider>')
+}
+
+function instrumentQualificationHistoryStreamList(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const display = '  const { messages, groupsBySelectedId } = display'
+  const load = '      onLoad={handleListLoad}', item = '        <ChatActiveMessageItem'
+  assert(!source.includes('useHistoryStreamList') && [display, load, item].every(anchor => source.split(anchor).length === 2),
+    'Expected one uninstrumented history list, load handler and message item')
+  return "import { useHistoryStreamList } from '../../../scripts/native-history-stream'" + newline
+    + source.replace(display, '  const { groupsBySelectedId } = display' + newline
+      + '  const { messages, onCommitLayoutEffect, tailKey } = useHistoryStreamList(conversation.id, display.messages, listRef)')
+      .replace(load, load + newline + '      onCommitLayoutEffect={onCommitLayoutEffect}')
+      .replace(item, item + newline + '          key={index === messages.length - 1 ? tailKey : undefined}')
+}
+
 function instrumentQualificationUsageRoute(source) {
   const anchor = '<UsageStatisticsScreen initialFilters={initial.filters}'
   assert.equal(source.split(anchor).length, 2, 'Qualification Usage route anchor changed')
@@ -404,4 +427,5 @@ module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qual
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
+  instrumentQualificationHistoryHome, instrumentQualificationHistoryStreamList,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }

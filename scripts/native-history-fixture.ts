@@ -5,11 +5,12 @@ import type { useChatStore } from '../src/store/chatStore'
 
 type Chat = ReturnType<typeof useChatStore.getState>
 type HistoryProjection = { conversationId: string; activeMessages: number; historyRows: number }
+const historyId = /^stage9-history-v1-([a-f0-9]{32})-([1-9][0-9]{0,4})$/
 
 // Capture only the already hydrated single-fixture projection. Never retain
 // state, export message text, or scan the database on the startup clock.
 export function captureStartupHistory(chat: Chat): HistoryProjection | undefined {
-  if (!chat.currentId || !/^stage9-history-v1-[a-f0-9]{32}-[1-9][0-9]{0,4}$/.test(chat.currentId)
+  if (!chat.currentId || !historyId.test(chat.currentId)
     || !chat.hasLoadedHistoryPage || chat.historyHasMore || chat.historyPageFailed || chat.isLoading
     || chat.historyRows.length !== 1 || chat.historyRows[0].id !== chat.currentId
     || chat.draftConversationIds.has(chat.currentId) || chat.conversations.length !== 1
@@ -27,6 +28,31 @@ function historyRecord(fixtureId: string, count: number): Conversation {
       id: id + '-' + index, role: index % 2 ? 'assistant' : 'user', status: 'done', timestamp: createdAt + index,
       content: 'Offline sample ' + index + ' · 对话记录 · 日本語 · 😀',
     })) }
+}
+
+// Run outside the native interval. A matching ID and row count alone do not
+// prove that the visible messages still belong to the synthetic fixture.
+export function requireStreamHistoryTail(conversation: Conversation): string {
+  const match = historyId.exec(conversation.id)
+  const count = Number(match?.[2])
+  const tail = conversation.messages.at(-1)
+  if (!match || count < 2 || count > 10_000 || count % 2 !== 0 || conversation.messages.length !== count
+    || tail?.role !== 'assistant' || tail.status !== 'done') {
+    throw new Error('Stream history requires an even fixture of 2-10000 messages ending in a completed assistant')
+  }
+  const { sameConversationReplacementSnapshot, normalizeConversationGenerationPreferences, normalizeResponseLifecycle } =
+    require('../src/modules/conversations') as typeof import('../src/modules/conversations')
+  const expected = historyRecord(match[1], count)
+  // Chat hydration materializes these fields on legacy records. Reconstruct
+  // them on the expected copy rather than dropping fields from the live chat.
+  if (conversation.generationParameterOverrides !== undefined) {
+    expected.generationParameterOverrides = normalizeConversationGenerationPreferences(expected)
+    for (const message of expected.messages) {
+      if (message.role === 'assistant') message.responseLifecycle = normalizeResponseLifecycle(undefined, message.timestamp, message.status)
+    }
+  }
+  if (!sameConversationReplacementSnapshot([conversation], [expected])) throw new Error('Stream history fixture changed')
+  return tail.id
 }
 
 /** Only the offline bench may mutate history, never a running Chat store.

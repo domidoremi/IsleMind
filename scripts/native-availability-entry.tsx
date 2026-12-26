@@ -134,6 +134,7 @@ global.__stage9AppReady = (detail: Input) => {
     if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
     foregroundGeneration += 1
     interruptUsageCommand?.()
+    interruptStream?.()
   }
 }
 
@@ -257,7 +258,8 @@ function checkMemorySamples(memorySamples: unknown, clock: string, uptimeMs: num
   }
 }
 function processObservation(start: SamplingStart, presented: Input, memorySamples: unknown,
-  workload: { usageRecords: number; historyMessages?: number } | { streamEvents: number }) {
+  workload: { usageRecords: number; historyMessages?: number } | { streamEvents: number }
+    | { streamEvents: number; usageRecords: number; historyMessages: number }) {
   const { clock, uptimeMs, pid } = start
   const stream = 'streamEvents' in workload
   const operation = stream ? 'stream' : 'Usage'
@@ -429,14 +431,34 @@ let commitNumber = 0
 let ui: ((value: Input | undefined) => void) | undefined
 let streamSequence = 0
 
-async function collectStreamUi({ sampleId }: Input) {
+async function inspectStreamFixtures(input: Input, signal: AbortSignal) {
+  const { fixtureId, expectedRecords, seededAt } = input.usage ?? {}
+  assert(!usageFixtureWriteAttempted && Number.isSafeInteger(seededAt) && seededAt > 0,
+    'History streaming requires a retained Usage fixture from a prior launch')
+  const { changeUsageFixture } = require('./native-usage-fixture') as typeof import('./native-usage-fixture')
+  const { usagePortableSnapshotRepository } = require('../src/bootstrap/usageStatisticsRuntime') as typeof import('../src/bootstrap/usageStatisticsRuntime')
+  const receipt = await changeUsageFixture(usagePortableSnapshotRepository, 'inspect', { fixtureId, expectedRecords }, signal)
+  assert(!signal.aborted && receipt.state === 'verified' && receipt.seededAt === seededAt
+    && 'usageRecords' in receipt && receipt.usageRecords === expectedRecords,
+    'History streaming lost its retained Usage fixture')
+  const history = requireActiveHistory(input.history, 'History streaming')
+  const { requireStreamHistoryTail } = require('./native-history-fixture') as typeof import('./native-history-fixture')
+  const { useChatStore } = require('../src/store/chatStore') as typeof import('../src/store/chatStore')
+  const messageId = requireStreamHistoryTail(useChatStore.getState().conversations[0])
+  return { history, messageId, usage: { fixtureId: receipt.fixtureId, expectedRecords: receipt.usageRecords, seededAt: receipt.seededAt } }
+}
+
+async function collectStreamUi(input: Input, historyMode = false) {
+  const { sampleId } = input
   const show = ui, { runId, processStartUptimeMs } = native
-  assert(native.packageName === 'com.islemind.stage9' && native.mode === 'bench' && show
+  assert(native.packageName === 'com.islemind.stage9' && (historyMode ? native.mode === 'app' : native.mode === 'bench' && show)
     && !__DEV__ && global.HermesInternal && typeof runId === 'string' && runId.trim() && runId !== 'manual'
     && Number.isSafeInteger(processStartUptimeMs) && processStartUptimeMs >= 0 && AppState.currentState === 'active',
   'Stream refresh requires the foreground offline benchmark')
-  assert(!interruptStream, 'A stream measurement is already active')
+  assert(!usageCommandActive, 'A Usage measurement is already active')
   assert(typeof sampleId === 'string' && /^stream-[0-9a-f]{32}-(?:[0-9]|[12][0-9])$/.test(sampleId), 'Invalid stream sample ID')
+  const startup = historyMode ? requireForegroundStartup('History streaming') : undefined, root = startupRoot
+  const controller = historyMode ? new AbortController() : undefined
   const { createStreamFixture } = require('./native-stream-fixture') as typeof import('./native-stream-fixture')
   const fixture = createStreamFixture(), commandId = sampleId + '-' + ++streamSequence
   let fail!: StreamSurface['fail'], ready!: StreamSurface['ready'], failure: Error | undefined
@@ -449,32 +471,55 @@ async function collectStreamUi({ sampleId }: Input) {
     if (failure) throw failure
     assert(ui === show && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs
       && AppState.currentState === 'active', 'Stream measurement lost its foreground process')
+    if (startup) assert(root === startupRoot && startup === requireForegroundStartup('History streaming'),
+      'Stream measurement lost its startup root')
     return value
   }
   interruptStream = () => fail(new Error('Stream measurement interrupted'))
   const timer = setTimeout(() => fail(new Error('Stream presentation timed out')), 30000)
   let sampling = false
+  let list: ReturnType<typeof import('./native-history-stream').mountHistoryStream> | undefined
   try {
+    const surface = { commandId, ready, fail } satisfies StreamSurface
+    const before = controller && await observe(inspectStreamFixtures(input, controller.signal))
     global.__stage9StreamTextLayout = fixture.onTextLayout
-    show({ stream: { commandId, ready, fail } satisfies StreamSurface })
+    if (before) {
+      const { mountHistoryStream } = require('./native-history-stream') as typeof import('./native-history-stream')
+      list = mountHistoryStream(surface, before.history, before.messageId)
+    } else show?.({ stream: surface })
     const render = await observe(mounted)
+    list?.inspect()
     // The command-scoped bridge samples the same foreground Window for both workloads.
     sampling = true
     const start = await observe<Input>(native.startUsageSampling(commandId))
-    checkSamplingStart(start, commandId, 'stream', processStartUptimeMs)
+    checkSamplingStart(start, commandId, 'stream', startup?.uptimeMs ?? processStartUptimeMs, startup?.pid)
     const { streamEvents, ...work } = await observe(fixture.play(render))
+    list?.inspect()
     const { memorySamples, ...presented } = await observe<Input>(native.usagePresented(commandId))
+    // A native snapshot does not stop the sampler. Do not keep reading PSS
+    // during the subsequent, untimed SQLite and hydrated history checks.
+    native.stopUsageSampling(commandId)
+    sampling = false
     checkPresentationTiming(presented, processStartUptimeMs, 'stream')
-    return { schema: 'islemind.native-stream-ui-observation.v1', nativeQualified: false,
-      scope: 'isolated-streaming-message-bubble', runId, processStartUptimeMs, sampleId, commandId, ...work, presented,
+    const receipt = { schema: 'islemind.native-stream-ui-observation.v1', nativeQualified: false,
+      runId, processStartUptimeMs, sampleId, commandId, ...work, presented }
+    if (!historyMode) return { ...receipt, scope: 'isolated-streaming-message-bubble',
       androidObservation: processObservation(start, presented, memorySamples, { streamEvents }) }
+    assert(list && controller, 'Stream lost its history surface')
+    const visible = list.inspect()
+    const { history, usage } = await observe(inspectStreamFixtures(input, controller.signal))
+    return { ...receipt, scope: 'isolated-streaming-history-tail', startupReference: startup, history, usage, ...visible,
+      androidObservation: processObservation(start, presented, memorySamples,
+        { streamEvents, historyMessages: history.activeMessages, usageRecords: usage.expectedRecords }) }
   } finally {
     clearTimeout(timer)
+    controller?.abort()
     fixture.dispose()
     interruptStream = undefined
     delete global.__stage9StreamTextLayout
-    if (ui === show) show(undefined)
+    list?.dispose()
     if (sampling) native.stopUsageSampling(commandId)
+    if (show && ui === show) show(undefined)
   }
 }
 
@@ -846,10 +891,12 @@ async function runHistoryFixture(action: 'seed' | 'inspect' | 'remove', input: I
 async function command(name: string, input: Input) {
   assert(!warmStart, 'A warm start measurement is already active')
   assert(!historyCommandActive, 'A history command is already active')
+  assert(!interruptStream, 'A stream measurement is already active')
   if (name === 'history-fixture-seed') return runHistoryFixture('seed', input)
   if (name === 'history-fixture-inspect') return runHistoryFixture('inspect', input)
   if (name === 'history-fixture-remove') return runHistoryFixture('remove', input)
   if (name === 'stream-ui-observe') return collectStreamUi(input)
+  if (name === 'stream-history-observe') return collectStreamUi(input, true)
   if (name === 'warm-start-arm') return armWarmStart(input)
   if (name === 'usage-fixture-seed') return runUsageFixture('seed', input)
   if (name === 'usage-fixture-inspect') return runUsageFixture('inspect', input)

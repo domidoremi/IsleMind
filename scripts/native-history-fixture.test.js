@@ -2,7 +2,7 @@ const { mkdtempSync, rmdirSync, unlinkSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { lifecycleSqliteFixture } = require('./native-lifecycle-sqlite-fixture')
-const { captureStartupHistory, historyFixtureCommand } = require('./native-history-fixture')
+const { captureStartupHistory, historyFixtureCommand, requireStreamHistoryTail } = require('./native-history-fixture')
 const { createSqliteConversationRepository } = require('../src/modules/conversations')
 const { bindConversationStorePersistence, releaseConversationStorePersistence } =
   require('../src/presentation/features/conversations/conversationStorePersistenceCommand')
@@ -53,6 +53,7 @@ test('file SQLite reopen and real Chat hydration verify 1000 messages without ex
     await useChatStore.getState().load()
     const startup = captureStartupHistory(useChatStore.getState())
     expect(startup).toEqual({ conversationId: 'stage9-history-v1-' + input.fixtureId + '-1000', activeMessages: 1000, historyRows: 1 })
+    expect(requireStreamHistoryTail(useChatStore.getState().conversations[0])).toBe(startup.conversationId + '-999')
     expect(await f.command('inspect', input, startup)).toEqual({ schema: 'islemind.native-history-fixture.v1',
       ...input, ...startup, nativeQualified: false, historyMessages: 1000, state: 'verified' })
     f.reopen()
@@ -60,6 +61,50 @@ test('file SQLite reopen and real Chat hydration verify 1000 messages without ex
     expect(await f.port.readActiveSelection()).toBeNull()
     expect(await f.repository.loadReplacementSnapshot()).toEqual([])
   } finally { f.close(); unlinkSync(file); rmdirSync(directory) }
+})
+
+test.each([2, 10_000])('stream tail accepts %i messages without modifying the raw or hydrated fixture', async expectedMessages => {
+  const f = fixture()
+  try {
+    await f.command('seed', { ...input, expectedMessages })
+    const [raw] = await f.repository.loadReplacementSnapshot()
+    await useChatStore.getState().load()
+    const hydrated = useChatStore.getState().conversations[0]
+    expect(hydrated.generationParameterOverrides).toEqual({ temperature: true, maxTokens: true })
+    expect(hydrated.messages[1].responseLifecycle.stage).toBe('completed')
+    for (const chat of [raw, hydrated]) {
+      const before = JSON.stringify(chat)
+      expect(requireStreamHistoryTail(chat)).toBe(raw.id + '-' + (expectedMessages - 1))
+      expect(JSON.stringify(chat)).toBe(before)
+    }
+  } finally { f.close() }
+})
+
+test.each([
+  ['invalid fixture ID', chat => { chat.id = chat.id.replace(input.fixtureId, 'g'.repeat(32)) }],
+  ['count outside fixture range', chat => { chat.id = chat.id.replace(/-4$/, '-10002') }],
+  ['noncanonical count', chat => { chat.id = chat.id.replace(/-4$/, '-04') }],
+  ['truncated list', chat => { chat.messages.splice(0, 2) }],
+  ['edited earlier message', chat => { chat.messages[0].content += '!' }],
+  ['changed order', chat => { [chat.messages[0], chat.messages[2]] = [chat.messages[2], chat.messages[0]] }],
+  ['changed tail ID', chat => { chat.messages.at(-1).id += '-other' }],
+  ['user tail', chat => { chat.messages.at(-1).role = 'user' }],
+  ['streaming tail', chat => { chat.messages.at(-1).status = 'streaming' }],
+  ['extra content', chat => { chat.messages[1].responseText = 'other' }],
+  ['changed lifecycle', chat => { chat.messages[1].responseLifecycle.stage = 'waiting' }],
+  ['changed preferences', chat => { chat.generationParameterOverrides.temperature = false }],
+])('rejects a changed in-memory stream fixture: %s', async (_fault, change) => {
+  const f = fixture()
+  try {
+    const identity = { ...input, expectedMessages: 4 }
+    await f.command('seed', identity)
+    await useChatStore.getState().load()
+    const state = useChatStore.getState(), startup = captureStartupHistory(state)
+    const chat = JSON.parse(JSON.stringify(state.conversations[0]))
+    change(chat)
+    expect(() => requireStreamHistoryTail(chat)).toThrow(/Stream history/)
+    expect(await f.command('inspect', identity, startup)).toMatchObject({ state: 'verified' })
+  } finally { f.close() }
 })
 
 test('the three hydrated messages in a two-chat history are not proof of the ten persisted messages', async () => {
@@ -75,6 +120,7 @@ test('the three hydrated messages in a two-chat history are not proof of the ten
     expect(state.historyRows).toHaveLength(2)
     expect(state.currentId).toBe(chat.id)
     expect(state.conversations[0].messages).toHaveLength(3)
+    expect(() => requireStreamHistoryTail(state.conversations[0])).toThrow(/even fixture/)
     expect(captureStartupHistory(state)).toBeUndefined()
     await expect(f.command('inspect', identity, { conversationId: chat.id, activeMessages: 3, historyRows: 1 })).rejects.toThrow(/changed/)
     await expect(f.command('remove', identity)).rejects.toThrow(/changed/)
