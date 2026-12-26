@@ -759,6 +759,7 @@ export function createSqliteTavernChatWorkspaceWritebackStore<Snapshot>(
         }
 
         const mutation = mutate(current.snapshot, changeSet) as unknown
+        if (isRecordValue(mutation) && mutation.status === 'pending_full') return { status: 'pending_full' }
         if (!isRecordValue(mutation) || (mutation.status !== 'applied' && mutation.status !== 'no_changes')) {
           return writebackFailure('The Tavern workspace mutation returned an invalid result.')
         }

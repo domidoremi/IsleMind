@@ -75,6 +75,7 @@ export interface ChatWorkspaceReviewSheetProps {
   loading: boolean
   busyAction: ChatWorkspaceReviewBusyAction | null
   error: string | null
+  capacityNotice?: string
   projection: ChatWorkspaceReviewProjection | null
   confirmation: ChatWorkspaceReviewConfirmationRequest | null
   labels: ChatWorkspaceReviewLabels
@@ -92,6 +93,7 @@ export function ChatWorkspaceReviewSheet({
   loading,
   busyAction,
   error,
+  capacityNotice,
   projection,
   confirmation,
   labels,
@@ -110,6 +112,7 @@ export function ChatWorkspaceReviewSheet({
   const presentation = projection ? presentChatWorkspaceReview(projection) : null
   const controlsBusy = loading || busyAction !== null
   const mutationsDisabled = controlsBusy || error !== null
+  const noticeTone = error ? colors.ui.tone.danger : colors.ui.tone.warning
   const compact = width < 440
   const sheetWidth = Math.min(640, width)
   const listMaxHeight = Math.min(360, Math.max(152, height - 430))
@@ -212,15 +215,15 @@ export function ChatWorkspaceReviewSheet({
               </View>
             ) : null}
 
-            {error ? (
+            {error || capacityNotice ? (
               <View
                 accessibilityRole="alert"
-                style={[styles.notice, { backgroundColor: colors.ui.tone.danger.background, borderColor: colors.ui.tone.danger.border, borderWidth }]}
+                style={[styles.notice, { backgroundColor: noticeTone.background, borderColor: noticeTone.border, borderWidth }]}
               >
-                <AppIcon name="warning" color={colors.ui.tone.danger.foreground} size={16} strokeWidth={appIconStroke.strong} />
+                <AppIcon name="warning" color={noticeTone.foreground} size={16} strokeWidth={appIconStroke.strong} />
                 <View style={styles.noticeCopy}>
-                  <Text style={[styles.noticeTitle, { color: colors.ui.tone.danger.foreground }]}>{labels.errorTitle}</Text>
-                  <Text numberOfLines={3} style={[styles.noticeDescription, { color: colors.ui.tone.danger.foreground }]}>{error}</Text>
+                  {error ? <Text style={[styles.noticeTitle, { color: noticeTone.foreground }]}>{labels.errorTitle}</Text> : null}
+                  <Text style={[styles.noticeDescription, { color: noticeTone.foreground }]}>{error ?? capacityNotice}</Text>
                 </View>
               </View>
             ) : null}

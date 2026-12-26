@@ -40,7 +40,7 @@ export function useChatWorkspaceReviewState({
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState<ChatWorkspaceReviewBusyAction | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<{ error?: string; capacityNotice?: string } | null>(null)
   const [state, setState] = useState<ChatWorkspaceReviewViewState | null>(null)
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null)
   const operationSequence = useRef(0)
@@ -52,7 +52,7 @@ export function useChatWorkspaceReviewState({
     setOpen(false)
     setLoading(false)
     setBusyAction(null)
-    setError(null)
+    setFeedback(null)
     setState(null)
     setPendingConfirmation(null)
   }, [review])
@@ -73,11 +73,11 @@ export function useChatWorkspaceReviewState({
 
   async function refresh(initial = false) {
     if (!conversationId) {
-      setError(t('chat.workspaceReviewErrorUnavailable'))
+      setFeedback({ error: t('chat.workspaceReviewErrorUnavailable') })
       return
     }
     const sequence = ++operationSequence.current
-    setError(null)
+    setFeedback(null)
     setPendingConfirmation(null)
     if (initial || !state) setLoading(true)
     else setBusyAction({ kind: 'refresh' })
@@ -86,7 +86,7 @@ export function useChatWorkspaceReviewState({
     if (outcome.status === 'ready') {
       setState(outcome.state)
     } else if (outcome.status === 'failed') {
-      setError(t('chat.workspaceReviewErrorUnavailable'))
+      setFeedback({ error: t('chat.workspaceReviewErrorUnavailable') })
     }
     setLoading(false)
     setBusyAction(null)
@@ -95,6 +95,7 @@ export function useChatWorkspaceReviewState({
   async function requestConfirmation(request: ChatWorkspaceReviewConfirmationRequest) {
     if (!state) return
     if (request.kind === 'dismiss-writeback') {
+      setFeedback(null)
       setPendingConfirmation({ request })
       return
     }
@@ -133,7 +134,7 @@ export function useChatWorkspaceReviewState({
     operation: () => Promise<ChatWorkspaceReviewControllerOutcome>,
   ) {
     const sequence = ++operationSequence.current
-    setError(null)
+    setFeedback(null)
     setBusyAction(request)
     const outcome = await operation()
     if (operationSequence.current !== sequence) return
@@ -158,18 +159,23 @@ export function useChatWorkspaceReviewState({
     if (outcome.status === 'stale') {
       if (outcome.state) setState(outcome.state)
       setPendingConfirmation(null)
-      setError(t('chat.workspaceReviewErrorStale'))
+      setFeedback({ error: t('chat.workspaceReviewErrorStale') })
       return
     }
     if (outcome.status === 'not_found') {
       setState(outcome.state)
       setPendingConfirmation(null)
-      setError(t('chat.workspaceReviewErrorNotFound'))
+      setFeedback({ error: t('chat.workspaceReviewErrorNotFound') })
+      return
+    }
+    if (outcome.status === 'capacity_reached') {
+      setPendingConfirmation(null)
+      setFeedback({ capacityNotice: labels.formatCapacityError(outcome.kind) })
       return
     }
     if (outcome.status === 'failed') {
       setPendingConfirmation(null)
-      setError(t('chat.workspaceReviewErrorUnavailable'))
+      setFeedback({ error: t('chat.workspaceReviewErrorUnavailable') })
     }
   }
 
@@ -179,7 +185,8 @@ export function useChatWorkspaceReviewState({
       open: active && open && (!state || state.conversationId === conversationId),
       loading,
       busyAction,
-      error,
+      error: feedback?.error ?? null,
+      capacityNotice: feedback?.capacityNotice,
       projection: state?.projection ?? null,
       confirmation: pendingConfirmation?.request ?? null,
       labels,
@@ -196,7 +203,7 @@ export function useChatWorkspaceReviewState({
   }
 }
 
-function buildLabels(t: TFunction): ChatWorkspaceReviewLabels {
+function buildLabels(t: TFunction): ChatWorkspaceReviewLabels & { formatCapacityError(kind: ChatWorkspaceReviewKind): string } {
   const statusLabels: Readonly<Record<ChatWorkspaceReviewStatus, string>> = {
     pending: t('chat.workspaceReviewStatusPending'),
     'needs-attention': t('chat.workspaceReviewStatusAttention'),
@@ -220,6 +227,7 @@ function buildLabels(t: TFunction): ChatWorkspaceReviewLabels {
     refreshHint: t('chat.workspaceReviewRefreshHint'),
     loading: t('common.loading'),
     errorTitle: t('chat.workspaceReviewErrorTitle'),
+    formatCapacityError: kind => t('chat.workspaceReviewErrorCapacity', { kind: kindLabels[kind] }),
     pendingListTitle: t('chat.workspaceReviewPendingListTitle'),
     emptyState: t('chat.workspaceReviewEmpty'),
     privateMemoryTitle: t('chat.workspaceReviewPrivateTitle'),

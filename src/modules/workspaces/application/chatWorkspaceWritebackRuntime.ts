@@ -50,6 +50,7 @@ export type ChatWorkspaceWritebackPortReceipt =
     })
   | (ChatWorkspaceWritebackReceiptIdentity & {
       readonly status: 'failed'
+      readonly code?: 'pending_full'
       readonly reason?: string
     })
 
@@ -77,7 +78,7 @@ export type ChatWorkspaceWritebackOutcome =
       readonly code: 'port_cancelled'
     })
   | (ForwardedWritebackOutcome<'failed'> & {
-      readonly code: 'port_failed'
+      readonly code: 'port_failed' | 'pending_full'
     })
   | {
       readonly status: 'cancelled'
@@ -154,7 +155,7 @@ export function createChatWorkspaceWritebackRuntime(
         case 'cancelled':
           return { status: receipt.status, code: 'port_cancelled', intent, receipt }
         case 'failed':
-          return { status: receipt.status, code: 'port_failed', intent, receipt }
+          return { status: receipt.status, code: receipt.code === 'pending_full' ? 'pending_full' : 'port_failed', intent, receipt }
       }
     },
   }

@@ -288,7 +288,7 @@ export function createConversationWorkspaceWritebackTrace(
     id: `workspace-writeback:${projection.assistantRunId}`,
     type: 'system',
     title: st('chatRunner.trace.workspaceWritebackTitle'),
-    content: st(workspaceWritebackContentKey(projection.status)),
+    content: st(workspaceWritebackContentKey(projection)),
     status: workspaceWritebackTraceStatus(projection.status),
     startedAt,
     ...(projection.origin === 'recovered' ? { completedAt: startedAt } : {}),
@@ -310,7 +310,7 @@ export function createConversationWorkspaceWritebackTrace(
 }
 
 function workspaceWritebackContentKey(
-  status: AssistantConversationWorkspaceWritebackOutcomeProjection['status'],
+  { status, code }: AssistantConversationWorkspaceWritebackOutcomeProjection,
 ): string {
   switch (status) {
     case 'applied':
@@ -323,8 +323,11 @@ function workspaceWritebackContentKey(
       return 'chatRunner.trace.workspaceWritebackConflict'
     case 'cancelled':
       return 'chatRunner.trace.workspaceWritebackCancelled'
-    case 'unavailable':
     case 'failed':
+      return code === 'pending_full'
+        ? 'chatRunner.trace.workspaceWritebackPendingFull'
+        : 'chatRunner.trace.workspaceWritebackFailed'
+    case 'unavailable':
     case 'unknown':
       return 'chatRunner.trace.workspaceWritebackFailed'
   }

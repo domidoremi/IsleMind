@@ -32,15 +32,19 @@ function Review() {
   </>
 }
 
-async function setup(count: number) {
+async function setup(count: number, withMemoryOverflow = false) {
   let snapshot = normalizeTavernSnapshot({
     characters: [{ id: 'speaker', name: 'Speaker' }],
+    relationshipMemories: withMemoryOverflow ? Array.from({ length: 47 }, (_, i) => ({
+      id: 'saved-' + i, characterId: 'speaker', content: 'Saved ' + i, weight: 1,
+    })) : [],
     pendingWritebacks: Array.from({ length: count }, (_, index) => ({
       id: 'pending-' + (count - index), updatedAt: count - index,
       ...(index === count - 1 ? { relationshipMemoryCandidates: [{
         id: 'private', characterId: 'speaker', kind: 'boundary', content: 'Private candidate',
         suggestedUserVisible: false, reason: 'Test', requiresUserConfirmation: true,
-      }] } : { summaryDraft: { id: 'summary-' + index, summary: 'Summary ' + index } }),
+      }, ...(withMemoryOverflow ? [{ id: 'second', characterId: 'speaker', content: 'Second candidate' }] : [])] }
+        : { summaryDraft: { id: 'summary-' + index, summary: 'Summary ' + index } }),
     })),
   }, 100)
   const original = snapshot
@@ -99,4 +103,17 @@ it('requires a fresh private-memory confirmation for change 48 even after scroll
   expect(view.getByText('47 pending')).toBeTruthy()
   expect(read().pendingWritebacks).toEqual(original.pendingWritebacks.slice(0, 47))
   expect(read().relationshipMemories).toMatchObject([{ content: 'Private candidate', userVisible: false }])
+})
+
+it('keeps both candidates pending when only one memory fits and clears the private approval', async () => {
+  const { view, row, original, read } = await setup(2, true)
+  await fireEvent.press(row.getByRole('button', { name: 'Approve' }))
+  expect(view.getByText('Approve private changes?')).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'Confirm' }))
+  expect(read()).toBe(original)
+  expect(view.getByText(/Memory limit would be exceeded/)).toBeTruthy()
+  expect(view.getByText('2 pending')).toBeTruthy()
+  expect(view.queryByText('Private candidate')).toBeNull()
+  await fireEvent.press(row.getByRole('button', { name: 'Approve' }))
+  expect(view.getByText('Approve private changes?')).toBeTruthy()
 })

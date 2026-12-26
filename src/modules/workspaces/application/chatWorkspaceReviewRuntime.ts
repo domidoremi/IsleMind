@@ -9,6 +9,7 @@ import type {
 } from '../domain/tavernContracts'
 import {
   parseCanonicalTavernSnapshot,
+  TavernSnapshotCapacityError,
   TAVERN_SNAPSHOT_LIST_LIMIT,
 } from '../domain/tavernSnapshotPolicy'
 import type { TavernWorkspaceApplication } from './tavernWorkspaceApplication'
@@ -188,6 +189,10 @@ export type ChatWorkspaceReviewLoadOutcome =
   | ChatWorkspaceReviewFailedOutcome
 
 export type ChatWorkspaceReviewMutationOutcome =
+  | {
+      readonly status: 'capacity_reached'
+      readonly kind: 'character' | 'lorebook' | 'memory' | 'scene'
+    }
   | {
       readonly status: 'updated'
       readonly operation: 'approved' | 'dismissed' | 'private_memory_cleared'
@@ -435,11 +440,16 @@ export function createChatWorkspaceReviewRuntime(
       return failed('The Chat workspace review clock returned an invalid timestamp.')
     }
     if (options.signal.aborted) return cancelled()
-    const next = approveTavernPendingWriteback(
-      current.snapshot,
-      input.pendingWritebackId,
-      operationTime,
-    )
+    let next: TavernSnapshot
+    try {
+      next = approveTavernPendingWriteback(current.snapshot, input.pendingWritebackId, operationTime)
+    } catch (error) {
+      if (!(error instanceof TavernSnapshotCapacityError) || error.collection === 'pendingWritebacks') throw error
+      const kind = {
+        characters: 'character', lorebook: 'lorebook', relationshipMemories: 'memory', scenes: 'scene',
+      } as const
+      return Object.freeze({ status: 'capacity_reached', kind: kind[error.collection] })
+    }
     return saveMutation(current, next, 'approved', options)
   }
 
