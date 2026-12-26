@@ -596,6 +596,9 @@ it('waits for admitted real index work after cancellation and reads its retained
     expect(cancelled).toMatchObject({ title: 'Cancelled reviewed notes', status: 'error', chunkCount: 1 })
     expect(await freshRepository().listChunks(admitted.id)).toHaveLength(1)
     expect(screen.getByLabelText('contextPanel.knowledgeTitle').props.value).toBe('Cancelled reviewed notes')
+    expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy()
+    expect(page(screen).getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'contextPanel.importPastedText' })).toBeNull()
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
     expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
     expect((await freshRepository().listDocuments()).find(document => document.id === saved.document.id)).toEqual(saved.document)
@@ -937,24 +940,54 @@ it('retains an actual pasted draft after canonical SQL save failure and explicit
   expect(screen.getByLabelText('contextPanel.body').props.value).toBe('')
 })
 
-it('records actual failed index synchronization as a retained error document and exposes recovery without pretending import rollback', async () => {
+it.each([false, true])('recovers a saved text import in place after index failure (catalog retry: %s)', async retryCatalog => {
   const saved = await seed()
   const screen = await managementScreen('knowledge')
   await ready(screen, saved.document.title)
   await pasteDraft(screen)
+  const before = writes('INSERT INTO knowledge_documents').length
   let fail = true
+  let failRead = retryCatalog
   host.hooks.beforeSql = async source => {
     if (fail && source.includes('INSERT INTO chunk_embeddings')) { fail = false; throw new Error('Local index write failed') }
+    if (!fail && failRead && source.includes('FROM memories WHERE status')) { failRead = false; throw new Error('Catalog unavailable') }
   }
   await importText(screen)
-  await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+  if (retryCatalog) {
+    await waitFor(() => expect(page(screen).getByText('contextPanel.knowledgeImportUnverified')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'contextPanel.importPastedText' })).toBeDisabled()
+    expect(screen.queryByText('contextPanel.pasteTextAlreadySaved')).toBeNull()
+    expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+  }
+  await waitFor(() => expect(page(screen).getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy())
+  expect(page(screen).queryByText('settingsSubsystem.operationFailed')).toBeNull()
   const added = (await freshRepository().listDocuments()).find(document => document.id !== saved.document.id)!
   expect(added).toMatchObject({ title: 'New reviewed notes', status: 'error', error: 'Local index write failed', chunkCount: 1 })
-  expect(await freshRepository().listChunks(added.id)).toHaveLength(1)
+  const chunks = await freshRepository().listChunks(added.id)
+  expect(chunks).toHaveLength(1)
   expect(screen.getByTestId('knowledge-recovery-summary')).toBeTruthy()
   expect(screen.getByLabelText('contextPanel.knowledgeRecoveryShowFailed')).toBeTruthy()
   expect(screen.getByLabelText('contextPanel.body').props.value).toBe('New local knowledge without any supplier call.')
+  expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'contextPanel.importPastedText' })).toBeNull()
   expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
+  await fireEvent.press(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild'))
+  await waitFor(() => expect(screen.getByText('contextPanel.localModel.rebuildDone')).toBeTruthy())
+  const reloaded = freshRepository()
+  const documents = await reloaded.listDocuments()
+  expect(documents).toHaveLength(2)
+  expect(documents).toContainEqual(saved.document)
+  const recovered = documents.find(document => document.id === added.id)!
+  expect(recovered).toMatchObject({ status: 'ready', chunkCount: 1, contentHash: added.contentHash })
+  expect(recovered.error).toBeUndefined()
+  const node = host.native.prepare('SELECT id,childChunkIdsJson FROM raptor_nodes WHERE documentId = ? AND level = 1').get(added.id)
+  expect(JSON.parse(node.childChunkIdsJson)).toEqual([chunks[0].id])
+  expect(await reloaded.listChunks(added.id)).toEqual([{ ...chunks[0], summaryNodeId: node.id }])
+  expect(indexedChunks(added.id)).toEqual([expect.objectContaining({ chunkId: chunks[0].id })])
+  expect(await reloaded.searchFts({ query: 'knowledge', limit: 8, knowledgeScope: buildKnowledgeScope([added.id]) })).not.toHaveLength(0)
+  expect(writes('INSERT INTO knowledge_documents')).toHaveLength(before + 1)
+  expect(page(screen).queryByText('contextPanel.knowledgeImportNeedsIndex')).toBeNull()
 })
 
 it('does not repeat a successful actual text import when catalog readback fails and requires catalog retry before admitting another write', async () => {
