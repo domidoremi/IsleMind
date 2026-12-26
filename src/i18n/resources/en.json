@@ -5556,6 +5556,7 @@
     "resetScope": "Restore default settings and remove all model connections and their API keys, search keys and diagnostic export keys. Conversations, knowledge and separately saved documents are retained.",
     "clearScope": "Clear local conversations and drafts, documents, knowledge and memories, task history and assistant definitions, workspaces, skills, MCP, settings and keys, and clean local model and update caches and logs. Usage history is retained. This cannot be undone.",
     "maintenanceFailed": "The operation did not finish completely. Some data may have changed. Check the current state before retrying.",
+    "clearUsagePending": "Local data cleanup hasn’t started because usage history from older conversations couldn’t be saved. Check that those conversations open and you have enough free space, then try again.",
     "clearRecoveryPending": "Data wasn’t cleared because an earlier import still needs to be recovered. Refresh this page or reopen IsleMind, then try clearing again after recovery finishes.",
     "resetRecoveryPending": "Settings weren’t reset because an earlier import still needs to be recovered. Refresh this page or reopen IsleMind, then try resetting again after recovery finishes.",
     "resetDone": "Settings and connections have been reset.",

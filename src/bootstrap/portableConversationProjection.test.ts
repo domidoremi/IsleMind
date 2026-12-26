@@ -77,6 +77,7 @@ jest.mock('./knowledgePortableSnapshot', () => ({ portableKnowledgeSnapshot: {
   exportSnapshot: (...args: unknown[]) => mockExportKnowledge(...args),
 } }))
 jest.mock('./usageStatisticsRuntime', () => ({
+  ensureLegacyUsageImported: async () => undefined,
   usagePortableSnapshotRepository: { load: async () => undefined },
   loadUsagePortableSnapshotForExport: async () => undefined,
 }))

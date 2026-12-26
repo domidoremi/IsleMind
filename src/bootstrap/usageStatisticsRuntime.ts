@@ -281,7 +281,7 @@ async function waitForUsageRecords({ requireLegacyImport = false, signal }: {
   await waitForUsageRead(Promise.allSettled([...pendingUsageWrites]), signal)
 }
 
-function ensureLegacyUsageImported(): Promise<void> {
+export function ensureLegacyUsageImported(): Promise<void> {
   if (usageReplacement) return usageReplacement.then(ensureLegacyUsageImported)
   if (!legacyImportPromise) {
     const attempt = importLegacyUsage(legacyImportGeneration)

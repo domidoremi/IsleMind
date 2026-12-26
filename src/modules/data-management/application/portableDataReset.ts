@@ -1,3 +1,11 @@
+/** Reset stopped before deleting drafts or starting any destructive participant. */
+export class PortableUsagePreservationError extends Error {
+  constructor() {
+    super('Could not preserve usage history before clearing local data.')
+    this.name = 'PortableUsagePreservationError'
+  }
+}
+
 export interface PortableDataResetParticipant<Snapshot> {
   readonly id: string
   clear(snapshot: Snapshot): Promise<void>
@@ -46,6 +54,7 @@ export function createPortableDataResetRuntime<Snapshot>(
       } catch {
         // Diagnostics cannot replace the reset failure.
       }
+      if (error instanceof PortableUsagePreservationError) throw error
       throw new Error('Application data could not be cleared completely.')
     }
   }
