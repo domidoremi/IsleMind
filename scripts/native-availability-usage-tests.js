@@ -187,6 +187,7 @@ test('isolated Usage commands seed before timing and restore after a fresh entry
   assert.equal(receipt.expectedRecords, 101)
   assert.equal(store.current.legacyConversationUsageImported, true)
   assert.equal(store.current.records.length, 101)
+  await assert.rejects(f.change('inspect', workload), /prior launch/)
   assert.equal(f.routes.length, 0)
   assert.equal(f.timers.size, 0)
   f.setClock(120)
@@ -208,14 +209,18 @@ test('isolated Usage commands seed before timing and restore after a fresh entry
   assert.equal(store.writes, 1)
   const restarted = fixture({ store })
   await restarted.ready()
+  const retained = await restarted.change('inspect', workload)
+  assert.equal(retained.usageRecords, 101)
+  assert.equal(retained.seededAt, receipt.seededAt)
+  assert.equal(store.writes, 1)
   const removed = await restarted.change('remove', workload)
   assert.equal(removed.state, 'removed')
   assert.equal(removed.seededAt, receipt.seededAt)
   assert.deepEqual(structuredClone(store.current), before)
 })
 
-async function batchFixture({ chat, historyStore } = {}) {
-  const store = usageStore(), original = structuredClone(store.current), commands = [], events = []
+async function batchFixture({ chat, historyStore, store = usageStore() } = {}) {
+  const original = structuredClone(store.current), commands = [], events = []
   let offset = 0
   const f = await readyFixture({ store, chat, historyStore, samplingStart: start => ({ ...start, uptimeMs: start.uptimeMs + offset }) })
   const options = {
@@ -230,8 +235,10 @@ async function batchFixture({ chat, historyStore } = {}) {
         f.context.historyInput = args
         return structuredClone(await vm.runInContext("command('history-fixture-inspect', historyInput)", f.context))
       }
-      if (name === 'usage-fixture-seed') return structuredClone(await f.change('seed', args))
-      if (name === 'usage-fixture-remove') return structuredClone(await f.change('remove', args))
+      if (name.startsWith('usage-fixture-')) {
+        assert.deepEqual(f.starts, f.stops, 'Fixture reads and writes must be outside native sampling')
+        return structuredClone(await f.change(name.slice('usage-fixture-'.length), args))
+      }
       assert.equal(name, 'usage-ui-observe')
       const observation = f.start(args)
       await Promise.race([observation, flush()])
@@ -246,7 +253,7 @@ async function batchFixture({ chat, historyStore } = {}) {
   return { store, original, options, events, commands, f }
 }
 
-async function historyBatch() {
+async function historyBatch(store) {
   const history = { fixtureId: 'b'.repeat(32), expectedMessages: 1000 }
   let rows = [], selected = null
   const historyStore = {
@@ -258,7 +265,7 @@ async function historyBatch() {
   selected = rows[0].id
   const chat = { currentId: selected, hasLoadedHistoryPage: true, historyRows: [{ id: selected }],
     draftConversationIds: new Set(), conversations: structuredClone(rows) }
-  const batch = await batchFixture({ chat, historyStore })
+  const batch = await batchFixture({ chat, historyStore, store })
   batch.options.history = history
   batch.options.shell = command => {
     if (command === 'pidof com.islemind.stage9') return '42'
@@ -329,6 +336,62 @@ for (const change of ['active history', 'stored history', 'sample history', 'unm
     assert.deepEqual(structuredClone(store.current), original)
   })
 }
+
+async function retainedBatch() {
+  const store = usageStore(), previous = await readyFixture({ store })
+  const { seededAt } = await previous.change('seed', workload)
+  const batch = await historyBatch(store)
+  batch.options.usage = { ...workload, seededAt }
+  return batch
+}
+
+test('a reused Usage snapshot survives two batches, with distinct samples and no write or cleanup', async () => {
+  const { options, original, store, events, commands } = await retainedBatch()
+  for (let i = 0; i < 2; i++) {
+    const result = await collectUsageBatch(options)
+    assert.equal(result.nativeQualified, false)
+    assert.equal(result.retainedSeededAt, options.usage.seededAt)
+    assert.deepEqual(result.fixture, workload)
+  }
+  const samples = events.filter(event => event.receipt?.androidObservation)
+  assert.equal(new Set(samples.map(event => event.receipt.sampleId)).size, 60)
+  assert.deepEqual(samples[0].receipt.androidObservation.workload, { historyMessages: 1000, usageRecords: 101 })
+  assert.deepEqual(commands.filter(c => c.name.startsWith('usage-fixture-')).map(c => c.name), Array(4).fill('usage-fixture-inspect'))
+  assert.equal(store.writes, 1)
+  assert.deepEqual(structuredClone(store.current), original)
+})
+
+for (const reason of ['missing timestamp', 'different size', 'different seed', 'stale launch', 'changed after sample', 'UI failed']) {
+  test('retained Usage never seeds or removes on ' + reason, async () => {
+    const { options, store, f, commands } = await retainedBatch()
+    if (reason === 'missing timestamp') delete options.usage.seededAt
+    if (reason === 'different size') options.usage.expectedRecords++
+    if (reason === 'different seed') options.usage.seededAt++
+    await assert.rejects(collectUsageBatch({ ...options, async command(name, input) {
+      if (name === 'usage-ui-observe' && reason === 'UI failed') throw new Error('UI failed')
+      const receipt = await options.command(name, input)
+      if (name === 'usage-fixture-inspect' && reason === 'stale launch') receipt.startupReference.pid++
+      if (name === 'usage-ui-observe' && f.starts.length === 30) store.current.records.at(-1).execution.logicalRequestId = 'changed'
+      return receipt
+    } }), /Usage|UI failed/)
+    assert.equal(f.starts.length, reason === 'changed after sample' ? 30 : 0)
+    assert.equal(commands.some(c => ['usage-fixture-seed', 'usage-fixture-remove'].includes(c.name)), false)
+    assert.equal(store.writes, 1)
+  })
+}
+
+test('a paused snapshot read cannot certify a retained fixture after returning to the foreground', async () => {
+  const { f, store } = await retainedBatch()
+  const pending = deferred()
+  store.load = () => pending.promise
+  const inspection = f.change('inspect', workload)
+  f.transition('background')
+  f.transition('active')
+  pending.resolve(store.current)
+  await assert.rejects(inspection, /interrupted/)
+  assert.equal((await f.change('inspect', workload)).state, 'verified')
+  assert.equal(store.writes, 1)
+})
 
 test('Usage batch drives the isolated entry 30 times, retains raw samples and restores exactly its seed', async () => {
   const { store, original, options, events, commands, f } = await batchFixture()

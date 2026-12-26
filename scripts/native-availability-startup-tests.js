@@ -51,7 +51,7 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
     } }) } },
   }
   const context = vm.createContext({
-    __DEV__: false, HermesInternal: {},
+    __DEV__: false, HermesInternal: {}, AbortController,
     setTimeout(fn, delay) { assert.equal(delay, 30000); timers.add(fn); return fn },
     clearTimeout(fn) { timers.delete(fn) },
     performance: { now: () => 12, memory: { usedJSHeapSize: 1024, totalJSHeapSize: 2048 } },
@@ -369,7 +369,7 @@ async function coldReceipt(reply = sampled, requested = true) {
 
 function coldHost(receipt, options = {}) {
   const commands = [], raw = []
-  const collect = () => collectColdStartup({ runId: 'synthetic-startup', history: options.history, command: options.command,
+  const collect = () => collectColdStartup({ runId: 'synthetic-startup', history: options.history, usage: options.usage, command: options.command,
     shell(cmd) {
       commands.push(cmd)
       switch (cmd) {
@@ -409,7 +409,7 @@ function measurementCommand(app) {
 
 function warmHistoryHost(app, options = {}) {
   const raw = [], command = measurementCommand(app)
-  const collect = () => collectWarmStartup({ history: historyInput, command,
+  const collect = () => collectWarmStartup({ history: historyInput, usage: options.usage, command,
     status: { state: 'ready', mode: 'app', hermes: true, dev: false, runId: app.native.runId,
       processStartUptimeMs: app.native.processStartUptimeMs, package: app.native.packageName },
     shell(text) {
@@ -445,6 +445,59 @@ test('cold and warm measurements use only checked history, retaining the origina
     assert.doesNotMatch(JSON.stringify(host.raw), /Offline sample|messages\":|conversations/)
   }
   assert.deepEqual(app.receipts(), [initial])
+})
+
+const usageInput = { fixtureId: '7'.repeat(32), expectedRecords: 101 }
+async function startupWithUsage() {
+  const file = path.join(root, 'scripts/native-usage-fixture.ts'), helpers = {}
+  new Function('exports', transformTypeScriptModule(fs.readFileSync(file, 'utf8'), file))(helpers)
+  let snapshot = { schema: 'islemind.usage-portable-snapshot.v2', legacyConversationUsageImported: false,
+    records: [], dailyRollups: [], pricingEntries: [] }
+  const { seededAt } = await helpers.changeUsageFixture({ load: async () => snapshot, replace: async next => { snapshot = next } },
+    'seed', usageInput, new AbortController().signal)
+  const { app } = await hydratedHistory()
+  app.imports['./native-usage-fixture'] = helpers
+  app.imports['../src/bootstrap/usageStatisticsRuntime'] = { usagePortableSnapshotRepository: {
+    async load() { assert.equal(app.presentations.length, 0); return snapshot }, replace: assert.fail,
+  } }
+  return { app, snapshot, usage: { ...usageInput, seededAt } }
+}
+
+test('cold and warm read the same retained Usage rows outside the native interval, preserving root and history evidence', async () => {
+  const { app, usage } = await startupWithUsage(), initial = app.receipts()[0]
+  const cold = coldHost(initial, { usage, history: historyInput, command: measurementCommand(app) })
+  const warm = warmHistoryHost(app, { usage })
+  for (const host of [cold, warm]) {
+    const result = await host.collect()
+    assert.equal(result.nativeQualified, false)
+    assert.deepEqual(result.sample.workload, { historyMessages: 3, usageRecords: 101 })
+    const raw = host.raw.at(-1)
+    assert.deepEqual(raw.usage.startupReference, raw.history.startupReference)
+    assert.equal(raw.usage.seededAt, usage.seededAt)
+    assert.doesNotMatch(JSON.stringify(raw), /synthetic-model|logicalRequestId/)
+  }
+  assert.deepEqual(app.receipts(), [initial])
+})
+
+test('Usage workload requires an explicit identity, size and seed time before any launch', async () => {
+  for (const usage of [usageInput, { ...usageInput, seededAt: 0 }, { ...usageInput, seededAt: 1, expectedRecords: 10001 },
+    { ...usageInput, seededAt: 1, fixtureId: 'bad' }]) {
+    const host = coldHost(null, { usage, command: assert.fail })
+    await assert.rejects(host.collect(), /Usage/)
+    assert.deepEqual(host.commands, [])
+  }
+})
+
+test('a stale seed, stale root or fabricated count cannot populate a cold workload; a hidden edit invalidates warm', async () => {
+  const { app, usage, snapshot } = await startupWithUsage()
+  const verified = await measurementCommand(app)('usage-fixture-inspect', usageInput)
+  for (const patch of [{ seededAt: usage.seededAt + 1 }, { usageRecords: 100 }, { state: 'seeded' }, { nativeQualified: true },
+    { startupReference: { ...verified.startupReference, processStartUptimeMs: 71 } }]) {
+    const cold = coldHost(app.receipts()[0], { usage, command: async () => ({ ...verified, ...patch }) })
+    await assert.rejects(cold.collect(), /Usage/)
+  }
+  const warm = warmHistoryHost(app, { usage, onHidden() { snapshot.records.at(-1).id = 'replaced' } })
+  await assert.rejects(warm.collect(), /Usage fixture identity/)
 })
 
 test('invalid or incomplete history options cannot launch or request a storage command', async () => {

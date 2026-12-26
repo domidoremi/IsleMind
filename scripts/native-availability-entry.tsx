@@ -327,17 +327,25 @@ global.__stage9UsageCommitted = (detail: Input) => {
   return () => { if (current()) sample.commit = undefined }
 }
 
-async function updateUsageFixture(action: 'seed' | 'remove', input: Input) {
+let usageFixtureWriteAttempted = false
+async function runUsageFixture(action: 'seed' | 'inspect' | 'remove', input: Input) {
   assert(native.packageName === 'com.islemind.stage9' && native.mode === 'app', 'Usage fixtures require the offline isolated app')
-  requireForegroundStartup()
+  const startup = requireForegroundStartup()
   assert(!usageCommandActive, 'A Usage command is already active')
+  // A seed written after presentation cannot represent the original startup,
+  // even when a write lost its acknowledgement or reused a fixture ID.
+  if (action === 'inspect') assert(!usageFixtureWriteAttempted, 'Usage inspection requires a fixture from a prior launch')
+  else usageFixtureWriteAttempted = true
   const controller = new AbortController()
   usageCommandActive = true
   interruptUsageCommand = () => controller.abort()
   try {
     const { changeUsageFixture } = require('./native-usage-fixture') as typeof import('./native-usage-fixture')
     const { usagePortableSnapshotRepository } = require('../src/bootstrap/usageStatisticsRuntime') as typeof import('../src/bootstrap/usageStatisticsRuntime')
-    return await changeUsageFixture(usagePortableSnapshotRepository, action, input, controller.signal)
+    const receipt = await changeUsageFixture(usagePortableSnapshotRepository, action, input, controller.signal)
+    if (action !== 'inspect') return receipt
+    assert(!controller.signal.aborted && requireForegroundStartup() === startup, 'Usage inspection was interrupted')
+    return { ...receipt, startupReference: startup }
   } finally {
     interruptUsageCommand = undefined
     usageCommandActive = false
@@ -843,8 +851,9 @@ async function command(name: string, input: Input) {
   if (name === 'history-fixture-remove') return runHistoryFixture('remove', input)
   if (name === 'stream-ui-observe') return collectStreamUi(input)
   if (name === 'warm-start-arm') return armWarmStart(input)
-  if (name === 'usage-fixture-seed') return updateUsageFixture('seed', input)
-  if (name === 'usage-fixture-remove') return updateUsageFixture('remove', input)
+  if (name === 'usage-fixture-seed') return runUsageFixture('seed', input)
+  if (name === 'usage-fixture-inspect') return runUsageFixture('inspect', input)
+  if (name === 'usage-fixture-remove') return runUsageFixture('remove', input)
   if (name === 'usage-ui-observe') return collectUsageUi(input)
   if (name.startsWith('references-')) return require('./native-connection-references-evidence').nativeConnectionReferencesEvidence(name, input)
   if (name.startsWith('scene-')) return require('./native-scene-plans-evidence').nativeScenePlansEvidence(name, input)

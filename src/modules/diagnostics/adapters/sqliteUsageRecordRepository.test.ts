@@ -908,6 +908,9 @@ describeWithBunSqlite('offline native Usage fixture', () => {
       expect(last.requests.requests).toHaveLength(1)
       expect(last.requests.hasMore).toBe(false)
       const reopened = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      expect(await changeUsageFixture(reopened, 'inspect', input, signal)).toEqual({
+        ...seeded, state: 'verified', usageRecords: 101,
+      })
       expect(await changeUsageFixture(reopened, 'remove', input, signal)).toMatchObject({ seededAt: seeded.seededAt, state: 'removed' })
       expect(await portable.load()).toEqual(before)
       expect((await stats.snapshot({ limit: 100 })).summary.requestCount).toBe(0)
