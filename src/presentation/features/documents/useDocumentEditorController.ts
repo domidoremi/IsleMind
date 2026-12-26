@@ -28,6 +28,8 @@ type RecoveryError = 'recoveryLoadFailed' | 'recoverySaveFailed' | 'recoveryConf
 class RecoveryWriteError extends Error {}
 type EditorContent = {
   draft: DocumentDraft | null
+  /** Validated recovery text whose saved baseline could not be read. Never an editable draft. */
+  recoveryPreview?: DocumentDraft
   /** One in-memory undo point; recovery stores only the current draft. */
   beforeRevision?: DocumentDraft
   saved: SavedDocument | null
@@ -107,7 +109,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   // Native events can queue edits and a command before React renders either one.
   const publishState = useCallback((next: EditorState) => {
     const previous = latestState.current
-    if (previous.scope !== next.scope || previous.draft?.body !== next.draft?.body) resetCopyFeedback()
+    if (previous.scope !== next.scope || previous.draft?.body !== next.draft?.body
+      || previous.recoveryPreview?.body !== next.recoveryPreview?.body) resetCopyFeedback()
     latestState.current = next
     setState(next)
   }, [resetCopyFeedback])
@@ -265,12 +268,17 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (scope.invalidLink) { update(session, { error: 'invalidLink', loading: false }); return }
     const controller = new AbortController()
     const current = () => !controller.signal.aborted && isCurrent(session)
+    const recoveryPreview = () => {
+      const draft = session.recovery?.content?.draft
+      // An empty title is a valid intermediate edit, but cannot be saved to the library.
+      return draft && !draft.title.trim() ? { ...draft, title: t('documents.untitled') } : draft
+    }
     void (async () => {
       if (repository.draftRecovery) {
         let restored
         try { restored = await repository.draftRecovery.load(documentRecoveryKey(scope)) }
         catch {
-          if (current()) update(session, { recoveryError: 'recoveryLoadFailed' })
+          if (current()) update(session, { recoveryError: 'recoveryLoadFailed', recoveryPreview: recoveryPreview() })
           return
         }
         if (!current()) return
@@ -309,7 +317,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
         update(session, { initialDraft: blank, draft: blank })
       }
     })().catch(() => {
-      if (current()) update(session, { error: 'loadFailed' })
+      if (current()) update(session, { error: 'loadFailed', recoveryPreview: recoveryPreview() })
     }).finally(() => { if (current()) update(session, { loading: false }) })
     return () => controller.abort()
     // Read only on entry or explicit retry; changing language must not discard an edit.
@@ -533,6 +541,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       if (session.recovery) session.recovery.conflicted = true
       update(session, { recoveryError: 'recoveryConflict' })
     } else if (reason instanceof RecoveryWriteError) update(session, { recoveryError: 'recoverySaveFailed' })
+    else if (latestState.current.recoveryPreview) update(session, { error: 'saveFailed', recoveryError: null })
     else update(session, { error: reason instanceof DocumentConflictError ? 'conflict' : 'saveFailed' })
   }
   function begin(session: EditorSession, operation: EditorOperation) {
@@ -555,17 +564,18 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const session = currentSession()
     const { operation, loading, draft } = latestState.current
     if (!session || operation || loading || draft) return
-    update(session, { loading: true, error: null, recoveryError: null })
+    update(session, { loading: true, error: null, recoveryError: null, recoveryPreview: undefined })
     setReadAttempt(value => value + 1)
   }
 
   async function save(asCopy = false) {
     const session = currentSession()
     const snapshot = latestState.current
-    const { draft, saved, error } = snapshot
-    const canWrite = asCopy ? !!(saved && error) || snapshot.recoveryError === 'recoveryConflict'
+    const { saved, error, recoveryPreview } = snapshot
+    const draft = asCopy && recoveryPreview ? recoveryPreview : snapshot.draft
+    const canWrite = asCopy ? !!recoveryPreview || !!(saved && error) || snapshot.recoveryError === 'recoveryConflict'
       : snapshot.recoveryError !== 'recoveryConflict' && resolveDocumentDraftState(snapshot).canSave
-    if (!session || !navigation.isFocused() || !draft?.title.trim() || !canWrite || !begin(session, asCopy ? 'saveCopy' : 'save')) return
+    if (!session || snapshot.loading || !navigation.isFocused() || !draft?.title.trim() || !canWrite || !begin(session, asCopy ? 'saveCopy' : 'save')) return
     if (!asCopy) update(session, { error: null })
     try {
       const retainOtherRecovery = asCopy && session.recovery?.conflicted
@@ -583,7 +593,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
         // Retain further edits immediately, even while setParams is still pending.
         session.recovery = recoverySession(new DocumentRecoveryCursor(documentRecoveryKey({ id: result.id }), generation, null), null)
       }
-      update(session, { saved: result, draft: result, error: null, recoveryError: null, ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}) })
+      update(session, {
+        saved: result, draft: result, initialDraft: snapshot.initialDraft ?? result,
+        recoveryPreview: undefined, error: null, recoveryError: null,
+        ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}),
+      })
     } catch (reason) {
       failure(session, reason)
       return
@@ -646,7 +660,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
 
   async function copyText() {
     if (!currentSession() || !navigation.isFocused()) return
-    const body = latestState.current.draft?.body
+    const { draft, recoveryPreview } = latestState.current
+    const body = (draft ?? recoveryPreview)?.body
     if (!body?.length) return
     if (isWebClipboardWritePending()) return
     await copyFeedback.run(() => writeClipboardText(body))
@@ -692,6 +707,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }
 
   return {
+    recoveryPreview: state.scope === scope && !loading ? state.recoveryPreview : undefined,
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },

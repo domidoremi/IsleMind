@@ -1015,6 +1015,8 @@
     "newDraft": "New draft",
     "saveFailed": "The document was not saved. Your edit is still here. Check the title and content size, then try again.",
     "recoveryLoadFailed": "Your unsaved document could not be read. Retry before continuing to edit.",
+    "recoveryPreview": "This is a read-only preview of your last recovered draft. Copy the text or save a copy without changing the original document.",
+    "retryOriginal": "Retry opening original",
     "recoverySaveFailed": "Your latest changes could not be retained for recovery. They are still here. Retry before closing or refreshing.",
     "recoveryClearFailed": "The old draft could not be cleared. Retry to prevent undone changes from appearing the next time you open this document.",
     "leaveAnyway": "Leave anyway",

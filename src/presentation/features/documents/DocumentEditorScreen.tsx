@@ -27,7 +27,7 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const typography = colors.design!.semantic.typography
   const editor = useDocumentEditorController(repository)
   const openLibrary = useRouteRecovery('documents')
-  const { draft, saved, loading, error, recoveryError, busy, operation, preview } = editor
+  const { draft, saved, loading, error, recoveryError, recoveryPreview, busy, operation, preview } = editor
   const visibleError = recoveryError === 'recoverySaveFailed' && !editor.dirty ? 'recoveryClearFailed' : recoveryError ?? error
   const saving = operation === 'save' || operation === 'saveCopy'
   const saveCopyDisabled = busy || !draft?.title.trim()
@@ -79,8 +79,9 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
         {visibleError ? <WorkspaceSurface role="support" testID="document-editor-error" style={{ gap: 12 }}>
           <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${visibleError}`)}</Text>
           {!draft ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {visibleError === 'loadFailed' || visibleError === 'recoveryLoadFailed' ? <IsleButton label={t('common.retry')} onPress={event => retry(event, editor.retryRead)} /> : null}
-            <IsleButton label={t('documents.openLibrary')} onPress={openLibrary} />
+            {visibleError === 'loadFailed' || visibleError === 'recoveryLoadFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={event => retry(event, editor.retryRead)} /> : null}
+            {recoveryPreview && visibleError === 'saveFailed' ? <IsleButton label={t('documents.retryOriginal')} disabled={busy} onPress={event => retry(event, editor.retryRead)} /> : null}
+            <IsleButton label={t('documents.openLibrary')} disabled={busy} onPress={openLibrary} />
           </View> : null}
           {draft && recoveryError === 'recoverySaveFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={event => retry(event, editor.retryRecovery)} /> : null}
           {draft && recoveryError === 'recoveryConflict' ? <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'}
@@ -91,6 +92,17 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
           </View> : null}
         </WorkspaceSurface> : null}
         <ActionFeedback phase={editor.copyFeedback.phase} errorLabel={t('chat.clipboardUnavailable')} testID="document-copy-feedback" />
+        {recoveryPreview ? <WorkspaceSurface role="reading" style={{ gap: 12 }}>
+          <Text selectable style={[typography.headline, { color: colors.text }]}>{recoveryPreview.title}</Text>
+          <Text style={[typography.body, { color: colors.textSecondary }]}>{t('documents.recoveryPreview')}</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <IsleButton label={t('documents.saveCopy')} tone="primary" busy={operation === 'saveCopy'} disabled={busy} onPress={() => void editor.save(true)} />
+            <IsleButton label={t('documents.copyText')} testID="document-copy" feedbackPhase={editor.copyFeedback.phase} feedbackLabel={t('common.copied')}
+              disabled={!recoveryPreview.body.length || editor.copyFeedback.phase === 'pending'} onPress={() => void editor.copyText()} />
+          </View>
+          <TextInput testID="document-recovery-body" accessibilityLabel={t('documents.body')} value={recoveryPreview.body}
+            readOnly multiline scrollEnabled style={[typography.body, styles.body, { height: editorHeight, color: colors.text }]} />
+        </WorkspaceSurface> : null}
         {!loading && draft ? <View testID="document-workspace" style={{ minWidth: 0, flexDirection: contextWide ? 'row' : 'column', gap: layout.gap }}>
           <View testID="document-writing-column" style={{ flex: contextWide ? 1 : undefined, minWidth: 0 }}>
             <WorkspaceSurface role="reading" testID="document-writing-frame" focused={editor.writingFocused} style={{ gap: 12, padding: 10 }}>

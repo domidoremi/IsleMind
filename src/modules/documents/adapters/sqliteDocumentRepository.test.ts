@@ -419,6 +419,29 @@ describe('document editor recovery (host SQLite)', () => {
     return { initialDraft, saved: null, draft: { title: 'Draft', body } }
   }
 
+  it('rescues a recovered edit as a new document without modifying an unreadable original', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository()
+      const saved = await repo.create({ title: 'Original', body: 'Saved' })
+      const key = documentRecoveryKey({ id: saved.id })
+      const { cursor } = await repo.draftRecovery!.load(key)
+      const draft = { title: 'Recovered', body: 'Unsaved text' }
+      await repo.draftRecovery!.write(cursor, { saved, draft, initialDraft: editable(saved) })
+      await f.db.run('UPDATE saved_documents SET payloadJson = ? WHERE id = ?', ['{}', saved.id])
+
+      const reopened = f.repository()
+      const restored = await reopened.draftRecovery!.load(key)
+      await expect(reopened.get(saved.id)).rejects.toThrow()
+      const copy = await reopened.create(restored.content!.draft, restored.cursor)
+      expect(copy.id).not.toBe(saved.id)
+      expect(await reopened.get(copy.id)).toMatchObject(draft)
+      expect((await reopened.draftRecovery!.load(key)).content).toBeNull()
+      expect(await reopened.list()).toHaveLength(2)
+      expect(await f.db.getFirst('SELECT payloadJson FROM saved_documents WHERE id = ?', [saved.id])).toEqual({ payloadJson: '{}' })
+    } finally { f.close() }
+  })
+
   it('cold-restores one million Unicode characters with provenance and the original saved revision', async () => {
     const f = fixture()
     try {

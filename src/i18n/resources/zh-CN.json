@@ -1025,6 +1025,8 @@
     "newDraft": "新草稿",
     "saveFailed": "文档未保存，修改仍保留在当前页面。请检查标题和内容大小后重试。",
     "recoveryLoadFailed": "无法读取未保存的文档。请重试，读取成功后再继续编辑。",
+    "recoveryPreview": "这是上次保留的只读草稿。你可以复制正文或另存为副本，不会改动原文档。",
+    "retryOriginal": "重试打开原文档",
     "recoverySaveFailed": "未能保留最新修改以供恢复。内容仍在当前页面，请重试后再关闭或刷新。",
     "recoveryClearFailed": "未能清除旧草稿。请重试，否则重新打开时可能会看到已撤销的内容。",
     "leaveAnyway": "仍要离开",
