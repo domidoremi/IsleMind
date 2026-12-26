@@ -9,7 +9,7 @@ const { createSqliteDocumentRepository } = require('../src/modules/documents')
 const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
 const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
 const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
-  assertQualificationLifecycleSchedule } = require('./native-availability-qualification')
+  assertQualificationLifecycleSchedule, waitForStoppedSchedule, assertQualificationRestartSchedule } = require('./native-availability-qualification')
 
 // Reopen a disposable SQLite file for the run, chat and document stores.
 // No provider, native file or user data access.
@@ -182,10 +182,11 @@ describe('isolated once schedule across lifecycle reads', () => {
   const start = jest.fn(async () => { throw new Error('Synthetic missing Agent') })
   const onError = jest.fn()
   let owner, created, receipt, time = Date.now()
-  async function mount() {
+  async function mount(autoAdvance = true) {
     owner = scheduling.createAgentTaskScheduling({ provider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
       clock: { now: () => time }, ids: { next: kind => kind + '-' + randomUUID() }, onError,
       setTimer(callback, delay) {
+        if (!autoAdvance) return { cancel() {} }
         const handle = setImmediate(() => { time += delay; callback() })
         return { cancel: () => clearImmediate(handle) }
       },
@@ -283,4 +284,81 @@ describe('isolated once schedule across lifecycle reads', () => {
       expect(native.prepare('SELECT COUNT(*) AS n FROM agent_task_execution_plans').get().n).toBe(1)
     } finally { Object.assign(stage, original); AppState.currentState = 'active' }
   })
+  test('a deadline crossed with the database closed is caught up once on a fresh foreground launch', async () => {
+    owner.stop()
+    start.mockClear()
+    const restartScheduleLaunchId = randomUUID()
+    NativeModules.Stage9.runId = restartScheduleLaunchId
+    await mount(false)
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => time)
+    let armed
+    try { armed = copy(await command('lifecycle-schedule-before-stop', {})) }
+    finally { clock.mockRestore() }
+    await expect(command('lifecycle-inspect', { restartScheduleLaunchId })).rejects.toThrow(/new application launch/)
+    await owner.setForeground(false)
+    owner.stop()
+    expect(start).not.toHaveBeenCalled()
+    native.close()
+    const hidden = { state: 'background', at: time + 100, runId: restartScheduleLaunchId }
+    time += 1200
+    const window = await waitForStoppedSchedule(restartScheduleLaunchId, armed, hidden, {
+      shell(cmd) {
+        if (cmd === 'date +%s') return String(Math.floor(time / 1000))
+        expect(cmd).toBe('pidof com.islemind.stage9 2>&1; echo status=$?')
+        return 'status=1'
+      },
+      async sleep(delay) { expect(native.isOpen).toBe(false); time += delay },
+    })
+    expect(window.before + 999).toBeLessThan(armed.plan.firstDueAt)
+    expect(window.after).toBeGreaterThanOrEqual(armed.plan.firstDueAt)
+    native.open()
+    expect(native.prepare('SELECT COUNT(*) AS n FROM agent_task_schedule_claims WHERE planId = ?').get(armed.plan.id).n).toBe(0)
+    const launch = async () => {
+      const runId = NativeModules.Stage9.runId = randomUUID()
+      const mounted = mount(false)
+      const snapshot = copy(await command('lifecycle-inspect', { scheduleLaunchId, restartScheduleLaunchId }))
+      await mounted
+      expect(snapshot.schedule).toEqual(receipt)
+      const value = { ...snapshot, lifecycle: [{ runId, at: time }] }
+      assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value)
+      expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
+        { ...value, lifecycle: [{ runId, at: window.dueAt - 1 }] })).toThrow(/after/)
+      return value.restartSchedule
+    }
+    const recovered = await launch()
+    for (let i = 0; i < 3; i++) {
+      owner.stop()
+      native.close()
+      native.open()
+      expect(await launch()).toEqual(recovered)
+    }
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ agentId: armed.plan.agentId }),
+      expect.objectContaining({ runId: recovered.latest.claim.runId }))
+    expect(onError).not.toHaveBeenCalled()
+  })
+})
+
+test.each([
+  ['existing claim', v => { v.armed.claimCount++ }, /unclaimed/],
+  ['late acknowledgement', v => { v.armed.observedAt = v.armed.plan.firstDueAt }, /future/],
+  ['old background', v => { v.hidden.at = v.armed.observedAt - 1 }, /background/],
+  ['unknown clock', v => { v.before = 'unavailable' }, /wall clock/],
+  ['clock rollback', v => { v.before -= 4 }, /process death/],
+  ['ambiguous death second', v => { v.before = v.after - 1 }, /process death/],
+  ['ambiguous restart second', v => { v.after-- }, /overdue/],
+  ['another process', v => { v.pids = '42\nstatus=0' }, /stay stopped/],
+])('a restart cannot prove a missed deadline with %s', async (_, change, error) => {
+  const id = randomUUID(), prefix = 'local-qualification-restart-'
+  const requestedAt = 1800000000500, due = requestedAt + 15000
+  const armed = { requestedAt, observedAt: requestedAt + 10, claimCount: 0,
+    plan: { id: prefix + 'plan-' + id, agentId: prefix + 'missing-' + id, conversationId: prefix + 'absent-chat-' + id,
+      agentRevision: 1, text: 'Offline schedule qualification', analysisOnly: true, firstDueAt: due, nextDueAt: due,
+      timeZone: 'UTC', repeat: 'once', enabled: true, revision: 1 } }
+  const input = { armed, hidden: { state: 'background', runId: id, at: requestedAt + 20 },
+    before: 1800000002, after: 1800000016, pids: 'status=1' }
+  change(input)
+  const readings = [input.before, input.after]
+  await expect(waitForStoppedSchedule(id, armed, input.hidden, { sleep: async () => {},
+    shell: cmd => cmd === 'date +%s' ? String(readings.shift()) : input.pids })).rejects.toThrow(error)
 })

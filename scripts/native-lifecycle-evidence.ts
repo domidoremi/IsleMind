@@ -29,18 +29,19 @@ function assertIsolated() {
     throw new Error('Lifecycle evidence requires the isolated qualification identity')
   }
 }
-function scheduleIdentity(runId: unknown) {
+function scheduleIdentity(runId: unknown, restart = false) {
   if (typeof runId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(runId)) {
     throw new Error('A unique schedule qualification launch ID is required')
   }
-  return { id: prefix + 'plan-' + runId, agentId: prefix + 'missing-' + runId, conversationId: prefix + 'absent-chat-' + runId }
+  const scope = restart ? prefix + 'restart-' : prefix
+  return { id: scope + 'plan-' + runId, agentId: scope + 'missing-' + runId, conversationId: scope + 'absent-chat-' + runId }
 }
-function scheduleScope(mode: 'bench' | 'app') {
+function scheduleScope(mode: 'bench' | 'app', restart = false) {
   const stage = NativeModules.Stage9
   if (stage.packageName !== 'com.islemind.stage9' || stage.mode !== mode || AppState.currentState !== 'active') {
     throw new Error('Schedule evidence requires the foreground offline qualification ' + mode)
   }
-  return scheduleIdentity(stage.runId)
+  return scheduleIdentity(stage.runId, restart)
 }
 // The app root scans all enabled plans. Refuse a reused sandbox with work to
 // run or recover before mounting it; never clear or disable somebody else's plan.
@@ -59,8 +60,13 @@ async function schedulePreflight() {
 function scheduleOwner(): AgentTaskScheduling {
   return require('../src/bootstrap/agentTaskScheduling').agentTaskScheduling
 }
-async function createSchedule() {
-  const identity = scheduleScope('app')
+async function claimCount(id: string) {
+  const db = await database.get()
+  const count = await db.getFirst<{ n: number }>('SELECT COUNT(*) AS n FROM agent_task_schedule_claims WHERE planId = ?', [id])
+  return count?.n
+}
+async function createSchedule(restart = false) {
+  const identity = scheduleScope('app', restart)
   const { agentDefinitionManagement } = require('../src/bootstrap/agentDefinitionManagement') as typeof import('../src/bootstrap/agentDefinitionManagement')
   const owner = scheduleOwner()
   if (await agentDefinitionManagement.get(identity.agentId) || await conversationPersistence.loadRecord(identity.conversationId)
@@ -70,11 +76,22 @@ async function createSchedule() {
   scheduleScope('app')
   const requestedAt = Date.now()
   const plan = await owner.create({ ...identity, agentRevision: 1, text: 'Offline schedule qualification',
-    firstDueAt: requestedAt + 1000, repeat: 'once', timeZone: 'UTC', analysisOnly: true })
-  const latest = await new Promise<AgentTaskScheduleLatestOccurrence>((resolve, reject) => {
+    firstDueAt: requestedAt + (restart ? 15000 : 1000), repeat: 'once', timeZone: 'UTC', analysisOnly: true })
+  if (restart) {
+    const saved = await owner.plans.get(plan.id)
+    const count = await claimCount(plan.id)
+    scheduleScope('app')
+    return { requestedAt, plan: saved, claimCount: count, observedAt: Date.now() }
+  }
+  const latest = await waitForSchedule(owner, plan.id)
+  scheduleScope('app')
+  return { requestedAt, plan, latest, observedAt: Date.now() }
+}
+function waitForSchedule(owner: AgentTaskScheduling, id: string) {
+  return new Promise<AgentTaskScheduleLatestOccurrence>((resolve, reject) => {
     const inspect = async () => {
       try {
-        const [row] = await owner.listLatestOccurrences({ planIds: [plan.id] })
+        const [row] = await owner.listLatestOccurrences({ planIds: [id] })
         if (row && !row.observationPending) { cleanup(); resolve(row) }
       } catch (error) { cleanup(); reject(error) }
     }
@@ -83,20 +100,19 @@ async function createSchedule() {
     function cleanup() { clearTimeout(timer); unsubscribe() }
     void inspect()
   })
-  scheduleScope('app')
-  return { requestedAt, plan, latest, observedAt: Date.now() }
 }
-async function inspectSchedule(launchId: unknown) {
+async function inspectSchedule(launchId: unknown, restart = false) {
   scheduleScope('app')
-  const { id } = scheduleIdentity(launchId)
+  const { id } = scheduleIdentity(launchId, restart)
+  if (restart && launchId === NativeModules.Stage9.runId) throw new Error('A new application launch is required')
   const owner = scheduleOwner()
+  // The navigation root can present before the initial reconciliation finishes.
+  // Wait only for the first observation; never refresh or start the scheduler.
+  const latest = restart ? await waitForSchedule(owner, id) : (await owner.listLatestOccurrences({ planIds: [id] }))[0]
   const plan = await owner.plans.get(id)
-  const [latest] = await owner.listLatestOccurrences({ planIds: [id] })
   if (!plan || !latest) throw new Error('Missing qualification schedule or result')
   const runId = asAssistantRunId(latest.claim.runId)
-  const db = await database.get()
-  const count = await db.getFirst<{ n: number }>('SELECT COUNT(*) AS n FROM agent_task_schedule_claims WHERE planId = ?', [id])
-  return { plan, latest, claimCount: count?.n, hasRun: !!await runs.get(runId), journalLength: (await runs.list(runId)).length }
+  return { plan, latest, claimCount: await claimCount(id), hasRun: !!await runs.get(runId), journalLength: (await runs.list(runId)).length }
 }
 function runtime() {
   return createAssistantRuntime({ clock: systemClock, ids: { next: kind => `${prefix}${kind}-${Date.now()}` }, persistence: runs,
@@ -106,6 +122,7 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   assertIsolated()
   if (name === 'lifecycle-schedule-preflight') return schedulePreflight()
   if (name === 'lifecycle-schedule') return createSchedule()
+  if (name === 'lifecycle-schedule-before-stop') return createSchedule(true)
   if (name === 'lifecycle-seed') {
     const { runId, text } = launchPayload()
     const responseId = 'qualification-response-' + runId
@@ -161,6 +178,7 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   if (name === 'lifecycle-inspect') {
     const db = await database.get()
     return { schedule: input.scheduleLaunchId === undefined ? undefined : await inspectSchedule(input.scheduleLaunchId),
+      restartSchedule: input.restartScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.restartScheduleLaunchId, true),
       conversation: await conversationPersistence.loadRecord(compact.conversationId),
       document: input.documentId ? await documentLibrary.get(input.documentId) : undefined,
       compact: await providerRemoteCompactLifecycle.resolvePreviousState(compact),

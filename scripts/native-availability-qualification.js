@@ -228,26 +228,69 @@ function assertQualificationLifecycleSeed(runId, seed) {
     && document.body === text, 'Missing or stale document for this launch')
 }
 
-function assertQualificationLifecycleSchedule(runId, created, snapshot) {
-  const id = 'local-qualification-plan-' + runId
+function assertSchedulePlan(runId, created, restart) {
+  const prefix = restart ? 'local-qualification-restart-' : 'local-qualification-'
   assert(Number.isSafeInteger(created?.requestedAt) && created.requestedAt > 0, 'Missing schedule creation time')
-  const dueAt = created.requestedAt + 1000
-  assert(Number.isSafeInteger(created.observedAt) && created.observedAt >= dueAt, 'Schedule result observed before it was due')
-  assert.deepEqual(created.plan, { id, agentId: 'local-qualification-missing-' + runId, agentRevision: 1,
-    conversationId: 'local-qualification-absent-chat-' + runId, text: 'Offline schedule qualification', analysisOnly: true,
+  const dueAt = created.requestedAt + (restart ? 15000 : 1000)
+  assert.deepEqual(created.plan, { id: prefix + 'plan-' + runId, agentId: prefix + 'missing-' + runId, agentRevision: 1,
+    conversationId: prefix + 'absent-chat-' + runId, text: 'Offline schedule qualification', analysisOnly: true,
     firstDueAt: dueAt, nextDueAt: dueAt, timeZone: 'UTC', repeat: 'once', enabled: true, revision: 1 },
     'Missing or stale once plan for this launch')
-  const claim = created.latest?.claim
+  if (restart) {
+    assert(created.claimCount === 0 && Number.isSafeInteger(created.observedAt)
+      && created.requestedAt <= created.observedAt && created.observedAt < dueAt, 'Expected an unclaimed future schedule before stop')
+  } else {
+    assert(Number.isSafeInteger(created.observedAt) && created.observedAt >= dueAt, 'Schedule result observed before it was due')
+  }
+  return dueAt
+}
+
+function assertScheduleResult(plan, snapshot) {
+  const { id, firstDueAt: dueAt } = plan
+  const claim = snapshot?.latest?.claim
   assert(/^schedule-claim-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(claim?.id)
     && /^scheduled-run-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(claim?.runId),
     'Expected the root scheduler claim and reserved run IDs')
   const occurrenceId = `schedule:v1:${id}:1:${dueAt}`
-  assert.deepEqual(snapshot?.latest, created.latest, 'Lifecycle changed the acknowledged claim or result')
   assert.deepEqual(snapshot, {
-    plan: { ...created.plan, nextDueAt: null }, claimCount: 1, hasRun: false, journalLength: 0,
+    plan: { ...plan, nextDueAt: null }, claimCount: 1, hasRun: false, journalLength: 0,
     latest: { claim: { id: claim.id, planId: id, occurrenceId, runId: claim.runId, revision: 2, state: 'failed' },
       occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: 'preparation-failed' },
   }, 'Expected one consumed schedule and one pre-admission failure without a Harness run')
+}
+
+function assertQualificationLifecycleSchedule(runId, created, snapshot) {
+  assertSchedulePlan(runId, created, false)
+  assert.deepEqual(snapshot?.latest, created.latest, 'Lifecycle changed the acknowledged claim or result')
+  assertScheduleResult(created.plan, snapshot)
+}
+
+// Use the scheduler's device wall clock, not the host clock or an assumed ADB
+// latency. Each date sample covers an entire second, including its last ms.
+async function waitForStoppedSchedule(runId, armed, hidden, { shell, sleep }) {
+  const dueAt = assertSchedulePlan(runId, armed, true)
+  assert(hidden?.state === 'background' && hidden.runId === runId && Number.isSafeInteger(hidden.at)
+    && hidden.at >= armed.observedAt && hidden.at < dueAt, 'The plan was not armed before backgrounding')
+  const stoppedTime = () => {
+    const raw = shell('date +%s')
+    assert(/^[1-9]\d{9}$/.test(raw), 'Invalid Android wall clock')
+    assert.deepEqual(readAndroidPids(shell, 'com.islemind.stage9'), [], 'Expected the offline process to stay stopped')
+    return Number(raw) * 1000
+  }
+  const before = stoppedTime()
+  assert(before + 999 >= hidden.at && before + 999 < dueAt, 'Cannot establish process death before the deadline')
+  await sleep(Math.ceil(dueAt / 1000) * 1000 - before + 250)
+  const after = stoppedTime()
+  assert(after >= dueAt, 'Cannot establish an overdue schedule before restart')
+  return { before, dueAt, after, resolutionMs: 1000 }
+}
+
+function assertQualificationRestartSchedule(runId, armed, value) {
+  const dueAt = assertSchedulePlan(runId, armed, true)
+  const launch = value.lifecycle?.[0]
+  assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
+    'Restart did not begin after the schedule was due')
+  assertScheduleResult(armed.plan, value.restartSchedule)
 }
 
 function assertTerminalCheckpoint(terminal, checkpoint) {
@@ -467,6 +510,7 @@ module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qual
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
+  waitForStoppedSchedule, assertQualificationRestartSchedule,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,

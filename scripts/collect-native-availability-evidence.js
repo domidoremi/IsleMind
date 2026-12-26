@@ -8,6 +8,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
+  waitForStoppedSchedule, assertQualificationRestartSchedule,
   assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
@@ -458,12 +459,13 @@ async function lifecycleQualification() {
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
     const input = { documentId: seed.document.id, runIds, scheduleLaunchId: profile.internet ? undefined : startup.runId }
-    const inspect = async (name, owner) => {
-      const snapshot = await command('lifecycle-inspect', input)
+    const inspect = async (name, owner, armed) => {
+      const snapshot = await command('lifecycle-inspect', { ...input, restartScheduleLaunchId: armed ? startup.runId : undefined })
       const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
       assertQualificationLifecycleRead(owner, value)
       assertData(seed, value)
       if (!profile.internet) assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
+      if (armed) assertQualificationRestartSchedule(startup.runId, armed, value)
       return value
     }
     const before = await inspect('before-background', startup)
@@ -480,6 +482,7 @@ async function lifecycleQualification() {
     const foreground = await inspect('foreground-read', startup)
     assert.deepEqual(foreground.lifecycle, active, 'AppState changed again before the foreground read')
     assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
+    const armed = profile.internet ? undefined : record('schedule-before-stop', await command('lifecycle-schedule-before-stop'))
     shell('input keyevent KEYCODE_HOME')
     await sleep(500)
     const beforeKill = await waitForAppState(active, 'background')
@@ -489,12 +492,15 @@ async function lifecycleQualification() {
     // am kill is advisory and may leave the process alive on an OEM build.
     record('background-process-kill', shell(`am force-stop ${pkg}`))
     await until(() => readAndroidPids(shell, pkg).length === 0, 'qualification process death')
+    if (!profile.internet) record('schedule-deadline-while-stopped',
+      await waitForStoppedSchedule(startup.runId, armed, beforeKill.at(-1), { shell, sleep }))
     let restarted = await launchApp('after-kill-startup', startup)
-    const recovered = await inspect('after-kill-recovery', restarted)
+    const recovered = await inspect('after-kill-recovery', restarted, armed)
     assertQualificationLifecycleRecovery(foreground.runs, recovered.runs)
     for (let index = 0; index < 3; index++) {
       restarted = await launchApp(`repeat-startup-${index}`, restarted)
-      const next = await inspect(`repeat-read-${index}`, restarted)
+      const next = await inspect(`repeat-read-${index}`, restarted, armed)
+      if (armed) assert.deepEqual(next.restartSchedule, recovered.restartSchedule, 'Restart replaced the overdue schedule result')
       assert.deepEqual(next.runs, recovered.runs, 'Recovery duplicated or modified a terminal journal')
     }
     const productionAfter = publicSnapshot('after-lifecycle')
@@ -502,7 +508,7 @@ async function lifecycleQualification() {
     assert.deepEqual(productionAfter.apks, productionBefore.apks)
     save('lifecycle.json', { schema: 'islemind.full-app-lifecycle-qualification.v1', passed: true,
       scope: 'full-application-bootstrap-on-isolated-qualification-identity', identity, environment: env,
-      scheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-preparation-failed',
+      scheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-preparation-failed-and-overdue-on-restart',
       productionBefore, productionAfter, productionPrivatePreservation: 'not-inspected', events,
       limitations: ['one physical Android/OEM device', 'qualification identity, not production-signed APK', 'no device power-loss or storage-hardware failure'],
       completedAt: new Date().toISOString() })
