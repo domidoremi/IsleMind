@@ -139,7 +139,7 @@ export function createKnowledgeRetrievalUseCase<
           detail: primaryFailure,
           reason: 'fallback_attempt',
           error,
-        })
+        }, input.signal)
         throwIfAborted(input.signal)
         try {
           const fallback = await dependencies.searchFts(input.query, scopedLimit, { signal: input.signal, knowledgeScope: input.knowledgeScope })
@@ -148,7 +148,7 @@ export function createKnowledgeRetrievalUseCase<
             status: 'done',
             detail: 'fts_fallback_applied',
             reason: input.ragMode === 'hybrid' ? 'hybrid_search_failed' : 'primary_search_failed',
-          })
+          }, input.signal)
           throwIfAborted(input.signal)
           return filterKnowledgeSources(fallback, input.knowledgeScope).slice(0, input.limit)
         } catch (fallbackError) {
@@ -158,7 +158,7 @@ export function createKnowledgeRetrievalUseCase<
             detail: 'fts_fallback_failed',
             reason: 'empty_result_fallback',
             error: fallbackError,
-          })
+          }, input.signal)
           throwIfAborted(input.signal)
           return []
         }
@@ -186,7 +186,7 @@ export function createKnowledgeRetrievalUseCase<
           detail: 'agentic_search_failed',
           reason: 'empty_result_fallback',
           error,
-        })
+        }, input.signal)
         throwIfAborted(input.signal)
         return []
       }
@@ -197,12 +197,24 @@ export function createKnowledgeRetrievalUseCase<
 async function reportBestEffort(
   report: KnowledgeRetrievalUseCaseDependencies<KnowledgeScopedSource>['report'],
   event: KnowledgeRetrievalDiagnosticEvent,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!report) return
+  let stopWaiting: (() => void) | undefined
   try {
-    await report(event)
+    const pending = report(event)
+    if (!pending || !signal) return await pending
+    // The index work has settled. Stop waiting only for diagnostics, observing even a late rejection.
+    const cancelled = new Promise<void>(resolve => {
+      if (signal.aborted) return resolve()
+      stopWaiting = resolve
+      signal.addEventListener('abort', stopWaiting, { once: true })
+    })
+    await Promise.race([pending, cancelled])
   } catch {
     // Diagnostics must not change retrieval or suppress its fallback path.
+  } finally {
+    if (stopWaiting) signal?.removeEventListener('abort', stopWaiting)
   }
 }
 

@@ -11,6 +11,7 @@ import {
   type KnowledgeRepositoryOperationOptions,
   type SqliteKnowledgeAgenticSearchInput,
 } from '@/modules/knowledge'
+import { createExecutionResources } from '@/modules/tasks'
 import type { AIProvider } from '@/types/providerContracts'
 
 const mockColbertSearch = jest.fn<Promise<readonly KnowledgeColbertSearchHit[]>, [KnowledgeColbertSearchInput]>()
@@ -133,6 +134,57 @@ it('rejects cancellation during final FTS source validation without starting fal
     expect(mockFtsSearch).toHaveBeenCalledTimes(1)
     expect(mockLog).not.toHaveBeenCalled()
   } finally { gate.resolve(); await Promise.allSettled([pending]) }
+})
+
+it.each(['on entry', 'while waiting'] as const)('releases the local permit when FTS failure logging is cancelled %s', async timing => {
+  const resources = createExecutionResources(), caller = new AbortController()
+  const started = deferred<void>(), logging = deferred<void>()
+  mockFtsSearch.mockRejectedValueOnce(new Error('FTS unavailable'))
+  mockLog.mockImplementationOnce(() => {
+    if (timing === 'on entry') caller.abort()
+    started.resolve()
+    return logging.promise
+  })
+  const search = resources.runLocal(caller.signal, () => searchKnowledgeWithFallback({ ...ftsInput, signal: caller.signal }))
+  const outcome = Promise.allSettled([search])
+  await started.promise
+  const nextWork = jest.fn(async () => undefined)
+  const next = resources.runLocal(new AbortController().signal, nextWork)
+  try {
+    if (timing === 'while waiting') {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(mockFtsSearch).toHaveBeenCalledTimes(1)
+      expect(nextWork).not.toHaveBeenCalled()
+      caller.abort()
+    }
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(nextWork).toHaveBeenCalledTimes(1)
+    await expect(outcome).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }])
+    expect(mockFtsSearch).toHaveBeenCalledTimes(1)
+  } finally {
+    logging.reject(new Error('Late log failure'))
+    await Promise.allSettled([search, next])
+  }
+})
+
+it('waits for diagnostics before FTS retry and removes listeners after both failed and successful logging', async () => {
+  const caller = new AbortController(), started = deferred<void>(), logging = deferred<void>()
+  const added = jest.spyOn(caller.signal, 'addEventListener')
+  const removed = jest.spyOn(caller.signal, 'removeEventListener')
+  mockFtsSearch.mockRejectedValueOnce(new Error('FTS unavailable')).mockResolvedValueOnce([ftsHit])
+  mockLog.mockImplementationOnce(() => { started.resolve(); return logging.promise })
+  const search = searchKnowledgeWithFallback({ ...ftsInput, signal: caller.signal })
+  try {
+    await started.promise
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockFtsSearch).toHaveBeenCalledTimes(1)
+    logging.reject(new Error('Log unavailable'))
+    await expect(search).resolves.toMatchObject([{ id: ftsHit.id }])
+    expect(mockLog.mock.calls.map(([event]) => event.detail)).toEqual(['fts_search_failed', 'fts_fallback_applied'])
+    for (const [event, listener] of added.mock.calls) {
+      if (event === 'abort') expect(removed).toHaveBeenCalledWith('abort', listener)
+    }
+  } finally { logging.resolve(); await Promise.allSettled([search]) }
 })
 
 it('does not return unvalidated FTS sources when final validation fails on both attempts', async () => {
