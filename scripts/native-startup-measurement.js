@@ -5,7 +5,8 @@ const crypto = require('node:crypto')
 const { assertQualificationStartupReady, assertQualificationAppStateTransition,
   qualificationProfile } = require('./native-availability-qualification')
 const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
-const WARM_START_TIMEOUT_MS = 30_000
+const STARTUP_PSS_TIMEOUT_MS = 30_000 // Stage9ProcessSampler.TIMEOUT_MS
+const WARM_START_TIMEOUT_MS = STARTUP_PSS_TIMEOUT_MS
 
 function assertForeground(shell, pkg) {
   const resumed = shell('dumpsys activity activities | grep mResumedActivity')
@@ -129,6 +130,9 @@ function coldPresentation({ runId, receipt }) {
   const summary = summarizeStartup(sample)
   const activityStart = uptimeMs - activityElapsedMs
   assert(memorySamples[0].atMs >= activityStart, 'Startup PSS sampling cannot precede activity creation')
+  // The sampler starts after Activity creation but no later than its first
+  // completed read. Only the latter gives a lower bound on elapsed sampling.
+  assert(uptimeMs - memorySamples[0].atMs < STARTUP_PSS_TIMEOUT_MS, 'Startup PSS sampler expired before presentation')
   const startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs: sample.start.atMs, fontsLoaded: value.fontsLoaded }
   return { summary, startupReference, activityStart }
 }

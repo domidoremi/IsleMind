@@ -673,6 +673,19 @@ test('cold observations reject stale roots, changed foreground/PID and invalid o
   }
 })
 
+test('cold PSS expires 30 seconds after the first read at the latest, not after process or Activity start', async () => {
+  const receipt = await coldReceipt()
+  const observation = elapsed => {
+    const uptimeMs = firstPoint.atMs + elapsed
+    return coldHost({ ...receipt, value: { ...receipt.value, uptimeMs,
+      processElapsedMs: uptimeMs - 70, activityElapsedMs: uptimeMs - 80 } })
+  }
+  const valid = await observation(29_999).collect()
+  assert.equal(valid.latencyMs, 30_014)
+  assert.equal(valid.maxUnobservedGapMs, 29_999)
+  await assert.rejects(observation(30_000).collect(), /Startup PSS sampler expired/)
+})
+
 test('each HOME requires new AppState evidence from the same launch, including after a foreground return', async () => {
   const f = fixture()
   f.context.__stage9BootstrapReady({ initialErrors: 0 })
