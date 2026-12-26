@@ -126,6 +126,10 @@ export function createSqliteAgentTaskScheduleStore(
       name: 'latest-occurrence-per-plan', async up(transaction) {
         await transaction.exec(`CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_plan
           ON agent_task_schedule_claims (planId, dueAt DESC, id DESC)`)
+      } }, { scope: 'agent-task-schedules', version: 3,
+      name: 'latest-occurrence-per-plan-revision', async up(transaction) {
+        await transaction.exec(`CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_revision
+          ON agent_task_schedule_claims (planId, planRevision DESC, dueAt DESC, id DESC)`)
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value
@@ -345,13 +349,18 @@ export function createSqliteAgentTaskScheduleStore(
       throwIfAborted(input.signal)
       // The partial unique index allows at most one unsettled claim per plan.
       // Two indexed entries suffice to keep its last result in the same read.
+      // Rank before LIMIT: older revisions can have arbitrarily many later deadlines.
+      const revisionFirst = input.order === 'plan-revision'
+      const index = revisionFirst ? 'agent_task_schedule_latest_revision' : 'agent_task_schedule_latest_plan'
+      const order = (alias: 'latest' | 'selected') => (revisionFirst ? `${alias}.planRevision DESC, ` : '')
+        + `${alias}.dueAt DESC, ${alias}.id DESC`
       const rows = await value.getAll<ClaimRow>(`WITH requested(planId, position) AS (
         VALUES ${planIds.map((_, index) => `(?, ${index})`).join(', ')}
       ) SELECT selected.* FROM requested
         JOIN agent_task_schedule_claims AS selected ON selected.id IN (
-          SELECT latest.id FROM agent_task_schedule_claims AS latest INDEXED BY agent_task_schedule_latest_plan
-          WHERE latest.planId = requested.planId ORDER BY latest.dueAt DESC, latest.id DESC LIMIT 2
-        ) ORDER BY requested.position, selected.dueAt DESC, selected.id DESC`, planIds, input.signal)
+          SELECT latest.id FROM agent_task_schedule_claims AS latest INDEXED BY ${index}
+          WHERE latest.planId = requested.planId ORDER BY ${order('latest')} LIMIT 2
+        ) ORDER BY requested.position, ${order('selected')}`, planIds, input.signal)
       throwIfAborted(input.signal)
       const latest = new Map<string, AgentTaskScheduleLatestOccurrence>()
       for (const raw of rows) {

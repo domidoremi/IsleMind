@@ -47,9 +47,11 @@ export interface AgentTaskScheduleLatestOccurrence extends AgentTaskScheduleOccu
 /** Persisted observations only; never claims, advances or controls a run. */
 export interface AgentTaskScheduleReadPort {
   /** Up to 100 distinct nonblank IDs; output follows requested plan order.
-   * Missing plans are omitted. Ties use descending occurrence dueAt, then claim ID. */
+   * Missing plans are omitted. Default order is descending dueAt, then claim ID.
+   * Plan management ranks newer plan revisions first, even after a clock rollback. */
   listLatestOccurrences(input: {
     readonly planIds: readonly string[]
+    readonly order?: 'due-at' | 'plan-revision'
     readonly signal?: AbortSignal
   }): Promise<readonly AgentTaskScheduleLatestOccurrence[]>
 }

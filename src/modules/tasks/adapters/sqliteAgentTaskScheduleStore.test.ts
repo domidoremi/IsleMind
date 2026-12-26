@@ -183,7 +183,7 @@ test('a rolled-back initialization can retry without changing pre-existing plan 
     expect(await f.dueAt()).toBe(1_000)
     expect(await store.claimDue({ now: 1_000, limit: 1 })).toHaveLength(1)
     expect(await f.database.getFirst('SELECT COUNT(*) AS count FROM platform_schema_migrations WHERE scope = ?',
-      ['agent-task-schedules'])).toEqual({ count: 2 })
+      ['agent-task-schedules'])).toEqual({ count: 3 })
   } finally { f.dispose() }
 })
 
@@ -380,7 +380,20 @@ test('editing a deferred plan can replace it with an earlier occurrence without 
     await f.database.run('UPDATE schedule_test_plans SET revision = 2, dueAt = 900 WHERE id = ?', ['plan'])
     expect(await f.scheduler(store, () => 900, 1).tick()).toMatchObject({ dispatched: 1, accepted: 1 })
     expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
-    expect(f.launch.mock.calls[0][0].runId).not.toBe(claim.runId)
+    const { runId } = f.launch.mock.calls[0][0]
+    expect(runId).not.toBe(claim.runId)
+    f.reopen()
+    const observer = f.store('after-edit')
+    const page = { planIds: ['plan'], order: 'plan-revision' } as const
+    const [active] = await observer.listLatestOccurrences(page)
+    expect(active).toMatchObject({ claim: { runId, state: 'accepted' }, occurrence: { planRevision: 2, dueAt: 900 } })
+    expect(active.previousResult).toBeUndefined()
+    f.runs.set(runId, { runId, status: 'succeeded' })
+    await f.scheduler(observer, () => 901).tick()
+    f.reopen()
+    const [result] = await f.store().listLatestOccurrences(page)
+    expect(result).toMatchObject({ claim: { runId, state: 'succeeded' }, reason: null })
+    expect(f.launch).toHaveBeenCalledTimes(1)
   } finally { f.dispose() }
 })
 
@@ -967,6 +980,8 @@ test('latest occurrence observation selects newest dueAt then ID once per reques
       reason: 'launch-unconfirmed',
     })
     expect(result[0].reason).toBeNull()
+    const page = await store.listLatestOccurrences({ planIds: ['plan-b', 'absent', 'plan-a'], order: 'plan-revision' })
+    expect(page.map(row => row.claim.id)).toEqual(['b-latest', 'a-tie'])
     expect(await f.rows()).toEqual(rows)
     expect(await f.database.getAll('SELECT * FROM schedule_test_plans ORDER BY id')).toEqual(plans)
     expect(f.plans.listDue).not.toHaveBeenCalled()
@@ -996,6 +1011,7 @@ test('pending plans retain just the preceding outcome in the same revision acros
     expect(result[0].previousResult).toEqual(await store.readOccurrence('plan-b-2'))
     expect(result[1].previousResult).toBeUndefined()
     expect(result[2].previousResult).toEqual(await store.readOccurrence('plan-a-2'))
+    expect(await store.listLatestOccurrences({ ...input, order: 'plan-revision' })).toEqual(result)
     expect(await f.rows()).toEqual(before)
     await createSqliteAgentTaskScheduleDataReset({ get: async () => f.database }).clear()
     expect(await store.listLatestOccurrences(input)).toEqual([])
@@ -1088,7 +1104,10 @@ test('allocation and recovery remain indexed with retained terminal history', as
   } finally { f.dispose() }
 })
 
-test('latest observation uses the version-2 index for one lookup rather than scanning a plan history', async () => {
+test.each([
+  { order: 'due-at', indexName: 'agent_task_schedule_latest_plan', expected: 'history-0399' },
+  { order: 'plan-revision', indexName: 'agent_task_schedule_latest_revision', expected: 'revised' },
+] as const)('latest observation uses the $order index rather than scanning a plan history', async ({ order, indexName, expected }) => {
   const f = fixture()
   try {
     const store = f.store()
@@ -1100,67 +1119,76 @@ test('latest observation uses the version-2 index for one lookup rather than sca
         })
       }
       await insertLatestOccurrenceFixture(transaction, { id: 'other', planId: 'other-plan', dueAt: 10_000, recoveryOrder: 401 })
+      await insertLatestOccurrenceFixture(transaction, { id: 'revised', planId: 'plan', dueAt: 1, recoveryOrder: 402, planRevision: 2 })
     })
     let source: string | undefined
     f.failRead(sql => { if (sql.startsWith('WITH requested')) source = sql; return undefined })
-    expect((await store.listLatestOccurrences({ planIds: ['plan'] })).map(row => row.claim.id)).toEqual(['history-0399'])
+    expect((await store.listLatestOccurrences({ planIds: ['plan'], order })).map(row => row.claim.id)).toEqual([expected])
     f.failRead()
     expect(source).toBeDefined()
     const queryPlan = await f.database.getAll<{ detail: string }>(`EXPLAIN QUERY PLAN ${source!}`, ['plan'])
     const details = queryPlan.map(row => row.detail).join('\n')
-    expect(details).toMatch(/SEARCH latest USING (?:COVERING )?INDEX agent_task_schedule_latest_plan/)
+    expect(details).toMatch(new RegExp(`SEARCH latest USING (?:COVERING )?INDEX ${indexName}`))
     expect(details).not.toMatch(/SCAN (?:latest|selected)/)
   } finally { f.dispose() }
 })
 
-test('version-2 latest index preserves version-1 claims, leases, revisions and advanced cursors across reopen', async () => {
+test.each([1, 2])('upgrading version %i preserves claims, leases, revisions and advanced cursors across reopen', async version => {
   const f = fixture()
   try {
     await f.seed('plan', 1_000, 100)
     const original = f.store(), [claim] = await original.claimDue({ now: 1_000, limit: 1 })
     const rows = await f.rows(), cursor = await f.dueAt()
     const version1 = await f.database.getFirst('SELECT * FROM platform_schema_migrations WHERE scope = ? AND version = 1', ['agent-task-schedules'])
-    // Reconstruct the deployed v1 schema, keeping its actual row and migration.
-    await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
-    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = 2', ['agent-task-schedules'])
+    // Reconstruct a deployed schema, keeping its actual row and migrations.
+    await f.database.exec('DROP INDEX agent_task_schedule_latest_revision')
+    if (version === 1) await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version > ?', ['agent-task-schedules', version])
     f.reopen()
     const observer = f.store('observer')
-    expect((await observer.listLatestOccurrences({ planIds: ['plan'] }))[0].claim).toEqual(claim)
+    expect((await observer.listLatestOccurrences({ planIds: ['plan'], order: 'plan-revision' }))[0].claim).toEqual(claim)
     expect(await f.rows()).toEqual(rows)
     expect(await f.dueAt()).toBe(cursor)
     expect(await f.database.getFirst('SELECT * FROM platform_schema_migrations WHERE scope = ? AND version = 1', ['agent-task-schedules'])).toEqual(version1)
     expect(await f.database.getAll('SELECT version, name FROM platform_schema_migrations WHERE scope = ? ORDER BY version', ['agent-task-schedules'])).toEqual([
       { version: 1, name: 'scheduled-occurrences-and-dispatch-claims' },
       { version: 2, name: 'latest-occurrence-per-plan' },
+      { version: 3, name: 'latest-occurrence-per-plan-revision' },
     ])
     const columns = await f.database.getAll<{ name: string | null; desc: number; key: number }>('PRAGMA index_xinfo(agent_task_schedule_latest_plan)')
     expect(columns.filter(row => row.key === 1).map(row => [row.name, row.desc])).toEqual([
       ['planId', 0], ['dueAt', 1], ['id', 1],
     ])
+    const revisionColumns = await f.database.getAll<{ name: string | null; desc: number; key: number }>('PRAGMA index_xinfo(agent_task_schedule_latest_revision)')
+    expect(revisionColumns.filter(row => row.key === 1).map(row => [row.name, row.desc])).toEqual([
+      ['planId', 0], ['planRevision', 1], ['dueAt', 1], ['id', 1],
+    ])
     await observer.listLatestOccurrences({ planIds: ['plan'] })
-    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(2)
+    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['agent-task-schedules'])).toHaveLength(3)
     expect(f.plans.advance).toHaveBeenCalledTimes(1)
     expect(f.launch).not.toHaveBeenCalled()
   } finally { f.dispose() }
 })
 
-test('a failed version-2 index migration rolls back and permits a non-destructive retry', async () => {
+test.each([2, 3])('a failed version-%i index migration rolls back and permits a non-destructive retry', async version => {
   const f = fixture()
   try {
     await f.store().readOccurrence('initialize')
     await insertLatestOccurrenceFixture(f.database, { id: 'existing', planId: 'plan', dueAt: 1_000, recoveryOrder: 1 })
     const before = await f.rows()
-    await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
-    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = 2', ['agent-task-schedules'])
+    const indexName = version === 2 ? 'agent_task_schedule_latest_plan' : 'agent_task_schedule_latest_revision'
+    await f.database.exec('DROP INDEX agent_task_schedule_latest_revision')
+    if (version === 2) await f.database.exec('DROP INDEX agent_task_schedule_latest_plan')
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?', ['agent-task-schedules', version])
     const error = new Error('Synthetic index migration failure')
-    f.failExec(sql => sql.includes('CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_plan') ? error : undefined)
+    f.failExec(sql => sql.includes('CREATE INDEX IF NOT EXISTS ' + indexName) ? error : undefined)
     const observer = f.store('observer')
     await expect(observer.listLatestOccurrences({ planIds: ['plan'] })).rejects.toBe(error)
-    expect(await f.database.getAll("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'agent_task_schedule_latest_plan'")).toEqual([])
-    expect(await f.database.getFirst('SELECT version FROM platform_schema_migrations WHERE scope = ? AND version = 2', ['agent-task-schedules'])).toBeNull()
+    expect(await f.database.getAll("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", [indexName])).toEqual([])
+    expect(await f.database.getFirst('SELECT version FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['agent-task-schedules', version])).toBeNull()
     expect(await f.rows()).toEqual(before)
     f.failExec()
-    expect((await observer.listLatestOccurrences({ planIds: ['plan'] }))[0].claim.id).toBe('existing')
+    expect((await observer.listLatestOccurrences({ planIds: ['plan'], order: 'plan-revision' }))[0].claim.id).toBe('existing')
     expect(await f.rows()).toEqual(before)
   } finally { f.dispose() }
 })

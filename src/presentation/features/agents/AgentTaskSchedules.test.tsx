@@ -87,7 +87,7 @@ it('reads a bounded page and its latest persisted observation without creating o
   const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
   await view.findByText('Saved research request')
   expect(fx.mocks.list).toHaveBeenCalledWith({ conversationId: 'chat-a', afterId: undefined, limit: 21, signal: expect.any(AbortSignal) })
-  expect(fx.mocks.listLatestOccurrences).toHaveBeenCalledWith({ planIds: ['plan-a'], signal: expect.any(AbortSignal) })
+  expect(fx.mocks.listLatestOccurrences).toHaveBeenCalledWith({ planIds: ['plan-a'], order: 'plan-revision', signal: expect.any(AbortSignal) })
   expect(view.getByText(`agentSchedules.nextDue: ${localTime()}`)).toBeTruthy()
   expect(view.getByText(`agentSchedules.occurrenceAt: ${localTime()}`)).toBeTruthy()
   expect(view.getByText('agentSchedules.state.accepted')).toBeTruthy()

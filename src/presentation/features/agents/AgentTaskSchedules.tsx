@@ -87,7 +87,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
           if (!current() || version !== generation) continue
           const plans = rows.slice(0, PAGE_SIZE)
           const snapshots = plans.length ? await scope.port.listLatestOccurrences({
-            planIds: plans.map(plan => plan.id), signal: controller.signal,
+            planIds: plans.map(plan => plan.id), order: 'plan-revision', signal: controller.signal,
           }) : []
           // Plans and their observations replace the page together; partial reads retain old records.
           if (version === generation) update({ plans, latest: new Map(snapshots.map(snapshot => [snapshot.occurrence.planId, snapshot])),
