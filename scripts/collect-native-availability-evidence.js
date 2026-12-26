@@ -135,11 +135,12 @@ async function waitForAppState(previous, target) {
 function waitForStartup(id) {
   return until(() => { const value = read('stage9-result.json'); return value?.id === id && value }, 'fonts-ready production navigation root')
 }
-async function launch(mode = 'bench') {
+async function launch(mode = 'bench', restartScheduleLaunchId) {
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Qualification package private storage is not inspectable')
   runId = crypto.randomUUID()
   shell(`am force-stop ${pkg}`)
-  const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode ${mode} --es stage9RunId ${runId}`)
+  const probe = restartScheduleLaunchId ? ` --es stage9RestartScheduleLaunchId ${restartScheduleLaunchId}` : ''
+  const launch = shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode ${mode} --es stage9RunId ${runId}${probe}`)
   if (mode === 'app') {
     const result = await waitForStartup(runId)
     assert.equal(result.name, 'startup', 'Expected the current root-startup receipt')
@@ -444,8 +445,8 @@ async function lifecycleQualification() {
       assert.deepEqual(record('schedule-preflight', await command('lifecycle-schedule-preflight')), { idle: true })
     }
     const preferences = record('offline-preferences', await command('prepare-startup'))
-    const launchApp = async (name, previous) => {
-      const value = record(name, await launch('app'))
+    const launchApp = async (name, previous, restartScheduleLaunchId) => {
+      const value = record(name, await launch('app', restartScheduleLaunchId))
       assertQualificationLifecycleLaunch(preferences, value, previous)
       assert.deepEqual(readAndroidPids(shell, pkg), [String(value.pid)], 'App PID changed after startup')
       return value
@@ -459,13 +460,13 @@ async function lifecycleQualification() {
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
     const input = { documentId: seed.document.id, runIds, scheduleLaunchId: profile.internet ? undefined : startup.runId }
-    const inspect = async (name, owner, armed) => {
+    const inspect = async (name, owner, armed, previousResult) => {
       const snapshot = await command('lifecycle-inspect', { ...input, restartScheduleLaunchId: armed ? startup.runId : undefined })
       const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
       assertQualificationLifecycleRead(owner, value)
       assertData(seed, value)
       if (!profile.internet) assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
-      if (armed) assertQualificationRestartSchedule(startup.runId, armed, value)
+      if (armed) assertQualificationRestartSchedule(startup.runId, armed, value, previousResult)
       return value
     }
     const before = await inspect('before-background', startup)
@@ -501,15 +502,14 @@ async function lifecycleQualification() {
     await until(() => readAndroidPids(shell, pkg).length === 0, 'qualification process death')
     if (!profile.internet) record('schedule-deadline-while-stopped',
       await waitForStoppedSchedule(startup.runId, armed, beforeKill.at(-1), { shell, sleep }))
-    let restarted = await launchApp('after-kill-startup', startup)
+    let restarted = await launchApp('after-kill-startup', startup, armed ? startup.runId : undefined)
     const recovered = await inspect('after-kill-recovery', restarted, armed)
     if (pendingReturn) assert.deepEqual(recovered.backgroundSchedule, foreground.backgroundSchedule, 'Recovery changed the foreground catch-up result')
     assertQualificationLifecycleRecovery(foreground.runs, recovered.runs)
     for (let index = 0; index < 3; index++) {
       restarted = await launchApp(`repeat-startup-${index}`, restarted)
-      const next = await inspect(`repeat-read-${index}`, restarted, armed)
+      const next = await inspect(`repeat-read-${index}`, restarted, armed, recovered.restartSchedule)
       if (pendingReturn) assert.deepEqual(next.backgroundSchedule, foreground.backgroundSchedule, 'Restart changed the foreground catch-up result')
-      if (armed) assert.deepEqual(next.restartSchedule, recovered.restartSchedule, 'Restart replaced the overdue schedule result')
       assert.deepEqual(next.runs, recovered.runs, 'Recovery duplicated or modified a terminal journal')
     }
     const productionAfter = publicSnapshot('after-lifecycle')

@@ -29,6 +29,7 @@ function appStateEvent(state: string) {
 const lifecycle = [appStateEvent(AppState.currentState)]
 let readScheduleOnReturn: (() => Promise<unknown>) | undefined
 let scheduleReturn: Promise<unknown> | undefined
+let restartScheduleBoundary: { launch: ReturnType<typeof appStateEvent>; row: unknown; observedAt: number } | undefined
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message) }
 function save(file: File, value: unknown) { file.write(JSON.stringify(value)) }
@@ -922,7 +923,7 @@ async function command(name: string, input: Input) {
       return probe.armed
     }
     const result = await evidence.nativeLifecycleEvidence(name, input)
-    return name === 'lifecycle-inspect' ? { ...result, lifecycle, scheduleReturn: await scheduleReturn } : result
+    return name === 'lifecycle-inspect' ? { ...result, lifecycle, scheduleReturn: await scheduleReturn, restartScheduleBoundary } : result
   }
   if (name === 'cold-admission-profile') return require('./native-embedding-evidence').collectNativeColdAdmissionProfile(input)
   switch (name) {
@@ -1000,5 +1001,21 @@ function Root() {
   }
   return <TestRoot />
 }
+// Only the first offline restart probe waits for SQLite. Ordinary launches and
+// performance measurements mount Root directly without a preflight read.
+function RestartScheduleRoot() {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    let mounted = true
+    const evidence = require('./native-lifecycle-evidence') as typeof import('./native-lifecycle-evidence')
+    void evidence.readRestartScheduleBoundary(native.restartScheduleLaunchId).then(snapshot => {
+      if (!mounted || startupReceiptWritten) return
+      restartScheduleBoundary = { launch: lifecycle[0], ...snapshot }
+      setReady(true)
+    }, error => { if (mounted) failStartup(String(error)) })
+    return () => { mounted = false }
+  }, [])
+  return ready ? <Root /> : null
+}
 require('../src/i18n').initI18n('en')
-registerRootComponent(Root)
+registerRootComponent(native.restartScheduleLaunchId ? RestartScheduleRoot : Root)

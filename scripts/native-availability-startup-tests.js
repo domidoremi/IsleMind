@@ -13,14 +13,15 @@ const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
 const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
 
-function fixture(initialState = 'active', mode = 'app', startupPssRequested = false) {
+function fixture(initialState = 'active', mode = 'app', startupPssRequested = false, restartScheduleLaunchId = '') {
   const writes = [], presentations = []
+  let registeredRoot
   const listeners = []
   const timers = new Set(), stops = []
   const appState = { currentState: initialState, addEventListener(name, work) { listeners.push(work) } }
   const native = {
     packageName: 'com.islemind.stage9', mode, runId: 'synthetic-startup', processStartUptimeMs: 70,
-    startupPssRequested, stops: 0,
+    startupPssRequested, restartScheduleLaunchId, stops: 0,
     stopStartupSampling() { this.stops++ },
     armWarmStart(commandId) { return { commandId, pid: 42, armedAtMs: 110 } },
     stopWarmStart(commandId) { stops.push(commandId) },
@@ -33,9 +34,9 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
     },
   }
   const imports = {
-    react: {}, 'react/jsx-runtime': {},
+    react: { __esModule: true }, 'react/jsx-runtime': {},
     'react-native': { AppState: appState, NativeModules: { Stage9: native } },
-    expo: { registerRootComponent() {} },
+    expo: { registerRootComponent(component) { registeredRoot = component } },
     'expo-file-system': {
       Paths: { document: 'synthetic://disposable-not-a-real-directory' },
       File: class {
@@ -61,7 +62,7 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
     },
   })
   vm.runInContext(entry, context, { filename })
-  return { context, imports, writes, presentations, native, stops, timers,
+  return { context, imports, writes, presentations, native, stops, timers, registeredRoot,
     arm(sampleId = 'warm-sample') {
       context.input = { sampleId }
       return vm.runInContext("command('warm-start-arm', input)", context)
@@ -750,6 +751,41 @@ test('a failed boundary read cannot be replaced by a later successful foreground
   const value = structuredClone(await vm.runInContext("command('lifecycle-inspect', {})", f.context))
   assert.equal(reads, 1)
   assert.deepEqual(value.scheduleReturn, { event: value.lifecycle.at(-3), error: 'Error: read failed' })
+})
+
+test('only the requested restart waits for its unclaimed SQLite snapshot before mounting the app root', async () => {
+  const ordinary = fixture()
+  assert.equal(ordinary.registeredRoot, vm.runInContext('Root', ordinary.context))
+  for (const outcome of ['ok', 'failed', 'unmounted', 'interrupted']) {
+    const f = fixture('active', 'app', false, 'original-launch')
+    let ready = false, effect, finish
+    f.imports.react.useState = () => [ready, value => { ready = value }]
+    f.imports.react.useEffect = callback => { effect = callback }
+    f.imports['react/jsx-runtime'].jsx = component => component
+    const snapshot = { observedAt: Date.now(), row: { id: 'fixture', claimCount: 0 } }
+    f.imports['./native-lifecycle-evidence'].readRestartScheduleBoundary = launch => {
+      assert.equal(launch, 'original-launch')
+      return new Promise((resolve, reject) => {
+        finish = () => outcome === 'failed' ? reject(new Error('read failed')) : resolve(snapshot)
+      })
+    }
+    assert.equal(f.registeredRoot(), null)
+    const unmount = effect()
+    assert.equal(ready, false)
+    if (outcome === 'unmounted') unmount()
+    if (outcome === 'interrupted') f.transition('background')
+    finish()
+    await flush()
+    if (outcome !== 'ok') {
+      assert.equal(f.registeredRoot(), null)
+      if (outcome === 'unmounted') assert.deepEqual(f.receipts(), [])
+      else assert.match(f.receipts()[0].error, /read failed|interrupted/)
+      continue
+    }
+    assert.equal(f.registeredRoot(), vm.runInContext('Root', f.context))
+    const value = structuredClone(await vm.runInContext("command('lifecycle-inspect', {})", f.context))
+    assert.deepEqual(value.restartScheduleBoundary, { launch: value.lifecycle[0], ...snapshot })
+  }
 })
 
 test('each restart must preserve the acknowledged preferences and start a new process', async () => {

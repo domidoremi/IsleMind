@@ -104,6 +104,7 @@ function instrumentQualificationStartupActivity(source) {
     '    Stage9Environment.startedAt = android.os.SystemClock.uptimeMillis()',
     '    Stage9Environment.mode = intent.getStringExtra("stage9Mode") ?: "bench"',
     '    Stage9Environment.runId = intent.getStringExtra("stage9RunId") ?: "manual"',
+    '    Stage9Environment.restartScheduleLaunchId = intent.getStringExtra("stage9RestartScheduleLaunchId").orEmpty()',
     '    if (!Stage9Environment.startupInterrupted && packageName == "com.islemind.stage9" &&',
     '        Stage9Environment.mode == "app" && intent.getStringExtra("stage9StartupPss") == "1") {',
     '      Stage9Environment.startupPssRequested = true',
@@ -313,11 +314,21 @@ function assertQualificationBackgroundSchedule(startup, armed, hidden, value) {
   assertScheduleResult(armed.plan, value.backgroundSchedule)
 }
 
-function assertQualificationRestartSchedule(runId, armed, value) {
+function assertQualificationRestartSchedule(runId, armed, value, previousResult) {
   const dueAt = assertSchedulePlan(runId, armed, 'restart')
   const launch = value.lifecycle?.[0]
   assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
     'Restart did not begin after the schedule was due')
+  if (previousResult) {
+    assert.deepEqual(value.restartSchedule, previousResult, 'Restart replaced the overdue schedule result')
+  } else {
+    const observedAt = value.restartScheduleBoundary?.observedAt
+    assert(Number.isSafeInteger(launch.processStartUptimeMs) && launch.processStartUptimeMs >= 0
+      && Number.isSafeInteger(observedAt) && observedAt >= launch.at, 'Missing schedule observation before root mount')
+    assert.deepEqual(value.restartScheduleBoundary, { launch, observedAt, row: {
+      id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
+    } }, 'Expected the overdue schedule unclaimed in this process before root mount')
+  }
   assertScheduleResult(armed.plan, value.restartSchedule)
 }
 

@@ -44,7 +44,7 @@ jest.doMock('../src/bootstrap/documentLibrary', () => ({ documentLibrary: create
 }) }))
 jest.doMock('../src/bootstrap/providerRemoteCompactLifecycle', () => ({ providerRemoteCompactLifecycle: compactLifecycle }))
 jest.doMock('../src/bootstrap/providerCompactStateRepository', () => ({ providerCompactStateRepository: compactStore }))
-const { nativeLifecycleEvidence: command, armBackgroundSchedule } = require('./native-lifecycle-evidence')
+const { nativeLifecycleEvidence: command, armBackgroundSchedule, readRestartScheduleBoundary } = require('./native-lifecycle-evidence')
 const copy = value => JSON.parse(JSON.stringify(value))
 const runIds = ['local-qualification-interrupted', 'local-qualification-cancelled']
 const inspect = async (ids = runIds) => copy((await command('lifecycle-inspect', { runIds: ids })).runs)
@@ -276,6 +276,7 @@ describe('isolated once schedule across lifecycle reads', () => {
         Object.assign(stage, original, change)
         await expect(command('lifecycle-schedule', {})).rejects.toThrow()
         await expect(armBackgroundSchedule()).rejects.toThrow()
+        await expect(readRestartScheduleBoundary(randomUUID())).rejects.toThrow()
       }
       Object.assign(stage, original)
       AppState.currentState = 'background'
@@ -355,6 +356,7 @@ describe('isolated once schedule across lifecycle reads', () => {
     try { armed = copy(await command('lifecycle-schedule-before-stop', {})) }
     finally { clock.mockRestore() }
     await expect(command('lifecycle-inspect', { restartScheduleLaunchId })).rejects.toThrow(/new application launch/)
+    await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/new offline application launch/)
     await owner.setForeground(false)
     owner.stop()
     expect(start).not.toHaveBeenCalled()
@@ -373,16 +375,43 @@ describe('isolated once schedule across lifecycle reads', () => {
     expect(window.after).toBeGreaterThanOrEqual(armed.plan.firstDueAt)
     native.open()
     expect(native.prepare('SELECT COUNT(*) AS n FROM agent_task_schedule_claims WHERE planId = ?').get(armed.plan.id).n).toBe(0)
-    const launch = async () => {
+    const launch = async previousResult => {
       const runId = NativeModules.Stage9.runId = randomUUID()
+      const event = { runId, at: time, state: 'active', processStartUptimeMs: 900 }
+      let restartScheduleBoundary
+      if (!previousResult) {
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(time)
+        try {
+          clock.mockReturnValueOnce(window.dueAt - 1)
+          await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/overdue/)
+          restartScheduleBoundary = { launch: event, ...copy(await readRestartScheduleBoundary(restartScheduleLaunchId)) }
+        } finally { clock.mockRestore() }
+        expect(start).not.toHaveBeenCalled()
+      }
       const mounted = mount(false)
       const snapshot = copy(await command('lifecycle-inspect', { scheduleLaunchId, restartScheduleLaunchId }))
       await mounted
       expect(snapshot.schedule).toEqual(receipt)
-      const value = { ...snapshot, lifecycle: [{ runId, at: time }] }
-      assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value)
+      const value = { ...snapshot, lifecycle: [event], restartScheduleBoundary }
+      assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value, previousResult)
+      await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/unclaimed/)
+      if (!previousResult) {
+        for (const change of [v => { delete v.restartScheduleBoundary }, v => { v.restartScheduleBoundary.row.claimCount++ },
+          v => { v.restartScheduleBoundary.row.nextDueAt = null }, v => { v.restartScheduleBoundary.row.id = created.plan.id },
+          v => { v.restartScheduleBoundary.row.enabled = 0 }, v => { v.restartScheduleBoundary.row.revision++ },
+          v => { v.restartScheduleBoundary.launch.processStartUptimeMs++ }, v => { v.restartScheduleBoundary.launch.runId = randomUUID() },
+          v => { v.restartScheduleBoundary.observedAt = time - 1 }]) {
+          const invalid = copy(value)
+          change(invalid)
+          expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed, invalid)).toThrow(/before.*mount/i)
+        }
+      } else {
+        const replacement = copy(value)
+        replacement.restartSchedule.latest.claim.runId = 'scheduled-run-' + randomUUID()
+        expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed, replacement, previousResult)).toThrow(/replaced/)
+      }
       expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
-        { ...value, lifecycle: [{ runId, at: window.dueAt - 1 }] })).toThrow(/after/)
+        { ...value, lifecycle: [{ runId, at: window.dueAt - 1 }] }, previousResult)).toThrow(/after/)
       return value.restartSchedule
     }
     const recovered = await launch()
@@ -390,7 +419,7 @@ describe('isolated once schedule across lifecycle reads', () => {
       owner.stop()
       native.close()
       native.open()
-      expect(await launch()).toEqual(recovered)
+      expect(await launch(recovered)).toEqual(recovered)
     }
     expect(start).toHaveBeenCalledTimes(1)
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ agentId: armed.plan.agentId }),

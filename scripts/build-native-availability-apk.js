@@ -133,6 +133,7 @@ object Stage9Environment {
   var activityRecreated = false
   var mode = "bench"
   var runId = "manual"
+  var restartScheduleLaunchId = ""
 }
 // Activity creation precedes React module initialization. Keep the PSS reader
 // off the UI thread, bounded even if React never mounts or acknowledges a frame.
@@ -221,6 +222,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
   override fun getConstants(): MutableMap<String, Any> = mutableMapOf(
     "packageName" to reactApplicationContext.packageName,
     "mode" to Stage9Environment.mode, "runId" to Stage9Environment.runId,
+    "restartScheduleLaunchId" to Stage9Environment.restartScheduleLaunchId,
     "startupPssRequested" to Stage9Environment.startupPssRequested,
     "activityStartUptimeMs" to Stage9Environment.startedAt.toDouble(),
     "processStartUptimeMs" to Process.getStartUptimeMillis().toDouble())

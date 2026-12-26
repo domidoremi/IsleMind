@@ -2,7 +2,7 @@
 import { AppState, NativeModules } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId, systemClock } from '../src/core'
 import { createAssistantRuntime, createSqliteAssistantRunPersistence } from '../src/modules/assistant-runtime'
-import { createExpoSqliteDatabaseProvider } from '../src/platform/storage'
+import { createExpoSqliteDatabaseProvider, type SqliteDatabase } from '../src/platform/storage'
 import { conversationPersistence } from '../src/bootstrap/conversationPersistence'
 import { documentLibrary } from '../src/bootstrap/documentLibrary'
 import { providerCompactStateRepository } from '../src/bootstrap/providerCompactStateRepository'
@@ -88,6 +88,28 @@ async function createSchedule(scenario: ScheduleScenario) {
   scheduleScope('app')
   return { requestedAt, plan, latest, observedAt: Date.now() }
 }
+function readScheduleBoundary(db: SqliteDatabase, id: string) {
+  return db.getFirst<{ id: string; revision: number; enabled: number; nextDueAt: number | null; claimCount: number }>(
+    `SELECT p.id, p.revision, p.enabled, p.nextDueAt,
+      (SELECT COUNT(*) FROM agent_task_schedule_claims c WHERE c.planId = p.id) AS claimCount
+      FROM agent_task_execution_plans p WHERE p.id = ?`, [id])
+}
+export async function readRestartScheduleBoundary(launchId: unknown) {
+  const stage = NativeModules.Stage9
+  if (stage.packageName !== 'com.islemind.stage9' || stage.mode !== 'app' || stage.runId === launchId) {
+    throw new Error('A new offline application launch is required')
+  }
+  // AppState may still be initializing before the root is mounted. The host
+  // also verifies foreground presentation and process ownership after mount.
+  scheduleIdentity(stage.runId, 'restart')
+  const { id } = scheduleIdentity(launchId, 'restart')
+  const row = await readScheduleBoundary(await database.get(), id)
+  const observedAt = Date.now()
+  if (!row || row.revision !== 1 || row.enabled !== 1 || row.nextDueAt === null || row.nextDueAt > observedAt || row.claimCount !== 0) {
+    throw new Error('Expected an unclaimed overdue schedule before root mount')
+  }
+  return { row, observedAt }
+}
 export async function armBackgroundSchedule() {
   const armed = await createSchedule('background')
   if (!armed.plan) throw new Error('Missing future background plan')
@@ -95,9 +117,7 @@ export async function armBackgroundSchedule() {
   scheduleScope('app')
   // The entry calls this before the root's active listener. Enqueue synchronously
   // on the same file queue as claimDue; do not await a connection on return.
-  return { armed, readBoundary: async () => db.getFirst(`SELECT p.id, p.revision, p.enabled, p.nextDueAt,
-    (SELECT COUNT(*) FROM agent_task_schedule_claims c WHERE c.planId = p.id) AS claimCount
-    FROM agent_task_execution_plans p WHERE p.id = ?`, [id]) }
+  return { armed, readBoundary: async () => readScheduleBoundary(db, id) }
 }
 function waitForSchedule(owner: AgentTaskScheduling, id: string) {
   return new Promise<AgentTaskScheduleLatestOccurrence>((resolve, reject) => {

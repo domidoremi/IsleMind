@@ -72,9 +72,11 @@ open class ReactActivity {
   val intent = Intent()
   class Intent {
     var pss: String? = null
+    var restartSchedule: String? = null
     fun getStringExtra(key: String) = when (key) {
       "stage9Mode" -> "app"
       "stage9StartupPss" -> pss
+      "stage9RestartScheduleLaunchId" -> restartSchedule
       else -> "test-id"
     }
   }
@@ -90,8 +92,13 @@ ${activity}
 fun main() {
   MainActivity().onCreate(null)
   check(queue.isEmpty() && !Stage9Environment.startupPssRequested)
+  check(Stage9Environment.restartScheduleLaunchId.isEmpty())
+  Stage9Environment.startedAt = -1L
+  MainActivity().apply { intent.restartSchedule = "old-launch"; onCreate(null) }
+  check(Stage9Environment.restartScheduleLaunchId == "old-launch")
   Stage9Environment.startedAt = -1L
   MainActivity().apply { packageName += ".network"; intent.pss = "1"; onCreate(null) }
+  check(Stage9Environment.restartScheduleLaunchId.isEmpty())
   check(queue.isEmpty() && !Stage9Environment.startupPssRequested)
   fun freshLaunch(): MainActivity {
     Stage9Environment.startedAt = -1L
