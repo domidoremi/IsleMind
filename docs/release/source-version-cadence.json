@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.378",
-  "sourceAndroidVersionCode": 503,
-  "includedThroughCommit": "8d905eb0e75476b14d7ae9add7efaeea05d2d8bd",
+  "sourceVersion": "1.1.379",
+  "sourceAndroidVersionCode": 504,
+  "includedThroughCommit": "20cdc75523338014f1ada4f75efb9d6570338bb6",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.377",
-    "previousVersionCommit": "7371b19fb5a2e49528dc5961513e8f43c7d93993",
-    "previousIncludedThroughCommit": "0370684f941f5c4bd49716956c114cbda51970aa",
+    "previousVersion": "1.1.378",
+    "previousVersionCommit": "3ac1f70360da93ddd0e7bd836d4840934688bfff",
+    "previousIncludedThroughCommit": "8d905eb0e75476b14d7ae9add7efaeea05d2d8bd",
     "verifiedLatestPushes": [
-      "070d5354e4a352424a6c5cd5a353ec4eb7afca65",
-      "8d905eb0e75476b14d7ae9add7efaeea05d2d8bd"
+      "ae5d8dfa269d20cdf5fc189835e287684bc05e10",
+      "20cdc75523338014f1ada4f75efb9d6570338bb6"
     ],
-    "checkpointReason": "智能体定义导出现在按公共下载回执区分保存与分享，Android 确认前说明取消分享不会移除已保存副本，浏览器仅提示下载请求。管理层、设置页、Expo/Web 文件适配器等 158 项回归、三语插值、类型、布局和架构检查通过，同期原生性能采样脚本 152 项宿主检查通过；真机下载、系统分享、浏览器实际落盘及读屏还没验证。"
+    "checkpointReason": "选择“回复后发送”后，当前回复即使暂停或重新打开聊天，排队消息也会继续等待，避免提前发送打断续答。排队与聊天回归 481 项、同期原生启动采样宿主检查 207 项、类型、移动布局、体验兼容和架构检查通过。真机切后台、模型暂停续答及实机附件发送还没验证；仅更新源码版本，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
