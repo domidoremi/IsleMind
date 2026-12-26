@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.382",
-  "sourceAndroidVersionCode": 507,
-  "includedThroughCommit": "fdbc9efb214606609b2a37fd344392ba5883a643",
+  "sourceVersion": "1.1.383",
+  "sourceAndroidVersionCode": 508,
+  "includedThroughCommit": "ad7c18c66cd20e60e4cc8253b2c7e459521925fd",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.381",
-    "previousVersionCommit": "b50e39db54eaeded539d9d9e29c1f66d9a3a5cfc",
-    "previousIncludedThroughCommit": "b435c9f9309ab05052ed94afe33e7770d6a5b7a2",
+    "previousVersion": "1.1.382",
+    "previousVersionCommit": "a4f4516b7814d8a3690bf4797a3f75459f5682fe",
+    "previousIncludedThroughCommit": "fdbc9efb214606609b2a37fd344392ba5883a643",
     "verifiedLatestPushes": [
-      "be834e28ae602a23e5e7c43316f5afca834a16c5",
-      "fdbc9efb214606609b2a37fd344392ba5883a643"
+      "1c44a0b8844f0f212c3e849c3f99a460439128b4",
+      "ad7c18c66cd20e60e4cc8253b2c7e459521925fd"
     ],
-    "checkpointReason": "清除用量后让保留的统计、请求详情与连接用量同步更新，撤销旧确认和未交给系统的导出；同时纳入本机数据清理重试后的定时调度恢复。用量与路由 267 项、调度 87 项、用量原生宿主 93 项、三语资源、类型、布局、兼容和架构检查通过。真机多层返回、系统剪贴板和分享还没验证；仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "避免首次查看统计前清除本机数据导致旧对话用量丢失；若无法保留用量，在删除前停止并说明如何重试。清理、用量、设置等 432 项、类型、三语、布局、兼容与架构检查通过。同期隔离应用长列表流式采集工具的宿主验证通过 218 项。旧综合清理脚本缺少 Expo 宿主和当前 SQLite 夹具，临时对齐夹具后通过，原脚本未通过。真机清理重启、磁盘故障及帧耗时还没验证；仅发源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
