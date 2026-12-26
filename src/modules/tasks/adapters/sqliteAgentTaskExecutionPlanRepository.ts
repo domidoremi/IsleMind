@@ -14,14 +14,24 @@ const identifier = v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127
 const revision = v.pipe(v.number(), v.safeInteger(), v.minValue(1))
 const timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(maximumTime))
 const conversationId = v.pipe(v.string(), v.minLength(1), v.maxLength(512), v.check(value => !!value.trim()))
+
+// Both due scans and list reads decode every selected row. Reuse only the
+// runtime's acceptance of an exact zone name, never a plan or a UTC offset.
+const validatedTimeZones = new Set<string>()
+function isValidTimeZone(value: string): boolean {
+  if (value !== value.trim() || /^[+-]/.test(value)) return false
+  if (validatedTimeZones.has(value)) return true
+  try { new Intl.DateTimeFormat('en', { timeZone: value }) } catch { return false }
+  if (validatedTimeZones.size >= MAX_AGENT_TASK_EXECUTION_PLANS) validatedTimeZones.clear()
+  validatedTimeZones.add(value)
+  return true
+}
+
 const inputSchema = v.strictObject({
   id: identifier, agentId: identifier, agentRevision: revision, conversationId,
   text: v.pipe(v.string(), v.minLength(1), v.maxLength(32_000), v.check(value => !!value.trim())),
   firstDueAt: timestamp, repeat: v.picklist(['once', 'daily', 'weekly']),
-  timeZone: v.pipe(v.string(), v.minLength(1), v.maxLength(128), v.check(value => {
-    if (value !== value.trim() || /^[+-]/.test(value)) return false
-    try { new Intl.DateTimeFormat('en', { timeZone: value }); return true } catch { return false }
-  })),
+  timeZone: v.pipe(v.string(), v.minLength(1), v.maxLength(128), v.check(isValidTimeZone)),
   analysisOnly: v.boolean(), enabled: v.boolean(),
 })
 const rowSchema = v.object({

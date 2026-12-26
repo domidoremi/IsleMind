@@ -489,6 +489,28 @@ test('an enabled repeating plan with a missing cursor is a persistence error, no
   } finally { f.dispose() }
 })
 
+test('consumed plans share time zone validation without hiding a damaged row on the next refresh', async () => {
+  const f = fixture(), original = Intl.DateTimeFormat
+  const formatter = jest.spyOn(Intl, 'DateTimeFormat').mockImplementation((locales, options) => new original(locales, options))
+  try {
+    const timeZone = 'Europe/Helsinki', store = await f.store()
+    for (let index = 0; index < 12; index += 1) {
+      const plan = { ...input, id: `completed-${index}`, timeZone }
+      await f.database.run(`INSERT INTO agent_task_execution_plans (id, revision, inputJson, enabled, nextDueAt, conversationId)
+        VALUES (?, 1, ?, 1, NULL, ?)`, [plan.id, JSON.stringify(plan), plan.conversationId])
+    }
+    expect(await store.claimDue({ now: firstDueAt, limit: 1 })).toEqual([])
+    expect(await store.readNextWakeAt({ now: firstDueAt })).toBeNull()
+    expect(await f.plans.list({ conversationId: input.conversationId })).toHaveLength(12)
+    expect(formatter.mock.calls.filter(([, options]) => options?.timeZone === timeZone).length).toBeLessThanOrEqual(1)
+
+    const damaged = { ...input, id: 'completed-7', timeZone: 'Invalid/Helsinki' }
+    await f.database.run('UPDATE agent_task_execution_plans SET inputJson = ? WHERE id = ?', [JSON.stringify(damaged), damaged.id])
+    await expect(store.claimDue({ now: firstDueAt, limit: 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+    await expect(store.readNextWakeAt({ now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+  } finally { formatter.mockRestore(); f.dispose() }
+})
+
 test('null-cursor inspection accepts 100 legitimately consumed once plans and rejects an overfull collection', async () => {
   const f = fixture()
   try {
