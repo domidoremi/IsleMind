@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.388.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.389.md)
 
 ### What’s new in the source
 
+- At the 24-draft limit, drafts from deleted conversations no longer cause a new draft to displace an unsent one.
+- You can clear conversations listed in history without opening them first and retry if clearing fails.
+- After you reschedule a task, the task list shows the latest plan’s result first, even if you moved the task to an earlier time.
 - If you stop regenerating a reply and then switch answers or delete the original, the conversation now reopens with your latest selection.
 - An earlier request no longer overwrites changes you make to the model, knowledge sources or output limit after stopping a reply.
-- A successful knowledge index rebuild in Settings is no longer reported as failed because of a second cache cleanup.
-- When the assistant reads selected knowledge documents, cancelling the current operation stops the read. Cancelling an earlier tool list request no longer interrupts it.
-- If you cancel leaving in another document, new edits in the editor you return to are saved for recovery again. Returning alone won’t restore a discarded draft.
 
 ## Documentation
 

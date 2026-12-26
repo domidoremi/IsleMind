@@ -17,19 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.388",
-  "sourceAndroidVersionCode": 513,
-  "includedThroughCommit": "9dc015ca85995d400adacb0831931fc9a8764416",
+  "sourceVersion": "1.1.389",
+  "sourceAndroidVersionCode": 514,
+  "includedThroughCommit": "5f6f9c9f1a50f5fea6b908b790f5361a0c4be2fa",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.387",
-    "previousVersionCommit": "4721770d23e552c23f7191cf26c1bf13bc56c2a1",
-    "previousIncludedThroughCommit": "3be0ca2b0f7d8361ccebfad97260fade28af47db",
+    "previousVersion": "1.1.388",
+    "previousVersionCommit": "9772edb2d3e43ac81d1ae4f78ffd4116ed565307",
+    "previousIncludedThroughCommit": "9dc015ca85995d400adacb0831931fc9a8764416",
     "verifiedLatestPushes": [
-      "99a6d6dc8a7dcd611f97e4cd8259f2c4ef5ac942",
-      "9dc015ca85995d400adacb0831931fc9a8764416"
+      "f9ddfb2acbb31fb4b35b09451a58d2055c7a29df",
+      "53125c3193a74be60ac06901c086d0dba8e3bc80",
+      "a52f48d8548458b7ed816006d9e254922f3027d2",
+      "19394b52b45050f461e17d6a2bc6cc5fb1a1c327",
+      "f421a2871538b8819364300500ec98299ed1ea08",
+      "5f6f9c9f1a50f5fea6b908b790f5361a0c4be2fa"
     ],
-    "checkpointReason": "停止重新生成后，迟到的请求准备结果可能覆盖答案选择、模型与参数，甚至导致删除原答案后保存失败。宿主 SQLite 修前复现四项失败，修后保留新选择和用户偏好，未改偏好仍保存模型参数校正。会话相关 Jest 122 项、流式与容量等另 59 项、Bun SQLite 114 项、类型和架构兼容检查通过；同期一次性计划回执等离线验收 156 项通过。旧离线回复启动脚本在原基线也因缺少原生音频环境及模拟请求参数而未通过，真机和真实供应商还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "草稿满额时，已删除会话的旧记录会挤掉仍可恢复的未发内容；单页历史尚未打开时也可能无法清空或在失败后重试。修前复现三条 SQLite 草稿丢失路径和清空按钮不可用，修后验证了同 ID 恢复、旧格式、跨页签、查询失败与写入并发。草稿与历史 Jest 787 项、宿主 SQLite 101 项、类型、架构及兼容检查通过。同步验证定时任务改期后的回执排序与迁移、重置（Jest 148 项、Bun SQLite 146 项），离线生命周期及可用性 165 项、暖启动采样契约 11 项通过。真机、实际跨浏览器页签和后台调度还没验证。仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-27",
