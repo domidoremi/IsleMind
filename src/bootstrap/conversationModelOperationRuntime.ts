@@ -22,6 +22,7 @@ import {
   parseModelOperationProposal,
   stableIdentityHash,
   stableIdentityDigest,
+  stableIdentityString,
   validateToolInputSchema,
   createModelOperationCatalogSnapshot,
   formatTaggedModelOperationPrompt,
@@ -278,7 +279,26 @@ export async function createConversationModelOperationSession(
       },
     })),
   })
+  function declaredCatalog(declared: ReadonlySet<string>) {
+    return createFrozenModelOperationCatalog({
+      revision: frozenCatalog.revision,
+      entries: frozenCatalog.entries.map(entry => ({ ...entry, available: entry.available && declared.has(entry.operationId) })),
+    })
+  }
   function turnCatalog(request: ChatRequest) {
+    // A resumed Agent may have a broader session than the original read-only
+    // run. Keep only unchanged direct declarations, ignoring Harness-only tools.
+    if (scope && !requestUsesDiscovery(request)) {
+      const definitions = request.toolDefinitions ?? []
+      const declared = new Set<string>()
+      if (new Set(definitions.map(tool => tool.operationId)).size === definitions.length) {
+        for (const tool of definitions) {
+          const expected = definitionById.get(tool.operationId)
+          if (expected && stableIdentityString(expected) === stableIdentityString(tool)) declared.add(tool.operationId)
+        }
+      }
+      return declaredCatalog(declared)
+    }
     if (requestMatchesFullDeclarations(request) || !usesDiscovery && !requestUsesDiscovery(request)) return createFrozenModelOperationCatalog({
       revision: frozenCatalog.revision,
       entries: frozenCatalog.entries.filter(entry => entry.operationId !== MODEL_OPERATION_DISCOVERY_ID),
@@ -287,11 +307,7 @@ export async function createConversationModelOperationSession(
     // the exact frozen definitions and revision. It cannot supply a new schema.
     const publication = requestPublication(request)
     const valid = publication !== undefined && request.systemPrompt?.endsWith(declarationPlan(request).prompt)
-    const declared = new Set(valid ? [MODEL_OPERATION_DISCOVERY_ID, ...publication] : [])
-    return createFrozenModelOperationCatalog({
-      revision: frozenCatalog.revision,
-      entries: frozenCatalog.entries.map(entry => ({ ...entry, available: entry.available && declared.has(entry.operationId) })),
-    })
+    return declaredCatalog(new Set(valid ? [MODEL_OPERATION_DISCOVERY_ID, ...publication] : []))
   }
   const limits = snapshotPlainData(resolveWorkflowRunLimitsFromSettings(input.settings))
   const permissionCeiling = resolvePermissionCeiling(limits)

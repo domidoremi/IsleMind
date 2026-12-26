@@ -9,6 +9,7 @@ import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRun
 import { createAgentTaskScheduler, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
   type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ModelOperationDescriptor } from '@/modules/integrations'
+import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { DEFAULT_PROVIDER_CAPABILITIES, type ProviderGateway } from '@/modules/providers'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
@@ -60,6 +61,7 @@ jest.mock('./applicationAssistantRuntime', () => ({
   // Same application binding shape: one real Harness, only a per-call gateway.
   bindAssistantRuntimeGateway: (gateway: ProviderGateway) => ({ ...mockRuntime,
     start: (input: Parameters<AssistantRuntime['start']>[0]) => mockRuntime.start({ ...input, providerGateway: gateway }),
+    resume: (input: Parameters<AssistantRuntime['resume']>[0]) => mockRuntime.resume({ ...input, providerGateway: gateway }),
     approve: (input: Parameters<AssistantRuntime['approve']>[0]) => mockRuntime.approve({ ...input, providerGateway: gateway }) }),
 }))
 jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {
@@ -643,19 +645,26 @@ test.each([
 // Recreate the production operation session for start and approval, including
 // the frozen Agent scope, pending identity and confirmation lifetime. Only the
 // catalog and the final operation are synthetic; nothing reaches a device.
-function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>) {
+function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, includeRead = false) {
   const operation: ModelOperationDescriptor = {
     id: 'sample-note', name: 'Synthetic note', description: 'Acknowledge a synthetic note',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, permission: 'read-write',
     requiresConfirmation: true, capabilityScopes: ['source:builtin', 'permission:read-write'],
     executor: { kind: 'builtin', id: 'sample-note' }, availability: { status: 'available' },
   }
-  const catalog = createModelOperationCatalogSnapshot([operation])
+  const operations = [operation]
+  if (includeRead) {
+    const { id, name, description, inputSchema } = KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST
+    operations.push({ id, name, description, inputSchema, permission: 'read-only', requiresConfirmation: false,
+      capabilityScopes: ['source:rag', 'permission:read-only'], executor: { kind: 'rag', id }, availability: { status: 'available' } })
+    mockDefinition.knowledgeIds = ['integration-source']
+  }
+  const catalog = createModelOperationCatalogSnapshot(operations)
   if (!catalog.ok) throw new Error(catalog.message)
   const tagged = formatTaggedModelOperationPrompt(catalog.snapshot)
   if (!tagged.ok) throw new Error(tagged.message)
   mockDefinition.modelBinding.actionCapability = 'native_tool_calling'
-  mockDefinition.allowedToolIds = [operation.id]
+  mockDefinition.allowedToolIds = operations.map(item => item.id)
   const execute = jest.fn<ConversationModelOperationSessionDependencies['executeExternal']>().mockResolvedValue({
     summary: 'Confirmed', observation: { ok: true, status: 'done', output: 'Confirmed', blocks: [],
       diagnostic: { id: 'note', type: 'tool', title: 'Synthetic note', status: 'done' } },
@@ -666,7 +675,7 @@ function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>) {
     settings: { ...input.settings, agentWorkflowAllowReadWriteTools: true },
   }, {
     createCatalog: async () => ({ ok: true, catalog: { snapshot: catalog.snapshot, taggedPrompt: tagged.prompt,
-      manifests: [{ ...operation, enabled: true, source: 'builtin' }] } }),
+      manifests: operations.map(item => ({ ...item, enabled: true, source: item.executor.kind === 'rag' ? 'rag' : 'builtin' })) } }),
     executeExternal: execute, executeInternal: async () => { throw new Error('Unexpected internal operation') },
     declinePendingTask: async () => ({ ok: true }), now: f.now,
     createRagRuntime: async () => ({ buildContextPack: async () => { throw new Error('Unexpected retrieval') } }),
@@ -682,6 +691,57 @@ function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>) {
   })
   return execute
 }
+
+test.each([true, false])('manual resume after restart keeps original scheduled declarations (analysisOnly: %s)', async analysisOnly => {
+  const f = await fixture('succeeded', false, 'once', { analysisOnly })
+  try {
+    // Capture the in-flight provider checkpoint before any operation selection.
+    const initialStream = f.stream.getMockImplementation()
+    if (!initialStream) throw new Error('Missing initial provider stream')
+    f.stream.mockImplementationOnce(initialStream)
+    const execute = bindConfirmationOperation(f, true)
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
+    await f.entered.promise
+    const [claim] = await f.claims(), runId = asAssistantRunId(claim.runId)
+    const original = f.stream.mock.calls[0][0]
+    expect(original.toolDefinitions?.map(tool => tool.operationId)).toEqual(analysisOnly
+      ? [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id] : [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id, 'sample-note'])
+    // The synthetic provider knows the name from the complete unscoped catalog.
+    const binding = jest.mocked(createConversationModelOperationSession).mock.results[0]
+    if (binding.type !== 'return') throw new Error('Missing initial session')
+    const note = (await binding.value)?.prepareRequest(original).toolDefinitions?.find(tool => tool.operationId === 'sample-note')
+    if (!note) throw new Error('Missing synthetic note declaration')
+    await f.reopen('running-checkpoint')
+    expect(await mockRuntime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ id: runId, status: 'paused' }] })
+    await f.plans().save({ ...plan, firstDueAt: dueAt + 60_000, analysisOnly: !analysisOnly }, 1, { now: dueAt })
+    const restarted = await f.coordinator('integration-manual-resume')
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0 })
+    expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    const settled = deferred<AssistantRun>()
+    const unsubscribe = mockRuntime.subscribe(({ run }) => {
+      if (run.id === runId && ['succeeded', 'failed', 'awaiting-confirmation'].includes(run.status)) settled.resolve(run)
+    })
+    f.stream.mockImplementationOnce(async function* () {
+      yield { type: 'tool-call', toolCallId: 'synthetic-note', toolName: note.name, arguments: {} }
+    })
+    jest.mocked(assistantExecutionHost.prepareUserResume).mockImplementationOnce(() => {})
+    await agentTaskRuntime.resume(runId)
+    const result = await settled.promise
+    unsubscribe()
+    expect(f.stream.mock.calls[1][0].toolDefinitions).toEqual(original.toolDefinitions)
+    expect(result.status).toBe(analysisOnly ? 'succeeded' : 'awaiting-confirmation')
+    if (analysisOnly) {
+      expect(f.stream.mock.calls[2][0].toolDefinitions).toEqual(original.toolDefinitions)
+      const receipt = f.stream.mock.calls[2][0].messages.find(message => message.role === 'tool')
+      expect(JSON.parse(receipt?.text ?? 'null')).toMatchObject({ status: 'rejected', operationId: 'sample-note' })
+    } else expect(result.pendingModelOperation?.operationId).toBe('sample-note')
+    expect(execute).not.toHaveBeenCalled()
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect(await f.claims()).toEqual([{ ...claim, state: result.status }])
+    expect(f.start).toHaveBeenCalledTimes(1)
+  } finally { await f.dispose() }
+}, 10_000)
 
 test.each([
   { repeat: 'once', expired: false }, { repeat: 'daily', expired: false },
