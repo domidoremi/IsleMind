@@ -12,7 +12,7 @@ import {
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import type { McpServerConfig } from '@/types/mcpContracts'
 import { APPLICATION_DATA_STORAGE_KEYS } from './applicationDataRecords'
-import { listMcpServers, mcpClient } from './mcpCatalog'
+import { clearMcpServerRecords, listMcpServers, mcpClient, refreshMcpManifest, upsertMcpServer } from './mcpCatalog'
 import { settingsStorePersistence } from './settingsStorePersistence'
 
 jest.mock('expo-router', () => ({
@@ -139,6 +139,26 @@ async function creationEditor(screen: ManagementScreen) {
   await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'New MCP')
   await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://new-fixture.invalid/mcp')
 }
+
+it('does not start discovery from a pre-clear storage read after reinstalling the same MCP configuration', async () => {
+  const original = { ...normalizedSavedServer, enabled: true }
+  const snapshot = JSON.stringify([original])
+  records.set(mcpKey, snapshot)
+  let finishRead!: (raw: string) => void
+  const delayedRead = new Promise<string>(resolve => { finishRead = resolve })
+  jest.mocked(AsyncStorage.getItem).mockClear().mockReturnValueOnce(delayedRead)
+  const refreshing = refreshMcpManifest(original)
+  expect(AsyncStorage.getItem).toHaveBeenCalledWith(mcpKey)
+  await clearMcpServerRecords()
+  expect(records.has(mcpKey)).toBe(false)
+  await upsertMcpServer({ ...original, createdAt: 30, updatedAt: 30 }, { expectedServer: null })
+  const restored = records.get(mcpKey)
+  finishRead(snapshot)
+  await expect(refreshing).rejects.toMatchObject({ name: 'McpCatalogConflictError', serverId: original.id })
+  expect(mcpClient.discover).not.toHaveBeenCalled()
+  expect(records.get(mcpKey)).toBe(restored)
+  expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1)
+})
 
 it.each([
   ['future envelope', JSON.stringify({ schema: 'islemind.mcp.future.v2', servers: [savedServer] })],

@@ -23,6 +23,7 @@ function fixture(initial = [server()]) {
   }))
   const invalidate = jest.fn()
   const reconcile = jest.fn()
+  const logOperation = jest.fn(async () => {})
   const catalog = createMcpCatalogPolicy({
     builtinServerId: 'builtin',
     loadServers: async () => saved,
@@ -34,10 +35,10 @@ function fixture(initial = [server()]) {
     normalizeServerUrl: value => value.url,
     isAllowedServerUrl: value => value.id === 'builtin' || value.url.startsWith('https://'),
     explicitHttpOnlyErrorText: () => 'HTTP transport required',
-    logOperation: async () => {},
+    logOperation,
     now: () => 100,
   })
-  return { catalog, write, clearRecord, discover, invalidate, reconcile, saved: () => saved }
+  return { catalog, write, clearRecord, discover, invalidate, reconcile, logOperation, saved: () => saved }
 }
 
 it('does not delete stored configuration when an explicit refresh rejects its endpoint', async () => {
@@ -146,6 +147,59 @@ it('does not restore a cleared catalog when an earlier manifest discovery comple
   expect(f.write).not.toHaveBeenCalled()
   expect(f.invalidate).not.toHaveBeenCalled()
   expect(f.reconcile.mock.calls).toEqual([[[]]])
+})
+
+it.each(['clear', 'remove', 'replace'] as const)(
+  'rejects a stale manifest queued behind %s and an identical reinstall, but permits a fresh refresh',
+  async deletion => {
+    const f = fixture()
+    const entered = deferred<void>(), release = deferred<void>()
+    f.discover.mockImplementationOnce(async () => {
+      entered.resolve()
+      await release.promise
+      if (deletion === 'remove') throw new Error('old server failed')
+      return { tools: [{ name: 'stale' }], resources: [], prompts: [] }
+    })
+    const refreshing = f.catalog.refreshManifest(server())
+    await entered.promise
+    const deleting = deletion === 'clear' ? f.catalog.clearServers(f.clearRecord)
+      : deletion === 'remove' ? f.catalog.removeServer('remote') : f.catalog.saveServers([])
+    const installing = f.catalog.upsertServer(server(), { expectedServer: null })
+    release.resolve()
+    await expect(refreshing).rejects.toMatchObject({ name: 'McpCatalogConflictError', serverId: 'remote' })
+    await deleting
+    const replacement = await installing
+    expect(f.saved()).toEqual([replacement])
+    expect(f.write).toHaveBeenCalledTimes(deletion === 'clear' ? 1 : 2)
+    expect(f.logOperation).not.toHaveBeenCalled()
+    await expect(f.catalog.refreshManifest(replacement)).resolves.toMatchObject({ status: 'connected', tools: [] })
+  },
+)
+
+it('does not return a stale connected status after the committed manifest was cleared during logging', async () => {
+  const f = fixture()
+  const logging = deferred<void>(), release = deferred<void>()
+  f.logOperation.mockImplementationOnce(() => { logging.resolve(); return release.promise })
+  const refreshing = f.catalog.refreshManifest(server())
+  await logging.promise
+  expect(f.saved()[0].status).toBe('connected')
+  await f.catalog.clearServers(f.clearRecord)
+  release.resolve()
+  await expect(refreshing).rejects.toMatchObject({ name: 'McpCatalogConflictError', serverId: 'remote' })
+  expect(f.saved()).toEqual([])
+})
+
+it('keeps a refresh usable across removal of a different server', async () => {
+  const f = fixture([server(), server('other')])
+  const entered = deferred<void>(), discovery = deferred<McpCatalogDiscovery>()
+  f.discover.mockImplementationOnce(() => { entered.resolve(); return discovery.promise })
+  const refreshing = f.catalog.refreshManifest(server())
+  await entered.promise
+  await f.catalog.removeServer('other')
+  discovery.resolve({ tools: [], resources: [], prompts: [] })
+  const refreshed = await refreshing
+  expect(refreshed.status).toBe('connected')
+  expect(f.saved()).toEqual([refreshed])
 })
 
 it.each(['endpoint', 'approval', 'deleted'] as const)(
