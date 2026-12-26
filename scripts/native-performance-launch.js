@@ -48,10 +48,18 @@ function checkCold(raw) {
   return { ...cold, display }
 }
 
+function checkFirstWarmArm({ armed, sampleId }) {
+  // The command count excludes unmeasured resumes. Only the initial AppState
+  // snapshot may precede foreground activation without interrupting this launch.
+  assert(armed.commandId === 'warm-' + sampleId + '-1'
+    && armed.lifecycle.every(({ state }, index) => state === 'active' || (index === 0 && (state === null || state === 'background'))),
+  'Expected the first warm start since cold start')
+}
+
 function checkWarm(raw, cold) {
   const { sample } = validateWarmObservation(raw.warm, { history: raw.history, usage: raw.usage,
     startupReference: cold.startupReference, activityStart: cold.activityStart })
-  assert.equal(raw.warm.armed.commandId, 'warm-' + sample.sampleId + '-1', 'Expected the first warm start since cold start')
+  checkFirstWarmArm(raw.warm)
   assert.deepEqual(raw.warm.receipt.presented.display, cold.display, 'Warm start display changed')
   return sample
 }
@@ -105,7 +113,11 @@ async function collectPerformanceLaunch({ runId, history, usage, identity, shell
   const status = readStatus()
   assert(status?.runId === runId && status.processStartUptimeMs === cold.startupReference.processStartUptimeMs,
     'Expected current foreground launch before arming warm start')
-  await collectWarmStartup({ status, shell, command, waitForWarmStartup, prompt, history, usage, record: save('warm') })
+  await collectWarmStartup({ status, shell, command, waitForWarmStartup, history, usage, record: save('warm'),
+    prompt(detail) {
+      checkFirstWarmArm(raw.warm)
+      prompt(detail)
+    } })
   const warm = checkWarm(raw, cold)
   function checkProcess() {
     assert.equal(shell('pidof ' + profile.package), String(cold.startupReference.pid), 'Offline process changed between observations')

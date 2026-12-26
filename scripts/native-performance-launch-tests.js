@@ -142,6 +142,35 @@ test('one cold process produces four ordered measurements with no fixture writes
   assert.deepEqual(result, raw)
 })
 
+test('pairing allows initial AppState hydration but not an earlier unmeasured resume', async () => {
+  for (const initial of [null, 'background', 'active']) {
+    const raw = await host().collect()
+    const { armed, receipt } = raw.warm
+    const first = { ...armed.lifecycle[0], state: initial }
+    armed.lifecycle.unshift(first)
+    receipt.lifecycle.unshift(first)
+    assert.doesNotThrow(() => validatePerformanceLaunch(raw))
+
+    armed.lifecycle = structuredClone(receipt.lifecycle)
+    receipt.lifecycle.push(...receipt.lifecycle.slice(-2))
+    assert.throws(() => validatePerformanceLaunch(raw), /first warm start/)
+  }
+})
+
+test('an interrupted launch stops paired collection before prompting for another resume', async () => {
+  const h = host()
+  await assert.rejects(h.collect({ command(name, args) {
+    const reply = h.options.command(name, args)
+    if (name === 'warm-start-arm') {
+      const [active] = reply.lifecycle
+      reply.lifecycle.push({ ...active, state: 'inactive' }, active)
+    }
+    return reply
+  }, prompt() { assert.fail('Unexpected foreground prompt') } }), /first warm start/)
+  assert.equal(h.commands.at(-1), 'warm-start-arm')
+  assert.equal(h.records.at(-1).warm.armed.lifecycle.length, 3)
+})
+
 test('refuse the wrong APK, missing build revision or partial fixture before launching anything', async () => {
   for (const override of [{ productionRelease: true }, { apkSha256: '0'.repeat(64) }, { profile: 'network' }]) {
     assert.throws(() => performanceIdentity({ ...build, ...override }, apk, env))
