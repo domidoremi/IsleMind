@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.377",
-  "sourceAndroidVersionCode": 502,
-  "includedThroughCommit": "0370684f941f5c4bd49716956c114cbda51970aa",
+  "sourceVersion": "1.1.378",
+  "sourceAndroidVersionCode": 503,
+  "includedThroughCommit": "8d905eb0e75476b14d7ae9add7efaeea05d2d8bd",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.376",
-    "previousVersionCommit": "840559f586071cea81eeb29c8fce016b227e5b5f",
-    "previousIncludedThroughCommit": "d5ddd8d6c9c82dc247b89ee8ce5c50cd04498028",
+    "previousVersion": "1.1.377",
+    "previousVersionCommit": "7371b19fb5a2e49528dc5961513e8f43c7d93993",
+    "previousIncludedThroughCommit": "0370684f941f5c4bd49716956c114cbda51970aa",
     "verifiedLatestPushes": [
-      "7467af93a56a5e557c10ef5f87b0ef7d99b6e2cb",
-      "0370684f941f5c4bd49716956c114cbda51970aa"
+      "070d5354e4a352424a6c5cd5a353ec4eb7afca65",
+      "8d905eb0e75476b14d7ae9add7efaeea05d2d8bd"
     ],
-    "checkpointReason": "历史搜索在输入和回车连续到达时可能清掉新词、忽略新提交或打开旧会话。已用同一次事件批处理复现，在最新词的排序完成前保留提交，离开、改词或搜索上下文变化时仍会取消。搜索组件、匹配排序、调度、输入焦点、移动布局、体验兼容、类型与架构检查通过；同期字体回退采样的宿主回归通过。真机输入法、浏览器键盘时序和原生启动采样还没验证。"
+    "checkpointReason": "智能体定义导出现在按公共下载回执区分保存与分享，Android 确认前说明取消分享不会移除已保存副本，浏览器仅提示下载请求。管理层、设置页、Expo/Web 文件适配器等 158 项回归、三语插值、类型、布局和架构检查通过，同期原生性能采样脚本 152 项宿主检查通过；真机下载、系统分享、浏览器实际落盘及读屏还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-26",

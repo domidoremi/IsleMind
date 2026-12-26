@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.377.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.378.md)
 
 ### What’s new in the source
 
+- Before exporting an agent definition on Android, you’ll see that canceling sharing leaves any copy saved in Downloads. The result now tells you whether the save was confirmed and where to find the file if sharing fails.
 - Pressing Enter immediately after typing or changing a history search now waits for the new results and opens the matching conversation and message, without clearing your input or opening an old result.
 - If the workspace review list lacks room for a turn’s changes, you’ll see that they weren’t saved. Older drafts stay on the list.
 - If approval would exceed the limit for characters, lore entries, memories or scenes, the whole change set stays pending and existing content is preserved.
 - When you move the clock forward with the app in the foreground, tasks that are now due no longer wait for the original countdown to finish.
-- If scheduled tasks fail to load, returning to the app retries loading. If clearing data failed, returning won’t run leftover tasks.
 
 ## Documentation
 
