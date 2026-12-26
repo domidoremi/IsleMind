@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "android-partial-failure-recovery",
+  "createdAtMs": 1798255410641,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/tasks/application/workflowFailurePolicy.ts",
+    "src/modules/tasks/application/workflowCompletionPolicy.ts",
+    "src/bootstrap/taskBoundToolEffects.test.ts",
+    "scripts/agent-workflow-compatibility-tests.js"
+  ],
+  "texts": {
+    "en": "When an Android file batch fails after making changes, the workflow keeps the completed count and failed item and asks you to check the task ledger and files before taking further action.",
+    "zh-CN": "Android 文件批处理已产生改动后失败时，工作流会保留已完成数量和失败项，提示先核对任务回执与文件，不要整批重试。",
+    "ja": "Android のファイル一括操作で一部の変更後に失敗した場合、完了件数と失敗した項目を残し、一括で再実行せずにタスクの記録とファイルを確認するよう案内します。"
+  }
+}

@@ -1,5 +1,11 @@
-import { asAssistantRunId, asContextSnapshotId, asTaskId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
-import { createModelOperationAuthorizationPolicy, createTaskRuntime, type Task, type TaskJournalEntry, type TaskPersistence } from '@/modules/tasks'
+import { asAssistantRunId, asContextSnapshotId, asTaskId, CHAT_REQUEST_SCHEMA, projectProcessTrace, redactSensitiveText, type ChatRequest, type ProcessTrace } from '@/core'
+import { createModelOperationAuthorizationPolicy, createTaskRuntime, createWorkflowRuntime, createWorkflowStepExecutor,
+  DEFAULT_WORKFLOW_RUN_LIMITS, type Task, type TaskJournalEntry, type TaskPersistence, type WorkflowCompletionRun } from '@/modules/tasks'
+import { buildConversationChatWorkflowAssistantMessagePatch } from '@/modules/conversations'
+import { getWorkflowContinuationActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
+import { completeWorkflowRun } from './workflowCompletion'
+import { formatWorkflowToolFailureDetails } from './workflowFailure'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, WORK_ARTIFACT_TOOL_MANIFEST, type ConversationToolCatalogManifest, type ExternalToolExecutionResult } from '@/modules/integrations'
 import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { createAgentDefinition, createAssistantRuntime, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantRun } from '@/modules/assistant-runtime'
@@ -496,6 +502,77 @@ test.each(['tool', 'arguments', 'run', 'confirmation', 'permission', 'changed-du
 // confirmations, Tasks, Android service and native-port parser run together;
 // these are not ART/SAF, SQLite or production-app execution claims.
 const nativeFiles = { fileOperationVersion: 1, executeFileOperation: jest.fn(), cancelFileOperation: jest.fn(async () => true) }
+test.each(['apply', 'undo', 'partial first copy'] as const)(
+  'partial Android failure keeps the ledger check in the workflow, chat and continuation: %s', async scenario => {
+    const previousOS = Platform.OS
+    const previousNativeFiles = NativeModules.AndroidDeviceTools
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true })
+    NativeModules.AndroidDeviceTools = nativeFiles
+    try {
+      const firstFailed = scenario === 'partial first copy'
+      const undo = scenario === 'undo'
+      const manifest = listAndroidDeviceToolManifests().find(item => item.id === (undo ? 'android:files.undo_operations' : 'android:files.apply_operations'))
+      if (!manifest) throw new Error('Missing Android file tool')
+      const root = 'content://fixture/tree/root'
+      const operations = [1, 2, 3].map(i => ({ id: 'op-' + i, action: firstFailed ? 'copy' : 'move',
+        sourceUri: root + '/document/item-' + i, sourceParentUri: root, targetParentUri: root + '/document/archive',
+        targetName: 'file-' + i, requiresUserConfirmation: true, createdAt: 1 }))
+      nativeFiles.executeFileOperation.mockReset().mockImplementation(async (requestId, action, input) => {
+        const targetUri = root + '/document/archive/' + input.targetName
+        if (firstFailed || input.targetName === 'file-2') return { requestId, action, status: 'failed', reason: 'io_error',
+          effect: firstFailed ? 'partial' : 'none', bytesCopied: firstFailed ? 42 : 0 }
+        return { requestId, action, status: 'succeeded', effect: 'applied', bytesCopied: 0, targetUri,
+          data: { ok: true, status: 'done', targetUri } }
+      })
+      const persistence = createStore()
+      let now = 1
+      const clock = { now: () => ++now }
+      const unavailable = async () => { throw new Error('unexpected transport') }
+      const runtime = createTaskBoundToolRuntime({
+        createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence, policyEvaluator, clock, ids: { next: () => 'partial-files' } }),
+        listToolManifests: async () => [manifest], executeAndroidTool: executeAndroidDeviceTool,
+        executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+      })
+      const executeStep = createWorkflowStepExecutor({ clock, projectTrace: projectProcessTrace, redactText: redactSensitiveText,
+        executeTool: async ({ stepId, request, options }) => (await runtime.executeExternal({ stepId, request,
+          options: { userConfirmed: options.userConfirmed, intentVisible: options.intentVisible } })).observation,
+      })
+      const step = await executeStep({ id: 'files', title: 'Files', userConfirmed: true, intentVisible: true,
+        toolRequest: { toolId: manifest.id, name: manifest.name, source: 'android', arguments: undo ? { undoOperations: operations } : { operations } } })
+      expect(step.observation).toMatchObject({ errorCode: 'execution_failed', output: expect.stringContaining('Durable local effects'),
+        diagnostic: { metadata: { taskStatus: 'failed', partialFailure: true, applied: firstFailed ? 0 : 1 } } })
+      const details = formatWorkflowToolFailureDetails(step)
+      expect(details).toContain('Applied before failure: ' + (firstFailed ? 0 : 1))
+      expect(details).toContain('Failed operation: ' + (firstFailed ? 'op-1' : 'op-2'))
+      expect(details).toContain('Durable local effects')
+      if (undo) expect(details).not.toContain('Undo operations available:')
+      const run: WorkflowCompletionRun<ProcessTrace> = { id: 'files-run', startedAt: 1, status: 'running', steps: [step], traces: step.trace }
+      for (const outputCharLimit of [4800, 512]) {
+        const completed = completeWorkflowRun({ run, runtime: createWorkflowRuntime({ ...run, goal: 'Move files' }),
+          status: 'error', failureCode: 'execution_failed', finalOutput: details, limits: { ...DEFAULT_WORKFLOW_RUN_LIMITS, outputCharLimit } })
+        const patch = buildConversationChatWorkflowAssistantMessagePatch({ handled: true, status: 'error', failureCode: 'execution_failed',
+          content: completed.run.finalOutput ?? '', traces: [...completed.run.traces] })
+        expect(patch.content.length).toBeLessThanOrEqual(outputCharLimit)
+        const visible = readVisibleChatMessageText({ role: 'assistant', ...patch }, key => key.endsWith('error.default') ? 'Request failed' : key)
+        expect(visible).toContain('Applied before failure: ' + (firstFailed ? 0 : 1))
+        const continuation = getWorkflowContinuationActionFromMessage(patch)
+        if (continuation?.reason !== 'failed') throw new Error('Expected a failed workflow continuation')
+        expect(patch.content.match(/Next step:/g)).toHaveLength(1)
+        for (const text of [visible, continuation.suggestedUserPrompt]) {
+          expect(text).toContain('Tasks ledger')
+          expect(text).toContain('Do not rerun the batch')
+          expect(text).not.toContain('retry only the failed workflow path')
+        }
+      }
+      expect(nativeFiles.executeFileOperation).toHaveBeenCalledTimes(firstFailed ? 1 : 2)
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: previousOS, configurable: true })
+      if (previousNativeFiles === undefined) delete NativeModules.AndroidDeviceTools
+      else NativeModules.AndroidDeviceTools = previousNativeFiles
+    }
+  },
+)
+
 test.each(['success', 'declined', 'expired', 'failed', 'cancelled', 'conflict', 'invalid-receipt', 'pause-resume'] as const)(
   'Harness → authorization → Tasks → Android port → receipts: %s (host)', async scenario => {
     const previousOS = Platform.OS

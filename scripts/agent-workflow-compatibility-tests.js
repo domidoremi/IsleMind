@@ -2312,6 +2312,37 @@ function assertWorkflowFailurePolicy() {
   assert.deepEqual(policy.formatAndroidPartialFailureRecovery('{malformed'), [])
   assert.deepEqual(policy.formatAndroidPartialFailureRecovery('[]'), [])
 
+  const undoFailure = Object.freeze({
+    source: 'android', toolId: 'android:files.undo_operations', mode: 'undo', partialFailure: true,
+    applied: 1, skipped: -1, failureCount: 0.5, failedOperationId: 'failed-sk-secret-value',
+    undoOperations: [{ id: 'legacy-redo' }], nextStep: 'Repeat all operations.',
+  })
+  const fileDetails = (metadata, request) => policy.formatToolFailureDetails({
+    toolRequest: request,
+    observation: { output: 'Task execution failed.', diagnostic: { metadata } },
+  })
+  for (const text of [fileDetails(undoFailure), policy.formatAndroidPartialFailureRecovery(JSON.stringify(undoFailure)).join('\n')]) {
+    assert.match(text, /Failed operation: failed-\[redacted\]/)
+    assert.match(text, /Next step: .*Tasks ledger.*Do not rerun the batch/)
+    assert.doesNotMatch(text, /Repeat all|Undo operations available|Skipped operations:|Failed operations:/)
+  }
+  for (const change of [{ source: 'builtin' }, { toolId: 'android:files.scan' }, { mode: 'apply' }, { partialFailure: false }]) {
+    assert.doesNotMatch(fileDetails({ ...undoFailure, ...change }), /partial file operation failure/)
+  }
+  assert.doesNotMatch(fileDetails(undoFailure, { source: 'mcp' }), /partial file operation failure/)
+  assert.doesNotMatch(fileDetails(undoFailure, { toolId: 'android:files.apply_operations' }), /partial file operation failure/)
+  assert.doesNotMatch(fileDetails(undoFailure, { name: 'android.files.apply_operations' }), /partial file operation failure/)
+  assert.doesNotMatch(policy.formatToolFailureDetails({ toolRequest: { source: 'builtin' }, observation: { output: partialDetail } }), /Android partial file operation failure/)
+  const legacyDetails = toolRequest => policy.formatToolFailureDetails({ toolRequest, observation: { output: partialDetail } })
+  for (const identity of [{ name: 'android.files.undo_operations' }, { toolId: 'android:files.undo_operations' }]) {
+    const text = legacyDetails(identity)
+    assert.match(text, /Next step: .*Do not rerun the batch/)
+    assert.doesNotMatch(text, /Undo operations available|Next step: Confirm the undo action/)
+  }
+  assert.doesNotMatch(legacyDetails({ source: 'android', name: 'android.files.scan' }), /Android partial file operation failure/)
+  assert.deepEqual(policy.formatAndroidPartialFailureRecovery(JSON.stringify({ ...undoFailure, source: 'mcp' })), [])
+  assert.deepEqual(policy.formatAndroidPartialFailureRecovery(JSON.stringify({ ...undoFailure, mode: 'apply' })), [])
+
   let getterCalls = 0
   const getterStep = {}
   Object.defineProperty(getterStep, 'toolRequest', {
