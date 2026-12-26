@@ -518,6 +518,7 @@ async function collectStreamUi(input: Input, historyMode = false) {
     assert(list && controller, 'Stream lost its history surface')
     const visible = list.inspect()
     const { history, usage } = await observe(inspectStreamFixtures(input, controller.signal))
+    list.inspect() // The untimed SQLite read can yield to another owner of the same tail.
     return { ...receipt, scope: 'isolated-streaming-history-tail', startupReference: startup, history, usage, ...visible,
       androidObservation: processObservation(start, presented, memorySamples,
         { streamEvents, historyMessages: history.activeMessages, usageRecords: usage.expectedRecords }) }

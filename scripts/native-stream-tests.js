@@ -373,6 +373,46 @@ test('a hidden Home, stale Usage or occupied tail cannot start native sampling',
   h.restored()
 })
 
+test('a stream taking over the same tail between batches stops synthetic writes immediately', async t => {
+  const h = await historyHost(t)
+  await h.begin(/Stream lost its history tail/)
+  await h.commit()
+  const first = h.texts.at(-1)
+  assert.equal(first.length, 40)
+  // setStreaming reserves the key before the next owner produces any text.
+  h.store.setState({ activeStreams: new Map([[h.key, true]]) })
+  await act(async () => {
+    h.tick(16)
+    assert.equal(h.store.getState().streamingText.get(h.key), first)
+    await h.result
+  })
+  h.clean()
+  assert.equal(h.store.getState().activeStreams.get(h.key), true)
+  assert.equal(h.store.getState().streamingText.get(h.key), first)
+  assert.equal(h.commits.at(-1).data, h.display.messages)
+})
+
+for (const phase of ['presentation', 'final inspection']) {
+  test('reject a tail takeover during ' + phase + ' without removing matching replacement text', async t => {
+    const h = await historyHost(t)
+    await h.begin(/Stream lost its history list/)
+    await h.commit()
+    await h.play()
+    const text = h.texts.at(-1)
+    const takeOver = () => h.store.setState(state => ({
+      activeStreams: new Map([[h.key, true]]), streamingText: new Map(state.streamingText).set(h.key, text),
+    }))
+    if (phase === 'presentation') takeOver()
+    else h.repository.load = async () => { takeOver(); return h.snapshot }
+    await h.finish()
+    h.clean()
+    assert.equal(h.store.getState().streamingText.get(h.key), text)
+    assert.equal(h.store.getState().streamingText.get('other'), 'preserve')
+    assert.equal(h.store.getState().activeStreams.get(h.key), true)
+    assert.equal(h.commits.at(-1).data, h.display.messages)
+  })
+}
+
 test('background during a pending preflight aborts the read and never mounts an overlay', async t => {
   const h = await historyHost(t)
   let signal, reply
