@@ -38,7 +38,12 @@ jest.mock('expo-router', () => {
 jest.mock('@/presentation/app-shell/AppNavigationContext', () => ({ useAppNavigation: () => null }))
 jest.mock('@/presentation/app-shell/AppNavigationButton', () => ({ AppNavigationButton: () => null }))
 jest.mock('@/presentation/layout/WorkspaceHeader', () => ({ WorkspaceHeader: () => null }))
-jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({ AnimatedNavigationTrigger: () => null }))
+jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({
+  AnimatedNavigationTrigger: () => null,
+  useNavigationTrigger: (callback: () => void) => ({ active: false, trigger: callback }),
+}))
+jest.mock('moti', () => ({ MotiView: require('react-native').View }))
+jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'reduced' }))
 jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ conversation, focusMessageId }: { conversation: Conversation; focusMessageId?: string }) => {
   const { Text } = require('react-native')
   const { useChatMessageFocus } = jest.requireActual<typeof import('@/components/chat/chatMessageFocus')>('@/components/chat/chatMessageFocus')
@@ -1493,6 +1498,43 @@ it('cancels unfinished assistant text filtering when the query changes', async (
     expectBrowsingUnchanged()
   } finally {
     jest.useRealTimers()
+  }
+})
+
+it('keeps the title draft when deleting another result refreshes the same search', async () => {
+  const rows = jest.requireMock<typeof import('@/components/conversations/ConversationRow')>('@/components/conversations/ConversationRow')
+  const { ConversationRow } = jest.requireActual<typeof rows>('@/components/conversations/ConversationRow')
+  const realRow = jest.spyOn(rows, 'ConversationRow').mockImplementation(props => <ConversationRow {...props} />)
+  const refreshed = deferredPage()
+  const draft = '  Archived project plan  '
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target, partial])).mockReturnValueOnce(refreshed.promise)
+    .mockResolvedValueOnce(searchPage([{ ...target, title: draft.trim() }]))
+  jest.mocked(persistence.deleteRecord).mockResolvedValueOnce(undefined)
+  persistence.renameRecord = jest.fn().mockResolvedValue(true)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    await fireEvent.press(await screen.findByLabelText(`messageBubble.actions: ${target.title}`))
+    await fireEvent.press(screen.getByLabelText('conversation.rename'))
+    const input = screen.getByLabelText('conversation.renameAccessibilityLabel')
+    await fireEvent.changeText(input, draft)
+    await fireEvent(input, 'blur')
+    await act(async () => { await deleteConversationRecord(partial.id) })
+    await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalledTimes(2))
+    expect(screen.queryByDisplayValue(draft)).toBeNull()
+    expect(screen.queryByLabelText(partial.title)).toBeNull()
+
+    await act(async () => { refreshed.resolve(searchPage([target])) })
+    expect(await screen.findByDisplayValue(draft)).toBeEnabled()
+    expect(screen.queryByLabelText(partial.title)).toBeNull()
+    expect(persistence.renameRecord).not.toHaveBeenCalled()
+    await fireEvent.press(screen.getByLabelText('common.save'))
+    expect(persistence.renameRecord).toHaveBeenCalledTimes(1)
+    expect(persistence.renameRecord).toHaveBeenCalledWith(target.id, draft.trim(), expect.any(Number))
+    expect(await screen.findByLabelText(draft.trim())).toBeEnabled()
+    expect(screen.queryByDisplayValue(draft)).toBeNull()
+  } finally {
+    realRow.mockRestore()
   }
 })
 

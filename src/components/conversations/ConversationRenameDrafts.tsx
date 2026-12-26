@@ -1,0 +1,72 @@
+import { createContext, useContext, useEffect, useId, useState, type ReactNode } from 'react'
+import { createStore, useStore } from 'zustand'
+import { subscribeConversationEditorInvalidation, subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+
+type RenameDraft = { title: string; session: { startedBy: string }; saving: boolean }
+
+function createDrafts() {
+  return createStore<ReadonlyMap<string, RenameDraft>>(() => new Map())
+}
+
+const RenameDrafts = createContext<ReturnType<typeof createDrafts> | null>(null)
+
+/** The history screen outlives recycled rows and temporary gaps between search results. */
+export function ConversationRenameDrafts({ children }: { children: ReactNode }) {
+  const [drafts] = useState(createDrafts)
+  useEffect(() => {
+    function discard(matches: (id: string) => boolean) {
+      const current = drafts.getState()
+      if (!current.size) return
+      const retained = new Map(current)
+      for (const id of current.keys()) if (matches(id)) retained.delete(id)
+      if (retained.size !== current.size) drafts.setState(retained, true)
+    }
+    const unsubscribeRemoval = subscribeConversationRecordRemoval(event => {
+      if (event.kind === 'deleted') discard(id => id === event.conversationId)
+      else if (drafts.getState().size) {
+        const retainedIds = new Set(event.conversationIds)
+        discard(id => !retainedIds.has(id))
+      }
+    })
+    const unsubscribeInvalidation = subscribeConversationEditorInvalidation(ids => discard(id => ids.has(id)))
+    return () => { unsubscribeRemoval(); unsubscribeInvalidation() }
+  }, [drafts])
+  return <RenameDrafts.Provider value={drafts}>{children}</RenameDrafts.Provider>
+}
+
+export function useConversationRenameDraft(id: string) {
+  const shared = useContext(RenameDrafts)
+  const [drafts] = useState(() => shared ?? createDrafts())
+  const draft = useStore(drafts, state => state.get(id))
+  const rowId = useId()
+
+  function replace(expected: RenameDraft | undefined, next: RenameDraft | undefined) {
+    const current = drafts.getState()
+    if (current.get(id) !== expected) return false
+    const updated = new Map(current)
+    if (next) updated.set(id, next)
+    else updated.delete(id)
+    drafts.setState(updated, true)
+    return true
+  }
+
+  function setTitle(title: string) {
+    const latest = drafts.getState().get(id)
+    // A burst of input can precede a render, but a reopened editor is a new session.
+    if (latest && !latest.saving && latest.session === draft?.session) replace(latest, { ...latest, title })
+  }
+
+  function beginSave() {
+    if (!draft || draft.saving) return
+    const pending = { ...draft, saving: true }
+    if (!replace(draft, pending)) return
+    // A late write must not retire or revive an editor opened after replacement.
+    return (saved: boolean) => replace(pending, saved ? undefined : draft)
+  }
+
+  return {
+    draft, setTitle, beginSave, autoFocus: draft?.session.startedBy === rowId,
+    start: (title: string) => replace(undefined, { title, session: { startedBy: rowId }, saving: false }),
+    cancel: () => draft && !draft.saving && replace(draft, undefined),
+  }
+}

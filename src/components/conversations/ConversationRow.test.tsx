@@ -3,6 +3,8 @@ import { createContext } from 'react'
 import { router } from 'expo-router'
 import { Platform } from 'react-native'
 import type { Conversation } from '@/types/chatContracts'
+import { notifyConversationEditorInvalidation } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { ConversationRenameDrafts } from './ConversationRenameDrafts'
 import { ConversationRow } from './ConversationRow'
 import { toConversationRowData } from './conversationRowData'
 
@@ -287,6 +289,51 @@ it('does not save an existing draft while search is pending', async () => {
   await view.rerender(row())
   await fireEvent.press(button('common.save'))
   expect(mockRename.mock.calls).toEqual([[conversation.id, 'Revised notes']])
+})
+
+it.each([true, false])('keeps one pending rename across row recycling and settles the restored editor (saved: %s)', async saved => {
+  let finish!: (saved: boolean) => void
+  mockRename.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve }))
+  const onRenamed = jest.fn()
+  const list = (visible: boolean) => <ConversationRenameDrafts>{visible ? row({ onRenamed }) : null}</ConversationRenameDrafts>
+  const view = await render(list(true))
+  await editTitle()
+  await fireEvent.press(button('common.save'))
+  await view.rerender(list(false))
+  await view.rerender(list(true))
+  expect(screen.getByDisplayValue('Revised notes')).toBeDisabled()
+  await fireEvent.press(button('common.save'))
+  expect(mockRename).toHaveBeenCalledTimes(1)
+
+  await act(async () => { finish(saved) })
+  if (!saved) {
+    expect(onRenamed).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('Revised notes')).toBeEnabled()
+    await fireEvent.press(button('common.save'))
+    expect(mockRename).toHaveBeenCalledTimes(2)
+  }
+  expect(onRenamed.mock.calls).toEqual([[false]])
+  expect(screen.queryByLabelText(renameLabel)).toBeNull()
+  await view.rerender(list(false))
+  await view.rerender(list(true))
+  expect(screen.queryByLabelText(renameLabel)).toBeNull()
+})
+
+it.each([true, false])('ignores the late rename of a replaced conversation when the same ID is edited again (saved: %s)', async saved => {
+  let finish!: (saved: boolean) => void
+  mockRename.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve }))
+  const onRenamed = jest.fn()
+  await render(<ConversationRenameDrafts>{row({ onRenamed })}</ConversationRenameDrafts>)
+  const oldChange = (await editTitle()).props.onChangeText
+  await fireEvent.press(button('common.save'))
+  await act(() => notifyConversationEditorInvalidation(new Set([conversation.id])))
+  expect(screen.queryByLabelText(renameLabel)).toBeNull()
+  await editTitle('New title')
+  await act(() => oldChange('Late text'))
+  await act(async () => { finish(saved) })
+  expect(screen.getByDisplayValue('New title')).toBeEnabled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(onRenamed).not.toHaveBeenCalled()
 })
 
 describe('delete confirmation lifetime', () => {
