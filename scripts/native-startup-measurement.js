@@ -151,4 +151,4 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   return result
 }
 
-module.exports = { collectColdStartup, collectWarmStartup, WARM_START_TIMEOUT_MS }
+module.exports = { collectColdStartup, collectWarmStartup, WARM_START_TIMEOUT_MS, expectedHistory, verifyHistory }

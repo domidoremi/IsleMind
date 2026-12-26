@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict')
 const { randomBytes } = require('node:crypto')
 const { assertQualificationStartupReady, qualificationProfile } = require('./native-availability-qualification')
+const { expectedHistory, verifyHistory } = require('./native-startup-measurement')
 const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
 const { summarize } = require('./provider-performance-baseline')
 
@@ -12,7 +13,7 @@ function checkFixture(receipt, fixture, state) {
   'Mismatched Usage fixture receipt: ' + state)
 }
 
-async function collectUsageBatch({ status, startup, expectedRecords, command, record }) {
+async function collectUsageBatch({ status, startup, expectedRecords, command, record, shell, history }) {
   const runId = status?.runId
   assert(status?.package === qualificationProfile(false).package && status.state === 'ready' && status.mode === 'app'
     && typeof runId === 'string' && runId.trim() && runId !== 'manual' && status.hermes === true && status.dev === false
@@ -23,11 +24,20 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   const { clock, pid, uptimeMs, processElapsedMs, activityElapsedMs, fontsLoaded } = startup.value
   const startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs: uptimeMs - processElapsedMs, fontsLoaded }
   assert.equal(status.processStartUptimeMs, startupReference.processStartUptimeMs, 'Usage status and startup processes differ')
+  const expected = expectedHistory(history, command)
+  const workload = { usageRecords: expectedRecords }
+  // No usage write or cleanup if the app never hydrated the requested chat.
+  // Full snapshot reads bracket the batch, outside every native interval.
+  if (expected) {
+    const receipt = await verifyHistory(expected, startupReference, command, shell)
+    record({ stage: 'history-before', receipt })
+    workload.historyMessages = receipt.historyMessages
+  }
   const activityStart = uptimeMs - activityElapsedMs
   const fixture = { fixtureId: randomBytes(16).toString('hex'), expectedRecords }
   const samples = 30, metrics = [], errors = []
   const scope = { schema: 'islemind.native-usage-batch.v1', nativeQualified: false, scenario: 'usage-load',
-    samples, fixture, startupReference }
+    samples, fixture, startupReference, ...(expected && { history: expected.input }) }
   // Preserve the cleanup identity even when a seed commits but its reply is lost.
   record({ stage: 'begin', ...scope })
   let stage = 'seed', seed, previousEnd = uptimeMs, sequence = 0
@@ -42,7 +52,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
     for (let index = 0; index < samples; index++) {
       const sampleId = 'usage-' + fixture.fixtureId + '-' + index
       stage = sampleId
-      const receipt = await command('usage-ui-observe', { ...fixture, sampleId })
+      const receipt = await command('usage-ui-observe', { ...fixture, sampleId, ...(expected && { history: expected.projection }) })
       record({ stage, receipt })
       assert(receipt?.schema === 'islemind.native-usage-ui-observation.v1' && receipt.nativeQualified === false
         && receipt.runId === runId && receipt.sampleId === sampleId && receipt.fixtureId === fixture.fixtureId
@@ -56,7 +66,9 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
       const attempt = typeof commandId === 'string' && Number(commandId.slice(sampleId.length + 1))
       assert(Number.isSafeInteger(attempt) && attempt > sequence && commandId === sampleId + '-' + attempt,
         'Usage presentation does not match this attempt')
-      assert(observation?.scenario === 'usage-load' && observation.workload?.usageRecords === expectedRecords
+      assert.deepEqual(receipt.history, expected?.projection, 'Usage history changed during the sample')
+      assert.deepEqual(observation?.workload, workload, 'Unexpected Usage workload')
+      assert(observation.scenario === 'usage-load'
         && observation.pidBefore === pid && observation.start?.clock === clock && observation.start.atMs >= previousEnd
         && observation.end?.atMs === presented.uptimeMs && presented.pid === pid && presented.clock === clock
         && presented.processElapsedMs === presented.uptimeMs - startupReference.processStartUptimeMs,
@@ -69,6 +81,10 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
       metrics.push(measureNativeInterval({ ...observation, runId, sampleId }))
       previousEnd = observation.end.atMs
       sequence = attempt
+    }
+    if (expected) {
+      stage = 'history-after'
+      record({ stage, receipt: await verifyHistory(expected, startupReference, command, shell) })
     }
   } catch (error) { failed(error) }
   finally {

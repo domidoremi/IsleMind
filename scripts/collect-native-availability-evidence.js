@@ -385,13 +385,13 @@ function installedIdentity() {
   return identity
 }
 
-async function usageBatch() {
+async function usageBatch(history) {
   const { collectUsageBatch } = require('./native-usage-batch')
   environment()
   installedIdentity()
   const status = read('stage9-status.json'), startup = read('stage9-result.json')
   runId = status?.runId
-  const result = await collectUsageBatch({ status, startup, expectedRecords: Number(option('--records', '10000')),
+  const result = await collectUsageBatch({ status, startup, shell, history, expectedRecords: Number(option('--records', '10000')),
     command(name, args) {
       assert.equal(shell(`pidof ${pkg}`), String(startup.value.pid), 'The isolated process changed')
       return command(name, args)
@@ -492,7 +492,7 @@ async function main() {
   const mode = option('--mode', 'inspect')
   const history = cli.includes('--history-fixture') || cli.includes('--history-messages')
     ? { fixtureId: option('--history-fixture'), expectedMessages: Number(option('--history-messages')) } : undefined
-  if (history) assert(mode === 'cold-start' || mode === 'warm-start', 'History inspection requires a startup measurement')
+  if (history) assert(['cold-start', 'warm-start', 'usage-batch'].includes(mode), 'History inspection requires a startup or Usage measurement')
   if (mode === 'cold-start') {
     const { collectColdStartup } = require('./native-startup-measurement')
     environment()
@@ -539,7 +539,7 @@ async function main() {
     save('stream-summary.json', result)
     return
   }
-  if (mode === 'usage-batch') { await usageBatch(); return }
+  if (mode === 'usage-batch') { await usageBatch(history); return }
   if (mode === 'qualification') { await qualification(); return }
   if (mode === 'lifecycle') { await lifecycleQualification(); return }
   if (mode === 'matrix') assert(!profile.internet, 'The full C4 matrix requires the offline qualification profile')

@@ -150,15 +150,15 @@ type WarmStart = {
   history?: StartupHistory
   initialEvents: number; timer: ReturnType<typeof setTimeout>
 }
-function requireWarmHistory(expected: Input) {
+function requireActiveHistory(expected: Input, operation: string) {
   const startup = startupRoot?.history
   assert(startup && expected && startup.conversationId === expected.conversationId && startup.activeMessages === expected.activeMessages
-    && startup.historyRows === expected.historyRows, 'Warm start needs the requested history at startup')
+    && startup.historyRows === expected.historyRows, operation + ' needs the requested history at startup')
   const { captureStartupHistory } = require('./native-history-fixture') as typeof import('./native-history-fixture')
   const { useChatStore } = require('../src/store/chatStore') as typeof import('../src/store/chatStore')
   const current = captureStartupHistory(useChatStore.getState())
   assert(current && current.conversationId === startup.conversationId && current.activeMessages === startup.activeMessages,
-    'Warm start lost its active history')
+    operation + ' lost its active history')
   return startup
 }
 let warmStart: WarmStart | undefined, warmSequence = 0
@@ -192,7 +192,7 @@ async function presentWarmStart(sample: WarmStart) {
       && reply.uptimeMs - reply.activityElapsedMs <= startup.uptimeMs
       && Number.isSafeInteger(reply.memorySampleIntervalMs) && reply.memorySampleIntervalMs > 0, 'Invalid warm resume timing')
     checkMemorySamples(reply.memorySamples, startup.clock, reply.resumeUptimeMs, reply.uptimeMs, 'warm start')
-    if (sample.history) requireWarmHistory(sample.history)
+    if (sample.history) requireActiveHistory(sample.history, 'Warm start')
   } catch (error) {
     finishWarmStart(sample, { error: String(error) })
     return
@@ -205,7 +205,7 @@ async function armWarmStart(input: Input) {
   const startup = requireForegroundStartup('Warm start'), root = startupRoot
   assert(typeof input.sampleId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(input.sampleId), 'Invalid warm sample ID')
   assert(!usageCommandActive && !warmStart, 'A measurement is already active')
-  const history = input.history === undefined ? undefined : requireWarmHistory(input.history)
+  const history = input.history === undefined ? undefined : requireActiveHistory(input.history, 'Warm start')
   const sampleId = input.sampleId, commandId = 'warm-' + sampleId + '-' + ++warmSequence
   const before = lifecycle.slice()
   assert(before[before.length - 1]?.state === 'active', 'Expected a foreground event before arming')
@@ -257,7 +257,7 @@ function checkMemorySamples(memorySamples: unknown, clock: string, uptimeMs: num
   }
 }
 function processObservation(start: SamplingStart, presented: Input, memorySamples: unknown,
-  workload: { usageRecords: number } | { streamEvents: number }) {
+  workload: { usageRecords: number; historyMessages?: number } | { streamEvents: number }) {
   const { clock, uptimeMs, pid } = start
   const stream = 'streamEvents' in workload
   const operation = stream ? 'stream' : 'Usage'
@@ -272,6 +272,7 @@ function processObservation(start: SamplingStart, presented: Input, memorySample
 }
 let usageSample: { id: string; commandId: string; lifecycleGeneration: number; expectedRecords: number; startAtMs: number; memoryBefore: ReturnType<typeof memory>;
   nativeStart: SamplingStart; startupReference: StartupReference
+  history?: StartupHistory
   fixture?: { fixtureId: string; seededAt: number }
   resolve(value: Input): void; reject(error: Error): void; commit?: object } | undefined
 global.__stage9UsageCommitted = (detail: Input) => {
@@ -300,13 +301,16 @@ global.__stage9UsageCommitted = (detail: Input) => {
         const endAtMs = performance.now()
         const { memorySamples, ...presented } = reply ?? {}
         requireForegroundStartup()
+        const history = sample.history && requireActiveHistory(sample.history, 'Usage')
         checkPresentationTiming(presented, sample.startupReference.processStartUptimeMs, 'Usage')
         assert(Number.isFinite(endAtMs) && endAtMs >= sample.startAtMs, 'Usage observation clock must be finite and monotonic')
         sample.resolve({ schema: 'islemind.native-usage-ui-observation.v1', nativeQualified: false,
           runId: sample.startupReference.runId, startupReference: sample.startupReference,
           sampleId: sample.id, scope: 'actual-usage-page-on-isolated-package',
           clock: 'hermes-performance-now', startAtMs: sample.startAtMs, endAtMs,
-          androidObservation: processObservation(sample.nativeStart, presented, memorySamples, { usageRecords: detail.totalRecords }),
+          ...(history && { history }),
+          androidObservation: processObservation(sample.nativeStart, presented, memorySamples, { usageRecords: detail.totalRecords,
+            ...(history && { historyMessages: history.activeMessages }) }),
           startPhase: 'usage-load-start', endPhase: 'usage-data-presented', presented,
           totalRecords: detail.totalRecords, attemptCount: detail.attemptCount, totalRequests: detail.totalRequests,
           pageRecords: detail.pageRecords, activeTab: detail.activeTab, queryKey: detail.queryKey,
@@ -370,6 +374,7 @@ async function collectUsageUi(input: Input) {
   try {
     const fixture = await preflightUsageUi(input.expectedRecords, input.fixtureId)
     assert(foregroundGeneration === lifecycleGeneration && AppState.currentState === 'active', 'Usage observation was interrupted during fixture preflight')
+    const history = input.history === undefined ? undefined : requireActiveHistory(input.history, 'Usage')
     let resolve!: (value: Input) => void, reject!: (error: Error) => void
     const result = new Promise<Input>((yes, no) => { resolve = yes; reject = no })
     assert(typeof native.startUsageSampling === 'function' && typeof native.usagePresented === 'function'
@@ -385,7 +390,7 @@ async function collectUsageUi(input: Input) {
     const startAtMs = performance.now()
     assert(Number.isFinite(startAtMs) && startAtMs >= 0, 'Usage observation clock must be finite and monotonic')
     sample = { id: input.sampleId as string, commandId, nativeStart, startupReference: startup,
-      lifecycleGeneration, fixture, expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
+      lifecycleGeneration, fixture, history, expectedRecords: input.expectedRecords as number, startAtMs, memoryBefore: memory(), resolve, reject }
     usageSample = sample
     const { router } = require('expo-router')
     // A distinct attempt key remounts only the staged Usage screen, including
