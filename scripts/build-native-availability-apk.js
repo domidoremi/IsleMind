@@ -7,7 +7,7 @@ const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
-const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
+const { qualificationProfile, qualificationInputFingerprint, configureQualificationGradle, configureQualificationManifest,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
   instrumentQualificationUsageRoute, instrumentQualificationStreamText, instrumentQualificationHistoryHome,
   instrumentQualificationHistoryStreamList } = require('./native-availability-qualification')
@@ -36,10 +36,15 @@ const buildEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([ke
   CMAKE_BUILD_PARALLEL_LEVEL: '1', JAVA_TOOL_OPTIONS: '--enable-native-access=ALL-UNNAMED' }
 const marker = path.join(stage, 'stage9-build.json')
 assert(!fs.existsSync(stage), 'Use a new staging directory; existing native/signing files must not enter qualification')
+function revision() {
+  const result = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true })
+  return result.status === 0 ? result.stdout.trim() : null
+}
+const sourceRevision = revision()
 fs.mkdirSync(stage, { recursive: true })
 const hash = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 const receipt = { schema: 'islemind.native-availability-build.v1', package: pkg, source: root, stage, profile: profile.name,
-  buildType: profile.buildType, productionRelease: false,
+  buildType: profile.buildType, productionRelease: false, sourceRevision,
   createdAt: new Date().toISOString(), node: process.execPath, javaHome, toolchain,
   instrumentation: [profile.internet ? 'explicit network qualification permission' : 'offline permission overlay', 'separate package, scheme and label', 'backup disabled',
     'optimized JS/Hermes with dev support disabled; dedicated debuggable qualification build',
@@ -56,6 +61,10 @@ function copy(relative) {
 }
 for (const item of ['app', 'src', 'assets', 'plugins', 'patches', 'public', 'scripts', 'docs/user-guide',
   'package.json', 'bun.lock', 'mise.toml', 'app.json', 'babel.config.js', 'metro.config.js', 'tsconfig.json', 'react-native.config.js', 'index.ts', 'App.tsx']) copy(item)
+// Fingerprint the actual copied inputs, including uncommitted files, before
+// linking dependencies, generating Android sources or applying instrumentation.
+assert.equal(revision(), sourceRevision, 'Source revision changed during qualification staging')
+receipt.inputFingerprintSha256 = qualificationInputFingerprint(stage)
 const dependencies = path.join(stage, 'node_modules')
 if (!fs.existsSync(dependencies)) fs.symlinkSync(path.join(root, 'node_modules'), dependencies, process.platform === 'win32' ? 'junction' : 'dir')
 // Regenerate only the disposable copy. This exercises config plugins (including
@@ -305,6 +314,16 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
             putDouble("activityElapsedMs", (end - Stage9Environment.startedAt).toDouble())
             putDouble("processElapsedMs", (end - Process.getStartUptimeMillis()).toDouble())
             putInt("pid", Process.myPid())
+            val view = window.decorView
+            view.display?.let { display ->
+              putMap("display", Arguments.createMap().apply {
+                putDouble("refreshRateHz", display.refreshRate.toDouble())
+                putDouble("fontScale", view.resources.configuration.fontScale.toDouble())
+                putInt("densityDpi", view.resources.displayMetrics.densityDpi)
+                putInt("widthPx", view.width)
+                putInt("heightPx", view.height)
+              })
+            }
             if (commandId == null) putBoolean("startupInterrupted", Stage9Environment.startupInterrupted)
             if (points != null) {
               if (commandId != null) putString("commandId", commandId)

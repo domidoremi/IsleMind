@@ -13,6 +13,46 @@ function checkFixture(receipt, fixture, state) {
   'Mismatched Usage fixture receipt: ' + state)
 }
 
+// Only the standalone batch may omit history or create its own Usage snapshot.
+function validateUsageObservation(receipt, context) {
+  assert(context?.history && context.usage && context.startupReference && typeof context.sampleId === 'string'
+    && Number.isSafeInteger(context.activityStart) && Number.isSafeInteger(context.previousEnd) && Number.isSafeInteger(context.sequence),
+  'Usage observation requires app history, retained Usage and the current launch interval')
+  return checkUsageObservation(receipt, context)
+}
+
+function checkUsageObservation(receipt, { sampleId, startupReference, activityStart, history, usage, previousEnd, sequence }) {
+  const { runId, pid, clock } = startupReference
+  const { expectedRecords } = usage
+  const workload = { usageRecords: expectedRecords, ...(history && { historyMessages: history.activeMessages }) }
+  assert(receipt?.schema === 'islemind.native-usage-ui-observation.v1' && receipt.nativeQualified === false
+    && receipt.runId === runId && receipt.sampleId === sampleId && receipt.fixtureId === usage.fixtureId
+    && receipt.seededAt === usage.seededAt && receipt.fixtureVerification === 'seeded-row-and-request-identities'
+    && receipt.totalRecords === expectedRecords && receipt.attemptCount === expectedRecords
+    && receipt.totalRequests === expectedRecords && receipt.pageRecords === Math.min(100, expectedRecords),
+  'Usage receipt does not match this sample and fixture')
+  assert.deepEqual(receipt.startupReference, startupReference, 'Usage launch changed')
+  const { presented, androidObservation: observation } = receipt
+  const commandId = presented?.commandId
+  const attempt = typeof commandId === 'string' && Number(commandId.slice(sampleId.length + 1))
+  assert(Number.isSafeInteger(attempt) && attempt > sequence && commandId === sampleId + '-' + attempt,
+    'Usage presentation does not match this attempt')
+  assert.deepEqual(receipt.history, history, 'Usage history changed during the sample')
+  assert.deepEqual(observation?.workload, workload, 'Unexpected Usage workload')
+  assert(observation.scenario === 'usage-load'
+    && observation.pidBefore === pid && observation.start?.clock === clock && observation.start.atMs >= previousEnd
+    && observation.end?.atMs === presented.uptimeMs && presented.pid === pid && presented.clock === clock
+    && presented.processElapsedMs === presented.uptimeMs - startupReference.processStartUptimeMs,
+  'Wrong or overlapping Android Usage observation')
+  // Android can recreate the Activity between commands without changing the PID.
+  assert(presented.activityElapsedMs === presented.uptimeMs - activityStart
+    && presented.uptimeMs - observation.start.atMs < 30000, 'Usage Activity changed or sampler expired')
+  const { memorySampler, memorySampleIntervalMs } = observation
+  assert.deepEqual({ memorySampler, memorySampleIntervalMs }, androidPss, 'Unexpected Usage PSS sampler')
+  const sample = { ...observation, runId, sampleId }
+  return { sample, metrics: measureNativeInterval(sample), attempt }
+}
+
 async function collectUsageBatch({ status, startup, expectedRecords, command, record, shell, history, usage }) {
   const runId = status?.runId
   assert(status?.package === qualificationProfile(false).package && status.state === 'ready' && status.mode === 'app'
@@ -27,13 +67,11 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   const expected = expectedHistory(history, command)
   const retained = expectedUsage(usage, command)
   if (retained) assert.equal(retained.input.expectedRecords, expectedRecords, 'Retained Usage size differs from the requested batch')
-  const workload = { usageRecords: expectedRecords }
   // No usage write or cleanup if the app never hydrated the requested chat.
   // Full snapshot reads bracket the batch, outside every native interval.
   if (expected) {
     const receipt = await verifyHistory(expected, startupReference, command, shell)
     record({ stage: 'history-before', receipt })
-    workload.historyMessages = receipt.historyMessages
   }
   const activityStart = uptimeMs - activityElapsedMs
   const batchId = randomBytes(16).toString('hex')
@@ -53,38 +91,17 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
     seed = retained ? await verifyUsage(retained, startupReference, command, shell) : await command('usage-fixture-seed', fixture)
     record({ stage, receipt: seed })
     if (!retained) checkFixture(seed, fixture, 'seeded')
+    const snapshot = { ...fixture, seededAt: seed.seededAt }
     for (let index = 0; index < samples; index++) {
       const sampleId = 'usage-' + batchId + '-' + index
       stage = sampleId
       const receipt = await command('usage-ui-observe', { ...fixture, sampleId, ...(expected && { history: expected.projection }) })
       record({ stage, receipt })
-      assert(receipt?.schema === 'islemind.native-usage-ui-observation.v1' && receipt.nativeQualified === false
-        && receipt.runId === runId && receipt.sampleId === sampleId && receipt.fixtureId === fixture.fixtureId
-        && receipt.seededAt === seed.seededAt && receipt.fixtureVerification === 'seeded-row-and-request-identities'
-        && receipt.totalRecords === expectedRecords && receipt.attemptCount === expectedRecords
-        && receipt.totalRequests === expectedRecords && receipt.pageRecords === Math.min(100, expectedRecords),
-      'Usage receipt does not match this sample and fixture')
-      assert.deepEqual(receipt.startupReference, startupReference, 'Usage launch changed')
-      const { presented, androidObservation: observation } = receipt
-      const commandId = presented?.commandId
-      const attempt = typeof commandId === 'string' && Number(commandId.slice(sampleId.length + 1))
-      assert(Number.isSafeInteger(attempt) && attempt > sequence && commandId === sampleId + '-' + attempt,
-        'Usage presentation does not match this attempt')
-      assert.deepEqual(receipt.history, expected?.projection, 'Usage history changed during the sample')
-      assert.deepEqual(observation?.workload, workload, 'Unexpected Usage workload')
-      assert(observation.scenario === 'usage-load'
-        && observation.pidBefore === pid && observation.start?.clock === clock && observation.start.atMs >= previousEnd
-        && observation.end?.atMs === presented.uptimeMs && presented.pid === pid && presented.clock === clock
-        && presented.processElapsedMs === presented.uptimeMs - startupReference.processStartUptimeMs,
-      'Wrong or overlapping Android Usage observation')
-      // Android can recreate the Activity between commands without changing the PID.
-      assert(presented.activityElapsedMs === presented.uptimeMs - activityStart
-        && presented.uptimeMs - observation.start.atMs < 30000, 'Usage Activity changed or sampler expired')
-      const { memorySampler, memorySampleIntervalMs } = observation
-      assert.deepEqual({ memorySampler, memorySampleIntervalMs }, androidPss, 'Unexpected Usage PSS sampler')
-      metrics.push(measureNativeInterval({ ...observation, runId, sampleId }))
-      previousEnd = observation.end.atMs
-      sequence = attempt
+      const result = checkUsageObservation(receipt, { sampleId, startupReference, activityStart, history: expected?.projection,
+        usage: snapshot, previousEnd, sequence })
+      metrics.push(result.metrics)
+      previousEnd = result.sample.end.atMs
+      sequence = result.attempt
     }
     if (expected) {
       stage = 'history-after'
@@ -114,4 +131,4 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
     maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)) }
 }
 
-module.exports = { collectUsageBatch }
+module.exports = { collectUsageBatch, validateUsageObservation }

@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { collectStreamHistoryBatch } = require('./native-stream-batch')
+const { collectStreamHistoryBatch, validateStreamObservation } = require('./native-stream-batch')
 
 const status = Object.freeze({ state: 'ready', package: 'com.islemind.stage9', mode: 'app', hermes: true,
   dev: false, runId: 'stream-history-test', processStartUptimeMs: 900 })
@@ -73,6 +73,25 @@ function harness(change) {
   const options = { status, startup, pid: 42, command, shell, history, usage, record: value => records.push(value) }
   return { calls, records, run: overrides => collectStreamHistoryBatch({ ...options, ...overrides }) }
 }
+
+test('a single stream observation is bound to the app history and the preceding warm presentation', () => {
+  const sampleId = 'stream-' + 'c'.repeat(32) + '-0'
+  const receipt = streamReceipt({ sampleId }, 1)
+  const context = { sampleId, startupReference, activityStart: 950, history: projection, usage, previousEnd: 1550, sequence: 0 }
+  const original = structuredClone({ receipt, context })
+  assert.deepEqual(validateStreamObservation(receipt, context), {
+    sample: { ...receipt.androidObservation, runId: status.runId, sampleId },
+    metrics: { latencyMs: 500, maxObservedMemoryBytes: 2048, maxUnobservedGapMs: 500 }, attempt: 2,
+  })
+  assert.deepEqual({ receipt, context }, original)
+  for (const overrides of [{ history: undefined }, { usage: undefined }, { activityStart: undefined },
+    { previousEnd: 1551 }, { sequence: 2 }]) {
+    assert.throws(() => validateStreamObservation(receipt, { ...context, ...overrides }))
+  }
+  const bench = { ...receipt, scope: 'isolated-streaming-message-bubble',
+    androidObservation: { ...receipt.androidObservation, workload: { streamEvents: 1000 } } }
+  assert.throws(() => validateStreamObservation(bench, { ...context, history: undefined, usage: undefined }))
+})
 
 test('collects a serial app-mode history and Usage stream batch', async () => {
   const h = harness()

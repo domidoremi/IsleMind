@@ -17,7 +17,8 @@ const pkg = profile.package, production = 'com.islemind.app'
 const serial = option('--serial'), out = option('--out') && path.resolve(option('--out'))
 const adb = option('--adb'), sdk = process.env.ANDROID_HOME
 assert(serial && /^[a-zA-Z0-9_-]+$/.test(serial) && adb && path.isAbsolute(adb) && out, 'Explicit serial, resolved --adb and --out are required')
-if (['usage-batch', 'stream-batch', 'cold-start', 'warm-start'].includes(option('--mode'))) {
+const measurementModes = ['usage-batch', 'stream-batch', 'cold-start', 'warm-start', 'performance-launch']
+if (measurementModes.includes(option('--mode'))) {
   assert(!profile.internet && option('--apk'), 'Measurements need the offline qualification APK for identity verification')
   assert(!fs.existsSync(out) || fs.readdirSync(out).length === 0, 'Preserve previous results: use an empty measurement output directory')
 }
@@ -378,12 +379,26 @@ async function qualification() {
   }
 }
 
-function installedIdentity() {
-  const identity = apkIdentity(path.resolve(option('--apk')))
+function installedApkHash() {
   const installedPath = shell(`pm path ${pkg}`).replace(/^package:/, '')
   assert(!installedPath.includes('\n') && installedPath.startsWith('/data/app/'))
-  assert.equal(shell(`sha256sum '${installedPath}'`).split(/\s+/)[0], identity.sha256)
-  return identity
+  return shell(`sha256sum '${installedPath}'`).split(/\s+/)[0]
+}
+
+function installedIdentity() {
+  const identity = apkIdentity(path.resolve(option('--apk')))
+  const installedApkSha256 = installedApkHash()
+  assert.equal(installedApkSha256, identity.sha256)
+  return { ...identity, installedApkSha256 }
+}
+
+function waitForWarmStartup(id, sampleId, timeout) {
+  return until(() => { const value = read('stage9-warm-start.json'); return value?.runId === id
+    && value.sampleId === sampleId && value }, 'manual offline background/foreground presentation', timeout)
+}
+
+function promptWarmStartup({ sampleId }) {
+  console.log(`Warm-start sample ${sampleId} is armed. Within 30 seconds, manually put the offline app in the background and return once. No keys, launch or stop will be sent.`)
 }
 
 async function usageBatch(history, usage) {
@@ -493,11 +508,26 @@ async function main() {
   const mode = option('--mode', 'inspect')
   const history = cli.includes('--history-fixture') || cli.includes('--history-messages')
     ? { fixtureId: option('--history-fixture'), expectedMessages: Number(option('--history-messages')) } : undefined
-  if (history) assert(['cold-start', 'warm-start', 'usage-batch', 'stream-batch'].includes(mode), 'History inspection requires a startup, Usage or stream measurement')
+  if (history) assert(measurementModes.includes(mode), 'History inspection requires a startup, Usage or stream measurement')
   const usage = cli.includes('--usage-fixture') || cli.includes('--usage-seeded-at')
     || (mode === 'stream-batch' && cli.includes('--records'))
     ? { fixtureId: option('--usage-fixture'), expectedRecords: Number(option('--records')), seededAt: Number(option('--usage-seeded-at')) } : undefined
-  if (usage) assert(['cold-start', 'warm-start', 'usage-batch', 'stream-batch'].includes(mode), 'Usage inspection requires a startup, Usage or stream measurement')
+  if (usage) assert(measurementModes.includes(mode), 'Usage inspection requires a startup, Usage or stream measurement')
+  if (mode === 'performance-launch') {
+    // Prepare the isolated offline package on earlier launches: bench runs
+    // prepare-startup and history-fixture-seed; app runs usage-fixture-seed.
+    // The measured cold process must be absent. This mode never seeds or stops it.
+    const { LAUNCH_FILE, performanceIdentity, collectPerformanceLaunch } = require('./native-performance-launch')
+    assert(history && usage && option('--build-receipt'),
+      'Paired sampling needs --build-receipt and prior offline launches: bench prepare-startup and history-fixture-seed, then app usage-fixture-seed')
+    const build = JSON.parse(fs.readFileSync(path.resolve(option('--build-receipt')), 'utf8'))
+    const env = environment(), identity = performanceIdentity(build, installedIdentity(), env)
+    runId = crypto.randomUUID()
+    await collectPerformanceLaunch({ runId, history, usage, identity, shell, command, waitForStartup, installedHash: installedApkHash,
+      readStatus: () => read('stage9-status.json'), waitForWarmStartup, prompt: promptWarmStartup,
+      record: raw => save(LAUNCH_FILE, raw) })
+    return
+  }
   if (mode === 'cold-start') {
     const { collectColdStartup } = require('./native-startup-measurement')
     environment()
@@ -515,11 +545,7 @@ async function main() {
     const status = read('stage9-status.json')
     runId = status?.runId
     const result = await collectWarmStartup({ status, shell, command, history, usage,
-      waitForWarmStartup(id, sampleId, timeout) {
-        return until(() => { const value = read('stage9-warm-start.json'); return value?.runId === id
-          && value.sampleId === sampleId && value }, 'manual offline background/foreground presentation', timeout)
-      },
-      prompt({ sampleId }) { console.log(`Warm-start sample ${sampleId} is armed. Within 30 seconds, manually put the offline app in the background and return once. No keys, launch or stop will be sent.`) },
+      waitForWarmStartup, prompt: promptWarmStartup,
       record: raw => save('warm-start-receipt.json', raw) })
     save('warm-start-summary.json', result)
     return

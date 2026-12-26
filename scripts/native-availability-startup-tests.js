@@ -4,7 +4,7 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
-const { collectColdStartup, collectWarmStartup } = require('./native-startup-measurement')
+const { collectColdStartup, collectWarmStartup, validateColdObservation, validateWarmObservation } = require('./native-startup-measurement')
 const { instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   assertQualificationAppStateTransition, assertQualificationLifecycleLaunch,
   assertQualificationLifecycleRead } = require('./native-availability-qualification')
@@ -477,6 +477,67 @@ test('cold and warm read the same retained Usage rows outside the native interva
     assert.doesNotMatch(JSON.stringify(raw), /synthetic-model|logicalRequestId/)
   }
   assert.deepEqual(app.receipts(), [initial])
+})
+
+async function pairedObservations() {
+  const { app, usage } = await startupWithUsage()
+  const fixtures = { history: historyInput, usage }
+  const cold = coldHost(app.receipts()[0], { ...fixtures, command: measurementCommand(app) })
+  const warm = warmHistoryHost(app, { usage })
+  const first = await cold.collect(), second = await warm.collect()
+  return { fixtures, first, second, cold: JSON.parse(JSON.stringify(cold.raw.at(-1))), warm: JSON.parse(JSON.stringify(warm.raw.at(-1))) }
+}
+
+test('paired observations reproduce both live samples from the final raw records without device commands', async () => {
+  const { fixtures, first, second, cold, warm } = await pairedObservations()
+  const original = structuredClone({ cold, warm })
+  const root = validateColdObservation(cold, fixtures)
+  assert.deepEqual(root, { sample: first.sample, startupReference: cold.history.startupReference, activityStart: 80 })
+  assert.deepEqual(validateWarmObservation(warm, { ...fixtures, ...root }), { sample: second.sample })
+  assert.deepEqual({ cold, warm }, original)
+  assert.deepEqual(validateColdObservation({ ...cold, launch: 'Status: ok\r\nLaunchState: COLD' }, fixtures), root)
+})
+
+test('paired startup import requires two verified fixture identities for each observation', async () => {
+  const { fixtures, cold, warm } = await pairedObservations()
+  const root = validateColdObservation(cold, fixtures)
+  for (const [raw, validate] of [[cold, validateColdObservation], [warm, validateWarmObservation]]) {
+    const options = { ...fixtures, ...root }
+    for (const field of ['history', 'usage']) {
+      assert.throws(() => validate(raw, { ...options, [field]: undefined }), assert.AssertionError)
+      assert.throws(() => validate({ ...raw, [field]: undefined }, options), assert.AssertionError)
+      const other = { ...raw[field].startupReference, pid: 43 }
+      assert.throws(() => validate({ ...raw, [field]: { ...raw[field], startupReference: other } }, options), /another startup/)
+    }
+    assert.throws(() => validate({ ...raw, history: { ...raw.history, historyMessages: 4 } }, options), /History inspection/)
+    assert.throws(() => validate({ ...raw, usage: { ...raw.usage, seededAt: raw.usage.seededAt + 1 } }, options), /Usage inspection/)
+  }
+})
+
+test('paired import rejects stale launches, changed Activity, incomplete AppState and inconsistent native timing', async () => {
+  const { fixtures, cold, warm } = await pairedObservations()
+  const options = { ...fixtures, ...validateColdObservation(cold, fixtures) }
+  for (const mutate of [
+    raw => { raw.before = '42\nstatus=0' }, raw => { raw.launch = 'Status: timeout' },
+    raw => { raw.launch = 'Status: ok\nLaunchState: WARM' }, raw => { raw.receipt.value.initialErrors = 1 },
+    raw => { raw.receipt.value.memorySamples[0].atMs = 79 }, raw => { raw.receipt.id = 'other' },
+  ]) {
+    const raw = structuredClone(cold)
+    mutate(raw)
+    assert.throws(() => validateColdObservation(raw, fixtures), assert.AssertionError)
+  }
+  assert.throws(() => validateWarmObservation(warm, { ...options, startupReference: { ...options.startupReference, uptimeMs: 99 } }), /another cold startup/)
+  for (const mutate of [
+    raw => { raw.before = '43' }, raw => { raw.status.mode = 'bench' }, raw => { raw.armed.armedAtMs = 99 },
+    raw => { raw.receipt.lifecycle.splice(-2, 1) }, raw => { raw.receipt.lifecycle[0].at++ },
+    raw => { raw.receipt.history.activeMessages-- }, raw => { raw.receipt.presented.memorySamples[0].atMs = 154 },
+    raw => { raw.receipt.presented.activityElapsedMs-- }, raw => { raw.receipt.presented.processElapsedMs-- },
+    raw => { raw.armed.commandId = raw.receipt.commandId = raw.receipt.presented.commandId = 'warm-other-1' },
+  ]) {
+    const raw = structuredClone(warm)
+    mutate(raw)
+    assert.throws(() => validateWarmObservation(raw, options), assert.AssertionError)
+  }
 })
 
 test('Usage workload requires an explicit identity, size and seed time before any launch', async () => {
