@@ -961,10 +961,7 @@ export function createSqliteKnowledgeRepository(
     snapshot: KnowledgeRepositorySnapshot,
     mergeBase?: KnowledgeRepositorySnapshot,
   ): KnowledgeRepositorySnapshot & { memories: readonly KnowledgeMemoryRecord[] } {
-    const documents = (mergeBase ? mergeSnapshotRecords(mergeBase.documents, snapshot.documents) : snapshot.documents)
-      .map(normalizeDocumentRecord)
-    const chunks = (mergeBase ? mergeSnapshotRecords(mergeBase.chunks, snapshot.chunks) : snapshot.chunks)
-      .map(normalizeChunkRecord)
+    const { documents, chunks } = prepareDocumentReplacement(snapshot, mergeBase)
     // Keep the last imported record for each ID, replacing the saved record
     // before checking incoming facts against the remaining local facts.
     const imported = snapshot.memories.map(memory => normalizeMemoryWrite(memory, clock, ids))
@@ -1178,10 +1175,39 @@ async function ensureColumns(
   }
 }
 
-function mergeSnapshotRecords<T extends { id: string }>(base: readonly T[], incoming: readonly T[]): T[] {
-  const byId = new Map(base.map(record => [record.id, record]))
-  for (const record of incoming) byId.set(record.id, record)
-  return [...byId.values()]
+function prepareDocumentReplacement(snapshot: KnowledgeRepositorySnapshot, base?: KnowledgeRepositorySnapshot) {
+  const documents = snapshot.documents.map(normalizeDocumentRecord)
+  const chunks = snapshot.chunks.map(normalizeChunkRecord)
+  if (!base) return { documents, chunks }
+
+  // A selected document replaces its entire chunk set, even if it now has no chunks.
+  const byDocument = new Map<string, KnowledgeChunkRecord[]>()
+  for (const document of documents) {
+    if (byDocument.has(document.id)) throw new KnowledgeRepositoryDataError('A document import ID is repeated.')
+    byDocument.set(document.id, [])
+  }
+  const owners = new Map<string, string>()
+  for (const chunk of chunks) {
+    const group = byDocument.get(chunk.documentId)
+    if (!group || owners.has(chunk.id)) throw new KnowledgeRepositoryDataError('An imported chunk is orphaned or repeated.')
+    group.push(chunk)
+    owners.set(chunk.id, chunk.documentId)
+  }
+  for (const document of documents) validateDocumentBundle(document, byDocument.get(document.id) ?? [])
+
+  for (const record of base.documents) {
+    const document = normalizeDocumentRecord(record)
+    if (!byDocument.has(document.id)) documents.push(document)
+  }
+  for (const record of base.chunks) {
+    const chunk = normalizeChunkRecord(record)
+    const owner = owners.get(chunk.id)
+    if (owner !== undefined && owner !== chunk.documentId) {
+      throw new KnowledgeRepositoryDataError('A chunk import ID belongs to another document.')
+    }
+    if (!byDocument.has(chunk.documentId)) chunks.push(chunk)
+  }
+  return { documents, chunks }
 }
 
 async function readSnapshot(
