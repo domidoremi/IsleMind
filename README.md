@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.385.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.386.md)
 
 ### What’s new in the source
 
+- If you cancel leaving in another document, new edits in the editor you return to are saved for recovery again. Returning alone won’t restore a discarded draft.
+- If task scheduling failed to start and you return to the app during a data reset, scheduling retries once the reset succeeds.
 - Android performance checks group cold and warm starts, streaming chat updates and usage screen loads by launch. They recalculate latency and memory samples from raw records and reject mixed or incomplete runs.
 - If chats or documents slated for replacement change after the preview, a full restore now stops and asks you to select the backup again. Older backups without documents still leave local documents untouched.
 - Slow batches can now record the results of tasks that already ran, so recurring tasks can continue without relaunching the same run.
-- In a new chat, Send stays disabled until voice input finishes or you cancel it. Review the transcript in your draft before sending.
-- Recording is unavailable while the first message is being saved, so opening the new chat won’t discard a recording you just started.
 
 ## Documentation
 
