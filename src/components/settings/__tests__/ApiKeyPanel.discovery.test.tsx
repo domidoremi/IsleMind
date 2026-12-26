@@ -1,6 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { Platform } from 'react-native'
 import type { ProviderActivationDeps } from '@/bootstrap/providerActivationRuntime'
+import { ProviderModelBrowseScope } from '@/components/providers/ProviderModelBrowseScope'
 import { ApiKeyPanel } from '../ApiKeyPanel'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
@@ -397,6 +398,43 @@ it.each([
       }
     }
     expect(mockSync).toHaveBeenCalledTimes(1)
+  } finally {
+    pending.resolve()
+    platform.restore()
+  }
+})
+
+it.each(['new search', 'retyped search', 'unchanged'] as const)('resets only untouched browsing after discovery: %s', async action => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = Promise.withResolvers<void>()
+  const models = Array.from({ length: 6 }, (_, index) => 'saved-model-' + index)
+  useSettingsStore.setState({ providers: [{ ...fixture, models, manualModels: models }] })
+  mockSync.mockImplementationOnce(async (_provider: AIProvider, ports: ProviderActivationDeps) => {
+    await pending.promise
+    await ports.updateProvider(fixture.id, {
+      lastModelSyncStatus: 'ok', enabledModels: models,
+      credentialGroups: fixture.credentialGroups?.map(group => ({ ...group, lastModelSyncStatus: 'ok', availableModels: ['fetched-model'] })),
+    })
+    return { synced: true }
+  })
+  try {
+    const screen = await render(<ProviderModelBrowseScope><Panel /></ProviderModelBrowseScope>)
+    const search = () => screen.getByLabelText('providerSettings.searchModels')
+    if (action !== 'new search') await fireEvent.changeText(search(), 'model-5')
+    await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+    await waitFor(() => expect(mockSync).toHaveBeenCalledTimes(1))
+    if (action === 'retyped search') await fireEvent.changeText(search(), 'model-4')
+    if (action !== 'unchanged') await fireEvent.changeText(search(), 'model-5')
+    expect(search()).toHaveProp('value', 'model-5')
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect(screen.getByTestId('provider-model-review-heading')).toBeTruthy()
+    expect(search()).toHaveProp('value', action === 'unchanged' ? '' : 'model-5')
+    expect(screen.getByTestId('provider-select-model-saved-model-5')).toBeChecked()
+    if (action !== 'unchanged') {
+      expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+      await fireEvent.press(screen.getByLabelText('common.clearSearch'))
+    }
+    expect(screen.getByTestId('provider-select-model-fetched-model')).not.toBeChecked()
   } finally {
     pending.resolve()
     platform.restore()

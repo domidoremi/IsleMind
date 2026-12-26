@@ -297,7 +297,8 @@ export function ApiKeyPanel({
     const target = panel?.querySelector<HTMLElement>(`[data-testid="${targetId}"]`)
     if (target?.isConnected && target.ownerDocument === ownerDocument) target.focus()
   }, [selectingModels, workspaceView])
-  const { modelQuery, modelSourceId, modelPage, setModelQuery, setModelSourceId, setModelPage } = useProviderModelBrowse(provider.id)
+  const { modelQuery, modelSourceId, modelPage, setModelQuery, setModelSourceId, setModelPage,
+    resetModelBrowseIfUnchanged } = useProviderModelBrowse(provider.id)
   const [selectionIssue, setSelectionIssue] = useState<string | null>(null)
   const [modelFetchFailed, setModelFetchFailed] = useState(false)
   const [modelFetchConflict, setModelFetchConflict] = useState(false)
@@ -970,9 +971,7 @@ export function ApiKeyPanel({
           focus?.queue()
           setModelSelection({ before: refreshed.enabledModels })
         }
-        setModelQuery('')
-        setModelSourceId(null)
-        setModelPage(0)
+        resetModelBrowseIfUnchanged()
       }
       const partial = result.synced && hasPartialCredentialCatalog(refreshed)
       const complete = result.synced && !partial
