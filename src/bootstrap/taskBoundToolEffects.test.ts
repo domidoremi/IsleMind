@@ -302,6 +302,87 @@ test.each(['cancelled', 'failed', 'missing'] as const)(
   },
 )
 
+test.each([
+  ['confirmation', 'cancelled'], ['admission', 'cancelled'], ['confirmation', 'failed'],
+  ['admission', 'unreadable'], ['confirmation', 'missing'], ['confirmation', 'wrong-run'],
+  ['confirmation', 'succeeded'], ['admission', 'succeeded'],
+  ['confirmation', 'success-unreadable'], ['admission', 'success-revoked'],
+] as const)('a duplicate at %s reports the existing file receipt without dispatching twice: %s', async (phase, scenario) => {
+  const store = createStore(); let now = 1
+  const succeeded = scenario === 'succeeded' || scenario === 'success-unreadable' || scenario === 'success-revoked'
+  const waiting = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const pause = async () => { waiting.resolve(); await release.promise }
+  const write = store.appendAndSave.bind(store)
+  store.appendAndSave = async (entry, task) => {
+    await write(entry, task)
+    // The task is already visible to another caller before create returns.
+    if (phase === 'confirmation' && entry.type === 'task.created') await pause()
+  }
+  const controller = new AbortController()
+  const executeAndroidTool = jest.fn(async (_tool, _arguments, options) => {
+    await options.effects.begin(intent)
+    await options.effects.settle(succeeded ? receipt
+      : { ...receipt, status: scenario === 'failed' ? 'failed' : 'cancelled', effect: 'partial' })
+    if (scenario !== 'failed' && !succeeded) controller.abort()
+    return result()
+  })
+  const unavailable = async () => { throw new Error('unexpected transport') }
+  const runtime = createTaskBoundToolRuntime({
+    createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+      clock: { now: () => ++now }, ids: { next: () => 'shared-file' } }),
+    async beforeTaskExecution(input) { if (phase === 'admission' && !input.options.signal) await pause() },
+    listToolManifests: async () => [tool], executeAndroidTool,
+    executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+  })
+  const input = { stepId: 'shared-file', assistantRunId: asAssistantRunId('run-1'),
+    request: { toolId: tool.id, arguments: {} }, options: { userConfirmed: true } }
+  const delayed = runtime.executeExternal(input)
+  await waiting.promise
+  try {
+    const winner = await runtime.executeExternal({ ...input, options: { ...input.options, signal: controller.signal } })
+    expect(winner.observation.output).toContain(succeeded ? '"applied":1' : '"partial":1')
+    if (scenario === 'unreadable' || scenario === 'success-unreadable') {
+      store.list = async () => { throw new Error('private journal error') }
+    }
+    if (scenario === 'success-revoked') {
+      const list = store.list.bind(store)
+      store.list = async id => { input.options.userConfirmed = false; return list(id) }
+    }
+    if (scenario === 'missing') store.get = async () => undefined
+    if (scenario === 'wrong-run') {
+      const task = await store.get(asTaskId('shared-file'))
+      if (!task) throw new Error('Expected a persisted task')
+      store.get = async () => ({ ...task, runId: asAssistantRunId('other-run') })
+    }
+  } finally { release.resolve() }
+  const { observation } = await delayed
+  expect(executeAndroidTool).toHaveBeenCalledTimes(1)
+  if (scenario === 'succeeded') {
+    expect(observation).toMatchObject({ ok: true, status: 'done', metadata: { taskStatus: 'succeeded', replayed: true } })
+    expect(observation.output).toContain('"applied":1')
+    return
+  }
+  expect(observation.ok).toBe(false)
+  expect(observation.output).not.toMatch(/private journal error|adapter claimed success/)
+  if (succeeded) {
+    expect(observation.errorCode).toBe(scenario === 'success-revoked' ? 'permission_required' : 'evidence_insufficient')
+    expect(observation.metadata?.taskStatus).toBe('succeeded')
+    expect(observation.output).not.toContain('"applied":1')
+  } else if (scenario === 'missing' || scenario === 'wrong-run') {
+    expect(observation.errorCode).toBe('evidence_insufficient')
+    expect(observation.metadata?.taskStatus).toBeUndefined()
+    expect(observation.output).toContain('do not automatically replay')
+    expect(observation.output).not.toContain('"partial":1')
+  } else {
+    expect(observation).toMatchObject(scenario === 'failed'
+      ? { status: 'error', errorCode: 'execution_failed', metadata: { taskStatus: 'failed' } }
+      : { status: 'skipped', errorCode: 'cancelled', metadata: { taskStatus: 'cancelled' } })
+    if (scenario === 'unreadable') expect(observation.output).toContain('Inspect the Tasks ledger')
+    else expect(observation.output).toContain('"partial":1')
+  }
+})
+
 test.each(['recorded', 'unreadable', 'cancel-write-failed', 'cancel-store-unavailable'] as const)(
   'cancellation during a running task lookup keeps file effect feedback: %s', async scenario => {
     const store = createStore(); let now = 1
