@@ -63,6 +63,7 @@ export interface RuntimeLogInfo {
   path: string
   exists: boolean
   size: number
+  unavailable?: true
 }
 
 export async function readStoredRuntimeLogOptions(): Promise<RuntimeLogOptions> {
@@ -96,19 +97,22 @@ export async function getRuntimeLogInfo(): Promise<RuntimeLogInfo> {
       size: info.exists && 'size' in info && typeof info.size === 'number' ? info.size : 0,
     }
   } catch {
-    return { path, exists: false, size: 0 }
+    return { path, exists: false, size: 0, unavailable: true }
   }
 }
 
-export async function readRuntimeLogText(maxBytes = 12000): Promise<string> {
+export async function readRuntimeLogText(maxBytes = 12000, options?: { throwOnError?: boolean }): Promise<string> {
   const path = getRuntimeLogPath()
   const normalizedMax = normalizeMaxBytes(maxBytes)
   try {
     const info = await FileSystem.getInfoAsync(path)
     if (!info.exists) return ''
     const size = 'size' in info && typeof info.size === 'number' ? info.size : 0
-    return await readRuntimeLogTail(path, size, normalizedMax)
-  } catch {
+    const text = await readRuntimeLogTail(path, size, normalizedMax)
+    if (options?.throwOnError && size > 0 && !text) throw new Error('No complete runtime log entry in the requested range')
+    return text
+  } catch (error) {
+    if (options?.throwOnError) throw error
     return ''
   }
 }

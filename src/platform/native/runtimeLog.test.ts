@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as FileSystem from 'expo-file-system/legacy'
 import { logMcpOperation } from '@/services/runtimeHealthLog'
-import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogPath, readRuntimeLogText, readStoredRuntimeLogOptions } from './runtimeLog'
+import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogInfo, getRuntimeLogPath, readRuntimeLogText, readStoredRuntimeLogOptions } from './runtimeLog'
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///documents/',
@@ -97,6 +97,31 @@ it('returns no incomplete line when the tail contains no complete record', async
   setLogFile(jsonLine(5000))
 
   expect(await readRuntimeLogText(maxBytes)).toBe('')
+  await expect(readRuntimeLogText(maxBytes, { throwOnError: true })).rejects.toThrow()
+})
+
+it('returns empty text for an absent or empty file even for an explicit copy', async () => {
+  setLogFile('')
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: false, uri: getRuntimeLogPath(), isDirectory: false })
+  await expect(readRuntimeLogText(undefined, { throwOnError: true })).resolves.toBe('')
+  await expect(readRuntimeLogText(undefined, { throwOnError: true })).resolves.toBe('')
+})
+
+it('distinguishes missing files from unavailable metadata when sharing a log', async () => {
+  jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValueOnce({ exists: false, uri: getRuntimeLogPath(), isDirectory: false })
+  expect(await getRuntimeLogInfo()).toMatchObject({ unavailable: true })
+  expect(await getRuntimeLogInfo()).toEqual({ path: getRuntimeLogPath(), exists: false, size: 0 })
+})
+
+it.each(['inspection', 'read'] as const)('reports %s errors for copying but allows best-effort diagnostics', async stage => {
+  const error = new Error('log storage unavailable')
+  setLogFile(jsonLine(75))
+  if (stage === 'inspection') jest.mocked(FileSystem.getInfoAsync).mockRejectedValue(error)
+  else jest.mocked(FileSystem.readAsStringAsync).mockRejectedValue(error)
+
+  await expect(readRuntimeLogText(undefined, { throwOnError: true })).rejects.toBe(error)
+  await expect(readRuntimeLogText()).resolves.toBe('')
 })
 
 describe('runtime log clearing', () => {

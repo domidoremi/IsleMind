@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "runtime-log-copy-feedback",
+  "createdAtMs": 1798267665704,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/platform/native/runtimeLog.ts",
+    "src/platform/native/runtimeLog.test.ts",
+    "src/components/settings/SystemSettingsPanelContent.tsx",
+    "src/components/settings/SystemSettingsPanelContent.test.tsx"
+  ],
+  "texts": {
+    "en": "Copying an empty or unreadable runtime log now leaves your clipboard unchanged. If a diagnostics refresh fails, you can still view the last results without mistaking them for a new check.",
+    "zh-CN": "运行日志为空或无法读取时，复制操作会保留剪贴板原有内容。诊断刷新失败后，仍可查看上次结果，页面不再把它标为本次检查已完成。",
+    "ja": "実行ログが空の場合や読み取れない場合、クリップボードの内容は変わりません。診断の更新に失敗した場合も、前回の結果を新しい結果と区別して確認できます。"
+  }
+}

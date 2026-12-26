@@ -55,7 +55,7 @@ jest.mock('expo-sharing', () => ({
   shareAsync: (...args: unknown[]) => mockRuntimeLogShare(...args),
 }))
 jest.mock('@/platform/native/runtimeLog', () => ({
-  readRuntimeLogText: () => mockRuntimeLogRead(),
+  readRuntimeLogText: (...args: unknown[]) => mockRuntimeLogRead(...args),
   getRuntimeLogPath: () => 'file:///runtime-fixture.json',
   getRuntimeLogInfo: () => mockRuntimeLogInfo(),
   clearRuntimeLog: () => mockClearLog(),
@@ -1519,8 +1519,39 @@ it('retains a readable failure when runtime-log reading fails before clipboard a
   mockRuntimeLogRead.mockRejectedValueOnce(new Error('log storage unavailable'))
   const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
+  expect(mockRuntimeLogRead).toHaveBeenCalledWith(undefined, { throwOnError: true })
   expect(mockClipboardWrite).not.toHaveBeenCalled()
-  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeLogCopyFailed', tone: 'danger' }))
+  expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCopyFailed', tone: 'danger' })
+})
+
+it.each(['copy', 'missing file', 'unavailable sharing'] as const)('preserves the clipboard when there is no log text: %s', async action => {
+  mockRuntimeLogRead.mockResolvedValueOnce(action === 'copy' ? '  \n' : '')
+  if (action === 'unavailable sharing') mockRuntimeLogInfo.mockResolvedValueOnce({ exists: true, path: 'local', size: 100 })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  if (action !== 'copy') await openRuntimeLogDetails(screen)
+  const name = action === 'copy' ? 'settings.runtimeLogCopy' : 'settings.runtimeLogShare'
+  await fireEvent.press(screen.getByRole('button', { name }))
+
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockRuntimeLogShare).not.toHaveBeenCalled()
+  expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+  expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogEmpty', tone: 'amber' })
+
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
+  expect(mockClipboardWrite).toHaveBeenCalledWith('runtime fixture')
+  expect(mockDialog.toast).toHaveBeenLastCalledWith({ title: 'settings.runtimeLogCopied', tone: 'mint' })
+})
+
+it('reports a failed file inspection instead of copying a log the user asked to share', async () => {
+  mockRuntimeLogInfo.mockResolvedValueOnce({ exists: false, size: 0, path: 'local', unavailable: true })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await openRuntimeLogDetails(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogShare' }))
+
+  expect(mockRuntimeLogRead).not.toHaveBeenCalled()
+  expect(mockRuntimeLogShare).not.toHaveBeenCalled()
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeLogShareFailed', tone: 'danger' }))
 })
 
 it('owns the shared Web writer through a pending log copy and ignores same-tick repeats', async () => {
@@ -2173,18 +2204,49 @@ it('does not treat unread logs as empty or offer duplicate diagnostic commands',
   expect(screen.queryByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' })).toBeNull()
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
   expect(screen.getByText('settings.runtimeDiagnosticsRefreshFailed')).toBeTruthy()
+  expect(screen.queryByText('settings.runtimeDiagnosticsIdle')).toBeNull()
   expect(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' })).toBeEnabled()
 })
 
-it('labels an earlier diagnostic snapshot when refresh fails', async () => {
-  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: { tasks: [] } }, log: { size: 100, maxBytes: 500, path: 'local' } })
+it('does not show zero usage when the log file could not be inspected', async () => {
+  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: { tasks: [] } }, log: { size: 0, maxBytes: 500, path: 'local', unavailable: true } })
   const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
-  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+  await fireEvent.press(screen.getByTestId('settings-diagnostics-run'))
   expect(screen.getByText('maintenanceExperience.checkedAt')).toBeTruthy()
-  mockBuildDiagnostics.mockRejectedValueOnce(new Error('read failed'))
+  expect(screen.getByText('maintenanceExperience.logUnknown')).toBeTruthy()
+  expect(screen.queryByText('settings.runtimeLogState')).toBeNull()
+})
+
+it.each(['catalog', 'summary'] as const)('shows the earlier snapshot without a ready label after a failed %s refresh and while retrying', async stage => {
+  mockBuildDiagnostics.mockResolvedValue({ timeline: { repairPlan: { tasks: [] } }, log: { size: 100, maxBytes: 500, path: 'local' } })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  const detailsSummary = () => screen.container.queryAll(node => node.props.title === 'settings.runtimeDiagnosticDetails')[0].props.summary
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+  expect(screen.getByText('settings.runtimeDiagnosticsReady')).toBeTruthy()
+  expect(detailsSummary()).toBe('settings.runtimeDiagnosticsReady')
+  const failingStep = stage === 'catalog' ? mockLoadCatalog : mockBuildDiagnostics
+  failingStep.mockRejectedValueOnce(new Error('read failed'))
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' }))
   expect(screen.getByText('maintenanceExperience.diagnosticsStale')).toBeTruthy()
+  expect(screen.queryByText('settings.runtimeDiagnosticsReady')).toBeNull()
+  expect(detailsSummary()).not.toBe('settings.runtimeDiagnosticsReady')
+  expect(screen.getByText('maintenanceExperience.checkedAt')).toBeTruthy()
   expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
+
+  const pending = deferred<void>()
+  mockLoadCatalog.mockReturnValueOnce(pending.promise.then(() => ({})))
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' }))
+    expect(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefreshing' })).toBeDisabled()
+    expect(screen.queryByText('settings.runtimeDiagnosticsReady')).toBeNull()
+    expect(detailsSummary()).not.toBe('settings.runtimeDiagnosticsReady')
+    expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
+  } finally {
+    await act(async () => { pending.resolve(); await pending.promise })
+  }
+  expect(screen.queryByText('maintenanceExperience.diagnosticsStale')).toBeNull()
+  expect(screen.getByText('settings.runtimeDiagnosticsReady')).toBeTruthy()
+  expect(detailsSummary()).toBe('settings.runtimeDiagnosticsReady')
 })
 
 it.each(['unmounted', 'replaced'] as const)('does not start diagnostic construction after a pending catalog event is canceled by %s', async lifecycle => {
