@@ -17,22 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.371",
-  "sourceAndroidVersionCode": 496,
-  "includedThroughCommit": "870b6d9b543c662a3b73e1f4292151b9b3c93740",
+  "sourceVersion": "1.1.372",
+  "sourceAndroidVersionCode": 497,
+  "includedThroughCommit": "8358f5f8226b9d8fce588aab23b3041793780bf4",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.370",
-    "previousVersionCommit": "9ae6199933394d8f9179d7e411209dc1f2f3b61f",
-    "previousIncludedThroughCommit": "5e98253f4c033cc90c0de5d7dbcdb47b167da191",
+    "previousVersion": "1.1.371",
+    "previousVersionCommit": "1d1d827ff10e9123e6458c0eea5c068212d2d8a6",
+    "previousIncludedThroughCommit": "870b6d9b543c662a3b73e1f4292151b9b3c93740",
     "verifiedLatestPushes": [
-      "78a4f9f6501d39a6596b7f588986bd554e7998a0",
-      "9f7358d437f68877404976974bec56d690af5422",
-      "9beaebe22a4487a5647d25828dfecbe529fe2ee5",
-      "d7c19f894459adea538da25d3f687f3c63f92dcb",
-      "870b6d9b543c662a3b73e1f4292151b9b3c93740"
+      "766576ee07eca6af5da33f4968fe725f2c08de31",
+      "647d1a1b42ecb3591fc12e52f73becabbfd97371",
+      "8358f5f8226b9d8fce588aab23b3041793780bf4"
     ],
-    "checkpointReason": "导出涉及私人信息。智能体定义在确认期间被更改或删除时停止导出并刷新列表；没有下载回执且未能启动分享时，清理本次失败的应用内副本，保留可能仍被读取的文件。两项修复在旧实现分别有 4 项和 3 项回归失败。修复后导出相关 385 项、Kotlin 主机夹具 13 项、定义相关 Jest 148 项和 Bun SQLite 9 项通过，含按原时限单独复跑的界面组合套件。同期纳入计划刷新恢复及原生验收脚本修复，计划 77 项、性能采样 227 项及生命周期 20 项主机测试通过。TypeScript、架构契约、14 项边界、模块和依赖环检查通过。真机下载、分享、计划唤醒和性能还没验证。仅升源码版本，不更改 APK 候选。"
+    "checkpointReason": "备份恢复可能使同一智能体 ID 重用修订号，旧草稿或删除确认会改动恢复后的不同定义。两项界面与 SQLite 组合回归在旧实现均失败。保存和删除现已在事务内核对原定义，编辑冲突还可保留输入并另存副本。12 个 Jest 套件 316 项及 Bun SQLite 10 项通过，含恢复、并发、取消、副本重试及同期计划重启防重测试。同期原生流式验收脚本 28 项、TypeScript、架构契约、14 项边界、模块及依赖环检查通过。真机跨恢复导航和读屏还没验证。仅升源码版本，不更改 APK 候选。"
   },
   "lastPublication": {
     "date": "2026-12-26",

@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.371.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.372.md)
 
 ### What’s new in the source
 
+- If an agent definition changes while you edit it, you can keep your edits, continue working on a copy and save it separately.
+- Fixed an issue where a stale draft or a pending deletion confirmation could overwrite or delete a different agent definition restored from a backup.
 - Agent exports now show the name and revision. If the definition changes before confirmation, the export stops and the list refreshes.
 - If an export fails before sharing can start, IsleMind cleans up the temporary copy it created.
 - If scheduled task results fail to sync, refresh the schedule list to retry the sync and resume future wake-ups.
-- IsleMind does less repeated work on chat history while a reply streams in.
-- Cancelling an attachment or a voice transcription no longer waits for the file size check to finish.
 
 ## Documentation
 
