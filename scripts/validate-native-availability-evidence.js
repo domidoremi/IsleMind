@@ -133,8 +133,14 @@ function assertHeapSample(sample, location) {
   assert(Number.isFinite(sample?.usedJSHeapSize) && sample.usedJSHeapSize > 0
     && Number.isFinite(sample.totalJSHeapSize) && sample.totalJSHeapSize > 0, `Invalid Hermes heap sample: ${location}`)
 }
-assertHeapSample(query.memoryBefore, 'queries.memoryBefore')
-assertHeapSample(query.memoryAfter, 'queries.memoryAfter')
+const maximumQuery = get(final, 'maximum-payload-queries')
+// Query commands capture endpoints only. Compare each workload with its own
+// baseline and keep intermediate sample counts and refresh peaks separate.
+function queryHeapDelta(name, value) {
+  assertHeapSample(value.memoryBefore, `${name}.memoryBefore`)
+  assertHeapSample(value.memoryAfter, `${name}.memoryAfter`)
+  return value.memoryAfter.usedJSHeapSize - value.memoryBefore.usedJSHeapSize
+}
 for (const { name, value } of refreshObservations) {
   assertHeapSample(value.memoryBefore, `${name}.memoryBefore`)
   assertHeapSample(value.memoryAfter, `${name}.memoryAfter`)
@@ -142,7 +148,7 @@ for (const { name, value } of refreshObservations) {
   value.heapSamples.forEach((sample, index) => assertHeapSample(sample, `${name}.heapSamples[${index}]`))
 }
 const deltas = refreshes.map(r => Math.max(r.memoryAfter.usedJSHeapSize, ...r.heapSamples.map(s => s.usedJSHeapSize)) - r.memoryBefore.usedJSHeapSize)
-deltas.push(query.memoryAfter.usedJSHeapSize - query.memoryBefore.usedJSHeapSize)
+deltas.push(queryHeapDelta('queries', query), queryHeapDelta('maximum-payload-queries', maximumQuery))
 const refreshHeap = refreshes.flatMap(r => [r.memoryBefore, ...r.heapSamples, r.memoryAfter])
 metrics.memory = { operationPeakIncreaseBytes: Math.max(...deltas),
   absoluteRefreshPeakUsedBytes: Math.max(...refreshHeap.map(s => s.usedJSHeapSize)),
@@ -200,7 +206,7 @@ check('five restart/recovery integrity checks', hasTrials(restartObservations, t
 check('native UTF-8 boundary rejects atomically', get(final, 'payload-boundary').atomic, get(final, 'payload-boundary'))
 const maximum = get(final, 'maximum-payload-seed')
 metrics.maximumPayload = { observedNormalizedBytes: maximum.maxNormalizedBytes, storage: maximum.storage,
-  query: stats(get(final, 'maximum-payload-queries').detail) }
+  query: stats(maximumQuery.detail) }
 check('maximum-length Unicode workload', maximum.spec.payload === 'maximum' && maximum.maxNormalizedBytes > 3000
   && maximum.maxNormalizedBytes <= 8192 && metrics.maximumPayload.query.n === 30, metrics.maximumPayload)
 const result = { schema: 'islemind.native-availability-verdict.v1', at: new Date().toISOString(), passed: checks.every(c => c.passed),

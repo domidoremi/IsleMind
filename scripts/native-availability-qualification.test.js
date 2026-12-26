@@ -209,7 +209,7 @@ function sqliteTestLog(files = sqliteTargets) {
 
 function c4EvidenceFixture(elapsedMs = 1) {
   const samples = count => Array(count).fill(elapsedMs)
-  const heap = () => ({ usedJSHeapSize: 1024, totalJSHeapSize: 2048 })
+  const heap = (usedJSHeapSize = 1024) => ({ usedJSHeapSize, totalJSHeapSize: usedJSHeapSize + 1024 })
   const storage = () => ({ history: { count: 500 }, current: { count: 201 }, dbBytes: 4096, walBytes: 4096,
     journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 }, foreignKeys: { foreign_keys: 1 },
     autoCheckpoint: { wal_autocheckpoint: 1000 } })
@@ -230,7 +230,7 @@ function c4EvidenceFixture(elapsedMs = 1) {
       frames: Array.from({ length: 100 }, () => ({ firstDraw: false, totalMs: elapsedMs, intendedVsyncNs: 1e9 })) } })),
     observation('payload-boundary', { atomic: true }),
     observation('maximum-payload-seed', { spec: { payload: 'maximum' }, maxNormalizedBytes: 4096, storage: storage() }),
-    observation('maximum-payload-queries', { detail: samples(30) }),
+    observation('maximum-payload-queries', { detail: samples(30), memoryBefore: heap(3072), memoryAfter: heap(3072) }),
   ])
   final.protocol = { acceptance: { ...C4_ACCEPTANCE }, uiScope: 'isolated-model-evidence-inspector' }
   const startup = receipt([0, 500, 500, 0].flatMap((rows, block) => Array.from({ length: 5 }, (_, index) => {
@@ -422,6 +422,8 @@ test.each([
 test.each([
   ['queries', 'memoryBefore', value => { value.memoryBefore.usedJSHeapSize = null }],
   ['queries', 'memoryAfter', value => { delete value.memoryAfter.totalJSHeapSize }],
+  ['maximum-payload-queries', 'memoryBefore', value => { delete value.memoryBefore }],
+  ['maximum-payload-queries', 'memoryAfter', value => { value.memoryAfter.usedJSHeapSize = null }],
   ['refresh-0', 'memoryBefore', value => { value.memoryBefore.totalJSHeapSize = 0 }],
   ['refresh-1', 'memoryAfter', value => { value.memoryAfter.usedJSHeapSize = '1024' }],
   ['refresh-2', 'heapSamples[0]', value => { value.heapSamples[0].usedJSHeapSize = -1 }],
@@ -441,13 +443,16 @@ test.each([
 
 test.each([
   ['queries', 0, true],
+  ['maximum-payload-queries', 0, true],
+  ['maximum-payload-queries', 1, false],
   ['refresh-while-scrolling', 1, false],
 ])('C4 CLI checks the Hermes budget for %s at limit + %i bytes', (name, excess, passed) => {
   const inputs = c4EvidenceFixture()
   const operation = finalObservation(inputs, name)
   const increase = C4_ACCEPTANCE.additionalUsedJsHeapBytes + excess
   const peak = operation.memoryBefore.usedJSHeapSize + increase
-  const sample = name === 'queries' ? operation.memoryAfter : operation.heapSamples[0]
+  const refreshing = name.startsWith('refresh-')
+  const sample = refreshing ? operation.heapSamples[0] : operation.memoryAfter
   sample.usedJSHeapSize = peak
   sample.totalJSHeapSize = peak + 1024
   finalObservation(inputs, 'refresh-0').memoryBefore.totalJSHeapSize = peak + 2048
@@ -455,7 +460,7 @@ test.each([
     expect(result.status).toBe(passed ? 0 : 1)
     expect(verdict.passed).toBe(passed)
     expect(verdict.metrics.memory).toEqual({ operationPeakIncreaseBytes: increase,
-      absoluteRefreshPeakUsedBytes: name === 'queries' ? 1024 : peak,
+      absoluteRefreshPeakUsedBytes: refreshing ? peak : 1024,
       heapCapacityPeakBytes: peak + 2048, sampleCount: 11 })
   })
 })
