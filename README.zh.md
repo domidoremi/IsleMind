@@ -44,15 +44,15 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.374.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.375.md)
 
 ### 当前源码更新亮点
 
+- 聊天工作区有超过 24 个待审核变更集时，现在可以向下滚动，单独批准或移除更早的变更，无需先处理前面的条目。
 - 周期任务执行期间，仍可查看同一计划上一轮的执行结果。
 - 将文档改回已保存的内容后立即返回，会等旧草稿清除再离开。清除失败时可以重试，避免重开时又看到已撤销的修改。
 - 连续切换答案遇到保存失败时，对话和之后创建的分支会使用最后保存成功的版本。
 - 修复切换答案和清空历史都失败后，当前对话可能从界面消失的问题。
-- 编辑智能体定义遇到冲突时，可以保留修改，继续编辑副本，再单独保存。
 
 ## 文档
 

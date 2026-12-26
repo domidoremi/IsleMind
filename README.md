@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.374.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.375.md)
 
 ### What’s new in the source
 
+- When a chat workspace has more than 24 pending change sets, you can now scroll down and approve or dismiss older ones without acting on the newer ones first.
 - While a recurring task is running, you can still view the result of its previous run.
 - When you revert a document to its saved text and go back, the editor waits for the old draft to clear. If that fails, you can retry so undone edits don’t reappear when you reopen it.
 - If rapid answer switches fail to save, the chat and any branches you create afterward use the last saved version.
 - Fixed an issue where the current chat could disappear from view if both switching answers and clearing history failed.
-- If an agent definition changes while you edit it, you can keep your edits, continue working on a copy and save it separately.
 
 ## Documentation
 

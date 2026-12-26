@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.374",
-  "sourceAndroidVersionCode": 499,
-  "includedThroughCommit": "51b919b7d3ef01109582b244793d36863b8d9bc8",
+  "sourceVersion": "1.1.375",
+  "sourceAndroidVersionCode": 500,
+  "includedThroughCommit": "e6d549e74559339afed1f8934b42f732bfbe00fb",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.373",
-    "previousVersionCommit": "f0644e436b84700aa14a6abce42590deaf86e77e",
-    "previousIncludedThroughCommit": "be4f4931cca950af43c811c3baf8fe0e69ea39c1",
+    "previousVersion": "1.1.374",
+    "previousVersionCommit": "2fed37a07e669c960108795aa19dcf1314235bb9",
+    "previousIncludedThroughCommit": "51b919b7d3ef01109582b244793d36863b8d9bc8",
     "verifiedLatestPushes": [
-      "1ef45bdd872b57986541cbf6de6e35586fb5ab76",
-      "24c34b9957bacf21ab4a9457d201fac763f23e09",
-      "51b919b7d3ef01109582b244793d36863b8d9bc8"
+      "d417910066dd5e1a9b213e4501c0b2cac5024e56",
+      "c0193aeea9f6027c2413e881f6dcf0810055a17d",
+      "e6d549e74559339afed1f8934b42f732bfbe00fb"
     ],
-    "checkpointReason": "文档撤销后立即返回，旧恢复记录清除失败时重开会再次显示已撤销的内容。已用资料库导航复现，并验证等待清除、重试重开、退出确认、编辑会话冲突及后台切换；同期周期任务保留同一计划上一轮结果，原生中断验收加强同一活动的日志核对。文档和计划宿主测试、SQLite、原生中断脚本回归、类型与架构检查通过；真机中断和实际浏览器导航还没验证。"
+    "checkpointReason": "工作区有 25 至 48 个待审核变更集时，列表原本只列出前 24 项。已复现第 25 和 48 项无法访问，改用虚拟列表后验证了滚动、单项移除、私密记忆确认、版本变化拒绝与刷新重试。聊天工作区、滚动组件、移动端布局、应用兼容性、含 SQLite 端口的架构契约、类型检查以及同期原生启动、中断、用量采样的宿主回归通过。真机滚动、读屏与设备采样还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-26",
