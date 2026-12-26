@@ -91,8 +91,7 @@ type KnowledgeIndexOperation = { controller: AbortController; phase: 'running' |
 type KnowledgeImportReview = {
   identity: KnowledgeDocumentImportIdentity
   draft?: { title: string; text: string }
-  outcome: 'failed' | 'conflict' | 'cancelled'
-}
+} & ({ outcome: 'committed'; message: string } | { outcome: 'failed' | 'conflict' | 'cancelled' })
 
 function matchesImport(document: KnowledgeDocumentRecord, identity: KnowledgeDocumentImportIdentity) {
   return document.id === identity.id && document.contentHash === identity.contentHash
@@ -567,18 +566,25 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     dialog.toast({ title: t(failure === 'conflict' ? 'settingsWorkspace.conflict' : 'settingsSubsystem.operationFailed'), tone: 'danger', replaceKey: assetFeedbackKey })
   }
 
-  function reviewInterruptedImport(items: KnowledgeDocumentRecord[], source?: KnowledgeLocalSource) {
+  function reviewKnowledgeImport(items: KnowledgeDocumentRecord[], source?: KnowledgeLocalSource) {
     const pasted = savedPaste.current
     if (pasted && !items.some(item => matchesImport(item, pasted))) savedPaste.current = null
     setIncompleteImport(previous => previous && items.some(item => matchesImport(item, previous) && item.status !== 'ready') ? previous : undefined)
     const review = pendingImportReview.current
     if (!review) return
     pendingImportReview.current = null
+    assetFeedbackReadback.current = false
     const saved = items.find(item => matchesImport(item, review.identity))
-    // The source reader returns metadata and chunks from one SQLite snapshot.
-    if (!saved || source?.type !== 'knowledge' || !matchesImport(source.document, review.identity)
-      || source.chunks.length !== source.document.chunkCount || source.chunks.length !== saved.chunkCount) {
-      if (review.outcome !== 'cancelled') reportAssetFailure(review.outcome)
+    // Acknowledged imports already verified their chunks. Interrupted writes need a source snapshot too.
+    if (!saved || (review.outcome !== 'committed' && (source?.type !== 'knowledge' || !matchesImport(source.document, review.identity)
+      || source.chunks.length !== source.document.chunkCount || source.chunks.length !== saved.chunkCount))) {
+      if (review.outcome !== 'cancelled') reportAssetFailure(review.outcome === 'committed' ? 'conflict' : review.outcome)
+      return
+    }
+    if (review.outcome === 'committed' && saved.status === 'ready') {
+      if (review.draft === plainDraft.current) clearPlainDraft()
+      assetFeedbackPending.current = false
+      dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: review.message, tone: 'mint', replaceKey: assetFeedbackKey })
       return
     }
     if (review.draft === plainDraft.current) savedPaste.current = review.identity
@@ -651,12 +657,13 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
           listKnowledgeDocuments(),
           loadRagEmbeddingJobSummary(50),
           loadRagDebugSnapshot(),
-          review ? knowledgeRepository.readLocalSource({ type: 'knowledge', documentId: review.identity.id }, { signal }) : undefined,
+          review && review.outcome !== 'committed'
+            ? knowledgeRepository.readLocalSource({ type: 'knowledge', documentId: review.identity.id }, { signal }) : undefined,
         ])
         if (signal.aborted || request !== catalogRead.current) return 'retired'
         setMemories(memoryItems.map(snapshotKnowledgeMemory))
         setDocuments(documentItems.map(document => ({ ...document })))
-        reviewInterruptedImport(documentItems, source)
+        reviewKnowledgeImport(documentItems, source)
         setEmbeddingJobs({ running: jobs.running, error: jobs.error })
         setIndexingJobs(debug.indexingJobs)
         setRagLogs(debug.evaluations)
@@ -709,6 +716,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   async function refreshAfterAssetWrite(signal: AbortSignal, requireModel = false): Promise<boolean> {
     if (signal.aborted) return false
     // Only a current catalog read clears debt; another mutation must not serve as retry.
+    const reviewingImport = !!pendingImportReview.current
     assetReadbackRequiredRef.current = true
     setAssetReadbackRequired(true)
     const result = await refresh({ requireModel })
@@ -721,7 +729,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         dialog.toast({ title: t('settingsSubsystem.operationReadbackFailed'), tone: 'amber', replaceKey: assetFeedbackKey })
       }
     }
-    if (result === 'ready' && assetFeedbackPending.current) {
+    if (result === 'ready' && !reviewingImport && assetFeedbackPending.current) {
       assetFeedbackPending.current = false
       dialog.toast({ title: t('settingsWorkspace.saved'), tone: 'mint', replaceKey: assetFeedbackKey })
     }
@@ -1056,15 +1064,14 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         : await importKnowledgePlainText(plainTitle, plainText, provider ?? undefined, options)
       if (controller.signal.aborted) return
       if (kind === 'file' && !result.ok && result.reason === 'picker_cancelled') return
-      prepared = undefined
       operation.phase = 'readback'
       setImportCanCancel(false)
-      if (kind === 'text' && result.ok && reviewedPlainDraft === plainDraft.current) {
-        clearPlainDraft()
-      }
       if (result.ok) {
-        if (!await refreshAfterAssetWrite(controller.signal)) return
-        dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: result.message, tone: 'mint', replaceKey: assetFeedbackKey })
+        if (!prepared) throw new KnowledgeRepositoryConflictError()
+        pendingImportReview.current = { identity: prepared, draft: kind === 'text' ? reviewedPlainDraft : undefined,
+          outcome: 'committed', message: result.message }
+        prepared = undefined
+        await refreshAfterAssetWrite(controller.signal)
       } else {
         const feedback = { title: t('settings.importSkipped'), message: result.message, tone: 'amber' as const }
         if (result.reason === 'pdf_capacity_unavailable') dialog.notice(feedback)
