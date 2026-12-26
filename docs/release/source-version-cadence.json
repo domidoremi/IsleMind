@@ -17,19 +17,24 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.386",
-  "sourceAndroidVersionCode": 511,
-  "includedThroughCommit": "d8d9e4568e61285fc2ec84f5948f75eb822dcb98",
+  "sourceVersion": "1.1.387",
+  "sourceAndroidVersionCode": 512,
+  "includedThroughCommit": "3be0ca2b0f7d8361ccebfad97260fade28af47db",
   "lastUpdate": {
-    "date": "2026-12-26",
-    "previousVersion": "1.1.385",
-    "previousVersionCommit": "0672d700434007413573e6254cb8580d7984fffd",
-    "previousIncludedThroughCommit": "52ca09157cfa5aaf74e75397faba7e21315720c5",
+    "date": "2026-12-27",
+    "previousVersion": "1.1.386",
+    "previousVersionCommit": "08a44c32fd8be09a4dba23306dc1468b512a1009",
+    "previousIncludedThroughCommit": "d8d9e4568e61285fc2ec84f5948f75eb822dcb98",
     "verifiedLatestPushes": [
-      "b53a6bf4537e2612ff1c90c0d923d085da5d7f32",
-      "d8d9e4568e61285fc2ec84f5948f75eb822dcb98"
+      "d281ef7f4cf9307f09a64008cbab6ac3258de646",
+      "5dff5e8115db180e30a91f7ed6945f65470c1fb2",
+      "c7e4132013795928bb0f936057f2631d879994c7",
+      "587b23e26bc416c19cdc6853da43baebeacb701c",
+      "abb7fb19f1a3c22194d8f8031d8fd6402d29b3ff",
+      "0492aa94a35a4cb89cd9b6f40f01b4c078ff185d",
+      "3be0ca2b0f7d8361ccebfad97260fade28af47db"
     ],
-    "checkpointReason": "多层返回时另一份文档取消了退出，重新编辑会继续写入草稿；仅回到前台不会恢复已放弃的内容。修前复现了重新输入无法恢复、另一编辑器抢先写入未提示两项失败，修后文档与导航 578 项、宿主 SQLite 46 项、同期任务调度 75 项、类型、布局、兼容和架构检查通过。真机返回、进程重启和前后台调度还没验证；仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "知识库重建已在事务内清理缓存，取消重复写入以免成功后误报失败；模型操作按当前任务取消所选文档读取，受限检索仅查本地全文索引。修前复现两项失败，修后知识库与工作流 Jest 604 项、宿主 SQLite 19 项、Agent RAG 质量与检索评测、类型、布局、兼容和架构检查通过。同期 Android 中断与可用性验收工具的离线测试 235 项通过。真机重建、取消和真实供应商请求还没验证；仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
