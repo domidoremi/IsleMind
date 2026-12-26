@@ -470,7 +470,8 @@ async function collectStreamUi(input: Input, historyMode = false) {
   const startup = historyMode ? requireForegroundStartup('History streaming') : undefined, root = startupRoot
   const controller = historyMode ? new AbortController() : undefined
   const { createStreamFixture } = require('./native-stream-fixture') as typeof import('./native-stream-fixture')
-  const fixture = createStreamFixture(), commandId = sampleId + '-' + ++streamSequence
+  let list: ReturnType<typeof import('./native-history-stream').mountHistoryStream> | undefined
+  const fixture = createStreamFixture(() => list?.inspect().visibleIndex), commandId = sampleId + '-' + ++streamSequence
   let fail!: StreamSurface['fail'], ready!: StreamSurface['ready'], failure: Error | undefined
   const mounted = new Promise<(text: string) => void>(resolve => { ready = resolve })
   const interrupted = new Promise<never>((_, reject) => {
@@ -488,7 +489,6 @@ async function collectStreamUi(input: Input, historyMode = false) {
   interruptStream = () => fail(new Error('Stream measurement interrupted'))
   const timer = setTimeout(() => fail(new Error('Stream presentation timed out')), 30000)
   let sampling = false
-  let list: ReturnType<typeof import('./native-history-stream').mountHistoryStream> | undefined
   try {
     const surface = { commandId, ready, fail } satisfies StreamSurface
     const before = controller && await observe(inspectStreamFixtures(input, controller.signal))

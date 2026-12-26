@@ -56,6 +56,8 @@ function checkStreamObservation(receipt, { sampleId, startupReference, activityS
     assert.deepEqual(receipt.usage, usage, 'Stream Usage fixture changed')
     assert(receipt.displayedMessages === history.activeMessages && receipt.visibleIndex === receipt.displayedMessages - 1,
       'Expected the complete list with its last message visible')
+    assert(receipt.firstIntermediateVisibleIndex === receipt.visibleIndex,
+      'Expected the last message to be visible during the first intermediate streaming layout')
   }
   const attempt = typeof receipt.commandId === 'string' && Number(receipt.commandId.slice(sampleId.length + 1))
   assert(Number.isSafeInteger(attempt) && attempt > sequence && receipt.commandId === sampleId + '-' + attempt,

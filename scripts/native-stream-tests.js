@@ -280,6 +280,7 @@ test('the app streams into one visible row without rewriting history or rerender
   assert.equal(reply.scope, 'isolated-streaming-history-tail')
   assert.equal(reply.nativeQualified, false)
   assert.equal(reply.visibleIndex, 999)
+  assert.equal(reply.firstIntermediateVisibleIndex, 999)
   assert.equal(reply.displayedMessages, 1000)
   assert.equal(reply.startupReference.uptimeMs, 95)
   assert.deepEqual(reply.usage, h.usage)
@@ -287,6 +288,29 @@ test('the app streams into one visible row without rewriting history or rerender
   assert.equal(JSON.stringify(h.conversation), original)
   h.restored()
 })
+
+for (const phase of ['first', 'later', 'final']) {
+  test('reject an offscreen ' + phase + ' growing layout even when the tail returns before presentation', async t => {
+    const h = await historyHost(t)
+    await h.begin(/visible streaming tail/)
+    await h.commit()
+    await act(async () => {
+      if (phase !== 'first') h.layout(h.texts.at(-1).slice(0, 20))
+      if (phase === 'final') h.drain()
+      // The cached row can lay out without a FlashList commit while scrolled away.
+      h.range.endIndex--
+      h.layout(h.texts.at(-1))
+      h.range.endIndex++
+      if (phase !== 'final') { h.drain(); h.layout(h.texts.at(-1)) }
+      await flush()
+      const frame = h.frames.shift()
+      frame?.()
+      await h.result
+      assert.equal(frame, undefined)
+    })
+    h.restored()
+  })
+}
 
 for (const fault of ['hidden', 'unmount', 'background', 'timeout', 'offscreen', 'history', 'usage']) {
   test('discard the history attempt and remove only its overlay: ' + fault, async t => {

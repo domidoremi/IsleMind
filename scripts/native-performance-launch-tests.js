@@ -95,7 +95,7 @@ function host(index = 1) {
           return { schema: 'islemind.native-stream-ui-observation.v1', scope: 'isolated-streaming-history-tail',
             commandId, processStartUptimeMs: base, usage, displayedMessages: 1000, visibleIndex: 999,
             fixture: 'island-text-v1', batches: 25, eventsPerBatch: 40, batchDelayMs: 16, renderedCodeUnits: 1000,
-            finalTextVerified: true, intermediateLayouts: 4, firstIntermediateLayoutBatch: 2,
+            finalTextVerified: true, intermediateLayouts: 4, firstIntermediateLayoutBatch: 2, firstIntermediateVisibleIndex: 999,
             ...operation(sampleId, 'stream-refresh', 1000, 1500, { historyMessages: 1000, usageRecords: 10000, streamEvents: 1000 }) }
         case 'usage-ui-observe':
           assert.deepEqual(args, { sampleId: 'usage-' + runId.replaceAll('-', '') + '-0', history: projection,
@@ -217,6 +217,7 @@ test('replay rejects mismatched launches, UI, fixture provenance, sampling, and 
     raw => { raw.warm.receipt.presented.display.fontScale = 1.5 }, raw => { raw.warm.receipt.presented.activityElapsedMs-- },
     raw => { raw.warm.armed.commandId = raw.warm.receipt.commandId = raw.warm.receipt.presented.commandId = 'warm-' + raw.warm.sampleId + '-2' },
     raw => { raw.stream.presented.display.refreshRateHz = 120 }, raw => { raw.stream.scope = 'isolated-streaming-message-bubble' },
+    raw => { delete raw.stream.firstIntermediateVisibleIndex }, raw => { raw.stream.firstIntermediateVisibleIndex-- },
     raw => { raw.stream.androidObservation.start.atMs -= 401 }, raw => { raw.stream.startupReference.pid++ },
     raw => { raw.stream.commandId = raw.stream.presented.commandId = raw.stream.sampleId + '-2' },
     raw => { raw.overview.androidObservation.start.atMs -= 101 }, raw => { raw.overview.androidObservation.workload.streamEvents = 1000 },
