@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.394.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.395.md)
 
 ### What’s new in the source
 
+- Selective restore no longer resets your theme, font size or language when the backup contains only Agent profiles or no settings. Older backups without a language source also keep your choice of whether to follow the system language.
+- If the clock moves back just before a scheduled task starts, the task waits until its original due time without an extra delay.
 - Approving a character memory now checks it against the latest saved memories. Duplicates and conflicts stay pending with a label, and you can still approve other changes in the set.
 - If the app goes into the background just after renewing a scheduled task during a long preparation step, the task no longer has to wait for another timeout before it can start.
 - Send is disabled while you select or load a file, so the message won’t go out without the attachment and leave it in the next draft. You can still stop a reply in progress.
-- When the app goes into the background, scheduled tasks that haven’t started in the current batch are released. They can resume on return without waiting for the batch to time out.
-- Retrying an answer, retrying in a branch or regenerating now prompts you to reselect missing temporary attachments instead of sending the question without them.
 
 ## Documentation
 

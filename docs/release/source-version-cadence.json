@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.394",
-  "sourceAndroidVersionCode": 519,
-  "includedThroughCommit": "7dda8564a1c77920a85ea1e1bfe7afe0699d67a1",
+  "sourceVersion": "1.1.395",
+  "sourceAndroidVersionCode": 520,
+  "includedThroughCommit": "c92c31f82c2dbb1320a0b9b5d32d36d3a16d8d32",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.393",
-    "previousVersionCommit": "b5e13daf8cde5e7e0bea7f0040b4792b49ad9d28",
-    "previousIncludedThroughCommit": "1f98c9b30917e3f0f9af8fef28989a8d383a2372",
+    "previousVersion": "1.1.394",
+    "previousVersionCommit": "dc76ae859bb20720bed62b2b195760a6758db0b9",
+    "previousIncludedThroughCommit": "7dda8564a1c77920a85ea1e1bfe7afe0699d67a1",
     "verifiedLatestPushes": [
-      "12f2d91b1e9a1e9fcb2abb6077096dd0e214f3b6",
-      "7dda8564a1c77920a85ea1e1bfe7afe0699d67a1"
+      "336f7614cb022b0035466e34d12ab22fb65fb580",
+      "6848e3b702d4a41e5143533bbded52d038c67b2f",
+      "c92c31f82c2dbb1320a0b9b5d32d36d3a16d8d32"
     ],
-    "checkpointReason": "同一角色的待审记忆先后获批时可能重复保存或引入冲突，已标记的记忆仍会显示无效的批准入口。修前复现 2 个重复或冲突写入和 3 个界面失败用例；修后含审核、私密确认、存储与定时任务续租后退后台在内的 187 项 Jest 测试、酒馆核心与聊天兼容、运行上下文、类型和架构检查通过。真机读屏、前后台切换和真实模型还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "修复选择性恢复时空设置快照覆盖本机偏好、旧备份回写默认语言来源的问题。修前复现 3 例，修后备份及恢复 403 项 Jest、Agent 仓库 10 项、设置操作、类型和架构检查通过。同期覆盖时钟回拨与重启前核验：调度及生命周期 343 项 Jest、调度 SQLite 147 项和启动及采样 50 项离线测试通过。真机文件导入、重启后偏好和 Android 调度还没验证。仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-27",
