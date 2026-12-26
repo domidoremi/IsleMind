@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.391",
-  "sourceAndroidVersionCode": 516,
-  "includedThroughCommit": "a05755df3810013547f55a82ebbc7f1fd610a0bf",
+  "sourceVersion": "1.1.392",
+  "sourceAndroidVersionCode": 517,
+  "includedThroughCommit": "a714a875c789e8f6f71a6f7b815c81339284c7a8",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.390",
-    "previousVersionCommit": "26912761d290230c3b85a961d233d66d6e925e12",
-    "previousIncludedThroughCommit": "2e3148cbb44a5953bf28bb3d14289299af1caa17",
+    "previousVersion": "1.1.391",
+    "previousVersionCommit": "5e917e51d42e1487978568acf65fe554bb0c4333",
+    "previousIncludedThroughCommit": "a05755df3810013547f55a82ebbc7f1fd610a0bf",
     "verifiedLatestPushes": [
-      "6cee90f4b3ff03606abfbf6b9226833bbc41896d",
-      "74e7abec5750dc70f8ac26838d51863994e6ef6d",
-      "6dc084f478437cc4e91bc531c535ac24a9259543",
-      "a05755df3810013547f55a82ebbc7f1fd610a0bf"
+      "982ece2bca62d9864ab4925728431316462ddf48",
+      "a714a875c789e8f6f71a6f7b815c81339284c7a8"
     ],
-    "checkpointReason": "发送已提交但草稿清理前退出，再次打开时已送达记录可能在满额时挤掉待发送内容，或让暂存队列拒绝仍可保存的消息。修前复现 4 个应用层及 5 个 SQLite 失败，修后草稿和会话 Jest 559 项、Bun SQLite 106 项、类型、架构及兼容检查通过。同期验证定时任务防重索引与恢复：集成 38 项、SQLite 147 项、报告契约 20 项，宿主性能脚本超时后直接运行三组同一合成场景均通过；生命周期与启动夹具 59 和 45 项通过。真机重启、磁盘故障和实际后台调度还没验证。仅发布源码说明，不发包、不部署。"
+    "checkpointReason": "重开后重试可能漏发临时附件，回复准入和设置等直接保存路径还可能将临时内容写回本机记录。修前复现重试与再生成 7 项、写入 5 项失败。修后 Jest 184 项、Bun SQLite 108 项、类型、架构及相关兼容检查通过，包括重开会话再重试。仅处理后续保存，不追溯清理磁盘；Android 真机重启、文件选择与真实模型发送还没验证。仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-27",

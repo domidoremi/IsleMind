@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.391.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.392.md)
 
 ### What’s new in the source
 
+- Retrying an answer, retrying in a branch or regenerating now prompts you to reselect missing temporary attachments instead of sending the question without them.
+- Saving a conversation no longer writes temporary file contents or local paths to chat history. Saved document text remains available.
 - Scheduled tasks can check for a previous run without scanning the entire history of the same schedule.
 - When drafts are full, sent drafts are cleared first so unsent messages survive reopening the app.
 - A full queue can now accept a new message by freeing a slot held by a delivered message or a deleted chat. Other queued messages stay in order.
-- After changing the system region, you can retry a Tavern workspace import or restore characters and conversation links from the original backup.
-- Once memory pressure eases, you can start an Agent task again in the foreground without restarting the app.
 
 ## Documentation
 
