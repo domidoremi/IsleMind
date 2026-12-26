@@ -357,7 +357,7 @@ export function Composer({
       || !!(workspace?.intentDraft || workspace?.pendingStreamingMessage || workspace?.quickStartDraft),
     textAttachments: contextTextAttachments,
     removeTextAttachment: draftReady && !disabled && !sending && !draftResetPending ? removeContextTextAttachment : undefined })
-  const draftReadyToSubmit = draftReady && !hasBlockedAttachment && !hasUnavailableFiles
+  const draftReadyToSubmit = draftReady && !pickingAttachment && !hasBlockedAttachment && !hasUnavailableFiles
   const hasRestoredSendableDraft = draftReadyToSubmit && hasSendableDraft && !draftOverLimit
   const canSend = !disabled && !sendBusy && !waitingForVoice && hasRestoredSendableDraft
   const showStopAction = !disabled && !sendBusy && streaming && !hasRestoredSendableDraft
@@ -575,6 +575,7 @@ export function Composer({
     if (sendBusy) return t('chat.sendingAccessibilityHint')
     if (disabled) return t('chat.sendMessageUnavailableAccessibilityHint')
     if (draftRestoreHint) return draftRestoreHint
+    if (pickingAttachment) return t('chat.attachmentPickerPending')
     if (waitingForVoice) return t('chat.finishVoiceInputBeforeSend')
     if (hasUnavailableFiles) return t('chat.composerReselectAttachments')
     if (draftWarningLabel) return draftWarningLabel
@@ -685,7 +686,8 @@ export function Composer({
 
   async function submit() {
     if (!draftReadyToSubmit || disabled || sending || sendingRef.current || pendingDeferredRestore() || getConversationComposerDraftResetStatus().pending) return
-    // The microphone and Send can be pressed before either state change renders.
+    // A picker or the microphone can start before the disabled Send button renders.
+    if (attachmentPickerOwnerRef.current?.()) return
     if (setupDraft && (waitingForVoice || voiceInput.isActive())) return
     const isCurrentDraft = captureDraftOwner()
     if (!isCurrentDraft()) return

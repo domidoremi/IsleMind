@@ -3561,7 +3561,7 @@ it.each(['staying in the editor', 'reopening the draft'] as const)(
   },
 )
 
-it.each(['remove', 'reselect', 'still in memory'] as const)('handles the file in a reopened message edit: %s', async action => {
+it.each(['remove', 'reselect', 'still in memory', 'reading', 'cancelled', 'failed'] as const)('handles the file in a reopened message edit: %s', async action => {
   const file: Attachment = { id: 'file', type: 'pdf', name: 'Notes.pdf', uri: 'file:///notes.pdf', mimeType: 'application/pdf', size: 4, base64: 'JVBERg==' }
   const snapshot: Attachment = { id: 'saved-document:note', type: 'text', name: 'Note', uri: '', mimeType: 'text/plain', size: 4,
     textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'note', revision: 'v1', text: 'Body', title: 'Note', updatedAt: 1 } }
@@ -3582,6 +3582,17 @@ it.each(['remove', 'reselect', 'still in memory'] as const)('handles the file in
       safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
     const screen = view = await render(composer())
     const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    const checkStop = async () => {
+      await screen.rerender(composer(true))
+      const stop = screen.getByRole('button', { name: 'chat.stopGenerating' })
+      expect(stop).toHaveProp('accessibilityHint', 'chat.stopGeneratingAccessibilityHint')
+      await fireEvent.press(stop)
+      expect(onStop).toHaveBeenCalledTimes(1)
+      onStop.mockClear()
+      expect(onSend).not.toHaveBeenCalled()
+      await screen.rerender(composer())
+      expect(send()).toBeDisabled()
+    }
     const replacement = { ...file, id: 'picked-again' }
     if (action !== 'still in memory') {
       expect(send()).toBeDisabled()
@@ -3596,22 +3607,43 @@ it.each(['remove', 'reselect', 'still in memory'] as const)('handles the file in
         expect(screen.getByRole('button', { name: 'Remove attachment Notes.pdf' })).toBeVisible()
         expect(send()).toBeDisabled()
       } else {
-        await screen.rerender(composer(true))
-        const stop = screen.getByRole('button', { name: 'chat.stopGenerating' })
-        expect(stop).toHaveProp('accessibilityHint', 'chat.stopGeneratingAccessibilityHint')
-        await fireEvent.press(stop)
-        expect(onStop).toHaveBeenCalledTimes(1)
-        expect(onSend).not.toHaveBeenCalled()
-        await screen.rerender(composer())
-        expect(send()).toBeDisabled()
+        await checkStop()
       }
       await fireEvent.press(screen.getByRole('button', { name: 'Remove attachment Notes.pdf · chat.attachmentUnavailable' }))
+    }
+    if (action === 'reading' || action === 'cancelled' || action === 'failed') {
+      const pending = Promise.withResolvers<Attachment | null>()
+      jest.mocked(pickDocument).mockReturnValueOnce(pending.promise)
+      const choose = screen.getByRole('button', { name: 'chat.attachFile' })
+      const sendClick = send().props.onClick
+      try {
+        await act(() => {
+          choose.props.onClick({ nativeEvent: {} })
+          if (action === 'reading') sendClick({ nativeEvent: {} })
+        })
+        expect(onSend).not.toHaveBeenCalled()
+        expect(send()).toBeDisabled()
+        expect(send()).toHaveProp('accessibilityHint', 'chat.attachmentPickerPending')
+        await fireEvent.press(send())
+        expect(onSend).not.toHaveBeenCalled()
+        if (action === 'reading') await checkStop()
+      } finally {
+        await act(async () => {
+          if (action === 'failed') pending.reject(new Error('Could not read file'))
+          else pending.resolve(action === 'reading' ? replacement : null)
+        })
+      }
+      expect(onSend).not.toHaveBeenCalled()
     }
     expect(screen.queryByText('chat.composerReselectAttachments')).toBeNull()
     expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', message.content)
     expect(send()).toBeEnabled()
     await fireEvent.press(send())
-    expect(onSend).toHaveBeenCalledWith(message.content, action === 'still in memory' ? live : action === 'reselect' ? [snapshot, replacement] : [snapshot])
+    const reselected = action === 'reselect' || action === 'reading'
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenCalledWith(message.content, action === 'still in memory' ? live : reselected ? [snapshot, replacement] : [snapshot])
+    expect(screen.queryByText(file.name)).toBeNull()
+    expect(send()).toBeDisabled()
   } finally {
     mockTranslateAttachmentNames = false
     await view?.unmount()
