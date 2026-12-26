@@ -17,22 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.398",
-  "sourceAndroidVersionCode": 523,
-  "includedThroughCommit": "1b19c8bc0e70d7621661aba98812c8fc9b0fb73e",
+  "sourceVersion": "1.1.399",
+  "sourceAndroidVersionCode": 524,
+  "includedThroughCommit": "ef246b3fd7b5787158b238b659d88f557942b74b",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.397",
-    "previousVersionCommit": "6b32953ed443215d4490df96d5ce59772589cecc",
-    "previousIncludedThroughCommit": "ad5a20f50a8aac5ca89bdfd7df2ea370ab9168d5",
+    "previousVersion": "1.1.398",
+    "previousVersionCommit": "c5d7ef6a08d7b705941dfcc2d4dd702f4febb149",
+    "previousIncludedThroughCommit": "1b19c8bc0e70d7621661aba98812c8fc9b0fb73e",
     "verifiedLatestPushes": [
-      "876e86dffc265f5092f9b4939bbf6e65629b9230",
-      "f0124df978e4e1401639b1fab7ea2f80ffb37dff",
-      "a67d1fed9f65a81c357fdcdb27e651188586d089",
-      "2680a5f28ed0f84f0e46daf64bed7b9dbfb11477",
-      "1b19c8bc0e70d7621661aba98812c8fc9b0fb73e"
+      "5b31b0f298341f6cf63e43b759a541f3ec37d8d7",
+      "ef246b3fd7b5787158b238b659d88f557942b74b"
     ],
-    "checkpointReason": "分离记忆与知识库页面的读取依赖，避免单侧损坏阻断另一侧的编辑回读或知识导入。同时合并调度失败提醒、复用计划时区校验，并加强重启前会话绑定与最大负载查询内存检查。"
+    "checkpointReason": "重选当前供应商或模型不再清除已确认的 Agent 工具能力；同时修复快速返回前台时旧请求失败误停定时调度的问题。"
   },
   "lastPublication": {
     "date": "2026-12-27",
