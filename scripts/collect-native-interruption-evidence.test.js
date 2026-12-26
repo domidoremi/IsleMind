@@ -59,12 +59,13 @@ function runEntry({ args = defaultArgs, files = [adbPath, apkPath], directories 
   const logs = { log: jest.fn(), error: jest.fn() }
   const runtime = { argv: [process.execPath, scriptPath, ...args], env, pid: 12345,
     platform: process.platform, execPath: process.execPath, exitCode: 0 }
-  vm.runInNewContext(source, {
+  const context = vm.createContext({
     require: load, module, __dirname, __filename: scriptPath, process: runtime, console: logs,
     Buffer, setTimeout: timers, clearTimeout: timers, setInterval: timers, clearInterval: timers,
-  }, { filename: scriptPath, timeout: 1000 })
+  })
+  vm.runInContext(source, context, { filename: scriptPath, timeout: 1000 })
   const report = logs.log.mock.calls.length ? JSON.parse(logs.log.mock.calls[0][0]) : undefined
-  return { report, runtime, logs, fileSystem, run, spawn, createServer, timers, exports: module.exports }
+  return { report, runtime, logs, fileSystem, run, spawn, createServer, timers, exports: module.exports, context }
 }
 
 function expectReadOnly(result) {
@@ -121,6 +122,53 @@ it('can be imported without starting either preflight or the collector', () => {
   expect(result.fileSystem.existsSync).not.toHaveBeenCalled()
   expect(result.logs.log).not.toHaveBeenCalled()
   expectReadOnly(result)
+})
+
+async function completedTaskEvidence(change = () => {}) {
+  const { createTaskRuntime } = require('../src/modules/tasks')
+  const { createInMemoryTaskStore } = require('../src/modules/tasks/testing/inMemoryTaskStore')
+  const host = runEntry({ args: [], entry: false })
+  const { receipt, snapshotChecks, expectedFile } = vm.runInContext('({ receipt, snapshotChecks, expectedFile })', host.context)
+  const id = 'e4-task-completed'
+  const persistence = createInMemoryTaskStore()
+  let now = 0
+  const runtime = () => createTaskRuntime({ persistence, ids: { next: () => id }, clock: { now: () => ++now },
+    policyEvaluator: { evaluate: async () => ({ outcome: 'allowed', reasonCode: 'e4-local-fixture' }) } })
+  const owner = runtime()
+  expect((await owner.create({ taskId: id, toolId: 'e4-effect', idempotencyKey: id })).ok).toBe(true)
+  const result = await owner.execute(id, { async execute(task) {
+    receipt.effects.push({ taskId: task.id, session: 'first', durable: await persistence.get(task.id) })
+    return { summary: 'E4 local effect acknowledged', artifacts: [] }
+  } })
+  expect(result.ok).toBe(true)
+  const read = async () => JSON.parse(JSON.stringify({ task: await persistence.get(id), journal: await persistence.list(id) }))
+  const before = { session: 'first', journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 },
+    foreignKeys: { foreign_keys: 1 }, integrity: [{ integrity_check: 'ok' }], foreignKeyViolations: [],
+    file: { text: expectedFile }, runs: [], tasks: [await read()] }
+  expect(await runtime().recoverInterruptedTasks()).toEqual({ ok: true, value: [] })
+  const after = { ...before, session: 'second', tasks: [await read()] }
+  change(before, after, receipt.effects)
+  snapshotChecks(before, 'before death')
+  snapshotChecks(after, 'after SIGKILL', before)
+  expectReadOnly(host)
+  return receipt.checks.filter(item => item.outcome === 'fail').map(item => item.name)
+}
+
+it('accepts one acknowledged task and unchanged terminal evidence across restart', async () => {
+  expect(await completedTaskEvidence()).toEqual([])
+})
+
+it.each([
+  ['lost row', (_, after) => { after.tasks = [] }],
+  ['failed before death', before => { before.tasks[0].task.status = 'failed' }],
+  ['lost result', (_, after) => { delete after.tasks[0].task.result }],
+  ['rewritten journal', (_, after) => { after.tasks[0].journal[1].occurredAt++ }],
+  ['missing effect', (_, __, effects) => { effects.length = 0 }],
+  ['duplicate effect', (_, __, effects) => { effects.push(effects[0]) }],
+  ['effect from another launch', (_, __, effects) => { effects[0].session = 'old' }],
+  ['effect before durable start', (_, __, effects) => { effects[0].durable.status = 'queued' }],
+])('cannot certify a completed task on restart: %s', async (_, change) => {
+  expect(await completedTaskEvidence(change)).toEqual(expect.arrayContaining([expect.stringContaining('e4-task-completed')]))
 })
 
 it('observes all online devices without selecting a collector target when no serial is supplied', () => {

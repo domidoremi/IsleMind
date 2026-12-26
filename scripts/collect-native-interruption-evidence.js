@@ -6,6 +6,7 @@ const path = require('node:path')
 const http = require('node:http')
 const crypto = require('node:crypto')
 const { StringDecoder } = require('node:string_decoder')
+const { isDeepStrictEqual } = require('node:util')
 const { execFileSync, spawn } = require('node:child_process')
 
 const root = path.resolve(__dirname, '..')
@@ -191,7 +192,7 @@ async function interrupt(mechanism) {
   await until(async () => (await command('inspect-boot'))?.ready, 'real bootstrap completes before admitting new work', 45000)
 }
 
-function snapshotChecks(snapshot, label) {
+function snapshotChecks(snapshot, label, before) {
   check(`${label}: actual Expo connection uses WAL/FULL/foreign keys`,
     snapshot.journalMode.journal_mode === 'wal' && snapshot.synchronous.synchronous === 2 && snapshot.foreignKeys.foreign_keys === 1)
   check(`${label}: native SQLite integrity and foreign keys`,
@@ -205,6 +206,24 @@ function snapshotChecks(snapshot, label) {
   }
   for (const { task, journal } of snapshot.tasks) check(`${label}: ${task.id} journal is contiguous and matches its row`,
     journal.length === task.journalSequence && journal.every((entry, index) => entry.sequence === index + 1))
+
+  // Checking only rows that survived the restart misses a lost completed task.
+  // This fixture posts its one effect after task.started and returns no artifacts.
+  const id = 'e4-task-completed'
+  const completed = snapshot.tasks.find(row => row.task.id === id)
+  const task = completed?.task
+  const effects = receipt.effects.filter(event => event.taskId === id)
+  const effect = effects[0]
+  check(`${label}: ${id} committed its success receipt`, task?.status === 'succeeded'
+    && task.result?.summary === 'E4 local effect acknowledged' && task.journalSequence === 3
+    && ['task.created', 'task.started', 'task.succeeded'].every((type, index) =>
+      completed.journal[index]?.type === type && completed.journal[index].taskId === id))
+  check(`${label}: ${id} executed once after its durable start`, effects.length === 1
+    && effect.session === (before ?? snapshot).session && effect.durable?.id === id
+    && effect.durable.status === 'running' && effect.durable.journalSequence === 2
+    && Number.isSafeInteger(task?.startedAt) && effect.durable.startedAt === task.startedAt)
+  if (before) check(`${label}: ${id} result and journal are unchanged`,
+    Boolean(completed) && isDeepStrictEqual(completed, before.tasks.find(row => row.task.id === id)))
 }
 
 function collectWalResetProbe() {
@@ -957,7 +976,7 @@ async function main() {
   const effectsBefore = receipt.effects.length
   await interrupt('sigkill')
   const recovery = observe('concurrent-recovery-after-sigkill', await command('recover'))
-  snapshotChecks(recovery.snapshot, 'after SIGKILL')
+  snapshotChecks(recovery.snapshot, 'after SIGKILL', before)
   check('duplicate/concurrent run recovery returns compatible results', recovery.runResults.every((result) => result.ok))
   check('duplicate/concurrent task recovery returns compatible results', recovery.taskResults.every((result) => result.ok))
   check('completed run remains successful without replay', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-completed').run.status === 'succeeded')
