@@ -244,6 +244,87 @@ test('a long preparation can reacquire only its unchanged expired claim and must
   } finally { f.dispose() }
 })
 
+test('an expired observation needs a fresh matching revision even for a disabled plan', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer')
+    const [original] = await store.claimDue({ now: 1_000, limit: 1 })
+    await store.compareAndSet(original, { state: 'accepted' }, { now: 1_000 })
+    const [read] = await store.claimUnsettled({ now: 1_000, limit: 1 })
+    await f.database.run('UPDATE schedule_test_plans SET enabled = 0 WHERE id = ?', [read.planId])
+    expect(await store.reclaimObservation(read, { now: 1_099 })).toBeUndefined()
+    expect(await store.compareAndSet(read, { state: 'failed' }, { now: 1_100 })).toBeUndefined()
+    expect(await peer.reclaimObservation(read, { now: 1_100 })).toBeUndefined()
+    expect(await store.reclaimObservation({ ...read, runId: 'other' }, { now: 1_100 })).toBeUndefined()
+    const fresh = await store.reclaimObservation(read, { now: 1_100 })
+    if (!fresh) throw new Error('Expected a fresh observation lease')
+    expect(fresh).toEqual({ ...read, revision: read.revision + 1 })
+    expect(await store.compareAndSet(read, { state: 'failed' }, { now: 1_100 })).toBeUndefined()
+    expect(await store.compareAndSet(fresh, { state: 'dispatching' }, { now: 1_100 })).toBeUndefined()
+    expect(await peer.claimUnsettled({ now: 1_199, limit: 1 })).toHaveLength(0)
+    expect((await store.compareAndSet(fresh, { state: 'succeeded' }, { now: 1_199 }))?.state).toBe('succeeded')
+  } finally { f.dispose() }
+})
+
+test('an observer that loses its lease during a slow read cannot replace the new owner’s result', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer')
+    const [first] = await store.claimDue({ now: 1_000, limit: 1 })
+    await store.compareAndSet(first, { state: 'running' }, { now: 1_000 })
+    let now = 1_000
+    f.read.mockImplementationOnce(async runId => {
+      now += 100
+      const [replacement] = await peer.claimUnsettled({ now, limit: 1 })
+      await peer.compareAndSet(replacement, { state: 'failed' }, { now })
+      return { runId, status: 'succeeded' }
+    })
+    expect(await f.scheduler(store, () => now).tick()).toMatchObject({ conflicts: 1, reconciled: 0, reconciledClaimIds: [] })
+    expect((await store.readOccurrence(first.id))?.claim.state).toBe('failed')
+    expect(f.read).toHaveBeenCalledTimes(1)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('a slow missing-run lookup after uncertain dispatch records needs-review once without a polling deadline', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), [first] = await store.claimDue({ now: 1_000, limit: 1 })
+    await store.compareAndSet(first, { state: 'dispatching' }, { now: 1_000 })
+    let now = 1_100
+    f.read.mockImplementationOnce(async () => { now += 101; return null })
+    expect(await f.scheduler(store, () => now).tick()).toMatchObject({ conflicts: 0, reconciled: 1,
+      reconciledClaimIds: [first.id], needsReview: 1, dispatched: 0 })
+    expect(await store.readOccurrence(first.id)).toMatchObject({ claim: { runId: first.runId, state: 'needs-review' }, reason: 'missing-run' })
+    expect(await store.readNextWakeAt({ now })).toBeNull()
+    expect(f.read).toHaveBeenCalledTimes(1)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('cancellation after renewing an observation prevents the late result from being written', async () => {
+  const f = fixture(), controller = new AbortController()
+  try {
+    await f.seed()
+    const store = f.store(), [first] = await store.claimDue({ now: 1_000, limit: 1 })
+    await store.compareAndSet(first, { state: 'accepted' }, { now: 1_000 })
+    let now = 1_000
+    f.read.mockImplementationOnce(async runId => { now += 100; return { runId, status: 'succeeded' } })
+    const coordinator = f.scheduler({ ...store, async reclaimObservation(expected, input) {
+      const fresh = await store.reclaimObservation(expected, input)
+      controller.abort()
+      return fresh
+    } }, () => now)
+    expect(await coordinator.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', reconciled: 0 })
+    expect((await store.readOccurrence(first.id))?.claim.state).toBe('accepted')
+    expect(await store.readNextWakeAt({ now })).toBe(1_200)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
 test('a plan edit revokes expired preparation before reacquisition', async () => {
   const f = fixture()
   try {

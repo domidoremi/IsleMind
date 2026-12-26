@@ -17,26 +17,25 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.383",
-  "sourceAndroidVersionCode": 508,
-  "includedThroughCommit": "ad7c18c66cd20e60e4cc8253b2c7e459521925fd",
+  "sourceVersion": "1.1.384",
+  "sourceAndroidVersionCode": 509,
+  "includedThroughCommit": "c987275e4fbd0feb20472f56fc3577bf92ec1b13",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.382",
-    "previousVersionCommit": "a4f4516b7814d8a3690bf4797a3f75459f5682fe",
-    "previousIncludedThroughCommit": "fdbc9efb214606609b2a37fd344392ba5883a643",
+    "previousVersion": "1.1.383",
+    "previousVersionCommit": "6e8bd5392afe9315e4edf1b7b1854d046a07b629",
+    "previousIncludedThroughCommit": "ad7c18c66cd20e60e4cc8253b2c7e459521925fd",
     "verifiedLatestPushes": [
-      "1c44a0b8844f0f212c3e849c3f99a460439128b4",
-      "ad7c18c66cd20e60e4cc8253b2c7e459521925fd"
+      "c987275e4fbd0feb20472f56fc3577bf92ec1b13"
     ],
-    "checkpointReason": "避免首次查看统计前清除本机数据导致旧对话用量丢失；若无法保留用量，在删除前停止并说明如何重试。清理、用量、设置等 432 项、类型、三语、布局、兼容与架构检查通过。同期隔离应用长列表流式采集工具的宿主验证通过 218 项。旧综合清理脚本缺少 Expo 宿主和当前 SQLite 夹具，临时对齐夹具后通过，原脚本未通过。真机清理重启、磁盘故障及帧耗时还没验证；仅发源码说明，不发包、不部署。"
+    "checkpointReason": "新会话的首次发送与录音、转写互斥，避免编辑器切换时丢失语音；已有会话仍可在转写时发送已有内容。复现同帧操作和录音中误发，修复后聊天、草稿与语音 586 项、类型、三语、布局、兼容和架构检查通过。真机麦克风权限、实际转写及读屏还没验证；仅发布源码说明，不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
-    "tag": "v1.1.382",
-    "sourceCommit": "a4f4516b7814d8a3690bf4797a3f75459f5682fe",
-    "publishedAt": "2026-12-26T06:58:33Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.382"
+    "tag": "v1.1.384",
+    "sourceCommit": "9d11d4b2c67be7324f8ee3df70b633b27bb2e77a",
+    "publishedAt": "2026-12-26T08:39:29Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.384"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",

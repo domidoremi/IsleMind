@@ -7,7 +7,7 @@ import { importPortableApplicationDataWithRecovery, recoverInterruptedPortableIm
 import { asAssistantRunId, asContextSnapshotId, type PortableImportRecoveryEnvelopeV1, type ProcessTrace } from '@/core'
 import { createAssistantConversationWorkspaceWritebackRecoveryRuntime, createSqliteAssistantRunPersistence } from '@/modules/assistant-runtime'
 import { ConversationRepositoryDataError, createConversationComposerDraftPersistence, createSqliteConversationRepository, type ConversationStorePersistencePort } from '@/modules/conversations'
-import { createPortableBackupEnvelope, createPortableDataApplication, createPortableDataPayloadRuntime } from '@/modules/data-management'
+import { createPortableBackupEnvelope, createPortableDataApplication, createPortableDataPayloadRuntime, type PortableDataExportPayload } from '@/modules/data-management'
 import {
   createSqliteUsagePortableSnapshotRepository, createSqliteUsageRecordRepository, LEGACY_CONVERSATION_USAGE_IMPORT,
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, USAGE_RECORD_SCHEMA, type UsagePortableSnapshot, type UsagePortableSnapshotRepository, type UsageRecord,
@@ -41,6 +41,7 @@ import type { SkillDefinition } from '@/types/skillContracts'
 import { saveProviderHealthRecords } from './providerHealthRepository'
 
 const mockRecords = new Map<string, string>()
+const mockSecureRecords = new Map<string, string>()
 const mockRawWrites = jest.fn()
 const mockBeforeEnvelopeWrite = jest.fn<void | Promise<void>, [PortableImportRecoveryEnvelopeV1]>()
 const mockBeforeRecoveryRemove = jest.fn<void, [string]>()
@@ -122,7 +123,15 @@ jest.mock('./knowledgePortableSnapshot', () => ({ portableKnowledgeSnapshot: {
   prepareImportSnapshot: (...args: Parameters<NonNullable<typeof mockPortableKnowledge>['prepareImportSnapshot']>) =>
     mockPortableKnowledge?.prepareImportSnapshot(...args) ?? args[0],
 } }))
-jest.mock('./secureCredentialStorage', () => ({ KNOWN_SEARCH_SECURE_KEYS: [], OBSERVABILITY_SINK_API_KEY: 'fixture-key', providerCredentialStorage: { applyMutations: jest.fn(), migrateLegacyCredentials: jest.fn().mockResolvedValue(undefined) }, secureKeyValueStorage: {} }))
+jest.mock('./secureCredentialStorage', () => ({
+  KNOWN_SEARCH_SECURE_KEYS: [], OBSERVABILITY_SINK_API_KEY: 'fixture-key',
+  providerCredentialStorage: { applyMutations: jest.fn(), migrateLegacyCredentials: jest.fn().mockResolvedValue(undefined) },
+  secureKeyValueStorage: {
+    getItem: async (key: string) => mockSecureRecords.get(key) ?? null,
+    setItem: async (key: string, value: string) => { mockSecureRecords.set(key, value) },
+    removeItem: async (key: string) => { mockSecureRecords.delete(key) },
+  },
+}))
 jest.mock('./providerCompactStateRepository', () => ({ clearAllCompactStates: () => mockClearAllCompactStates() }))
 jest.mock('./providerCompactUsage', () => ({ clearCompactUsageRecords: () => mockClearCompactUsageRecords() }))
 jest.mock('./tavernWorkspace', () => ({
@@ -175,6 +184,7 @@ beforeEach(() => {
   mockClearCompactUsageRecords.mockReset()
   mockClearRuntimeLog.mockReset().mockResolvedValue(undefined)
   mockRecords.clear()
+  mockSecureRecords.clear()
   mockRecords.set('@islemind/settings', '{"themeId":"minimal"}')
   mockKnowledge = { memories: [], documents: [{ id: 'unselected-knowledge', updatedAt: 10 }], chunks: [] }
   mockConversations = [{ id: 'unselected-chat', updatedAt: 10 }]
@@ -1807,6 +1817,82 @@ it.each([
       expect(backups.size).toBe(0)
       expect([...mockRecords.keys()].filter(key => key === PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY ||
         key.startsWith(PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX))).toEqual([])
+    } finally { fixture.close() }
+  },
+)
+
+it.each([
+  'unchanged', 'reply finished', 'chat created', 'chat deleted', 'document edited', 'document created',
+  'document deleted', 'first document', 'legacy without documents',
+] as const)(
+  'binds full restore to the local data seen in the preview: %s', async change => {
+    const fixture = openSqliteImportFixture()
+    const { conversations, runs } = fixture
+    const unused = async () => { throw new Error('Unexpected port call during full restore') }
+    const payload = createPortableDataPayloadRuntime({
+      records: { loadSettings: unused, loadProviders: async () => [], loadSkills: async () => [],
+        loadMcpServers: async () => [], loadLanguagePreferenceSource: unused },
+      conversations,
+      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      workspaces: { listScopeIds: async () => [], exportWorkspaceState: unused, loadRestoreSource: unused },
+      usage: { load: unused, replace: unused }, documents: { loadSnapshot: async () => structuredClone(mockDocuments) },
+      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+      now: () => 4, reportFailure: jest.fn(),
+    })
+    mockWorkspaceRecovery = {
+      matchesTavernRestoreSourceRevision: unused, resolvePortableTavernWorkspaceBackupId: async ({ operationId }) => operationId,
+      importPortableTavernWorkspaceState: async ({ backupId }) => ({ ok: true, value: {
+        status: 'unchanged', backupId, backupDigest: 'empty', sourceRepositoryRevision: 0, repositoryRevision: 0,
+        effect: 'not_committed', cancellationObserved: false,
+      } }),
+      restorePortableTavernWorkspaceBackup: unused, cleanupPortableTavernWorkspaceBackup: async () => {},
+    }
+    mockKnowledge = { memories: [], documents: [], chunks: [] }
+    const legacy = change === 'legacy without documents'
+    const incoming: PortableDataExportPayload = { app: 'islemind', version: 2, exportedAt: 4,
+      conversations: [conversationFromBackup], providers: [], settings: null, context: { memories: [], documents: [], chunks: [] } }
+    const json = JSON.stringify(legacy ? incoming : createPortableBackupEnvelope({ ...incoming, savedDocuments: [] }, { mode: 'full' }, 4))
+    try {
+      await conversations.save(conversationBeforeImport)
+      await runs.listWorkspaceWritebackRecoveryTargets()
+      if (change === 'first document') mockDocuments = []
+      let expectedChats: readonly Conversation[] = []
+      let expectedDocuments: SavedDocument[] = []
+      const confirmRestore = jest.fn(async () => {
+        if (change === 'reply finished') await conversations.save({ ...conversationBeforeImport,
+          messages: [{ ...conversationBeforeImport.messages[0], content: 'Reply saved during preview' }] })
+        if (change === 'chat created') await conversations.save({ ...conversationBeforeImport, id: 'new-chat' })
+        if (change === 'chat deleted') await conversations.remove(conversationBeforeImport.id)
+        if (change === 'document edited') mockDocuments = [{ ...document, body: 'Edited', revision: 'later' }]
+        if (change === 'document deleted') mockDocuments = []
+        if (change === 'document created' || change === 'first document' || legacy) {
+          mockDocuments.push({ ...document, id: 'z-new-note', revision: 'new-note-revision' })
+        }
+        expectedChats = await conversations.loadReplacementSnapshot()
+        expectedDocuments = structuredClone(mockDocuments)
+        return true
+      })
+      const result = await payload.importJson(json, { confirmRestore })
+      expect(confirmRestore).toHaveBeenCalledTimes(1)
+      if (legacy || change === 'unchanged') {
+        expect(result).toMatchObject({ ok: true })
+        expect((await conversations.loadRecord(conversationBeforeImport.id))?.messages[0].content).toBe('imported answer')
+        expect(mockDocuments).toEqual(legacy ? expectedDocuments : [])
+      } else {
+        expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+        expect(await conversations.loadReplacementSnapshot()).toEqual(expectedChats)
+        expect(mockDocuments).toEqual(expectedDocuments)
+        expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
+        expect(mockDocumentWrite).not.toHaveBeenCalled()
+      }
+      expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+      expect(mockSecureRecords.size).toBe(0)
+      if (change === 'reply finished' || change === 'document created') {
+        expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+        expect((await conversations.loadRecord(conversationBeforeImport.id))?.messages[0].content).toBe('imported answer')
+        expect(mockDocuments).toEqual([])
+        expect(mockSecureRecords.size).toBe(0)
+      }
     } finally { fixture.close() }
   },
 )

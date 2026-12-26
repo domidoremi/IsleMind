@@ -59,7 +59,7 @@ const mockListDocuments = jest.fn<ReturnType<DocumentRepository['list']>, Parame
 let mockUseActualSavedDocumentPicker = false
 let mockTranslateAttachmentNames = false
 let mockUseActualVoiceInput = false
-const mockIdleVoiceInput = { state: { phase: 'idle' as const }, cancel: async () => {} }
+const mockIdleVoiceInput = { state: { phase: 'idle' as const }, isActive: () => false, cancel: async () => {} }
 const mockVoiceRecorder = {}
 const mockTranscribeLocalAudio = jest.fn<ReturnType<typeof transcribeLocalAudio>, Parameters<typeof transcribeLocalAudio>>()
 jest.mock('@/bootstrap/documentLibrary', () => ({ documentLibrary: {
@@ -456,6 +456,106 @@ it.each(['transcript first', 'excerpt first'] as const)('keeps speech and a sour
       notifyConversationComposerDraftReset()
       releaseConversationComposerDraftPersistence(persistence)
     }
+  }
+})
+
+it.each(['finish', 'cancel', 'existing chat'] as const)('protects voice input during the first send: %s', async outcome => {
+  const key = outcome === 'existing chat' ? 'voice-existing' : '__setup__'
+  const { restart, finishRead } = delayDraftRead(key, 'Typed first', [])
+  const persistence = restart()
+  let finishTranscript!: (text: string) => void
+  const transcript = new Promise<string>(resolve => { finishTranscript = resolve })
+  const onSend = jest.fn().mockResolvedValue(undefined)
+  mockUseActualVoiceInput = true
+  mockTranscribeLocalAudio.mockReset().mockReturnValueOnce(transcript)
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} utilitiesOpen showInlineVoice={false}
+      viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(finishRead)
+    const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    const record = screen.getByRole('button', { name: 'chat.voiceInput' })
+    if (outcome === 'finish') {
+      const sendClick = send().props.onClick
+      await act(() => {
+        record.props.onClick({ nativeEvent: {} })
+        sendClick({ nativeEvent: {} })
+      })
+      expect(onSend).not.toHaveBeenCalled()
+    } else await fireEvent.press(record)
+    const stop = screen.getAllByRole('button', { name: 'chat.stopRecording' })[0]
+    if (outcome !== 'existing chat') {
+      await fireEvent.press(send())
+      expect(onSend).not.toHaveBeenCalled()
+      expect(send()).toBeDisabled()
+      expect(send()).toHaveProp('accessibilityHint', 'chat.finishVoiceInputBeforeSend')
+    }
+    await fireEvent.press(stop)
+    await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+    await fireEvent.press(send())
+    if (outcome === 'existing chat') {
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(onSend.mock.calls[0][0]).toBe('Typed first')
+    } else {
+      expect(onSend).not.toHaveBeenCalled()
+      expect(send()).toBeDisabled()
+    }
+    if (outcome === 'cancel') await fireEvent.press(screen.getByRole('button', { name: 'chat.cancelVoiceInput' }))
+    await act(async () => { finishTranscript('Spoken next'); await transcript })
+    const expected = outcome === 'existing chat' ? 'Spoken next' : outcome === 'cancel' ? 'Typed first' : 'Typed first\nSpoken next'
+    expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', expected)
+    if (outcome !== 'existing chat') {
+      expect(onSend).not.toHaveBeenCalled()
+      await fireEvent.press(send())
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(onSend.mock.calls[0][0]).toBe(expected)
+    }
+  } finally {
+    await act(finishRead)
+    await act(async () => { finishTranscript(''); await transcript })
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    mockTranscribeLocalAudio.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
+it('does not start a recording while the first send is being saved and allows it after rejection', async () => {
+  const key = '__setup__'
+  const { restart, finishRead } = delayDraftRead(key, 'Retry this message', [])
+  const persistence = restart()
+  let rejectSend!: () => void
+  const pending = new Promise<false>(resolve => { rejectSend = () => resolve(false) })
+  const onSend = jest.fn(() => pending)
+  mockUseActualVoiceInput = true
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend}
+      viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(finishRead)
+    const record = () => screen.getByRole('button', { name: 'chat.voiceInput' })
+    const recordClick = record().props.onClick
+    await act(() => {
+      screen.getByRole('button', { name: 'chat.sendMessage' }).props.onClick({ nativeEvent: {} })
+      recordClick({ nativeEvent: {} })
+    })
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+    expect(screen.queryAllByRole('button', { name: 'chat.stopRecording' })).toHaveLength(0)
+    expect(record()).toBeDisabled()
+    await act(async () => { rejectSend(); await pending })
+    expect(screen.getByLabelText('chat.inputAccessibility')).toHaveProp('value', 'Retry this message')
+    await fireEvent.press(record())
+    expect(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled()
+  } finally {
+    await act(finishRead)
+    await act(async () => { rejectSend(); await pending })
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
   }
 })
 

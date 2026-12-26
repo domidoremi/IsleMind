@@ -682,6 +682,46 @@ test('foreground startup reconciles a complete bounded collection behind old pau
   } finally { driver?.stop(); f.dispose() }
 })
 
+for (const repeat of ['once', 'daily', 'weekly'] as const) {
+  test(`a slow recovery batch settles ${repeat} behind a pause without polling or replaying`, async () => {
+    const f = fixture(), clock = { value: firstDueAt + 7 * 86_400_000 }
+    let driver: ReturnType<typeof createAgentTaskScheduleDriver> | undefined
+    try {
+      await f.save()
+      await f.save({ ...input, id: 'plan-b', repeat })
+      await f.save({ ...input, id: 'plan-c' })
+      const original = await f.store(), claims = await original.claimDue({ now: firstDueAt, limit: 3 })
+      const target = claims[1]
+      for (const claim of claims) {
+        await original.compareAndSet(claim, { state: claim === target ? 'accepted' : 'paused' }, { now: firstDueAt })
+      }
+      f.reopen()
+      const store = await f.store('restarted'), now = () => clock.value
+      const read = jest.fn(async (runId: string): Promise<AgentTaskSchedulerRunSnapshot> => {
+        // Each read fits a 100 ms lease, but the second and third no longer do.
+        clock.value += 60
+        return { runId, status: runId === target.runId ? 'succeeded' : 'paused' }
+      })
+      const launch = jest.fn(async ({ runId }: { runId: string }) => ({ runId }))
+      const scheduler = createAgentTaskScheduler({ clock: { now }, claims: store, runs: { read, launch },
+        isActive: () => true, isForeground: () => true })
+      const onError = jest.fn(), delays: number[] = []
+      driver = createAgentTaskScheduleDriver({ clock: { now }, scheduler, wakeups: store, onError,
+        setTimer(_callback, delay) { delays.push(delay); return { cancel() {} } } })
+      await driver.start(true)
+      const periodic = repeat !== 'once'
+      expect(await store.readOccurrence(target.id)).toMatchObject({ claim: { runId: target.runId, state: 'succeeded' } })
+      expect(launch).toHaveBeenCalledTimes(periodic ? 1 : 0)
+      if (periodic) expect(launch.mock.calls[0][0].runId).not.toBe(target.runId)
+      expect((await f.claims()).map(row => row.state)).toEqual(['paused', 'succeeded', 'paused', ...(periodic ? ['accepted'] : [])])
+      expect(read.mock.calls.map(([id]) => id)).toEqual(claims.map(claim => claim.runId))
+      expect(delays).toEqual([])
+      expect(driver.getSnapshot()).toMatchObject({ phase: 'idle', lastTick: { reconciled: 3, conflicts: 0 } })
+      expect(onError).not.toHaveBeenCalled()
+    } finally { driver?.stop(); f.dispose() }
+  })
+}
+
 test('a peer releasing a stale snapshot cannot make an unobserved recovery claim lose its wakeup', async () => {
   const f = fixture()
   let driver: ReturnType<typeof createAgentTaskScheduleDriver> | undefined

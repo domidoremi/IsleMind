@@ -30,6 +30,7 @@ export interface SqliteAgentTaskSchedulePlansPort {
 
 export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPort, AgentTaskScheduleReadPort {
   reclaimPrepared: NonNullable<AgentTaskSchedulerClaimsPort['reclaimPrepared']>
+  reclaimObservation: NonNullable<AgentTaskSchedulerClaimsPort['reclaimObservation']>
   /** A bounded snapshot lets one lifecycle/event reconcile the entire initial
    * collection without repeatedly polling old pauses or unknown run states. */
   readRecoveryClaimIds(options: AgentTaskSchedulerOperationOptions): Promise<readonly string[]>
@@ -161,6 +162,28 @@ export function createSqliteAgentTaskScheduleStore(
       || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || terminalStates.has(row.state)) return undefined
     return { row, expiresAt: row.leaseExpiresAt }
   }
+  async function reclaimExpired(expected: AgentTaskSchedulerClaim, input: AgentTaskSchedulerOperationOptions) {
+    throwIfAborted(input.signal)
+    const expiresAt = leaseUntil(input.now)
+    return (await database()).transaction(async transaction => {
+      throwIfAborted(input.signal)
+      const owned = await ownedClaim(transaction, expected)
+      if (!owned || owned.expiresAt > input.now) return undefined
+      // An undispatched reservation still needs current plan authority. After
+      // dispatch, even a disabled plan must retain its fixed run's result.
+      if (owned.row.state === 'claimed' && (owned.row.dueAt > input.now
+        || !await plans.isAdmitted(transaction, occurrence(owned.row), input))) return undefined
+      throwIfAborted(input.signal)
+      const next = parseRow({ ...owned.row, revision: owned.row.revision + 1, leaseExpiresAt: expiresAt })
+      const result = await transaction.run(
+        `UPDATE agent_task_schedule_claims SET revision = ?, leaseExpiresAt = ?
+         WHERE id = ? AND revision = ? AND state = ? AND leaseOwner = ? AND leaseExpiresAt <= ?`,
+        [next.revision, expiresAt, next.id, expected.revision, expected.state, options.ownerId, input.now],
+      )
+      throwIfAborted(input.signal)
+      return result.changes === 1 ? projectClaim(next) : undefined
+    })
+  }
 
   return {
     async readRecoveryClaimIds(input) {
@@ -281,24 +304,10 @@ export function createSqliteAgentTaskScheduleStore(
     },
     async reclaimPrepared(expected, input) {
       throwIfAborted(input.signal)
-      const expiresAt = leaseUntil(input.now)
       if (expected.state !== 'claimed') return undefined
-      return (await database()).transaction(async transaction => {
-        throwIfAborted(input.signal)
-        const owned = await ownedClaim(transaction, expected)
-        if (!owned || owned.expiresAt > input.now || owned.row.dueAt > input.now
-          || !await plans.isAdmitted(transaction, occurrence(owned.row), input)) return undefined
-        throwIfAborted(input.signal)
-        const next = parseRow({ ...owned.row, revision: owned.row.revision + 1, leaseExpiresAt: expiresAt })
-        const result = await transaction.run(
-          `UPDATE agent_task_schedule_claims SET revision = ?, leaseExpiresAt = ?
-           WHERE id = ? AND revision = ? AND state = 'claimed' AND leaseOwner = ? AND leaseExpiresAt <= ?`,
-          [next.revision, expiresAt, next.id, expected.revision, options.ownerId, input.now],
-        )
-        throwIfAborted(input.signal)
-        return result.changes === 1 ? projectClaim(next) : undefined
-      })
+      return reclaimExpired(expected, input)
     },
+    reclaimObservation: reclaimExpired,
     async compareAndSet(expected, update, input) {
       throwIfAborted(input.signal)
       v.parse(timestamp, input.now)

@@ -1425,6 +1425,7 @@
     "streamingEnabled": "Streaming",
     "sendMessage": "Send message",
     "sendMessageAccessibilityHint": "Sends the current message when input is ready.",
+    "finishVoiceInputBeforeSend": "Wait for transcription to finish or cancel voice input before sending the first message.",
     "sendMessageEmptyAccessibilityHint": "Enter a message or add an attachment before sending.",
     "sendMessageUnavailableAccessibilityHint": "This chat cannot send right now. Check provider or model settings first.",
     "generating": "Generating",

@@ -110,27 +110,35 @@ function checkLaunchWindows(samples) {
   }
 }
 
+// Both protocols supply their own checked workload and evidence association.
+// Only the interval aggregation and window/ID invariants are shared.
+function summarizeNativeMeasurements(observations) {
+  const seen = new Set(), measured = new Map(nativeScenarioIds.map(id => [id, []]))
+  for (const value of observations) {
+    const { sample } = value
+    assert(!seen.has(sample.sampleId), `Duplicate sample ID: ${sample.sampleId}`)
+    seen.add(sample.sampleId)
+    measured.get(sample.scenario).push(value)
+  }
+  checkLaunchWindows(observations.map(value => value.sample))
+  return nativeScenarioIds.map(id => {
+    const samples = measured.get(id), latencySamplesMs = samples.map(value => value.latencyMs)
+    return { id, latencySamplesMs, ...summarize(latencySamplesMs),
+      peakMemoryBytes: samples.reduce((max, value) => Math.max(max, value.maxObservedMemoryBytes), 0),
+      memoryObservation: { sampleCount: samples.reduce((count, value) => count + value.sample.memorySamples.length, 0),
+        maxUnobservedGapMs: samples.reduce((max, value) => Math.max(max, value.maxUnobservedGapMs), 0) },
+      sampleReferences: samples.map(value => value.reference) }
+  })
+}
+
 function buildNativeMeasurementReceipt(raw, evidencePath, evidenceSha256) {
   assert(raw?.schema === RAW_SCHEMA && raw.measurementScope === MEASUREMENT_SCOPE, 'Unknown raw native measurement protocol/scope')
   assert(Array.isArray(raw.samples) && raw.samples.length, 'Missing raw native samples')
-  const seen = new Set(), measured = new Map(nativeScenarioIds.map(id => [id, []]))
-  for (const sample of raw.samples) {
-    const metrics = validateSample(sample, raw.conditions)
-    assert(!seen.has(sample.sampleId), `Duplicate sample ID: ${sample.sampleId}`)
-    seen.add(sample.sampleId)
-    measured.get(sample.scenario).push({ sample, ...metrics })
-  }
-  checkLaunchWindows(raw.samples)
+  const scenarios = summarizeNativeMeasurements(raw.samples.map(sample => ({ sample, ...validateSample(sample, raw.conditions),
+    reference: { path: evidencePath, sampleId: sample.sampleId } })))
   const receipt = { schema: NATIVE_SCHEMA, source: raw.source, device: raw.device, conditions: raw.conditions,
-    nativeQualified: false, measurementScope: MEASUREMENT_SCOPE,
-    scenarios: nativeScenarioIds.map(id => {
-      const samples = measured.get(id), latencySamplesMs = samples.map(value => value.latencyMs)
-      return { id, latencySamplesMs, ...summarize(latencySamplesMs),
-        peakMemoryBytes: samples.reduce((max, value) => Math.max(max, value.maxObservedMemoryBytes), 0),
-        memoryObservation: { sampleCount: samples.reduce((count, value) => count + value.sample.memorySamples.length, 0),
-          maxUnobservedGapMs: samples.reduce((max, value) => Math.max(max, value.maxUnobservedGapMs), 0) },
-        sampleReferences: samples.map(value => ({ path: evidencePath, sampleId: value.sample.sampleId })) }
-    }), evidence: [{ path: evidencePath, sha256: evidenceSha256 }] }
+    nativeQualified: false, measurementScope: MEASUREMENT_SCOPE, scenarios,
+    evidence: [{ path: evidencePath, sha256: evidenceSha256 }] }
   const result = validateNativeReceipt(receipt)
   assert(result.validContract, result.issues.join('; '))
   return receipt
@@ -189,4 +197,5 @@ if (require.main === module) {
   try { process.exitCode = main() } catch (error) { console.error(error.message); process.exitCode = 1 }
 }
 
-module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, androidPss, boundaries, measureNativeInterval, buildNativeMeasurementReceipt, validateNativeMeasurements, main }
+module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, androidPss, boundaries, measureNativeInterval, summarizeNativeMeasurements,
+  buildNativeMeasurementReceipt, validateNativeMeasurements, main }

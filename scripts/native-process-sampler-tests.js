@@ -10,6 +10,39 @@ test('the staged process sampler isolates attempts and bounds PSS sampling acros
   runKotlinFixture(source + '\n' + fixture, 'com.islemind.stage9.FixtureKt')
 })
 
+test('native presentation reads the current window display without inventing missing conditions', () => {
+  const template = fs.readFileSync(path.join(__dirname, 'build-native-availability-apk.js'), 'utf8')
+  // Compile the staged Kotlin projection itself; only the Android view and map bridge are stand-ins.
+  const projection = /private fun present\([\s\S]*?(val view = window\.decorView[\s\S]*?)(?=\n +if \(commandId == null\))/.exec(template)[1]
+  runKotlinFixture(`
+class Display(val refreshRate: Float)
+class Configuration(val fontScale: Float)
+class Metrics(val densityDpi: Int)
+class Resources(val configuration: Configuration, val displayMetrics: Metrics)
+class View(var display: Display?, val resources: Resources, val width: Int, val height: Int)
+class Window(var decorView: View)
+object Arguments { fun createMap() = WritableMap() }
+class WritableMap : HashMap<String, Any>() {
+  fun putDouble(key: String, value: Double) { put(key, value) }
+  fun putInt(key: String, value: Int) { put(key, value) }
+  fun putMap(key: String, value: WritableMap) { put(key, value) }
+}
+fun capture(window: Window) = Arguments.createMap().apply {
+  ${projection}
+}
+fun main() {
+  val window = Window(View(Display(119.88f), Resources(Configuration(1.3f), Metrics(440)), 1080, 2340))
+  val first = capture(window)
+  check(first["display"] == mapOf("refreshRateHz" to 119.88f.toDouble(), "fontScale" to 1.3f.toDouble(),
+    "densityDpi" to 440, "widthPx" to 1080, "heightPx" to 2340))
+  window.decorView.display = null
+  check(!capture(window).containsKey("display"))
+  window.decorView = View(Display(60f), Resources(Configuration(2f), Metrics(320)), 2000, 900)
+  check(capture(window)["display"] == mapOf("refreshRateHz" to 60.0, "fontScale" to 2.0,
+    "densityDpi" to 320, "widthPx" to 2000, "heightPx" to 900))
+}`, 'FixtureKt')
+})
+
 test('staged activity limits startup PSS to opt-in launches and one same-window warm pause/resume', () => {
   const template = fs.readFileSync(path.join(__dirname, 'build-native-availability-apk.js'), 'utf8')
   const sampler = fs.readFileSync(path.join(__dirname, 'Stage9ProcessSampler.kt'), 'utf8')

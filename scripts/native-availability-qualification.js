@@ -52,6 +52,27 @@ function qualificationProfile(network = false) {
   }
 }
 
+function qualificationInputFingerprint(stage) {
+  const fs = require('node:fs'), path = require('node:path')
+  const hash = createHash('sha256')
+  function visit(relative) {
+    const directory = path.join(stage, relative)
+    for (const name of fs.readdirSync(directory).sort()) {
+      const key = path.posix.join(relative, name)
+      if (key === 'stage9-build.json') continue
+      const file = path.join(directory, name), stat = fs.lstatSync(file)
+      if (stat.isDirectory()) visit(key)
+      else {
+        assert(stat.isFile(), 'Expected regular qualification source: ' + key)
+        const digest = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+        hash.update(JSON.stringify([key, digest]) + '\n')
+      }
+    }
+  }
+  visit('')
+  return hash.digest('hex')
+}
+
 function instrumentQualificationStartupActivity(source) {
   const activity = 'class MainActivity : ReactActivity() {'
   const create = 'super.onCreate(null)'
@@ -427,5 +448,5 @@ module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qual
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
-  instrumentQualificationHistoryHome, instrumentQualificationHistoryStreamList,
+  instrumentQualificationHistoryHome, instrumentQualificationHistoryStreamList, qualificationInputFingerprint,
   configureQualificationGradle, configureQualificationManifest, assertQualificationApk, validateQualificationProbe }

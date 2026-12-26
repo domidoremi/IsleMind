@@ -1418,6 +1418,7 @@
     "streamingEnabled": "ストリーミング",
     "sendMessage": "メッセージを送信",
     "sendMessageAccessibilityHint": "入力が送信可能なとき、現在のメッセージを送信します。",
+    "finishVoiceInputBeforeSend": "文字起こしが終わるのを待つか、音声入力をキャンセルしてから最初のメッセージを送信してください。",
     "sendMessageEmptyAccessibilityHint": "メッセージを入力するか、添付を追加すると送信できます。",
     "sendMessageUnavailableAccessibilityHint": "この会話は現在送信できません。先にプロバイダーまたはモデル設定を確認してください。",
     "generating": "生成中",

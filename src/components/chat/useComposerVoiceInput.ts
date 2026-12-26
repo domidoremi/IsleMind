@@ -71,8 +71,10 @@ export function useComposerVoiceInput({
     return mountedRef.current && operationRef.current === operation
   }, [])
 
+  const isActive = useCallback(() => composerVoiceIsBusy(stateRef.current) || stateRef.current.phase === 'recording', [])
+
   const begin = useCallback(async () => {
-    if (!mountedRef.current || !enabled || activeRecordingRef.current || composerVoiceIsBusy(stateRef.current) || stateRef.current.phase === 'recording') return
+    if (!mountedRef.current || !enabled || activeRecordingRef.current || isActive()) return
 
     const operation = operationRef.current + 1
     operationRef.current = operation
@@ -110,7 +112,7 @@ export function useComposerVoiceInput({
         transition({ type: 'fail', kind: 'recording' })
       }
     }
-  }, [enabled, isCurrentOperation, recorder, transition])
+  }, [enabled, isActive, isCurrentOperation, recorder, transition])
 
   const stopAndTranscribe = useCallback(async (operation: number) => {
     let uri: string | null = null
@@ -233,6 +235,7 @@ export function useComposerVoiceInput({
 
   return {
     state,
+    isActive,
     begin,
     stop,
     cancel,

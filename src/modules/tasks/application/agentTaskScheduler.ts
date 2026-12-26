@@ -85,6 +85,11 @@ export interface AgentTaskSchedulerClaimsPort {
   reclaimPrepared?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<AgentTaskSchedulerClaim | undefined>
+  /** Renew only this owner's unchanged, expired observation lease. The new
+   * revision is for recording the observed run, never for a new launch. */
+  reclaimObservation?(
+    expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
+  ): Promise<AgentTaskSchedulerClaim | undefined>
   compareAndSet(
     expected: AgentTaskSchedulerClaim,
     update: AgentTaskSchedulerClaimUpdate,
@@ -291,7 +296,13 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             : snapshot.runId !== claim.runId
               ? { state: 'needs-review', reason: 'run-id-mismatch' }
               : { state: snapshot.status === 'queued' ? 'accepted' : snapshot.status }
-          const recorded = await dependencies.claims.compareAndSet(claim, update, operationOptions())
+          let recorded = await dependencies.claims.compareAndSet(claim, update, operationOptions())
+          if (!recorded && !blocked(signal)) {
+            // All claims in this batch share a deadline. Later reads may never
+            // fit it. Retry this observation once, not the read or the launch.
+            const fresh = await dependencies.claims.reclaimObservation?.(claim, operationOptions())
+            if (fresh && !blocked(signal)) recorded = await dependencies.claims.compareAndSet(fresh, update, operationOptions())
+          }
           if (recorded) {
             counts.reconciled += 1
             reconciledClaimIds.push(claim.id)

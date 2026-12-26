@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
-const { collectUsageBatch } = require('./native-usage-batch')
+const { collectUsageBatch, validateUsageObservation } = require('./native-usage-batch')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
 const { instrumentQualificationUsageScreen, instrumentQualificationUsageRoute } = require('./native-availability-qualification')
 
@@ -344,6 +344,25 @@ async function retainedBatch() {
   batch.options.usage = { ...workload, seededAt }
   return batch
 }
+
+test('one retained Usage observation can be checked offline against the preceding stream end', async () => {
+  const { options, chat } = await retainedBatch()
+  const history = { conversationId: chat.currentId, activeMessages: 1000, historyRows: 1 }
+  const sampleId = 'usage-sample-1'
+  const receipt = await options.command('usage-ui-observe', { sampleId, history, ...workload })
+  const context = { sampleId, history, usage: options.usage, startupReference: receipt.startupReference,
+    activityStart: 75, previousEnd: 81, sequence: 0 }
+  const original = structuredClone({ receipt, context })
+  assert.deepEqual(validateUsageObservation(receipt, context), {
+    sample: { ...receipt.androidObservation, runId: options.status.runId, sampleId },
+    metrics: { latencyMs: 6, maxObservedMemoryBytes: 1024, maxUnobservedGapMs: 4 }, attempt: 1,
+  })
+  assert.deepEqual({ receipt, context }, original)
+  for (const overrides of [{ history: undefined }, { usage: undefined }, { previousEnd: 82 }, { sequence: 1 },
+    { usage: { ...options.usage, seededAt: options.usage.seededAt + 1 } }]) {
+    assert.throws(() => validateUsageObservation(receipt, { ...context, ...overrides }))
+  }
+})
 
 test('a reused Usage snapshot survives two batches, with distinct samples and no write or cleanup', async () => {
   const { options, original, store, events, commands } = await retainedBatch()
