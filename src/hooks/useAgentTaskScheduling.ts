@@ -16,28 +16,29 @@ export function useAgentTaskScheduling(ready: boolean): void {
       if (!disposed) reportAgentTaskScheduleFailure(error)
     }
     const startRuntime = async () => {
-      if (disposed || !runtime || starting) return
+      if (disposed || starting) return
       starting = true
-      try { await runtime.start(foreground) }
-      catch (error) { report(error) }
+      try {
+        if (!runtime) {
+          const module = await import('@/bootstrap/agentTaskScheduling')
+          if (disposed) return
+          runtime = module.agentTaskScheduling
+          // Settings can load this same owner for a reset before the root attaches.
+          if (runtime.hasFailedReset()) return
+        }
+        await runtime.start(foreground)
+      } catch (error) { report(error) }
       finally { starting = false }
     }
     const subscription = AppState.addEventListener('change', state => {
       if (disposed) return
       const returning = !foreground && state === 'active'
       foreground = state === 'active'
-      if (runtime) {
-        // The lifecycle also owns restarts after a successful data reset.
-        // Retry either failed arm only on a real return, never by polling.
-        if (returning && !starting && runtime.shouldRetryStart()) void startRuntime()
-        else void runtime.setForeground(foreground).catch(report)
-      }
+      // Retry a failed lazy load or arm only on a real return, never by polling.
+      if (returning && !starting && (!runtime || runtime.shouldRetryStart())) void startRuntime()
+      else if (runtime) void runtime.setForeground(foreground).catch(report)
     })
-    void import('@/bootstrap/agentTaskScheduling').then(module => {
-      if (disposed) return
-      runtime = module.agentTaskScheduling
-      return startRuntime()
-    }).catch(report)
+    void startRuntime()
     return () => {
       disposed = true
       subscription.remove()

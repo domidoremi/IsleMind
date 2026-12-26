@@ -377,6 +377,40 @@ test('the mounted root retries a failed post-clear restart on foreground return 
   }
 })
 
+test('a root receiving the module after a failed reset cannot run leftover due work on foreground return', async () => {
+  const f = fixture(), failure = new Error('Synthetic partial clear')
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    // Initialize the claim table through a read, independently of root startup.
+    expect(await f.runtime.listLatestOccurrences({ planIds: [plan.id] })).toEqual([])
+    await expect(f.runtime.withSuspended(async () => { throw failure })).rejects.toBe(failure)
+    f.provider.get.mockClear()
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.subscribe).not.toHaveBeenCalled()
+    expect(f.provider.get).not.toHaveBeenCalled()
+    expect(await f.rows()).toEqual([])
+    await root.unmount()
+    const replacement = await renderHook(() => useAgentTaskScheduling(true))
+    const resume = events.mock.calls[1][1] as (state: AppStateStatus) => void
+    resume('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    await replacement.unmount()
+  } finally {
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
 test('stable creation and latest-result inspection share the same single driver and never replay a once task', async () => {
   const f = fixture()
   try {
