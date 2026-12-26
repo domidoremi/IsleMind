@@ -7,6 +7,7 @@ import {
   parseToolArguments,
   normalizeMcpToolContent,
   normalizeMcpToolExecutionResult,
+  applyMcpToolApprovals,
   createMcpExecutionApplicationPolicy,
   type ExternalToolExecutionResult,
   type ExternalToolObservationErrorCode,
@@ -159,13 +160,15 @@ const mcpExecution = createMcpExecutionApplicationPolicy<
 
 /** Concrete MCP tool-call composition over admission, target observation, dispatch, and runtime-health adapters. */
 export async function callMcpTool(
-  server: McpServerConfig,
+  configuredServer: McpServerConfig,
   toolName: string,
   args: Record<string, unknown> = {},
   approve?: (request: McpApprovalRequest) => Promise<boolean>,
   options: McpCallOptions = {}
 ): Promise<McpCallResult> {
   const startedAt = Date.now()
+  // Direct callers can supply a settings snapshot. Task confirmation is separate from tool enablement.
+  const server = applyMcpToolApprovals(configuredServer)
   const admission = await mcpExecution.admit({
     server,
     toolName,

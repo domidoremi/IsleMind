@@ -1,0 +1,27 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "mcp-approved-runtime-tools",
+  "createdAtMs": 1798270095386,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "scripts/mcp-client-transport-tests.js",
+    "src/bootstrap/mcpCatalog.ts",
+    "src/bootstrap/mcpExecutionRuntime.ts",
+    "src/bootstrap/mcpManagementPersistenceComposition.test.tsx",
+    "src/bootstrap/mcpExecutionCancellationLifecycle.test.ts",
+    "src/components/settings/McpSettingsContent.tsx",
+    "src/components/settings/McpSettingsContent.test.tsx",
+    "src/modules/integrations/mcpCatalogPolicy.ts"
+  ],
+  "texts": {
+    "en": "MCP tools are available in chat and tasks only when enabled and individually approved in Settings. An old or imported enabled flag alone no longer activates a tool.",
+    "zh-CN": "聊天和任务只使用设置中已启用且逐项授权的 MCP 工具。旧配置或导入记录中单独的启用标记不会再让工具生效。",
+    "ja": "チャットとタスクでは、設定で有効にして個別に許可した MCP ツールのみを使用します。古い設定やインポートした記録に有効の印があるだけでは、ツールは使われません。"
+  }
+}

@@ -51,6 +51,15 @@ export interface McpCatalogServer {
   updatedAt: number
 }
 
+/** Imported enabled flags are not consent. Keep the edit snapshot intact for conflict checks. */
+export function applyMcpToolApprovals(server: McpCatalogServer): McpCatalogServer {
+  const approved = new Set(server.approvedToolNames)
+  return {
+    ...server,
+    tools: server.tools.map(tool => tool.enabled && !approved.has(tool.name) ? { ...tool, enabled: false } : tool),
+  }
+}
+
 export interface McpCatalogDiscovery {
   version?: string
   tools: unknown[]

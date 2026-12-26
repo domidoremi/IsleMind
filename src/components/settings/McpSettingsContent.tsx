@@ -18,7 +18,7 @@ import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { SettingsCapabilityCard } from './SettingsCapabilityCard'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
-import { listMcpServers, refreshMcpManifest, removeMcpServer, upsertMcpServer } from '@/bootstrap/mcpCatalog'
+import { listMcpServersForSettings, refreshMcpManifest, removeMcpServer, upsertMcpServer } from '@/bootstrap/mcpCatalog'
 import {
   listMcpRemotePresets,
   McpCatalogConflictError,
@@ -140,7 +140,7 @@ export function McpSettingsContent() {
     if (signal?.aborted) return false
     const generation = ++readGeneration.current
     try {
-      const nextServers = await listMcpServers({ signal })
+      const nextServers = await listMcpServersForSettings({ signal })
       if (signal?.aborted || generation !== readGeneration.current) return false
       setServers(nextServers)
       setLoaded(true)
@@ -163,7 +163,7 @@ export function McpSettingsContent() {
       setPendingServerId(editingId ?? selectedServerId ?? 'mcp-reload')
       void (async () => {
         try {
-          const current = await listMcpServers({ signal })
+          const current = await listMcpServersForSettings({ signal })
           if (signal?.aborted || generation !== readGeneration.current) return
           setServers(current)
           setLoaded(true)

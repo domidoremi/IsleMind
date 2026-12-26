@@ -11,6 +11,7 @@ import {
   releaseSettingsStorePersistence,
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import type { McpServerConfig } from '@/types/mcpContracts'
+import { collectMcpConversationTools } from '@/modules/integrations'
 import { APPLICATION_DATA_STORAGE_KEYS } from './applicationDataRecords'
 import { clearMcpServerRecords, listMcpServers, mcpClient, refreshMcpManifest, upsertMcpServer } from './mcpCatalog'
 import { settingsStorePersistence } from './settingsStorePersistence'
@@ -428,7 +429,7 @@ it('refuses an actual stale MCP edit and reloads the competing saved endpoint on
 
 it('persists only the chosen cached MCP tool approval and reads it back without approving other imported enabled flags', async () => {
   records.set(mcpKey, JSON.stringify([{
-    ...savedServer, approvedToolNames: [], tools: [
+    ...savedServer, enabled: true, status: 'connected', approvedToolNames: [], tools: [
       ...savedServer.tools,
       { name: 'unapproved-tool', permission: 'destructive', serverId: savedServer.id, enabled: true },
     ],
@@ -439,8 +440,27 @@ it('persists only the chosen cached MCP tool approval and reads it back without 
   await fireEvent.press(screen.getByRole('switch', { name: /^saved-tool\./ }))
   await waitFor(() => expect(storedServers()[0].approvedToolNames).toEqual(['saved-tool']))
   expect(storedServers()[0].tools.find(tool => tool.name === 'unapproved-tool')?.enabled).toBe(true)
-  expect((await listMcpServers()).find(server => server.id === savedServer.id)?.approvedToolNames).toEqual(['saved-tool'])
+  const runtime = (await listMcpServers()).filter(server => server.id === savedServer.id)
+  expect(runtime[0].approvedToolNames).toEqual(['saved-tool'])
+  expect(collectMcpConversationTools(runtime, []).map(item => item.tool.name)).toEqual(['saved-tool'])
+  expect(collectMcpConversationTools(runtime, [savedServer.id + ':unapproved-tool'])).toEqual([])
+  expect(runtime[0].tools.find(tool => tool.name === 'unapproved-tool')?.enabled).toBe(false)
+  expect(mcpWrites()).toHaveLength(1)
   await screen.unmount()
+})
+
+it('does not activate a tool from just one of the two saved choices or write the runtime view back to storage', async () => {
+  const raw = JSON.stringify([{
+    ...savedServer, enabled: true, status: 'connected', approvedToolNames: ['disabled'], tools: [
+      ...savedServer.tools,
+      { ...savedServer.tools[0], name: 'disabled', enabled: false },
+    ],
+  }])
+  records.set(mcpKey, raw)
+  const remote = (await listMcpServers()).find(server => server.id === savedServer.id)
+  expect(remote?.tools.map(tool => [tool.name, tool.enabled])).toEqual([['saved-tool', false], ['disabled', false]])
+  expect(records.get(mcpKey)).toBe(raw)
+  expect(mcpWrites()).toHaveLength(0)
 })
 
 it('composes real MCP delete cancel and confirm with JSON readback while retaining unrelated configuration', async () => {
