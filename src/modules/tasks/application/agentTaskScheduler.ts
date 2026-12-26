@@ -35,14 +35,20 @@ export interface AgentTaskScheduleOccurrenceSnapshot {
   readonly reason: NonNullable<AgentTaskSchedulerClaimUpdate['reason']> | null
 }
 
-/** Latest persisted observation only; never claims, advances or controls a run. */
+export interface AgentTaskScheduleLatestOccurrence extends AgentTaskScheduleOccurrenceSnapshot {
+  /** While unsettled, retain the preceding result from this revision, even if
+   * preparation failed before the Harness created a run. Never a history chain. */
+  readonly previousResult?: AgentTaskScheduleOccurrenceSnapshot
+}
+
+/** Persisted observations only; never claims, advances or controls a run. */
 export interface AgentTaskScheduleReadPort {
   /** Up to 100 distinct nonblank IDs; output follows requested plan order.
    * Missing plans are omitted. Ties use descending occurrence dueAt, then claim ID. */
   listLatestOccurrences(input: {
     readonly planIds: readonly string[]
     readonly signal?: AbortSignal
-  }): Promise<readonly AgentTaskScheduleOccurrenceSnapshot[]>
+  }): Promise<readonly AgentTaskScheduleLatestOccurrence[]>
 }
 
 export interface AgentTaskSchedulerOperationOptions {
