@@ -228,6 +228,28 @@ function assertQualificationLifecycleSeed(runId, seed) {
     && document.body === text, 'Missing or stale document for this launch')
 }
 
+function assertQualificationLifecycleSchedule(runId, created, snapshot) {
+  const id = 'local-qualification-plan-' + runId
+  assert(Number.isSafeInteger(created?.requestedAt) && created.requestedAt > 0, 'Missing schedule creation time')
+  const dueAt = created.requestedAt + 1000
+  assert(Number.isSafeInteger(created.observedAt) && created.observedAt >= dueAt, 'Schedule result observed before it was due')
+  assert.deepEqual(created.plan, { id, agentId: 'local-qualification-missing-' + runId, agentRevision: 1,
+    conversationId: 'local-qualification-absent-chat-' + runId, text: 'Offline schedule qualification', analysisOnly: true,
+    firstDueAt: dueAt, nextDueAt: dueAt, timeZone: 'UTC', repeat: 'once', enabled: true, revision: 1 },
+    'Missing or stale once plan for this launch')
+  const claim = created.latest?.claim
+  assert(/^schedule-claim-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(claim?.id)
+    && /^scheduled-run-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(claim?.runId),
+    'Expected the root scheduler claim and reserved run IDs')
+  const occurrenceId = `schedule:v1:${id}:1:${dueAt}`
+  assert.deepEqual(snapshot?.latest, created.latest, 'Lifecycle changed the acknowledged claim or result')
+  assert.deepEqual(snapshot, {
+    plan: { ...created.plan, nextDueAt: null }, claimCount: 1, hasRun: false, journalLength: 0,
+    latest: { claim: { id: claim.id, planId: id, occurrenceId, runId: claim.runId, revision: 2, state: 'failed' },
+      occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: 'preparation-failed' },
+  }, 'Expected one consumed schedule and one pre-admission failure without a Harness run')
+}
+
 function assertTerminalCheckpoint(terminal, checkpoint) {
   // Both Harness terminal writers use JS string length (UTF-16 units),
   // including when recovery reads a checkpoint assembled from segments.
@@ -444,7 +466,7 @@ function validateQualificationProbe(receipt) {
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
-  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,

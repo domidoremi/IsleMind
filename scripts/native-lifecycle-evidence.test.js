@@ -8,7 +8,8 @@ const { createSqliteConversationRepository } = require('../src/modules/conversat
 const { createSqliteDocumentRepository } = require('../src/modules/documents')
 const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
 const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
-const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery } = require('./native-availability-qualification')
+const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
+  assertQualificationLifecycleSchedule } = require('./native-availability-qualification')
 
 // Reopen a disposable SQLite file for the run, chat and document stores.
 // No provider, native file or user data access.
@@ -26,11 +27,16 @@ const compactLifecycle = createProviderRemoteCompactLifecycle({
   now: Date.now, recordCompactUsage: input => ({ id: 'usage', createdAt: Date.now(), ...input }),
   emitRuntimeEvent: async () => {},
 })
-const { NativeModules } = require('react-native')
+const { AppState, NativeModules } = require('react-native')
 const launchId = 'activity-launch'
 beforeAll(() => { NativeModules.Stage9 = { packageName: 'com.islemind.stage9', runId: launchId } })
 afterAll(() => { delete NativeModules.Stage9 })
-jest.doMock('../src/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => provider }))
+jest.doMock('../src/platform/storage', () => ({ ...jest.requireActual('../src/platform/storage'), createExpoSqliteDatabaseProvider: () => provider }))
+const definition = jest.fn(async () => undefined)
+jest.doMock('../src/bootstrap/agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: definition } }))
+jest.doMock('../src/bootstrap/agentTaskRuntime', () => ({ agentTaskRuntime: {} }))
+jest.doMock('../src/bootstrap/agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
+const scheduling = require('../src/bootstrap/agentTaskScheduling')
 jest.doMock('../src/bootstrap/conversationPersistence', () => ({ conversationPersistence: createSqliteConversationRepository(provider) }))
 jest.doMock('../src/bootstrap/documentLibrary', () => ({ documentLibrary: createSqliteDocumentRepository({
   databaseProvider: provider, createId: randomUUID, now: Date.now,
@@ -168,4 +174,113 @@ test('a failed terminal write is not a cancellation acknowledgement, even when r
   expect(partial.run.status).toBe('running')
   expect(partial.journal.at(-1).type).toBe('run.cancellation-requested')
   expect(await recover()).toMatchObject({ ok: true, value: [{ id, status: 'cancelled' }] })
+})
+
+describe('isolated once schedule across lifecycle reads', () => {
+  const scheduleLaunchId = randomUUID()
+  const previousState = AppState.currentState
+  const start = jest.fn(async () => { throw new Error('Synthetic missing Agent') })
+  const onError = jest.fn()
+  let owner, created, receipt, time = Date.now()
+  async function mount() {
+    owner = scheduling.createAgentTaskScheduling({ provider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
+      clock: { now: () => time }, ids: { next: kind => kind + '-' + randomUUID() }, onError,
+      setTimer(callback, delay) {
+        const handle = setImmediate(() => { time += delay; callback() })
+        return { cancel: () => clearImmediate(handle) }
+      },
+    })
+    scheduling.agentTaskScheduling = owner
+    await owner.start(true)
+  }
+  const read = async () => copy((await command('lifecycle-inspect', { scheduleLaunchId })).schedule)
+  const originalOwner = scheduling.agentTaskScheduling
+  beforeAll(async () => {
+    AppState.currentState = 'active'
+    Object.assign(NativeModules.Stage9, { mode: 'bench', runId: randomUUID() })
+    expect(await command('lifecycle-schedule-preflight', {})).toEqual({ idle: true })
+    Object.assign(NativeModules.Stage9, { mode: 'app', runId: scheduleLaunchId })
+    await mount()
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => time)
+    try { created = copy(await command('lifecycle-schedule', {})) }
+    finally { clock.mockRestore() }
+    receipt = await read()
+  })
+  afterAll(() => {
+    owner?.stop()
+    scheduling.agentTaskScheduling = originalOwner
+    AppState.currentState = previousState
+  })
+  test('natural timer, foreground return and fresh SQLite owners keep one pre-admission failure', async () => {
+    assertQualificationLifecycleSchedule(scheduleLaunchId, created, receipt)
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ agentId: created.plan.agentId }),
+      expect.objectContaining({ analysisOnly: true, runId: receipt.latest.claim.runId }))
+    await owner.setForeground(false)
+    await owner.setForeground(true)
+    expect(await read()).toEqual(receipt)
+    for (let i = 0; i < 3; i++) {
+      owner.stop()
+      native.close()
+      native.open()
+      NativeModules.Stage9.runId = randomUUID()
+      await mount()
+      expect(await read()).toEqual(receipt)
+    }
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+  })
+  test.each([
+    ['wrong launch', value => { value.plan.id = 'old-plan' }],
+    ['unconsumed schedule', value => { value.plan.nextDueAt = value.plan.firstDueAt }],
+    ['duplicate claim', value => { value.claimCount++ }],
+    ['different occurrence', value => { value.latest.occurrence.dueAt++ }],
+    ['missing result', value => { delete value.latest }],
+    ['uncertain dispatch', value => { value.latest.claim.state = 'dispatching' }],
+    ['pending observation', value => { value.latest.observationPending = true }],
+    ['missing failure reason', value => { value.latest.reason = null }],
+    ['unexpected Harness run', value => { value.hasRun = true }],
+    ['unexpected journal', value => { value.journalLength++ }],
+  ])('a stable snapshot is insufficient for %s', (_, change) => {
+    const value = copy(receipt)
+    change(value)
+    expect(() => assertQualificationLifecycleSchedule(scheduleLaunchId, { ...created, latest: value.latest }, value))
+      .toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+  })
+  test('a second valid-looking settlement cannot replace the acknowledged claim or run', () => {
+    const value = copy(receipt)
+    value.latest.claim.runId = 'scheduled-run-' + randomUUID()
+    expect(() => assertQualificationLifecycleSchedule(scheduleLaunchId, created, value)).toThrow(/acknowledged/)
+    expect(() => assertQualificationLifecycleSchedule(randomUUID(), created, receipt)).toThrow(/stale/)
+    expect(() => assertQualificationLifecycleSchedule(scheduleLaunchId, { ...created, observedAt: created.requestedAt }, receipt)).toThrow(/before/)
+  })
+  test('preflight refuses other work without claiming it, including a non-terminal dispatch', async () => {
+    owner.stop()
+    NativeModules.Stage9.mode = 'bench'
+    expect(await command('lifecycle-schedule-preflight', {})).toEqual({ idle: true })
+    native.exec('SAVEPOINT remaining')
+    try {
+      native.exec('UPDATE agent_task_execution_plans SET nextDueAt = 1')
+      await expect(command('lifecycle-schedule-preflight', {})).rejects.toThrow(/pending/)
+      native.exec("UPDATE agent_task_execution_plans SET nextDueAt = NULL; UPDATE agent_task_schedule_claims SET state = 'running'")
+      await expect(command('lifecycle-schedule-preflight', {})).rejects.toThrow(/pending/)
+    } finally { native.exec('ROLLBACK TO remaining; RELEASE remaining'); NativeModules.Stage9.mode = 'app' }
+    expect(await read()).toEqual(receipt)
+  })
+  test('no network, bench, background, absent launch identity or existing Agent can seed a schedule', async () => {
+    const stage = NativeModules.Stage9
+    const original = { ...stage }
+    try {
+      for (const change of [{ packageName: 'com.islemind.stage9.network' }, { mode: 'bench' }, { runId: 'manual' }]) {
+        Object.assign(stage, original, change)
+        await expect(command('lifecycle-schedule', {})).rejects.toThrow()
+      }
+      Object.assign(stage, original)
+      AppState.currentState = 'background'
+      await expect(command('lifecycle-schedule', {})).rejects.toThrow(/foreground/)
+      AppState.currentState = 'active'
+      definition.mockResolvedValueOnce({ revision: 1 })
+      await expect(command('lifecycle-schedule', {})).rejects.toThrow(/already exists/)
+      expect(native.prepare('SELECT COUNT(*) AS n FROM agent_task_execution_plans').get().n).toBe(1)
+    } finally { Object.assign(stage, original); AppState.currentState = 'active' }
+  })
 })

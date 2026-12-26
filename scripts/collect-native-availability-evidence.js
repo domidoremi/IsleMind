@@ -7,7 +7,7 @@ const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
-  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
   assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
@@ -439,6 +439,9 @@ async function lifecycleQualification() {
   }
   try {
     await launch()
+    if (!profile.internet) {
+      assert.deepEqual(record('schedule-preflight', await command('lifecycle-schedule-preflight')), { idle: true })
+    }
     const preferences = record('offline-preferences', await command('prepare-startup'))
     const launchApp = async (name, previous) => {
       const value = record(name, await launch('app'))
@@ -449,16 +452,18 @@ async function lifecycleQualification() {
     const startup = await launchApp('full-app-launch')
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assertQualificationLifecycleSeed(startup.runId, seed)
+    const created = profile.internet ? undefined : record('once-schedule', await command('lifecycle-schedule'))
     const runIds = [`local-qualification-interrupted-${Date.now()}`, `local-qualification-cancelled-${Date.now()}`]
     const started = []
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
-    const input = { documentId: seed.document.id, runIds }
+    const input = { documentId: seed.document.id, runIds, scheduleLaunchId: profile.internet ? undefined : startup.runId }
     const inspect = async (name, owner) => {
       const snapshot = await command('lifecycle-inspect', input)
       const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
       assertQualificationLifecycleRead(owner, value)
       assertData(seed, value)
+      if (!profile.internet) assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
       return value
     }
     const before = await inspect('before-background', startup)
@@ -497,6 +502,7 @@ async function lifecycleQualification() {
     assert.deepEqual(productionAfter.apks, productionBefore.apks)
     save('lifecycle.json', { schema: 'islemind.full-app-lifecycle-qualification.v1', passed: true,
       scope: 'full-application-bootstrap-on-isolated-qualification-identity', identity, environment: env,
+      scheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-preparation-failed',
       productionBefore, productionAfter, productionPrivatePreservation: 'not-inspected', events,
       limitations: ['one physical Android/OEM device', 'qualification identity, not production-signed APK', 'no device power-loss or storage-hardware failure'],
       completedAt: new Date().toISOString() })
