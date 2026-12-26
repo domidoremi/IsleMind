@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.375.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.376.md)
 
 ### What’s new in the source
 
+- If the workspace review list lacks room for a turn’s changes, you’ll see that they weren’t saved. Older drafts stay on the list.
+- If approval would exceed the limit for characters, lore entries, memories or scenes, the whole change set stays pending and existing content is preserved.
+- When you move the clock forward with the app in the foreground, tasks that are now due no longer wait for the original countdown to finish.
+- If scheduled tasks fail to load, returning to the app retries loading. If clearing data failed, returning won’t run leftover tasks.
 - When a chat workspace has more than 24 pending change sets, you can now scroll down and approve or dismiss older ones without acting on the newer ones first.
-- While a recurring task is running, you can still view the result of its previous run.
-- When you revert a document to its saved text and go back, the editor waits for the old draft to clear. If that fails, you can retry so undone edits don’t reappear when you reopen it.
-- If rapid answer switches fail to save, the chat and any branches you create afterward use the last saved version.
-- Fixed an issue where the current chat could disappear from view if both switching answers and clearing history failed.
 
 ## Documentation
 
