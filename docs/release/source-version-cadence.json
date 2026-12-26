@@ -17,29 +17,28 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.380",
-  "sourceAndroidVersionCode": 505,
-  "includedThroughCommit": "4331b05a059e25102b1333a27403e6a7edc789be",
+  "sourceVersion": "1.1.381",
+  "sourceAndroidVersionCode": 506,
+  "includedThroughCommit": "b435c9f9309ab05052ed94afe33e7770d6a5b7a2",
   "lastUpdate": {
     "date": "2026-12-26",
-    "previousVersion": "1.1.379",
-    "previousVersionCommit": "d3fcb8815689f4842319bd6881d21714cb2402c2",
-    "previousIncludedThroughCommit": "20cdc75523338014f1ada4f75efb9d6570338bb6",
+    "previousVersion": "1.1.380",
+    "previousVersionCommit": "cca9c626ef3bdf74578a9d312436910dcdf3558c",
+    "previousIncludedThroughCommit": "4331b05a059e25102b1333a27403e6a7edc789be",
     "verifiedLatestPushes": [
-      "c4238f41d417612be29244e5d6b13e7ba74fef63",
-      "e2922254be375c83c90b54487c4e9413646f27bf",
-      "d6a52209adfcee598cae6db0a856073f2fcd765a",
-      "085da48bfec3ebd6be7285d901c688797e7dc593",
-      "4331b05a059e25102b1333a27403e6a7edc789be"
+      "8d25807bca3d199d1afad22b8d2159033f8e2286",
+      "ab9453c3a03a51f4a5cbe422623baa7c87ddee14",
+      "6252594dcd9671e646015cd29878241d42987e80",
+      "b435c9f9309ab05052ed94afe33e7770d6a5b7a2"
     ],
-    "checkpointReason": "编辑历史问题会删除后续消息并可能替换未发草稿。现在先说明影响并确认，取消或内容变化时不再按旧范围操作。聊天回归 698 项、同期计划任务 137 项和原生启动及中断恢复脚本宿主检查通过，类型、移动布局、体验兼容和架构检查通过。真机交互、模型生成及实际进程重启还没验证；仅更新源码版本，不发包、不部署。"
+    "checkpointReason": "知识库导入中断后，核对文档身份和保留的片段再提示重建索引，避免重复导入已保存的正文。知识管理及 SQLite 集成回归 564 项、同期计划任务回归 383 项、原生启动和用量采样宿主脚本及用量 SQLite 54 项通过；类型、三语占位符、布局、体验兼容和架构检查通过。真机文件选择、在线向量模型和系统后台调度还没验证；不发包、不部署。"
   },
   "lastPublication": {
     "date": "2026-12-26",
-    "tag": "v1.1.380",
-    "sourceCommit": "cca9c626ef3bdf74578a9d312436910dcdf3558c",
-    "publishedAt": "2026-12-26T03:41:28Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.380"
+    "tag": "v1.1.381",
+    "sourceCommit": "b50e39db54eaeded539d9d9e29c1f66d9a3a5cfc",
+    "publishedAt": "2026-12-26T04:58:14Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.381"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",

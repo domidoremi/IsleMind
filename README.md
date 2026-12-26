@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.380.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.381.md)
 
 ### What’s new in the source
 
+- If a knowledge import saves the text but indexing stops, you can rebuild the index in Knowledge recovery without importing the document again.
+- Fixed an issue that could cause a scheduled task to be skipped if preparation was interrupted or took too long.
 - Before you edit an earlier question, you can see how many later messages will be deleted and whether your draft will be replaced. Cancelling keeps the reply running.
 - After a restart, scheduled tasks keep showing a warning that results may be out of date until the app can verify them.
 - With “Send after reply,” queued messages and attachments now wait for the reply to finish, even if it pauses or you reopen the chat. You can still cancel and return the content to your draft.
-- Before exporting an agent definition on Android, you’ll see that canceling sharing leaves any copy saved in Downloads. The result now tells you whether the save was confirmed and where to find the file if sharing fails.
-- Pressing Enter immediately after typing or changing a history search now waits for the new results and opens the matching conversation and message, without clearing your input or opening an old result.
 
 ## Documentation
 

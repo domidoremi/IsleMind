@@ -18,6 +18,7 @@ interface KnowledgeImportSectionProps {
   onCancel?: () => void
   plainTitle: string
   plainText: string
+  plainTextSaved?: boolean
   onPlainTitleChange: (value: string) => void
   onPlainTextChange: (value: string) => void
   onImportFile: () => void
@@ -33,6 +34,7 @@ export function KnowledgeImportSection({
   onCancel,
   plainTitle,
   plainText,
+  plainTextSaved = false,
   onPlainTitleChange,
   onPlainTextChange,
   onImportFile,
@@ -160,7 +162,9 @@ export function KnowledgeImportSection({
               style: { minHeight: 160, maxHeight: 280, textAlignVertical: 'top' },
             }}
           />
-          <IslePressable
+          {plainTextSaved ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>
+            {t('contextPanel.pasteTextAlreadySaved')}
+          </Text> : <IslePressable
             haptic
             accessibilityRole="button"
             accessibilityLabel={t('contextPanel.importPastedText')}
@@ -185,7 +189,7 @@ export function KnowledgeImportSection({
             <Text style={{ color: colors.ui.control.primaryForeground, fontSize: 14, fontWeight: '800' }}>
               {t('contextPanel.importPastedText')}
             </Text>
-          </IslePressable>
+          </IslePressable>}
         </MotiView>
       ) : null}
       </> : null}

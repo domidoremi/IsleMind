@@ -29,6 +29,23 @@ function expectedHistory(history, command) {
   } }
 }
 
+function expectedUsage(usage, command) {
+  if (usage === undefined) return
+  assert(typeof command === 'function' && typeof usage?.fixtureId === 'string' && /^[a-f0-9]{32}$/.test(usage.fixtureId)
+    && Number.isSafeInteger(usage.expectedRecords) && usage.expectedRecords > 0 && usage.expectedRecords <= 10000
+    && Number.isSafeInteger(usage.seededAt) && usage.seededAt > 0,
+  'Retained Usage requires --usage-fixture <32 hex digits>, --records <1-10000> and --usage-seeded-at <ms>')
+  const { fixtureId, expectedRecords, seededAt } = usage
+  return { input: { fixtureId, expectedRecords }, seededAt }
+}
+
+function checkInspection(receipt, startup, shell, label) {
+  assert.deepEqual(receipt.startupReference, startup, label + ' inspection belongs to another startup')
+  const pkg = qualificationProfile(false).package
+  assert.equal(shell('pidof ' + pkg), String(startup.pid), 'Process changed during ' + label.toLowerCase() + ' inspection')
+  assertForeground(shell, pkg)
+}
+
 // Inspect the database only after both native endpoints and PSS have settled.
 // The opaque fixture ID is not proof of either stored or loaded message count.
 async function verifyHistory(expected, startup, command, shell) {
@@ -40,15 +57,30 @@ async function verifyHistory(expected, startup, command, shell) {
     && receipt.conversationId === projection.conversationId && receipt.activeMessages === projection.activeMessages
     && receipt.historyRows === projection.historyRows && receipt.historyMessages === projection.activeMessages,
   'History inspection did not verify the loaded and persisted startup workload')
-  assert.deepEqual(receipt.startupReference, startup, 'History inspection belongs to another startup')
-  const pkg = qualificationProfile(false).package
-  assert.equal(shell('pidof ' + pkg), String(startup.pid), 'Process changed during history inspection')
-  assertForeground(shell, pkg)
+  checkInspection(receipt, startup, shell, 'History')
   return receipt
 }
 
-async function collectColdStartup({ runId, shell, waitForStartup, record, history, command }) {
+async function verifyUsage({ input, seededAt }, startup, command, shell) {
+  const receipt = await command('usage-fixture-inspect', input)
+  assert(receipt?.schema === 'islemind.native-usage-fixture.v1' && receipt.nativeQualified === false && receipt.state === 'verified'
+    && receipt.fixtureId === input.fixtureId && receipt.expectedRecords === input.expectedRecords
+    && receipt.seededAt === seededAt && receipt.usageRecords === input.expectedRecords,
+  'Usage inspection did not verify the retained snapshot')
+  checkInspection(receipt, startup, shell, 'Usage')
+  return receipt
+}
+
+async function startupWorkload({ expected, retained, startup, command, shell, raw, record }) {
+  const history = expected && await verifyHistory(expected, startup, command, shell)
+  const usage = retained && await verifyUsage(retained, startup, command, shell)
+  record({ ...raw, ...(history && { history }), ...(usage && { usage }) })
+  return { ...(history && { historyMessages: history.historyMessages }), ...(usage && { usageRecords: usage.usageRecords }) }
+}
+
+async function collectColdStartup({ runId, shell, waitForStartup, record, history, usage, command }) {
   const expected = expectedHistory(history, command)
+  const retained = expectedUsage(usage, command)
   const pkg = qualificationProfile(false).package
   assert(typeof runId === 'string' && /^[a-zA-Z0-9-]+$/.test(runId) && runId !== 'manual', 'Missing cold launch identity')
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Unexpected offline storage')
@@ -73,17 +105,16 @@ async function collectColdStartup({ runId, shell, waitForStartup, record, histor
     ...androidPss, memorySamples }
   const result = summarizeStartup(sample)
   assert(memorySamples[0].atMs >= uptimeMs - activityElapsedMs, 'Startup PSS sampling cannot precede activity creation')
-  if (expected) {
+  if (expected || retained) {
     const startup = { runId, clock, pid, uptimeMs, processStartUptimeMs: sample.start.atMs, fontsLoaded: value.fontsLoaded }
-    const verified = await verifyHistory(expected, startup, command, shell)
-    record({ ...raw, history: verified })
-    sample.workload = { historyMessages: verified.historyMessages }
+    sample.workload = await startupWorkload({ expected, retained, startup, command, shell, raw, record })
   }
   return result
 }
 
-async function collectWarmStartup({ status, shell, command, waitForWarmStartup, record, prompt, history }) {
+async function collectWarmStartup({ status, shell, command, waitForWarmStartup, record, prompt, history, usage }) {
   const expected = expectedHistory(history, command)
+  const retained = expectedUsage(usage, command)
   const pkg = qualificationProfile(false).package
   assert(status?.state === 'ready' && status.package === pkg && status.hermes === true && status.dev === false
     && status.mode === 'app' && Number.isSafeInteger(status.processStartUptimeMs) && status.processStartUptimeMs >= 0
@@ -142,13 +173,11 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   const result = summarizeStartup(sample)
   assert.equal(shell(`pidof ${pkg}`), before, 'Warm start process changed after presentation')
   assertForeground(shell, pkg)
-  if (expected) {
-    assert.deepEqual(receipt.history, expected.projection, 'Warm start did not retain the hydrated history')
-    const verified = await verifyHistory(expected, startup, command, shell)
-    record({ ...raw, history: verified })
-    sample.workload = { historyMessages: verified.historyMessages }
+  if (expected) assert.deepEqual(receipt.history, expected.projection, 'Warm start did not retain the hydrated history')
+  if (expected || retained) {
+    sample.workload = await startupWorkload({ expected, retained, startup, command, shell, raw, record })
   }
   return result
 }
 
-module.exports = { collectColdStartup, collectWarmStartup, WARM_START_TIMEOUT_MS }
+module.exports = { collectColdStartup, collectWarmStartup, WARM_START_TIMEOUT_MS, expectedHistory, verifyHistory, expectedUsage, verifyUsage }

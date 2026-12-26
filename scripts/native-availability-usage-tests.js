@@ -13,6 +13,15 @@ const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filen
 const fixtureFile = path.join(root, 'scripts/native-usage-fixture.ts')
 const usageFixture = {}
 vm.runInNewContext(transformTypeScriptModule(fs.readFileSync(fixtureFile, 'utf8'), fixtureFile), { exports: usageFixture })
+const historyFile = path.join(root, 'scripts/native-history-fixture.ts')
+const historyFixture = {}
+vm.runInNewContext(transformTypeScriptModule(fs.readFileSync(historyFile, 'utf8'), historyFile), {
+  exports: historyFixture,
+  require(name) {
+    assert.equal(name, '../src/modules/conversations')
+    return { sameConversationReplacementSnapshot: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+  },
+})
 const screenFile = path.join(root, 'src/components/settings/UsageStatisticsScreen.tsx')
 const routeFile = path.join(root, 'app/settings/usage.tsx')
 const screenSource = fs.readFileSync(screenFile, 'utf8')
@@ -28,7 +37,7 @@ const overviewFilter = { endAt: 1798100000000, includeEstimated: false }
 const overviewKey = JSON.stringify([overviewFilter, 0])
 
 function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app', packageName = 'com.islemind.stage9',
-  initialState = 'active', store, samplingStart } = {}) {
+  initialState = 'active', store, samplingStart, chat, historyStore } = {}) {
   const presentations = [], routes = [], reads = [], writes = [], timers = new Map()
   const starts = [], stops = []
   const lifecycleListeners = []
@@ -61,6 +70,10 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
     '../src/store/settingsStore': { useSettingsStore: { getState: () => ({ settings: {} }) } },
     '../src/bootstrap/usageStatisticsRuntime': { usagePortableSnapshotRepository: store },
     './native-usage-fixture': usageFixture,
+    './native-history-fixture': historyFixture,
+    '../src/store/chatStore': { useChatStore: { getState: () => chat } },
+    '../src/bootstrap/conversationPersistence': { conversationPersistence: historyStore },
+    '../src/bootstrap/conversationStorePersistence': { conversationStorePersistence: historyStore },
     '../src/modules/diagnostics/adapters/sqliteUsageRecordRepository': {
       createSqliteUsageRecordRepository() {
         return {
@@ -86,7 +99,7 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
   return {
     context, native, presentations, routes, reads, writes, timers, starts, stops,
     async ready(initialErrors = 0, overrides = {}) {
-      context.__stage9BootstrapReady({ initialErrors })
+      context.__stage9BootstrapReady({ initialErrors }, chat)
       const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
       presentations.shift().resolve({ clock: 'android-uptime', pid: 42, startupInterrupted: false,
         uptimeMs: 80, activityElapsedMs: 5, processElapsedMs: 10, ...overrides })
@@ -174,6 +187,7 @@ test('isolated Usage commands seed before timing and restore after a fresh entry
   assert.equal(receipt.expectedRecords, 101)
   assert.equal(store.current.legacyConversationUsageImported, true)
   assert.equal(store.current.records.length, 101)
+  await assert.rejects(f.change('inspect', workload), /prior launch/)
   assert.equal(f.routes.length, 0)
   assert.equal(f.timers.size, 0)
   f.setClock(120)
@@ -195,16 +209,20 @@ test('isolated Usage commands seed before timing and restore after a fresh entry
   assert.equal(store.writes, 1)
   const restarted = fixture({ store })
   await restarted.ready()
+  const retained = await restarted.change('inspect', workload)
+  assert.equal(retained.usageRecords, 101)
+  assert.equal(retained.seededAt, receipt.seededAt)
+  assert.equal(store.writes, 1)
   const removed = await restarted.change('remove', workload)
   assert.equal(removed.state, 'removed')
   assert.equal(removed.seededAt, receipt.seededAt)
   assert.deepEqual(structuredClone(store.current), before)
 })
 
-async function batchFixture() {
-  const store = usageStore(), original = structuredClone(store.current), commands = [], events = []
+async function batchFixture({ chat, historyStore, store = usageStore() } = {}) {
+  const original = structuredClone(store.current), commands = [], events = []
   let offset = 0
-  const f = await readyFixture({ store, samplingStart: start => ({ ...start, uptimeMs: start.uptimeMs + offset }) })
+  const f = await readyFixture({ store, chat, historyStore, samplingStart: start => ({ ...start, uptimeMs: start.uptimeMs + offset }) })
   const options = {
     status: { state: 'ready', runId: f.native.runId, package: f.native.packageName, mode: f.native.mode,
       processStartUptimeMs: f.native.processStartUptimeMs, hermes: true, dev: false },
@@ -212,11 +230,18 @@ async function batchFixture() {
     record(event) { events.push(structuredClone(event)) },
     async command(name, args) {
       commands.push({ name, args })
-      if (name === 'usage-fixture-seed') return structuredClone(await f.change('seed', args))
-      if (name === 'usage-fixture-remove') return structuredClone(await f.change('remove', args))
+      if (name === 'history-fixture-inspect') {
+        assert.deepEqual(f.starts, f.stops, 'History inspection must be outside native sampling')
+        f.context.historyInput = args
+        return structuredClone(await vm.runInContext("command('history-fixture-inspect', historyInput)", f.context))
+      }
+      if (name.startsWith('usage-fixture-')) {
+        assert.deepEqual(f.starts, f.stops, 'Fixture reads and writes must be outside native sampling')
+        return structuredClone(await f.change(name.slice('usage-fixture-'.length), args))
+      }
       assert.equal(name, 'usage-ui-observe')
       const observation = f.start(args)
-      await flush()
+      await Promise.race([observation, flush()])
       const index = f.starts.length, uptimeMs = 81 + offset + 5 + index
       f.commit()
       f.presentations.shift().resolve({ uptimeMs, processElapsedMs: uptimeMs - 70, activityElapsedMs: uptimeMs - 75,
@@ -227,6 +252,146 @@ async function batchFixture() {
   }
   return { store, original, options, events, commands, f }
 }
+
+async function historyBatch(store) {
+  const history = { fixtureId: 'b'.repeat(32), expectedMessages: 1000 }
+  let rows = [], selected = null
+  const historyStore = {
+    async readActiveSelection() { return selected },
+    async loadReplacementSnapshot() { return rows },
+    async compareAndReplaceSnapshot(next) { rows = next; return true },
+  }
+  await historyFixture.historyFixtureCommand(historyStore, historyStore, 'seed', history)
+  selected = rows[0].id
+  const chat = { currentId: selected, hasLoadedHistoryPage: true, historyRows: [{ id: selected }],
+    draftConversationIds: new Set(), conversations: structuredClone(rows) }
+  const batch = await batchFixture({ chat, historyStore, store })
+  batch.options.history = history
+  batch.options.shell = command => {
+    if (command === 'pidof com.islemind.stage9') return '42'
+    if (command === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+    throw new Error('Unexpected command: ' + command)
+  }
+  return { ...batch, chat, rows }
+}
+
+test('Usage verifies the hydrated history around all 30 presentations without seeding or timing chat data', async () => {
+  const { options, commands, events, store, original } = await historyBatch()
+  const result = await collectUsageBatch(options)
+  assert.equal(result.nativeQualified, false)
+  assert.deepEqual(result.history, options.history)
+  assert.equal(result.latency.count, 30)
+  assert.deepEqual(commands.map(item => item.name), ['history-fixture-inspect', 'usage-fixture-seed',
+    ...Array(30).fill('usage-ui-observe'), 'history-fixture-inspect', 'usage-fixture-remove'])
+  const samples = events.filter(event => event.receipt?.androidObservation)
+  assert.equal(samples.length, 30)
+  for (const { receipt } of samples) {
+    assert.deepEqual(receipt.androidObservation.workload, { usageRecords: 101, historyMessages: 1000 })
+    assert.equal(receipt.history.conversationId, 'stage9-history-v1-' + options.history.fixtureId + '-1000')
+  }
+  assert.doesNotMatch(JSON.stringify(events), /Offline sample/)
+  assert.deepEqual(structuredClone(store.current), original)
+})
+
+test('a stale history launch blocks the Usage seed', async () => {
+  const { options, commands, store } = await historyBatch()
+  await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
+    const receipt = await options.command(name, args)
+    if (name === 'history-fixture-inspect') receipt.startupReference.pid++
+    return receipt
+  } }), /another startup/)
+  assert.deepEqual(commands.map(item => item.name), ['history-fixture-inspect'])
+  assert.equal(store.writes, 0)
+})
+
+test('a chat change while the native Usage presentation is pending invalidates the timed sample', async () => {
+  const { f, options, chat } = await historyBatch()
+  const history = { conversationId: chat.currentId, activeMessages: options.history.expectedMessages, historyRows: 1 }
+  await f.change('seed', workload)
+  const pending = f.start({ sampleId: 'sample-history', ...workload, history })
+  await flush()
+  f.commit()
+  chat.conversations[0].messages.pop()
+  f.presentations.shift().resolve(rendered)
+  await assert.rejects(pending, /lost its active history/)
+  assert.deepEqual(f.stops, f.starts)
+  await f.change('remove', workload)
+})
+
+for (const change of ['active history', 'stored history', 'sample history', 'unmeasured events']) {
+  test('Usage rejects changed ' + change + ' but restores only its own seed', async () => {
+    const { options, commands, store, original, chat, rows, f } = await historyBatch()
+    await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
+      const receipt = await options.command(name, args)
+      if (name === 'usage-ui-observe' && f.starts.length === 1) {
+        if (change === 'active history') chat.conversations[0].messages.pop()
+        if (change === 'stored history') rows[0].messages[0].content = 'Changed fixture'
+        if (change === 'sample history') receipt.history = { ...receipt.history, conversationId: 'old' }
+        if (change === 'unmeasured events') receipt.androidObservation.workload.streamEvents = 17
+      }
+      return receipt
+    } }), /history|workload/i)
+    assert.equal(f.starts.length, change === 'stored history' ? 30 : 1)
+    assert.equal(commands.at(-1).name, 'usage-fixture-remove')
+    assert.deepEqual(structuredClone(store.current), original)
+  })
+}
+
+async function retainedBatch() {
+  const store = usageStore(), previous = await readyFixture({ store })
+  const { seededAt } = await previous.change('seed', workload)
+  const batch = await historyBatch(store)
+  batch.options.usage = { ...workload, seededAt }
+  return batch
+}
+
+test('a reused Usage snapshot survives two batches, with distinct samples and no write or cleanup', async () => {
+  const { options, original, store, events, commands } = await retainedBatch()
+  for (let i = 0; i < 2; i++) {
+    const result = await collectUsageBatch(options)
+    assert.equal(result.nativeQualified, false)
+    assert.equal(result.retainedSeededAt, options.usage.seededAt)
+    assert.deepEqual(result.fixture, workload)
+  }
+  const samples = events.filter(event => event.receipt?.androidObservation)
+  assert.equal(new Set(samples.map(event => event.receipt.sampleId)).size, 60)
+  assert.deepEqual(samples[0].receipt.androidObservation.workload, { historyMessages: 1000, usageRecords: 101 })
+  assert.deepEqual(commands.filter(c => c.name.startsWith('usage-fixture-')).map(c => c.name), Array(4).fill('usage-fixture-inspect'))
+  assert.equal(store.writes, 1)
+  assert.deepEqual(structuredClone(store.current), original)
+})
+
+for (const reason of ['missing timestamp', 'different size', 'different seed', 'stale launch', 'changed after sample', 'UI failed']) {
+  test('retained Usage never seeds or removes on ' + reason, async () => {
+    const { options, store, f, commands } = await retainedBatch()
+    if (reason === 'missing timestamp') delete options.usage.seededAt
+    if (reason === 'different size') options.usage.expectedRecords++
+    if (reason === 'different seed') options.usage.seededAt++
+    await assert.rejects(collectUsageBatch({ ...options, async command(name, input) {
+      if (name === 'usage-ui-observe' && reason === 'UI failed') throw new Error('UI failed')
+      const receipt = await options.command(name, input)
+      if (name === 'usage-fixture-inspect' && reason === 'stale launch') receipt.startupReference.pid++
+      if (name === 'usage-ui-observe' && f.starts.length === 30) store.current.records.at(-1).execution.logicalRequestId = 'changed'
+      return receipt
+    } }), /Usage|UI failed/)
+    assert.equal(f.starts.length, reason === 'changed after sample' ? 30 : 0)
+    assert.equal(commands.some(c => ['usage-fixture-seed', 'usage-fixture-remove'].includes(c.name)), false)
+    assert.equal(store.writes, 1)
+  })
+}
+
+test('a paused snapshot read cannot certify a retained fixture after returning to the foreground', async () => {
+  const { f, store } = await retainedBatch()
+  const pending = deferred()
+  store.load = () => pending.promise
+  const inspection = f.change('inspect', workload)
+  f.transition('background')
+  f.transition('active')
+  pending.resolve(store.current)
+  await assert.rejects(inspection, /interrupted/)
+  assert.equal((await f.change('inspect', workload)).state, 'verified')
+  assert.equal(store.writes, 1)
+})
 
 test('Usage batch drives the isolated entry 30 times, retains raw samples and restores exactly its seed', async () => {
   const { store, original, options, events, commands, f } = await batchFixture()
@@ -252,7 +417,8 @@ test('Usage batch rejects a stale launch, non-offline package or invalid workloa
   for (const overrides of [{ startup: { ...options.startup, id: 'retired' } },
     { status: { ...options.status, package: 'com.islemind.stage9.network' } }, { status: undefined },
     { startup: { ...options.startup, value: { ...options.startup.value, initialErrors: 1 } } },
-    { expectedRecords: 0 }, { expectedRecords: 10001 }]) {
+    { expectedRecords: 0 }, { expectedRecords: 10001 }, { history: {} },
+    { history: { fixtureId: 'b'.repeat(32), expectedMessages: 10001 } }]) {
     await assert.rejects(collectUsageBatch({ ...options, ...overrides }))
   }
   assert.deepEqual(commands, [])

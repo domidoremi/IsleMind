@@ -35,7 +35,10 @@ let mockTheme = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
 let mockLanguage = 'en'
 let mockFocused = true
-const mockTranslate = (key: string, values?: { time?: string }) => values?.time ? `${key}: ${values.time}` : key
+const mockTranslate = (key: string, values?: { time?: string; indexing?: number }) => {
+  if (key === 'contextPanel.knowledgeRecoverySummary') return `${key}: ${values?.indexing}`
+  return values?.time ? `${key}: ${values.time}` : key
+}
 let mockAnimations: { from?: unknown; transition?: { duration: number } }[] = []
 const mockUpdate = jest.fn(publishModelSettings)
 const mockGetKey = jest.fn(async () => '')
@@ -58,6 +61,7 @@ const mockDocumentDelete = jest.fn()
 const mockDocumentClear = jest.fn()
 const mockImportFile = jest.fn()
 const mockImportPlainText = jest.fn()
+const mockReadKnowledgeSource = jest.fn()
 const mockPrimaryProvider = jest.fn(async (..._args: unknown[]) => undefined)
 const mockLocalModels = jest.fn(async (_settings?: unknown, _signal?: AbortSignal): Promise<LocalEmbeddingModelView[]> => [])
 const mockModelDownload = jest.fn()
@@ -86,6 +90,7 @@ jest.mock('@/bootstrap/knowledgeDocumentImportRuntime', () => ({
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: {
     listMemories: async () => mockMemories, listDocuments: () => mockDocuments(),
+    readLocalSource: (...args: unknown[]) => mockReadKnowledgeSource(...args),
     updateMemoryStatus: (...args: unknown[]) => mockMemoryUpdate(...args),
     deleteMemory: (...args: unknown[]) => mockMemoryDelete(...args),
     clearMemories: (...args: unknown[]) => mockMemoryClear(...args),
@@ -273,6 +278,7 @@ beforeEach(() => {
   mockSetKey.mockReset().mockResolvedValue(undefined)
   mockConfirm.mockReset().mockResolvedValue(true)
   mockDocuments.mockReset().mockResolvedValue([])
+  mockReadKnowledgeSource.mockReset()
   mockMemories = []
   mockMemoryProps = undefined
   mockImportPresses = {}
@@ -1801,6 +1807,7 @@ it('requires an explicit successful list reload before repeating acknowledged re
 it('shows interrupted nonempty documents in the recovery entry without claiming empty text can be rebuilt', async () => {
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'extracting' }])
   const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
+  expect(screen.getByText('contextPanel.knowledgeRecoverySummary: 1')).toBeTruthy()
   expect(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild')).toBeTruthy()
   expect(screen.getByText('contextPanel.knowledgeRecoverySourceHint')).toBeTruthy()
 })
@@ -2409,6 +2416,92 @@ it.each(['file', 'text'] as const)('contains %s import failures, retains drafts,
   expect(screen.queryByRole('alert')).toBeNull()
   expect(operation).toHaveBeenCalledTimes(2)
   expect(screen.getByLabelText('contextPanel.body').props.value).toBe(kind === 'file' ? 'Retained text' : '')
+})
+
+describe('interrupted knowledge import readback', () => {
+  const identity = { id: 'reviewed', contentHash: 'original', createdAt: 1 }
+  async function withDraft() {
+    const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+    await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge/ }))
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Original draft')
+    return screen
+  }
+
+  it.each(['changed hash', 'reused id', 'empty', 'missing chunk', 'replaced source'])(
+    'does not mark an unconfirmed draft as saved (%s)', async mismatch => {
+      const screen = await withDraft()
+      const document = { ...reviewedDocument(), ...identity, status: 'error' as const,
+        ...(mismatch === 'changed hash' ? { contentHash: 'different' } : {}),
+        ...(mismatch === 'reused id' ? { createdAt: 2 } : {}),
+        ...(mismatch === 'empty' ? { chunkCount: 0 } : {}) }
+      mockImportPlainText.mockImplementationOnce(async (_title, _text, _provider, options) => {
+        options.onDocumentPrepared(identity)
+        mockDocuments.mockResolvedValue([document])
+        mockReadKnowledgeSource.mockResolvedValue({ type: 'knowledge',
+          document: mismatch === 'replaced source' ? { ...document, contentHash: 'replacement' } : document,
+          chunks: mismatch === 'missing chunk' || mismatch === 'empty' ? [] : [{}] })
+        throw new KnowledgeRepositoryConflictError()
+      })
+      await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
+      await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+      expect(screen.queryByText('contextPanel.knowledgeImportNeedsIndex')).toBeNull()
+      expect(screen.queryByText('contextPanel.pasteTextAlreadySaved')).toBeNull()
+      expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'Original draft')
+      expect(screen.getByLabelText('contextPanel.importPastedText')).not.toBeDisabled()
+      mockConfirm.mockResolvedValue(false)
+      await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(mockDispatch).not.toHaveBeenCalled()
+    })
+
+  it.each(['ready', 'extracting'] as const)('prevents a second copy of a verified %s document until the draft changes', async status => {
+    const screen = await withDraft()
+    const retained = mockImportPresses['contextPanel.importPastedText']
+    const document = { ...reviewedDocument(), ...identity, status }
+    mockImportPlainText.mockImplementationOnce(async (_title, _text, _provider, options) => {
+      options.onDocumentPrepared(identity)
+      mockDocuments.mockResolvedValue([document])
+      mockReadKnowledgeSource.mockResolvedValue({ type: 'knowledge', document, chunks: [{}] })
+      throw new Error('Import interrupted')
+    })
+    await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
+    await waitFor(() => expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy())
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: status === 'ready' ? 'contextPanel.knowledgeImportSaved' : 'contextPanel.knowledgeImportNeedsIndex',
+    }))
+    expect(screen.queryByLabelText('contextPanel.importPastedText')).toBeNull()
+    await act(async () => { retained() })
+    expect(mockImportPlainText).toHaveBeenCalledTimes(1)
+    await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockDispatch).toHaveBeenCalledTimes(1)
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeTitle'), 'New title')
+    expect(screen.getByLabelText('contextPanel.importPastedText')).not.toBeDisabled()
+    expect(screen.queryByText('contextPanel.pasteTextAlreadySaved')).toBeNull()
+  })
+
+  it.each(['text', 'file'])('leaves an unrelated draft editable while verifying the %s import', async kind => {
+    const screen = await withDraft()
+    const document = { ...reviewedDocument(), ...identity, status: 'error' as const }
+    const operation = kind === 'text' ? mockImportPlainText : mockImportFile
+    let finish!: () => void
+    operation.mockImplementationOnce(async (...args) => {
+      args.at(-1).onDocumentPrepared(identity)
+      mockDocuments.mockResolvedValue([document])
+      mockReadKnowledgeSource.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ type: 'knowledge', document, chunks: [{}] })
+      }))
+      throw new Error('Index unavailable')
+    })
+    await fireEvent.press(screen.getByLabelText(kind === 'text' ? 'contextPanel.importPastedText' : 'contextPanel.importKnowledgeFile'))
+    await waitFor(() => expect(mockReadKnowledgeSource).toHaveBeenCalledTimes(1))
+    if (kind === 'text') await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'New draft')
+    await act(async () => { finish() })
+    expect(screen.getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy()
+    expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', kind === 'text' ? 'New draft' : 'Original draft')
+    expect(screen.getByLabelText('contextPanel.importPastedText')).not.toBeDisabled()
+    expect(screen.queryByText('contextPanel.pasteTextAlreadySaved')).toBeNull()
+  })
 })
 
 it.each(['ready', 'error'] as const)('lets knowledge filters close and reopen without losing the query or %s document status', async status => {

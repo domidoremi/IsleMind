@@ -44,8 +44,8 @@ function fixtureSnapshot(identity: UsageFixtureInput, seededAt: number, priorMar
     records, dailyRollups: [], pricingEntries: [] }
 }
 
-/** Offline qualification only. Neither command accepts rows, storage paths or a replacement marker. */
-export async function changeUsageFixture(repository: UsagePortableSnapshotRepository, action: 'seed' | 'remove',
+/** Offline qualification only. No command accepts rows, storage paths or a replacement marker. */
+export async function changeUsageFixture(repository: UsagePortableSnapshotRepository, action: 'seed' | 'inspect' | 'remove',
   input: Record<string, unknown>, signal: AbortSignal) {
   const { fixtureId, expectedRecords } = input
   if (typeof fixtureId !== 'string' || !/^[a-f0-9]{32}$/.test(fixtureId)
@@ -55,6 +55,7 @@ export async function changeUsageFixture(repository: UsagePortableSnapshotReposi
   }
   const current = await repository.load({ signal })
   const identity = { fixtureId, expectedRecords }
+  const receipt = { schema: 'islemind.native-usage-fixture.v1', nativeQualified: false, ...identity }
   let seededAt: number
   if (action === 'seed') {
     if (current.schema !== 'islemind.usage-portable-snapshot.v2' || current.records.length
@@ -67,12 +68,12 @@ export async function changeUsageFixture(repository: UsagePortableSnapshotReposi
   } else {
     const observed = inspectUsageFixture(current, identity)
     seededAt = observed.seededAt
+    if (action === 'inspect') return { ...receipt, seededAt, state: 'verified', usageRecords: current.records.length }
     // Never clear by prefix. SQLite checks every normalized row and the marker
     // again within the same transaction that restores the original empty state.
     const original: UsagePortableSnapshot = { schema: 'islemind.usage-portable-snapshot.v2', records: [],
       dailyRollups: [], pricingEntries: [], legacyConversationUsageImported: observed.priorMarker }
     await repository.replace(original, { expectedSnapshots: [fixtureSnapshot(identity, seededAt, observed.priorMarker)], signal })
   }
-  return { schema: 'islemind.native-usage-fixture.v1', nativeQualified: false, ...identity, seededAt,
-    state: action === 'seed' ? 'seeded' : 'removed' }
+  return { ...receipt, seededAt, state: action === 'seed' ? 'seeded' : 'removed' }
 }
