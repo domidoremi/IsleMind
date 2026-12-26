@@ -694,6 +694,38 @@ test('each HOME requires new AppState evidence from the same launch, including a
   assert.throws(() => assertQualificationAppStateTransition(runId, active, active, 'background'), /AppState/)
 })
 
+test('only the first return queues the armed schedule read, before the app root can resume work', async () => {
+  const f = await warmFixture(null), events = []
+  const armed = { plan: { id: 'fixture' } }, row = { id: 'fixture', claimCount: 0 }
+  f.imports['./native-lifecycle-evidence'].armBackgroundSchedule = async () => ({ armed,
+    readBoundary() { events.push('read'); return Promise.resolve(row) } })
+  f.imports['react-native'].AppState.addEventListener('change', state => { if (state === 'active') events.push('root') })
+  const command = name => vm.runInContext(`command('${name}', {})`, f.context)
+  assert.deepEqual(await command('lifecycle-schedule-before-background'), armed)
+  f.transition('background')
+  assert.deepEqual(events, [])
+  f.transition('active')
+  assert.deepEqual(events, ['read', 'root'])
+  const value = structuredClone(await command('lifecycle-inspect'))
+  assert.deepEqual(value.scheduleReturn, { event: value.lifecycle.at(-1), row })
+  f.transition('background'); f.transition('active')
+  assert.deepEqual(events, ['read', 'root', 'root'])
+  assert.deepEqual(structuredClone((await command('lifecycle-inspect')).scheduleReturn), value.scheduleReturn)
+})
+
+test('a failed boundary read cannot be replaced by a later successful foreground read', async () => {
+  const f = await warmFixture(null)
+  let reads = 0
+  f.imports['./native-lifecycle-evidence'].armBackgroundSchedule = async () => ({ armed: {},
+    async readBoundary() { if (++reads === 1) throw new Error('read failed'); return { claimCount: 0 } } })
+  await vm.runInContext("command('lifecycle-schedule-before-background', {})", f.context)
+  f.transition('background'); f.transition('active')
+  f.transition('background'); f.transition('active')
+  const value = structuredClone(await vm.runInContext("command('lifecycle-inspect', {})", f.context))
+  assert.equal(reads, 1)
+  assert.deepEqual(value.scheduleReturn, { event: value.lifecycle.at(-3), error: 'Error: read failed' })
+})
+
 test('each restart must preserve the acknowledged preferences and start a new process', async () => {
   const f = await warmFixture(), receipt = f.receipts()[0]
   const startup = { ...receipt.value, runId: receipt.id }

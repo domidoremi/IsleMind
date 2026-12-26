@@ -228,17 +228,17 @@ function assertQualificationLifecycleSeed(runId, seed) {
     && document.body === text, 'Missing or stale document for this launch')
 }
 
-function assertSchedulePlan(runId, created, restart) {
-  const prefix = restart ? 'local-qualification-restart-' : 'local-qualification-'
+function assertSchedulePlan(runId, created, scenario) {
+  const prefix = scenario === 'foreground' ? 'local-qualification-' : `local-qualification-${scenario}-`
   assert(Number.isSafeInteger(created?.requestedAt) && created.requestedAt > 0, 'Missing schedule creation time')
-  const dueAt = created.requestedAt + (restart ? 15000 : 1000)
+  const dueAt = created.requestedAt + (scenario === 'foreground' ? 1000 : 15000)
   assert.deepEqual(created.plan, { id: prefix + 'plan-' + runId, agentId: prefix + 'missing-' + runId, agentRevision: 1,
     conversationId: prefix + 'absent-chat-' + runId, text: 'Offline schedule qualification', analysisOnly: true,
     firstDueAt: dueAt, nextDueAt: dueAt, timeZone: 'UTC', repeat: 'once', enabled: true, revision: 1 },
     'Missing or stale once plan for this launch')
-  if (restart) {
+  if (scenario !== 'foreground') {
     assert(created.claimCount === 0 && Number.isSafeInteger(created.observedAt)
-      && created.requestedAt <= created.observedAt && created.observedAt < dueAt, 'Expected an unclaimed future schedule before stop')
+      && created.requestedAt <= created.observedAt && created.observedAt < dueAt, 'Expected an unclaimed future schedule before backgrounding')
   } else {
     assert(Number.isSafeInteger(created.observedAt) && created.observedAt >= dueAt, 'Schedule result observed before it was due')
   }
@@ -260,33 +260,61 @@ function assertScheduleResult(plan, snapshot) {
 }
 
 function assertQualificationLifecycleSchedule(runId, created, snapshot) {
-  assertSchedulePlan(runId, created, false)
+  assertSchedulePlan(runId, created, 'foreground')
   assert.deepEqual(snapshot?.latest, created.latest, 'Lifecycle changed the acknowledged claim or result')
   assertScheduleResult(created.plan, snapshot)
 }
 
 // Use the scheduler's device wall clock, not the host clock or an assumed ADB
 // latency. Each date sample covers an entire second, including its last ms.
-async function waitForStoppedSchedule(runId, armed, hidden, { shell, sleep }) {
-  const dueAt = assertSchedulePlan(runId, armed, true)
+async function waitForScheduleDeadline(runId, armed, hidden, { shell, sleep }, backgroundPid) {
+  const stopped = backgroundPid === undefined
+  const dueAt = assertSchedulePlan(runId, armed, stopped ? 'restart' : 'background')
   assert(hidden?.state === 'background' && hidden.runId === runId && Number.isSafeInteger(hidden.at)
     && hidden.at >= armed.observedAt && hidden.at < dueAt, 'The plan was not armed before backgrounding')
-  const stoppedTime = () => {
+  const deviceTime = () => {
     const raw = shell('date +%s')
     assert(/^[1-9]\d{9}$/.test(raw), 'Invalid Android wall clock')
-    assert.deepEqual(readAndroidPids(shell, 'com.islemind.stage9'), [], 'Expected the offline process to stay stopped')
+    assert.deepEqual(readAndroidPids(shell, 'com.islemind.stage9'), stopped ? [] : [String(backgroundPid)],
+      stopped ? 'Expected the offline process to stay stopped' : 'The background process changed')
     return Number(raw) * 1000
   }
-  const before = stoppedTime()
-  assert(before + 999 >= hidden.at && before + 999 < dueAt, 'Cannot establish process death before the deadline')
+  const before = deviceTime()
+  assert(before + 999 >= hidden.at && before + 999 < dueAt,
+    stopped ? 'Cannot establish process death before the deadline' : 'Cannot establish background before the deadline')
   await sleep(Math.ceil(dueAt / 1000) * 1000 - before + 250)
-  const after = stoppedTime()
-  assert(after >= dueAt, 'Cannot establish an overdue schedule before restart')
+  const after = deviceTime()
+  assert(after >= dueAt, 'Cannot establish an overdue schedule before returning')
   return { before, dueAt, after, resolutionMs: 1000 }
 }
 
+function waitForStoppedSchedule(runId, armed, hidden, device) {
+  return waitForScheduleDeadline(runId, armed, hidden, device)
+}
+
+async function waitForBackgroundSchedule(startup, armed, previous, hidden, device) {
+  assertQualificationAppStateTransition(startup.runId, previous, hidden, 'background')
+  assert.equal(hidden.length, previous.length + 1, 'Unexpected transition before the background deadline')
+  assert(Number.isSafeInteger(startup.pid) && startup.pid > 0, 'Missing background process')
+  const window = await waitForScheduleDeadline(startup.runId, armed, hidden.at(-1), device, startup.pid)
+  assert.deepEqual(device.readLifecycle(), hidden, 'AppState changed before the scheduled foreground return')
+  return window
+}
+
+function assertQualificationBackgroundSchedule(startup, armed, hidden, value) {
+  const dueAt = assertSchedulePlan(startup.runId, armed, 'background')
+  assertQualificationLifecycleRead(startup, value)
+  assertQualificationAppStateTransition(startup.runId, hidden, value.lifecycle, 'active')
+  const event = value.lifecycle.at(-1)
+  assert(value.lifecycle.length === hidden.length + 1 && event.at >= dueAt, 'Expected a single return after the deadline')
+  assert.deepEqual(value.scheduleReturn, { event, row: {
+    id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
+  } }, 'Expected an overdue plan with no committed claim at the foreground boundary')
+  assertScheduleResult(armed.plan, value.backgroundSchedule)
+}
+
 function assertQualificationRestartSchedule(runId, armed, value) {
-  const dueAt = assertSchedulePlan(runId, armed, true)
+  const dueAt = assertSchedulePlan(runId, armed, 'restart')
   const launch = value.lifecycle?.[0]
   assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
     'Restart did not begin after the schedule was due')
@@ -510,7 +538,7 @@ module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qual
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
-  waitForStoppedSchedule, assertQualificationRestartSchedule,
+  waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,

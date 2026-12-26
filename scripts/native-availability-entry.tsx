@@ -27,6 +27,8 @@ function appStateEvent(state: string) {
   return { state, at: Date.now(), runId: native.runId, processStartUptimeMs: native.processStartUptimeMs }
 }
 const lifecycle = [appStateEvent(AppState.currentState)]
+let readScheduleOnReturn: (() => Promise<unknown>) | undefined
+let scheduleReturn: Promise<unknown> | undefined
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message) }
 function save(file: File, value: unknown) { file.write(JSON.stringify(value)) }
@@ -51,7 +53,14 @@ AppState.addEventListener('change', state => {
     interruptStream?.()
     if (native.mode === 'app') failStartup('Startup was interrupted before foreground presentation')
   }
-  lifecycle.push(appStateEvent(state)); save(lifecycleFile, lifecycle)
+  const event = appStateEvent(state)
+  if (state === 'active' && readScheduleOnReturn) {
+    // Registered before ExpoRoot: take the first return snapshot before the
+    // root can schedule a catch-up tick, without relying on background timers.
+    scheduleReturn = readScheduleOnReturn().then(row => ({ event, row }), error => ({ event, error: String(error) }))
+    readScheduleOnReturn = undefined
+  }
+  lifecycle.push(event); save(lifecycleFile, lifecycle)
   if (warmStart) observeWarmTransition(warmStart, state)
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
@@ -906,8 +915,14 @@ async function command(name: string, input: Input) {
   if (name.startsWith('scene-')) return require('./native-scene-plans-evidence').nativeScenePlansEvidence(name, input)
   if (name.startsWith('tool-discovery-')) return require('./native-tool-discovery-evidence').nativeToolDiscoveryEvidence(name, input)
   if (name.startsWith('lifecycle-')) {
-    const result = await require('./native-lifecycle-evidence').nativeLifecycleEvidence(name, input)
-    return name === 'lifecycle-inspect' ? { ...result, lifecycle } : result
+    const evidence = require('./native-lifecycle-evidence') as typeof import('./native-lifecycle-evidence')
+    if (name === 'lifecycle-schedule-before-background') {
+      const probe = await evidence.armBackgroundSchedule()
+      readScheduleOnReturn = probe.readBoundary
+      return probe.armed
+    }
+    const result = await evidence.nativeLifecycleEvidence(name, input)
+    return name === 'lifecycle-inspect' ? { ...result, lifecycle, scheduleReturn: await scheduleReturn } : result
   }
   if (name === 'cold-admission-profile') return require('./native-embedding-evidence').collectNativeColdAdmissionProfile(input)
   switch (name) {

@@ -9,7 +9,8 @@ const { createSqliteDocumentRepository } = require('../src/modules/documents')
 const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
 const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
 const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
-  assertQualificationLifecycleSchedule, waitForStoppedSchedule, assertQualificationRestartSchedule } = require('./native-availability-qualification')
+  assertQualificationLifecycleSchedule, waitForStoppedSchedule, assertQualificationRestartSchedule,
+  waitForBackgroundSchedule, assertQualificationBackgroundSchedule } = require('./native-availability-qualification')
 
 // Reopen a disposable SQLite file for the run, chat and document stores.
 // No provider, native file or user data access.
@@ -43,7 +44,7 @@ jest.doMock('../src/bootstrap/documentLibrary', () => ({ documentLibrary: create
 }) }))
 jest.doMock('../src/bootstrap/providerRemoteCompactLifecycle', () => ({ providerRemoteCompactLifecycle: compactLifecycle }))
 jest.doMock('../src/bootstrap/providerCompactStateRepository', () => ({ providerCompactStateRepository: compactStore }))
-const { nativeLifecycleEvidence: command } = require('./native-lifecycle-evidence')
+const { nativeLifecycleEvidence: command, armBackgroundSchedule } = require('./native-lifecycle-evidence')
 const copy = value => JSON.parse(JSON.stringify(value))
 const runIds = ['local-qualification-interrupted', 'local-qualification-cancelled']
 const inspect = async (ids = runIds) => copy((await command('lifecycle-inspect', { runIds: ids })).runs)
@@ -274,15 +275,74 @@ describe('isolated once schedule across lifecycle reads', () => {
       for (const change of [{ packageName: 'com.islemind.stage9.network' }, { mode: 'bench' }, { runId: 'manual' }]) {
         Object.assign(stage, original, change)
         await expect(command('lifecycle-schedule', {})).rejects.toThrow()
+        await expect(armBackgroundSchedule()).rejects.toThrow()
       }
       Object.assign(stage, original)
       AppState.currentState = 'background'
       await expect(command('lifecycle-schedule', {})).rejects.toThrow(/foreground/)
+      await expect(armBackgroundSchedule()).rejects.toThrow(/foreground/)
       AppState.currentState = 'active'
       definition.mockResolvedValueOnce({ revision: 1 })
       await expect(command('lifecycle-schedule', {})).rejects.toThrow(/already exists/)
       expect(native.prepare('SELECT COUNT(*) AS n FROM agent_task_execution_plans').get().n).toBe(1)
     } finally { Object.assign(stage, original); AppState.currentState = 'active' }
+  })
+  test('a deadline crossed in the same background process remains unclaimed until the foreground return', async () => {
+    owner.stop()
+    start.mockClear()
+    const runId = NativeModules.Stage9.runId = randomUUID()
+    await mount(false)
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => time)
+    let probe
+    try { probe = await armBackgroundSchedule() }
+    finally { clock.mockRestore() }
+    const armed = copy(probe.armed)
+    const startup = { runId, pid: 42, uptimeMs: 900, processElapsedMs: 30 }
+    const event = (state, at) => ({ runId, processStartUptimeMs: 870, state, at })
+    const prior = [event('active', time - 100)], hidden = [...prior, event('background', time + 50)]
+    AppState.currentState = 'background'
+    await owner.setForeground(false)
+    time += 1200
+    const window = await waitForBackgroundSchedule(startup, armed, prior, hidden, {
+      shell(cmd) {
+        if (cmd === 'date +%s') return String(Math.floor(time / 1000))
+        expect(cmd).toBe('pidof com.islemind.stage9 2>&1; echo status=$?')
+        return '42\nstatus=0'
+      },
+      async sleep(delay) { time += delay }, readLifecycle: () => copy(hidden),
+    })
+    expect(window.before + 999).toBeLessThan(armed.plan.firstDueAt)
+    expect(window.after).toBeGreaterThanOrEqual(armed.plan.firstDueAt)
+    expect(start).not.toHaveBeenCalled()
+    AppState.currentState = 'active'
+    const active = event('active', time)
+    const read = probe.readBoundary()
+    const resumed = owner.setForeground(true)
+    const inspect = async () => copy((await command('lifecycle-inspect', { backgroundScheduleLaunchId: runId })).backgroundSchedule)
+    const value = { lifecycle: [...hidden, active], observedPids: ['42'], scheduleReturn: { event: active, row: copy(await read) },
+      backgroundSchedule: await inspect() }
+    await resumed
+    assertQualificationBackgroundSchedule(startup, armed, hidden, value)
+    for (const change of [v => { v.scheduleReturn.row.claimCount++ }, v => { v.scheduleReturn.row.nextDueAt = null },
+      v => { v.scheduleReturn.row.revision++ }, v => { v.scheduleReturn.event.processStartUptimeMs++ },
+      v => { delete v.scheduleReturn }, v => { v.lifecycle.splice(-1, 0, active, hidden.at(-1)) },
+      v => { v.lifecycle.at(-1).at = v.scheduleReturn.event.at = window.dueAt - 1 },
+      v => { v.backgroundSchedule.claimCount++ }, v => { v.backgroundSchedule.hasRun = true }]) {
+      const invalid = copy(value)
+      change(invalid)
+      expect(() => assertQualificationBackgroundSchedule(startup, armed, hidden, invalid)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+    }
+    await owner.setForeground(false)
+    await owner.setForeground(true)
+    expect(await inspect()).toEqual(value.backgroundSchedule)
+    owner.stop()
+    native.close()
+    native.open()
+    NativeModules.Stage9.runId = randomUUID()
+    await mount(false)
+    expect(await inspect()).toEqual(value.backgroundSchedule)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
   })
   test('a deadline crossed with the database closed is caught up once on a fresh foreground launch', async () => {
     owner.stop()
@@ -362,3 +422,22 @@ test.each([
   await expect(waitForStoppedSchedule(id, armed, input.hidden, { sleep: async () => {},
     shell: cmd => cmd === 'date +%s' ? String(readings.shift()) : input.pids })).rejects.toThrow(error)
 })
+
+test.each(['extra transition', 'stale background', 'changed PID', 'lost process', 'early return', 'late entry'])(
+  'a background deadline cannot be established with %s', async change => {
+    const runId = randomUUID(), prefix = 'local-qualification-background-', requestedAt = 1800000000500, dueAt = requestedAt + 15000
+    const startup = { runId, pid: 42, uptimeMs: 900, processElapsedMs: 30 }
+    const armed = { requestedAt, observedAt: requestedAt + 5, claimCount: 0, plan: {
+      id: prefix + 'plan-' + runId, agentId: prefix + 'missing-' + runId, conversationId: prefix + 'absent-chat-' + runId,
+      agentRevision: 1, text: 'Offline schedule qualification', analysisOnly: true, firstDueAt: dueAt, nextDueAt: dueAt,
+      timeZone: 'UTC', repeat: 'once', enabled: true, revision: 1 } }
+    const first = { state: 'active', at: requestedAt, runId, processStartUptimeMs: 870 }
+    const last = { ...first, state: 'background', at: requestedAt + 10 }
+    const hidden = change === 'extra transition' ? [first, last, first, last] : [first, last]
+    const pids = ['42\nstatus=0', change === 'changed PID' ? '43\nstatus=0' : change === 'lost process' ? 'status=1' : '42\nstatus=0']
+    const readings = [change === 'late entry' ? 1800000015 : 1800000002, change === 'early return' ? 1800000015 : 1800000016]
+    await expect(waitForBackgroundSchedule(startup, armed, [first], hidden, { sleep: async () => {},
+      readLifecycle: () => change === 'stale background' ? [...hidden, first] : hidden,
+      shell: cmd => cmd === 'date +%s' ? String(readings.shift()) : pids.shift(),
+    })).rejects.toMatchObject({ code: 'ERR_ASSERTION' })
+  })
