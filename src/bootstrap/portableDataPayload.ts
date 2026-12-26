@@ -14,6 +14,7 @@ import { readApplicationDataRecord } from '@/bootstrap/applicationDataRecords'
 import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
 import { conversationPersistence } from './conversationPersistence'
 import { portableKnowledgeSnapshot } from './knowledgePortableSnapshot'
+import { knowledgeRepository } from './knowledgeRepository'
 import { importPortableApplicationDataWithRecovery } from './portableImportRecovery'
 import { loadUsagePortableSnapshotForExport, usagePortableSnapshotRepository } from './usageStatisticsRuntime'
 import { documentLibrary } from './documentLibrary'
@@ -31,6 +32,7 @@ export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
   },
   conversations: conversationPersistence,
   knowledge: {
+    loadRestoreRevision: options => knowledgeRepository.loadRestoreRevision(options),
     exportSnapshot: options => portableKnowledgeSnapshot.exportSnapshot(options),
     importMemoriesForReview: (memories, options = {}) =>
       portableKnowledgeSnapshot.importMemoriesForReview(memories, {

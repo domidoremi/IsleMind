@@ -66,6 +66,7 @@ const MAX_METADATA_ITEMS = 64
 const MAX_FTS_QUERY_LENGTH = 16_384
 const FTS_HIT_FILTER_BATCH_SIZE = 400
 
+const DOCUMENT_SELECT_COLUMNS = `id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt`
 const MEMORY_SELECT_COLUMNS = `id, content, status, scopeKind, scopeId, subject, factKey, factValue,
   sensitivity, sourceMessageIdsJson, validFrom, validUntil, supersedesId, conflictWithId,
   conversationId, sourceKind, sourceDetail, confidence, lastHitAt, lastConfirmedAt, createdAt, updatedAt`
@@ -195,7 +196,9 @@ export class KnowledgeRepositoryCancelledError extends Error {
 export function createSqliteKnowledgeRepository(
   databaseProvider: SqliteDatabaseProvider,
   options: SqliteKnowledgeRepositoryOptions = {},
-): KnowledgeRepository {
+): KnowledgeRepository & {
+  loadRestoreRevision(operation?: KnowledgeRepositoryOperationOptions): Promise<string>
+} {
   const clock = options.clock ?? systemClock
   const ids = options.ids ?? createSystemIdGenerator(clock)
   let initialized: Promise<void> | undefined
@@ -676,7 +679,7 @@ export function createSqliteKnowledgeRepository(
     operation: KnowledgeRepositoryOperationOptions = {},
   ): Promise<readonly KnowledgeDocumentRecord[]> {
     const rows = await (await database(operation.signal)).getAll<Record<string, unknown>>(
-      `SELECT id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt
+      `SELECT ${DOCUMENT_SELECT_COLUMNS}
        FROM knowledge_documents ORDER BY updatedAt DESC`,
     )
     throwIfAborted(operation.signal)
@@ -735,6 +738,18 @@ export function createSqliteKnowledgeRepository(
     })
     throwIfAborted(operation.signal)
     return source
+  }
+
+  async function loadRestoreRevision(operation: KnowledgeRepositoryOperationOptions = {}): Promise<string> {
+    const value = await database(operation.signal)
+    // Review source changes without loading memory or chunk text, hit times or derived indexes.
+    const rows = await value.transaction(transaction => Promise.all([
+      transaction.getAll('SELECT id, retrievalRevision FROM memories ORDER BY id'),
+      transaction.getAll(`SELECT ${DOCUMENT_SELECT_COLUMNS} FROM knowledge_documents ORDER BY id`),
+      transaction.getAll('SELECT id, retrievalRevision FROM knowledge_chunks ORDER BY id'),
+    ]))
+    throwIfAborted(operation.signal)
+    return snapshotValueKey(rows)
   }
 
   async function loadSnapshot(
@@ -1031,6 +1046,7 @@ export function createSqliteKnowledgeRepository(
     clearMemories,
     searchMemories,
     importMemories,
+    loadRestoreRevision,
     loadSnapshot,
     prepareReplacementSnapshot,
     saveDocument,
@@ -1222,7 +1238,7 @@ async function readSnapshot(
        FROM memories ORDER BY updatedAt DESC, id ASC`,
     ),
     memoriesOnly ? [] : transaction.getAll<Record<string, unknown>>(
-      `SELECT id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt
+      `SELECT ${DOCUMENT_SELECT_COLUMNS}
        FROM knowledge_documents ORDER BY updatedAt DESC, id ASC`,
     ),
     memoriesOnly ? [] : transaction.getAll<Record<string, unknown>>(

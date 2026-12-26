@@ -111,8 +111,14 @@ jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
   },
 } }))
 jest.mock('./knowledgeRepository', () => ({
-  knowledgeRepository: { loadSnapshot: async (...args: Parameters<NonNullable<typeof mockSqliteKnowledge>['loadSnapshot']>) =>
-    mockSqliteKnowledge?.loadSnapshot(...args) ?? structuredClone(mockKnowledge) },
+  knowledgeRepository: {
+    loadSnapshot: async (...args: Parameters<NonNullable<typeof mockSqliteKnowledge>['loadSnapshot']>) =>
+      mockSqliteKnowledge?.loadSnapshot(...args) ?? structuredClone(mockKnowledge),
+    async loadRestoreRevision(...args: Parameters<NonNullable<typeof mockSqliteKnowledge>['loadRestoreRevision']>) {
+      if (!mockSqliteKnowledge) throw new Error('Unexpected knowledge revision read')
+      return mockSqliteKnowledge.loadRestoreRevision(...args)
+    },
+  },
   async replaceKnowledgeContextSnapshot(...args: Parameters<NonNullable<typeof mockSqliteKnowledge>['replaceSnapshot']>) {
     if (!mockSqliteKnowledge) return mockKnowledgeWrite(args[0])
     await mockBeforeKnowledgeReplacement()
@@ -229,7 +235,7 @@ it.each([
       loadSkills: async () => JSON.parse(mockRecords.get(skillsKey) ?? 'null'),
       loadMcpServers: async () => JSON.parse(mockRecords.get(mcpKey) ?? 'null') },
     conversations: { loadAll: unused, loadReplacementSnapshot: unused },
-    knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+    knowledge: { loadRestoreRevision: unused, exportSnapshot: unused, importMemoriesForReview: unused },
     workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
     usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
     recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
@@ -380,7 +386,7 @@ describe('persisted provider backoff during portable restore', () => {
       records: { loadSettings: unused, loadProviders: async () => JSON.parse(mockRecords.get(providersKey)!),
         loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
       conversations: { loadAll: unused, loadReplacementSnapshot: unused },
-      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      knowledge: { loadRestoreRevision: unused, exportSnapshot: unused, importMemoriesForReview: unused },
       workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
       usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
       recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
@@ -681,7 +687,8 @@ function openKnowledgeDateFixture() {
   const reportFailure = jest.fn()
   const payload = createPortableDataPayloadRuntime({
     records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
-    conversations: { loadAll: unused, loadReplacementSnapshot: unused }, knowledge,
+    conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+    knowledge: { ...knowledge, loadRestoreRevision: repository.loadRestoreRevision },
     workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
     usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
     recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
@@ -1152,7 +1159,7 @@ it.each(['missing table', 'missing state', 'invalid message'] as const)('stops i
     records: { loadSettings: async () => null, loadProviders: async () => [], loadSkills: async () => [],
       loadMcpServers: async () => [], loadLanguagePreferenceSource: async () => 'system' },
     conversations: fixture.conversations,
-    knowledge: { exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }), importMemoriesForReview: unused },
+    knowledge: { loadRestoreRevision: unused, exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }), importMemoriesForReview: unused },
     workspaces: { listScopeIds: async () => [], exportWorkspaceState: async () => ({ entries: [], activeScopeLinks: {} }), loadRestoreSource: unused },
     usage: { load: async () => ({ schema: 'islemind.usage-portable-snapshot.v1', records: [], dailyRollups: [], pricingEntries: [] }), replace: unused },
     documents,
@@ -1258,7 +1265,7 @@ it.each([
     const payload = createPortableDataPayloadRuntime({
       records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
       conversations: { loadAll: unused, loadReplacementSnapshot: unused },
-      knowledge,
+      knowledge: { ...knowledge, loadRestoreRevision: repository.loadRestoreRevision },
       workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
       usage: { load: unused, replace: unused },
       documents: { loadSnapshot: unused },
@@ -1686,7 +1693,7 @@ it.each([
       const unused = async () => { throw new Error('Unexpected port call in workspaces-only restore') }
       const payload = createPortableDataPayloadRuntime({
         records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
-        conversations: fixture.conversations, knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+        conversations: fixture.conversations, knowledge: { loadRestoreRevision: unused, exportSnapshot: unused, importMemoriesForReview: unused },
         workspaces: { listScopeIds: application.listTavernScopeIds, exportWorkspaceState: application.exportTavernWorkspaceState,
           loadRestoreSource: application.loadTavernRestoreSource },
         usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
@@ -1824,16 +1831,22 @@ it.each([
 it.each([
   'unchanged', 'reply finished', 'chat created', 'chat deleted', 'document edited', 'document created',
   'document deleted', 'first document', 'legacy without documents',
+  'memory added', 'memory edited', 'chunk edited', 'knowledge deleted', 'knowledge metadata',
+  'knowledge added after plan', 'retrieval only', 'explicit empty knowledge', 'legacy without knowledge',
 ] as const)(
   'binds full restore to the local data seen in the preview: %s', async change => {
     const fixture = openSqliteImportFixture()
     const { conversations, runs } = fixture
+    const repository = createSqliteKnowledgeRepository(fixture.provider, { clock: { now: () => 40 } })
+    mockSqliteKnowledge = repository
+    mockPortableKnowledge = createPortableKnowledgeSnapshotService({ repository, clock: { now: () => 40 },
+      replaceSnapshot: repository.replaceSnapshot, fallbackChunkTitle: () => 'Retained section' })
     const unused = async () => { throw new Error('Unexpected port call during full restore') }
     const payload = createPortableDataPayloadRuntime({
       records: { loadSettings: unused, loadProviders: async () => [], loadSkills: async () => [],
         loadMcpServers: async () => [], loadLanguagePreferenceSource: unused },
       conversations,
-      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused, loadRestoreRevision: repository.loadRestoreRevision },
       workspaces: { listScopeIds: async () => [], exportWorkspaceState: unused, loadRestoreSource: unused },
       usage: { load: unused, replace: unused }, documents: { loadSnapshot: async () => structuredClone(mockDocuments) },
       recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
@@ -1847,18 +1860,45 @@ it.each([
       } }),
       restorePortableTavernWorkspaceBackup: unused, cleanupPortableTavernWorkspaceBackup: async () => {},
     }
-    mockKnowledge = { memories: [], documents: [], chunks: [] }
     const legacy = change === 'legacy without documents'
+    const absentKnowledge = change === 'legacy without knowledge'
     const incoming: PortableDataExportPayload = { app: 'islemind', version: 2, exportedAt: 4,
       conversations: [conversationFromBackup], providers: [], settings: null, context: { memories: [], documents: [], chunks: [] } }
-    const json = JSON.stringify(legacy ? incoming : createPortableBackupEnvelope({ ...incoming, savedDocuments: [] }, { mode: 'full' }, 4))
+    const json = JSON.stringify(absentKnowledge ? { ...incoming, version: 1, context: undefined, savedDocuments: [] }
+      : legacy ? incoming : createPortableBackupEnvelope({ ...incoming, savedDocuments: [] }, { mode: 'full' }, 4))
     try {
       await conversations.save(conversationBeforeImport)
       await runs.listWorkspaceWritebackRecoveryTargets()
+      const memory = { id: 'memory', content: 'Local memory', status: 'active', sourceKind: 'manual', createdAt: 1, updatedAt: 1 } as const
+      const note = { schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: 'note', title: 'Local note', mimeType: 'text/plain',
+        size: 10, chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1 } as const
+      const chunk = { schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: 'passage', documentId: note.id,
+        title: note.title, content: 'Local text', ordinal: 0, createdAt: 1 } as const
+      if (['memory edited', 'chunk edited', 'knowledge deleted', 'knowledge metadata', 'retrieval only',
+        'explicit empty knowledge', 'legacy without knowledge'].includes(change)) {
+        await repository.saveMemory(memory)
+        await repository.saveDocument(note, [chunk])
+      }
+      let expectedKnowledge = await repository.loadSnapshot()
       if (change === 'first document') mockDocuments = []
       let expectedChats: readonly Conversation[] = []
       let expectedDocuments: SavedDocument[] = []
       const confirmRestore = jest.fn(async () => {
+        if (change === 'memory added') await repository.saveMemory(memory)
+        if (change === 'memory edited') await repository.saveMemory({ ...memory, content: 'Newer memory' })
+        if (change === 'chunk edited') await repository.saveDocument(note, [{ ...chunk, content: 'Newer text' }])
+        if (change === 'knowledge deleted') await repository.deleteDocument(note.id)
+        if (change === 'knowledge metadata') await repository.updateDocumentStatus(note.id, 'error', 'Index pending')
+        if (change === 'retrieval only') {
+          const hits = await repository.searchFts({ query: 'local', limit: 1 })
+          await repository.markFtsHits(hits)
+          await repository.searchMemories({ query: 'local', limit: 1, statuses: ['active'], scopes: [{ kind: 'user', id: 'local-user' }] })
+        }
+        expectedKnowledge = await repository.loadSnapshot()
+        if (change === 'knowledge added after plan') mockBeforeEnvelopeWrite.mockImplementationOnce(async () => {
+          await repository.saveDocument(note, [chunk])
+          expectedKnowledge = await repository.loadSnapshot()
+        })
         if (change === 'reply finished') await conversations.save({ ...conversationBeforeImport,
           messages: [{ ...conversationBeforeImport.messages[0], content: 'Reply saved during preview' }] })
         if (change === 'chat created') await conversations.save({ ...conversationBeforeImport, id: 'new-chat' })
@@ -1874,26 +1914,39 @@ it.each([
       })
       const result = await payload.importJson(json, { confirmRestore })
       expect(confirmRestore).toHaveBeenCalledTimes(1)
-      if (legacy || change === 'unchanged') {
+      if (legacy || absentKnowledge || change === 'unchanged' || change === 'retrieval only' || change === 'explicit empty knowledge') {
         expect(result).toMatchObject({ ok: true })
         expect((await conversations.loadRecord(conversationBeforeImport.id))?.messages[0].content).toBe('imported answer')
         expect(mockDocuments).toEqual(legacy ? expectedDocuments : [])
+        expect(await repository.loadSnapshot()).toEqual(absentKnowledge ? expectedKnowledge : { memories: [], documents: [], chunks: [] })
+        if (absentKnowledge) expect(mockBeforeKnowledgeReplacement).not.toHaveBeenCalled()
+        if (change === 'retrieval only') {
+          expect(expectedKnowledge.memories[0].lastHitAt).toBe(40)
+          expect(expectedKnowledge.chunks[0].lastHitAt).toBe(40)
+        }
       } else {
         expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
         expect(await conversations.loadReplacementSnapshot()).toEqual(expectedChats)
+        expect(await repository.loadSnapshot()).toEqual(expectedKnowledge)
+        expect(mockBeforeKnowledgeReplacement).not.toHaveBeenCalled()
         expect(mockDocuments).toEqual(expectedDocuments)
         expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
         expect(mockDocumentWrite).not.toHaveBeenCalled()
       }
       expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
       expect(mockSecureRecords.size).toBe(0)
-      if (change === 'reply finished' || change === 'document created') {
+      if (change === 'reply finished' || change === 'document created' || change === 'chunk edited') {
         expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
         expect((await conversations.loadRecord(conversationBeforeImport.id))?.messages[0].content).toBe('imported answer')
         expect(mockDocuments).toEqual([])
+        expect(await repository.loadSnapshot()).toEqual({ memories: [], documents: [], chunks: [] })
         expect(mockSecureRecords.size).toBe(0)
       }
-    } finally { fixture.close() }
+    } finally {
+      mockSqliteKnowledge = undefined
+      mockPortableKnowledge = undefined
+      fixture.close()
+    }
   },
 )
 
@@ -1911,7 +1964,7 @@ it.each(['no deletion', 'unrelated chat deleted', 'reviewed chat deleted'] as co
     const payload = createPortableDataPayloadRuntime({
       records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
       conversations,
-      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      knowledge: { loadRestoreRevision: unused, exportSnapshot: unused, importMemoriesForReview: unused },
       workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
       usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
       recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },

@@ -134,7 +134,8 @@ export interface PortableApplicationImportPlan {
   readonly skillMergeBase?: readonly SkillDefinition[] | null
   readonly mcpServers: readonly McpServerConfig[]
   readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
-  readonly knowledge: Partial<PortableKnowledgeSnapshot>
+  readonly knowledge?: Partial<PortableKnowledgeSnapshot>
+  readonly reviewedKnowledgeRevision?: string
   readonly usage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
@@ -917,8 +918,14 @@ function createKnowledgeParticipant(
       throwIfCancelled(signal)
       let source: KnowledgeRepositorySnapshot = { memories: [], documents: [], chunks: [] }
       let target = source
-      if (isPortableCategorySelected(plan, 'knowledge')) {
+      // Older backups can omit knowledge. Only an explicit empty snapshot clears it.
+      if (isPortableCategorySelected(plan, 'knowledge') && plan.knowledge !== undefined) {
         const current = await knowledgeRepository.loadSnapshot({ signal })
+        // Check after the read: later edits are guarded by the replacement transaction.
+        if (plan.reviewedKnowledgeRevision !== undefined &&
+            await knowledgeRepository.loadRestoreRevision({ signal }) !== plan.reviewedKnowledgeRevision) {
+          throw new PortableImportPreviewChangedError('Knowledge changed while preparing the import.')
+        }
         source = canonicalKnowledgeSnapshot(current)
         // Merge against the exact snapshot the atomic replacement will check.
         target = canonicalKnowledgeSnapshot(

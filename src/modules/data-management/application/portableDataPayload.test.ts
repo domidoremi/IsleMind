@@ -112,7 +112,8 @@ it.each(['full', 'selective'] as const)('rejects a %s backup with missing knowle
 })
 
 it('requires a selected knowledge snapshot but ignores unselected data and supports legacy backups', async () => {
-  const { payloadRuntime, importedPlans } = runtime()
+  const { payloadRuntime, importedPlans, dependencies } = runtime()
+  const revision = jest.spyOn(dependencies.knowledge, 'loadRestoreRevision')
   const payload = await payloadRuntime.exportPayload()
   const selected = createPortableBackupEnvelope(payload, { mode: 'selective', categories: ['knowledge'] })
   const confirmRestore = jest.fn(async () => true)
@@ -128,7 +129,28 @@ it('requires a selected knowledge snapshot but ignores unselected data and suppo
   expect(await payloadRuntime.importJson(JSON.stringify(ignored), { confirmRestore })).toMatchObject({ ok: true })
   expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({ counts: expect.objectContaining({ knowledge: 0 }) }))
   expect(importedPlans[0].knowledge).toEqual({ memories: [], documents: [], chunks: [] })
-  expect(await payloadRuntime.importJson(JSON.stringify({ ...payload, version: 1, context: undefined }))).toMatchObject({ ok: true })
+  expect(await payloadRuntime.importJson(JSON.stringify({ ...payload, version: 1, context: undefined }), { confirmRestore })).toMatchObject({ ok: true })
+  expect(importedPlans[1].knowledge).toBeUndefined()
+  expect(revision).not.toHaveBeenCalled()
+})
+
+it.each(['cancelled', 'failed'] as const)('stops a full restore when the knowledge preview read is %s', async outcome => {
+  const { payloadRuntime, dependencies, importedPlans } = runtime()
+  const backup = JSON.stringify(await payloadRuntime.exportPayload())
+  const controller = new AbortController()
+  const confirmRestore = jest.fn(() => true)
+  const revision = jest.spyOn(dependencies.knowledge, 'loadRestoreRevision').mockImplementationOnce(async () => {
+    if (outcome === 'failed') throw new Error('Unavailable knowledge database')
+    controller.abort()
+    return 'stale'
+  })
+
+  expect(await payloadRuntime.importJson(backup, { confirmRestore, signal: controller.signal })).toMatchObject({
+    ok: false, reason: outcome === 'failed' ? 'persistence_failed' : 'operation_cancelled',
+  })
+  expect(revision).toHaveBeenCalledWith({ signal: controller.signal })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(importedPlans).toEqual([])
 })
 
 const duplicateIdentityCases = [
@@ -1253,6 +1275,7 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
     },
     conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
     knowledge: {
+      loadRestoreRevision: async () => 'revision',
       exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
       importMemoriesForReview: async () => undefined,
     },
@@ -1807,6 +1830,7 @@ describe('portable provider identity validation', () => {
       },
       conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
+        loadRestoreRevision: async () => 'revision',
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
       },
@@ -1864,6 +1888,7 @@ describe('portable provider identity validation', () => {
       },
       conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
+        loadRestoreRevision: async () => 'revision',
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
       },
@@ -1927,6 +1952,7 @@ describe('portable provider identity validation', () => {
       },
       conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
+        loadRestoreRevision: async () => 'revision',
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
       },

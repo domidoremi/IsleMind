@@ -119,6 +119,7 @@ export interface PortableDataConversationSourcePort {
 }
 
 export interface PortableDataKnowledgePort {
+  loadRestoreRevision(options?: Pick<PortableDataImportOptions, 'signal'>): Promise<string>
   exportSnapshot(options?: Pick<PortableDataExportOptions, 'signal'>): Promise<PortableKnowledgeSnapshot>
   importMemoriesForReview(
     memories: ReturnType<typeof importMem0Memories>,
@@ -155,7 +156,8 @@ export interface PortableDataApplicationImportPlan {
   readonly mcpServers: readonly McpServerConfig[]
   readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
   /** Incoming records. Selective restoration merges them when capturing the rollback snapshot. */
-  readonly knowledge: Partial<PortableKnowledgeSnapshot>
+  readonly knowledge?: Partial<PortableKnowledgeSnapshot>
+  readonly reviewedKnowledgeRevision?: string
   readonly usage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
@@ -360,10 +362,10 @@ export function createPortableDataPayloadRuntime(
       let importedDocuments: SavedDocument[] | undefined
       let importedAgents: AgentDefinition[] | undefined
       let importedTavernSnapshots: PortableDataExportPayload['tavernSnapshots']
-      const context = has('knowledge') ? payload.context : { memories: [], documents: [], chunks: [] }
+      const knowledge = has('knowledge') ? payload.context : { memories: [], documents: [], chunks: [] }
       try {
         if (has('knowledge')) {
-          if (context !== undefined) assertPortableKnowledgeSnapshot(context)
+          if (knowledge !== undefined) assertPortableKnowledgeSnapshot(knowledge)
           else if (selection.mode === 'selective') throw new TypeError('The selected knowledge snapshot is missing.')
         }
         importedAgents = payload.agentDefinitions === undefined ? undefined : parseAgentDefinitions(payload.agentDefinitions)
@@ -441,13 +443,14 @@ export function createPortableDataPayloadRuntime(
           : undefined
 
         const createPreview = (sources: PortableRestoreSources) => planPortableBackupRestore({
-          backup: { ...backup, payload: { ...payload, context, tavernSnapshots: importedTavernSnapshots } },
+          backup: { ...backup, payload: { ...payload, context: knowledge, tavernSnapshots: importedTavernSnapshots } },
           existing: portableRestoreExistingIds(sources, !selective),
           conflictMode: selective ? 'merge' : 'replace',
         })
         let reviewedConflicts: Set<string> | undefined
         let reviewedConversations: Map<string, string> | undefined
         let reviewedFullConversations: readonly Conversation[] | undefined
+        let reviewedKnowledgeRevision: string | undefined
         let reviewedModels: ReadonlyMap<string, string> | undefined
         let reviewedWorkspaceSnapshots: ReadonlyMap<string, string> | undefined
         let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
@@ -501,6 +504,9 @@ export function createPortableDataPayloadRuntime(
           } else {
             // A full restore can also erase records not present in the backup.
             reviewedFullConversations = sources.conversations
+            if (knowledge !== undefined) {
+              reviewedKnowledgeRevision = await dependencies.knowledge.loadRestoreRevision({ signal: options.signal })
+            }
           }
           if (sources.documents && importedDocuments) {
             const revisions = new Map(sources.documents.map(({ id, revision }) => [id, revision]))
@@ -582,7 +588,6 @@ export function createPortableDataPayloadRuntime(
               ? await Promise.all([dependencies.records.loadSettings(), dependencies.records.loadLanguagePreferenceSource()])
               : [null, 'system'] as const
             conversationCount = conversations.length
-            const knowledge = context ?? {}
 
             return {
               portableSource: json,
@@ -606,6 +611,7 @@ export function createPortableDataPayloadRuntime(
               mcpServers: selective && has('mcp') ? mergeById(current?.mcpServers ?? [], importedMcpServers) : importedMcpServers,
               mcpServerMergeBase: current?.mcpServers,
               knowledge,
+              reviewedKnowledgeRevision,
               usage: importedUsage,
               savedDocuments: importedDocuments,
               reviewedDocumentRevisions,
