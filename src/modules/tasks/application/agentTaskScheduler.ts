@@ -277,22 +277,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           return blocked(signal)
         }
 
-        // Unknown reads are errors, not absence. Reconcile before admitting any
-        // new occurrence. Only claimed with authoritative absence is known not
-        // to have crossed the dispatch barrier and may receive its first launch.
-        const unsettled = await dependencies.claims.claimUnsettled(batchOptions())
-        let stop = blocked(signal)
-        if (stop) return { kind: stop, ...counts }
-        for (const claim of unsettled.slice(0, batchSize)) {
-          const snapshot = await dependencies.runs.read(claim.runId, { signal })
-          stop = blocked(signal)
-          if (stop) return { kind: stop, ...counts }
-          if (!snapshot && claim.state === 'claimed') {
-            stop = await dispatch(claim, true)
-            stop = blocked(signal) ?? stop
-            if (stop) return { kind: stop, ...counts }
-            continue
-          }
+        async function observe(claim: AgentTaskSchedulerClaim, snapshot: AgentTaskSchedulerRunSnapshot | null) {
           const update: AgentTaskSchedulerClaimUpdate = !snapshot
             ? { state: 'needs-review', reason: 'missing-run' }
             : snapshot.runId !== claim.runId
@@ -310,20 +295,44 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             reconciledClaimIds.push(claim.id)
             if (update.state === 'needs-review') counts.needsReview += 1
           } else counts.conflicts += 1
-          stop = blocked(signal)
-          if (stop) return { kind: stop, ...counts }
         }
 
+        async function processBatch(batch: readonly AgentTaskSchedulerClaim[], recovery: boolean) {
+          const limit = Math.min(batch.length, batchSize)
+          let next = 0
+          let stop = blocked(signal)
+          try {
+            while (!stop && next < limit) {
+              const claim = batch[next]
+              // A recovered reservation needs authoritative absence before its
+              // first dispatch. An interrupted or failed read is not absence.
+              const snapshot = recovery ? await dependencies.runs.read(claim.runId, { signal }) : null
+              stop = blocked(signal)
+              if (stop) break
+              next++ // From here only dispatch or observation owns this lease.
+              if (!recovery || (!snapshot && claim.state === 'claimed')) stop = await dispatch(claim, recovery)
+              else await observe(claim, snapshot)
+              stop = blocked(signal) ?? stop
+            }
+          } finally {
+            // A foreground return need not wait for the entire batch's lease.
+            // Do not change admitted or uncertain runs, even on cancellation.
+            if (stop || blocked(signal)) {
+              for (const claim of batch.slice(next, limit)) {
+                if (claim.state === 'claimed') await releaseUnstarted(claim)
+              }
+            }
+          }
+          return stop
+        }
+
+        let stop = await processBatch(await dependencies.claims.claimUnsettled(batchOptions()), true)
+        stop = blocked(signal) ?? stop
+        if (stop) return { kind: stop, ...counts }
         const due = await dependencies.claims.claimDue(batchOptions())
         counts.claimed = due.length
-        stop = blocked(signal)
-        if (stop) return { kind: stop, ...counts }
-        for (const claim of due.slice(0, batchSize)) {
-          stop = await dispatch(claim)
-          stop = blocked(signal) ?? stop
-          if (stop) return { kind: stop, ...counts }
-        }
-        return { kind: 'processed', ...counts }
+        stop = await processBatch(due, false)
+        return { kind: blocked(signal) ?? stop ?? 'processed', ...counts }
       } finally {
         ticking = false
       }

@@ -468,6 +468,7 @@ describe('agent task scheduler foreground and late results', () => {
     }
     expect((await h.scheduler.tick({ signal: controller.signal })).kind).toBe(kind)
     expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', leaseUntil: 0 })
   })
 
   it.each(['inactive', 'background', 'cancelled'] as const)('restores a valid unlaunched dispatch to claimed after becoming %s', async kind => {
@@ -551,8 +552,47 @@ describe('agent task scheduler foreground and late results', () => {
     acknowledgement.resolve({ runId: occurrence.runId })
     expect((await tick).kind).toBe('background')
     expect(h.claims.current().state).toBe('dispatching')
-    expect(h.claims.current('claim-two').state).toBe('claimed')
+    expect(h.claims.current('claim-two')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
     expect(h.launch).toHaveBeenCalledTimes(1)
+    h.environment.foreground = true
+    expect(await h.another().tick()).toMatchObject({ accepted: 1 })
+    expect(h.launch.mock.calls.map(([input]) => input.runId)).toEqual([occurrence.runId, 'fixed-run-two'])
+    expect(h.claims.current().state).toBe('dispatching')
+  })
+
+  it('on an interrupted recovery read only yields claimed leases, never an admitted or uncertain run', async () => {
+    const h = harness(), controller = new AbortController(), error = new Error('interrupted read')
+    h.claims.seed('claimed')
+    for (const state of ['accepted', 'dispatching', 'claimed'] as const) {
+      h.claims.seed(state, { id: state, planId: 'plan-' + state, runId: 'run-' + state })
+    }
+    h.read.mockImplementationOnce(async () => { controller.abort(error); throw error })
+    await expect(h.scheduler.tick({ signal: controller.signal })).rejects.toBe(error)
+    expect(h.claims.current().leaseUntil).toBe(0)
+    expect(h.claims.current('claimed').leaseUntil).toBe(0)
+    for (const state of ['accepted', 'dispatching'] as const) {
+      expect(h.claims.current(state)).toMatchObject({ state, leaseUntil: h.environment.now + 1000 })
+    }
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.claimDue).not.toHaveBeenCalled()
+  })
+
+  it('leaves a reclaimed lease intact and still releases the remaining unstarted claims', async () => {
+    const h = harness(), controller = new AbortController()
+    h.claims.seed('claimed')
+    for (const id of ['taken', 'tail']) {
+      h.claims.seed('claimed', { id, planId: 'plan-' + id, runId: 'run-' + id })
+    }
+    h.read.mockImplementationOnce(async () => {
+      const taken = h.claims.current('taken')
+      h.claims.seed('claimed', { ...taken, revision: taken.revision + 1, leaseUntil: 3000 })
+      controller.abort()
+      return null
+    })
+    expect(await h.scheduler.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', conflicts: 1 })
+    expect(h.claims.current('taken')).toMatchObject({ state: 'claimed', leaseUntil: 3000, revision: 3 })
+    expect(h.claims.current('tail').leaseUntil).toBe(0)
+    expect(h.launch).not.toHaveBeenCalled()
   })
 
   it('does not undo or replay a dispatch cancelled after launch has been called', async () => {

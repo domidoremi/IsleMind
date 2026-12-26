@@ -153,6 +153,36 @@ test('creates no database work before startup and never launches or arms a timer
   } finally { await f.close() }
 })
 
+test.each([1, 2])('returns the whole due batch immediately after %i background interruptions during first preparation', async interruptions => {
+  const f = fixture()
+  try {
+    for (const repeat of ['once', 'daily', 'weekly'] as const) {
+      await f.runtime.plans.save({ ...plan, id: 'plan-' + repeat, repeat }, undefined, { now: f.time.now })
+    }
+    f.time.now = firstDueAt
+    for (let i = 0; i < interruptions; i++) {
+      f.start.mockImplementationOnce(async (_input, scheduled) => {
+        if (!scheduled) throw new Error('Expected schedule admission')
+        await f.runtime.setForeground(false)
+        await scheduled.assertCurrent()
+        return run(scheduled.runId, 'running')
+      })
+      if (i === 0) await f.runtime.start(true)
+      else await f.runtime.setForeground(true)
+      expect(f.start).toHaveBeenCalledTimes(i + 1)
+      expect(f.runs.size).toBe(0)
+    }
+    const pending = await f.rows()
+    expect(pending.map(row => row.state)).toEqual(['claimed', 'claimed', 'claimed'])
+    await f.runtime.setForeground(true)
+    expect(await f.rows()).toEqual(pending.map(row => ({ ...row, state: 'accepted' })))
+    expect([...f.runs.keys()].sort()).toEqual(pending.map(row => row.runId).sort())
+    await f.runtime.refresh()
+    expect(f.start).toHaveBeenCalledTimes(interruptions + 3)
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
 test('a clock rollback during preparation defers the same run until the foreground timer reaches its due time again', async () => {
   const f = fixture()
   try {
