@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { BackHandler, Platform, Pressable, Text, TextInput } from 'react-native'
 import { router, Stack, useLocalSearchParams, useNavigation, usePathname } from 'expo-router'
 import { act, fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
-import { DocumentConflictError, DocumentRecoveryCursor, parseSavedDocuments, SAVED_DOCUMENT_SCHEMA, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type SavedDocument } from '@/modules/documents'
+import { DocumentConflictError, DocumentRecoveryCursor, documentRecoveryKey, parseSavedDocuments, SAVED_DOCUMENT_SCHEMA, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type SavedDocument } from '@/modules/documents'
 import DocumentEditorScreen from './DocumentEditorScreen'
 import DocumentLibraryScreen from './DocumentLibraryScreen'
 import { DocumentSourceContext } from './DocumentSourceContext'
@@ -443,6 +443,60 @@ it('returns to the retained document library after a confirmed dismissal from ch
   expect(view.queryByTestId('dismiss-to-library', { includeHiddenElements: true })).toBeNull()
   expect(mountLibrary).toHaveBeenCalledTimes(1)
   expect(mockConfirm).toHaveBeenCalledTimes(1)
+})
+
+it('recovers new edits when another editor cancels a multi-screen dismissal after discard', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const saved: SavedDocument = { schema: SAVED_DOCUMENT_SCHEMA, id: 'saved', revision: 'r1',
+    title: 'Document', body: 'Saved text', createdAt: 1, updatedAt: 1 }
+  const source = { conversationId: 'source-chat', messageId: 'source-answer' }
+  const retained = new Map<string, DocumentRecoveryContent | null>()
+  const unexpectedWrite = async () => { throw new Error('Exiting must not change the document library') }
+  const repository: DocumentRepository = {
+    get: async () => saved, list: async () => [saved], loadSnapshot: async () => [saved],
+    create: unexpectedWrite, save: unexpectedWrite, remove: unexpectedWrite, replaceSnapshot: unexpectedWrite, clear: unexpectedWrite,
+    draftRecovery: {
+      load: async key => ({ cursor: new DocumentRecoveryCursor(key, 'generation', null), content: retained.get(key) ?? null }),
+      write: async (cursor, content) => { retained.set(cursor.key, content) },
+    },
+  }
+  function Editor() {
+    const editor = useDocumentEditorController(repository)
+    return editor.draft ? <TextInput testID="draft-body" value={editor.draft.body}
+      onChangeText={body => editor.editDraft({ body })} /> : null
+  }
+  const routes = {
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'documents/index': () => <Text>Library</Text>,
+    'documents/edit': Editor,
+    'chat/[id]': () => <Text>Chat</Text>,
+  }
+  const view = await renderRouter(routes, { initialUrl: '/documents' })
+  await act(() => router.push({ pathname: '/documents/edit', params: { id: saved.id } }))
+  await fireEvent.changeText(await view.findByTestId('draft-body'), 'First edit')
+  await act(() => router.push({ pathname: '/chat/[id]', params: { id: source.conversationId } }))
+  await act(() => router.push({ pathname: '/documents/edit', params: source }))
+  await fireEvent.changeText(await view.findByTestId('draft-body'), 'Second edit')
+  await act(() => router.push({ pathname: '/chat/[id]', params: { id: source.conversationId } }))
+  const first = documentRecoveryKey({ id: saved.id })
+  const second = documentRecoveryKey(source)
+  expect(retained.get(first)?.draft.body).toBe('First edit')
+  expect(retained.get(second)?.draft.body).toBe('Second edit')
+  mockConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+  await act(() => router.dismissTo('/documents'))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(2))
+  expect(retained.get(second)).toBeNull()
+  expect(retained.get(first)?.draft.body).toBe('First edit')
+  await act(() => router.back())
+  const input = await view.findByTestId('draft-body')
+  expect(input).toHaveProp('value', 'Second edit')
+  expect(retained.get(second)).toBeNull()
+  await fireEvent.changeText(input, 'New edit after cancelled dismissal')
+  expect(retained.get(second)?.draft.body).toBe('New edit after cancelled dismissal')
+  await view.unmount()
+  const reopened = await renderRouter(routes, { initialUrl: '/documents/edit?conversationId=source-chat&messageId=source-answer' })
+  expect(await reopened.findByTestId('draft-body')).toHaveProp('value', 'New edit after cancelled dismissal')
+  expect(retained.get(first)?.draft.body).toBe('First edit')
 })
 
 it('cancels an unapproved reload when another route covers the editor', async () => {

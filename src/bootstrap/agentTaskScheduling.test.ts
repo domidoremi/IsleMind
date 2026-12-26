@@ -389,6 +389,45 @@ test('the reset participant clears the same plan/claim database while suspended 
   } finally { await f.close() }
 })
 
+test('a real foreground return during clear retries failed startup only after release and runs the next plan once', async () => {
+  const f = fixture()
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  try {
+    f.provider.get.mockRejectedValueOnce(new Error('Synthetic initial database failure'))
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    await flush()
+    expect(f.runtime.shouldRetryStart()).toBe(true)
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    await f.runtime.withSuspended(async () => {
+      change('background')
+      change('active')
+      change('active')
+      await flush()
+      expect(f.provider.get).toHaveBeenCalledTimes(1)
+      expect(f.timers).toHaveLength(0)
+      await f.runtime.clearData()
+    })
+    const { enabled: _enabled, ...input } = plan
+    await f.runtime.create(input)
+    await flush()
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([60_000])
+    await f.wake()
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    expect(f.onError).not.toHaveBeenCalled()
+    await root.unmount()
+  } finally {
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
 test('the mounted root retries a failed post-clear restart on foreground return and runs the new plan once', async () => {
   const f = fixture(), failure = new Error('Synthetic read failure after a successful clear')
   const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)

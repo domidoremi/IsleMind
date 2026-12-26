@@ -564,6 +564,29 @@ it('does not navigate away until an explicitly discarded recovery record is clea
   await view.unmount()
 })
 
+it('keeps an approved discard cleared until a new edit and respects another writer after dismissal is blocked', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  let change!: (state: AppStateStatus) => void
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => { change = listener; return { remove: jest.fn() } })
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    await act(() => view.result.current.editDraft({ body: 'Reviewed edit' }))
+    const action = { type: 'GO_BACK' }
+    await act(async () => jest.mocked(usePreventRemove).mock.lastCall![1]({ data: { action } }))
+    expect(mockEditorNavigation.dispatch).toHaveBeenCalledWith(action)
+    await act(() => view.result.current.editDraft({ body: 'Reviewed edit' }))
+    await act(() => change('background'))
+    const other = await recovery.read()
+    expect(other.content).toBeNull()
+    const saved = f.durable()
+    await recovery.write(other.cursor, { saved, initialDraft: saved, draft: { ...saved, body: 'Other editor text' } })
+    await act(() => view.result.current.editDraft({ title: 'New local title' }))
+    expect(view.result.current.recoveryError).toBe('recoveryConflict')
+    expect(view.result.current.draft?.title).toBe('New local title')
+    expect((await recovery.read()).content?.draft.body).toBe('Other editor text')
+  } finally { await view.unmount() }
+})
+
 it.each(['before confirmation', 'during confirmation'] as const)('leaves after discard when another editor took the recovery slot %s', async timing => {
   const f = fixture(), recovery = enableRecovery(f), confirmed = deferred<boolean>()
   mockConfirm.mockResolvedValueOnce(false).mockReturnValueOnce(confirmed.promise)

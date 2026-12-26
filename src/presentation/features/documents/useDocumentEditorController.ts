@@ -175,7 +175,14 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (isCurrent(session) && previous.scope === session.scope) {
       const next = { ...previous, ...patch }
       const changed = next.draft !== previous.draft || next.saved !== previous.saved
-      if (changed) next.beforeRevision = patch.beforeRevision
+      if (changed) {
+        next.beforeRevision = patch.beforeRevision
+        // A lower editor can still veto a multi-screen dismissal after we clear
+        // this draft. Resume on a new foreground edit, never on focus alone.
+        if (session.recovery?.retired && next.draft && next.saved === previous.saved && navigation.isFocused()) {
+          session.recovery.retired = false
+        }
+      }
       publishState(next)
       if (!next.loading && (previous.loading || changed)) requestRecovery(session, next)
     }

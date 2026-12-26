@@ -423,6 +423,43 @@ test('re-arm failure is reported separately and cannot replace the successful re
   expect(f.driver.start).toHaveBeenCalledTimes(3)
 })
 
+test.each(['during', 'after'])('a foreground return %s a failed clear waits for success and honors later backgrounding', async when => {
+  const f = fixture()
+  f.driver.start.mockRejectedValueOnce(new Error('initial read failed'))
+  await expect(f.lifecycle.start(true)).rejects.toThrow('initial read failed')
+  const returnToForeground = async () => {
+    await f.lifecycle.setForeground(false)
+    await f.lifecycle.setForeground(true)
+  }
+  await expect(f.lifecycle.withSuspended(async () => {
+    if (when === 'during') await returnToForeground()
+    throw new Error('clear failed')
+  })).rejects.toThrow('clear failed')
+  if (when === 'after') await returnToForeground()
+  await f.lifecycle.refresh()
+  expect(f.lifecycle.isActive()).toBe(false)
+  expect(f.driver.start.mock.calls).toEqual([[true]])
+  expect(f.driver.refresh).not.toHaveBeenCalled()
+  await f.lifecycle.setForeground(false)
+  await f.lifecycle.withSuspended(async () => {})
+  expect(f.driver.start.mock.calls).toEqual([[true], [false]])
+  expect(f.lifecycle.isForeground()).toBe(false)
+})
+
+test.each(['duplicate', 'stopped'] as const)('a %s foreground request cannot restart a failed owner after clear', async mode => {
+  const f = fixture()
+  f.createDriver.mockRejectedValueOnce(new Error('initialization failed'))
+  await expect(f.lifecycle.start(true)).rejects.toThrow('initialization failed')
+  await f.lifecycle.withSuspended(async () => {
+    if (mode === 'stopped') await f.lifecycle.setForeground(false)
+    await f.lifecycle.setForeground(true)
+    if (mode === 'stopped') f.lifecycle.stop()
+  })
+  expect(f.lifecycle.shouldRetryStart()).toBe(mode === 'duplicate')
+  expect(f.createDriver).toHaveBeenCalledTimes(1)
+  expect(f.driver.start).not.toHaveBeenCalled()
+})
+
 test('a pending retry cannot re-arm during reset or survive a failed clear or explicit stop', async () => {
   const f = fixture(), reset = deferred<void>()
   f.driver.start.mockRejectedValueOnce(new Error('initial read failed'))
