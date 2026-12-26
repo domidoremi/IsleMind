@@ -4,12 +4,13 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const { transformTypeScriptModule } = require('./node-ts-support')
-const { instrumentQualificationStreamText } = require('./native-availability-qualification')
-const { collectStreamBatch } = require('./native-stream-batch')
+const { instrumentQualificationStreamText, instrumentQualificationHistoryHome,
+  instrumentQualificationHistoryStreamList } = require('./native-availability-qualification')
+const { collectStreamBatch, collectStreamHistoryBatch } = require('./native-stream-batch')
 
-function compile(relative) {
+function compile(relative, instrument = source => source) {
   const file = path.resolve(__dirname, relative)
-  return new vm.Script(transformTypeScriptModule(fs.readFileSync(file, 'utf8'), file), { filename: file })
+  return new vm.Script(transformTypeScriptModule(instrument(fs.readFileSync(file, 'utf8')), file), { filename: file })
 }
 const entry = compile('native-availability-entry.tsx'), fixture = compile('native-stream-fixture.ts')
 const buffer = compile('../src/modules/providers/providerStreamEventBuffer.ts')
@@ -44,7 +45,7 @@ test('only staged streaming text binds the listener of the rendering attempt', (
   assert.equal(context.RichMarkdown({ content: 'text', isStreaming: true }).props.children[0].props.onTextLayout, undefined)
 })
 
-function host() {
+function host(mode = 'bench') {
   const timers = new Map(), starts = [], stops = [], frames = [], texts = []
   let next = 0, at = 100, screen, listener
   const time = {
@@ -56,7 +57,7 @@ function host() {
     timers.delete(id)
     timer.work()
   }
-  const status = { state: 'ready', package: 'com.islemind.stage9', mode: 'bench', hermes: true, dev: false,
+  const status = { state: 'ready', package: 'com.islemind.stage9', mode, hermes: true, dev: false,
     runId: 'stream-test', processStartUptimeMs: 50 }
   const appState = { currentState: 'active', addEventListener(name, work) { listener = work } }
   const native = {
@@ -84,13 +85,13 @@ function host() {
     expo: { registerRootComponent() {} }, 'expo-file-system': { File: class { write() {} }, Paths: {} },
     '../src/i18n': { initI18n() {} }, './native-stream-fixture': fixtureExports,
   }
-  const context = vm.createContext({ ...time, performance: { now: () => 0 }, HermesInternal: {}, __DEV__: false,
+  const context = vm.createContext({ ...time, performance: { now: () => 0 }, HermesInternal: {}, __DEV__: false, AbortController,
     require(name) { assert(Object.hasOwn(imports, name), 'Unexpected dependency: ' + name); return imports[name] },
     setTestScreen(value) { screen = value?.stream },
   })
   entry.runInContext(context)
-  vm.runInContext('ui = setTestScreen', context)
-  return { starts, stops, frames, texts, context, native, status, tick,
+  if (mode === 'bench') vm.runInContext('ui = setTestScreen', context)
+  return { starts, stops, frames, texts, context, native, status, tick, imports,
     get screen() { return screen },
     start(input = { sampleId }) { return context.command('stream-ui-observe', input) },
     async mount() { screen.ready(text => texts.push(text)); await flush() },
@@ -118,6 +119,250 @@ function host() {
     },
   }
 }
+
+const homeScript = compile('../src/components/main/HomeScreenContent.tsx', instrumentQualificationHistoryHome)
+const listScript = compile('../src/components/chat/ChatActiveMessageVirtualList.tsx', instrumentQualificationHistoryStreamList)
+const streamScript = compile('native-history-stream.ts'), historyScript = compile('native-history-fixture.ts')
+const usageScript = compile('native-usage-fixture.ts')
+const React = require('react')
+const { act } = React
+const { createRoot } = require('test-renderer')
+const { createStore } = require('zustand/vanilla')
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+test('history instrumentation rejects changed anchors or a second application', () => {
+  for (const [file, instrument, anchors] of [
+    ['main/HomeScreenContent.tsx', instrumentQualificationHistoryHome, ['<ChatWorkspace', 'onSettings={onSettings}']],
+    ['chat/ChatActiveMessageVirtualList.tsx', instrumentQualificationHistoryStreamList,
+      ['{ messages, groupsBySelectedId }', 'onLoad={handleListLoad}', '<ChatActiveMessageItem']],
+  ]) {
+    const source = fs.readFileSync(path.resolve(__dirname, '../src/components', file), 'utf8')
+    assert.throws(() => instrument(instrument(source)))
+    for (const anchor of anchors) assert.throws(() => instrument(source.replace(anchor, '')))
+  }
+})
+
+// Run the staged Home/list, React hooks, command and 25 real buffer batches.
+// Only the native viewport, presentation events and storage are supplied here.
+async function historyHost(t) {
+  const h = host('app'), stream = {}, usageFixture = {}, historyFixture = {}
+  const historyContext = vm.createContext({ exports: historyFixture, require(name) {
+    assert.equal(name, '../src/modules/conversations')
+    return { sameConversationReplacementSnapshot: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+  } })
+  historyScript.runInContext(historyContext)
+  const conversation = historyContext.historyRecord('b'.repeat(32), 1000)
+  const chat = { currentId: conversation.id, conversations: [conversation], draftConversationIds: new Set(),
+    hasLoadedHistoryPage: true, historyRows: [{ id: conversation.id }] }
+  const history = historyFixture.captureStartupHistory(chat), key = conversation.id + ':' + conversation.messages.at(-1).id
+  const identity = { fixtureId: 'c'.repeat(32), expectedRecords: 1000 }
+  usageScript.runInNewContext({ exports: usageFixture })
+  let snapshot
+  const { seededAt } = await usageFixture.changeUsageFixture({
+    load: () => ({ schema: 'islemind.usage-portable-snapshot.v2', legacyConversationUsageImported: false,
+      records: [], dailyRollups: [], pricingEntries: [] }),
+    replace(value) { snapshot = value },
+  }, 'seed', identity, new AbortController().signal)
+  const usage = { ...identity, seededAt }, reads = []
+  const repository = { load({ signal }) { reads.push(signal); return snapshot } }
+  const store = createStore(() => ({ streamingText: new Map([['other', 'preserve']]), streamingTraces: new Map(),
+    activeStreams: new Map(), persistTimers: new Map() }))
+  store.subscribe(state => { if (state.streamingText.has(key)) h.texts.push(state.streamingText.get(key)) })
+  const range = { startIndex: 988, endIndex: 999 }
+  const listRef = { current: { computeVisibleIndices: () => range } }
+  const display = { messages: conversation.messages.slice(), groupsBySelectedId: new Map() }
+  const list = {}, home = {}, commits = []
+  const mocks = {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'), 'react-native': { View: 'View' },
+    '../src/store/chatStreamingStore': { useChatStreamingStore: store }, '../../../scripts/native-history-stream': stream,
+    '@/store/chatStore': { useChatStore: select => select(chat) },
+    '@/store/settingsStore': { useSettingsStore: select => select({ settings: {} }) },
+    '@/hooks/useAppScrollIndicatorStyle': { useAppScrollIndicatorStyle: () => 'default' },
+    './ChatActiveMessageItem': { ChatActiveMessageItem: 'Item' },
+    './ChatReplyFallbackNotice': { ChatReplyFallbackNotice: 'Fallback' },
+    './ChatActiveMessageEmptyState': { ChatActiveMessageEmptyState: 'Empty' },
+    './chatScreenFrame': { renderConversationHeaderSpacer: () => null },
+    '@shopify/flash-list': { FlashList(props) { React.useLayoutEffect(() => { commits.push(props) }); return null } },
+    '@/components/chat/ChatWorkspace': { ChatWorkspace: props => React.createElement(list.ChatActiveMessageVirtualList,
+      { ...props, display, listRef, messageListLayout: {}, feedState: { messageListAccessibility: {}, rewindingMessageIds: new Set() } }) },
+  }
+  for (const [script, exports] of [[streamScript, stream], [listScript, list], [homeScript, home]]) {
+    script.runInNewContext({ exports, require: name => mocks[name] ?? {} })
+  }
+  Object.assign(h.imports, {
+    './native-history-stream': stream, './native-history-fixture': historyFixture, './native-usage-fixture': usageFixture,
+    '../src/store/chatStore': { useChatStore: { getState: () => chat } },
+    '../src/store/settingsStore': { useSettingsStore: { getState: () => ({ settings: {} }) } },
+    '../src/bootstrap/usageStatisticsRuntime': { usagePortableSnapshotRepository: repository },
+    '../src/bootstrap/conversationPersistence': { conversationPersistence: { loadReplacementSnapshot: () => [conversation] } },
+    '../src/bootstrap/conversationStorePersistence': { conversationStorePersistence: { readActiveSelection: () => conversation.id } },
+  })
+  const writes = []
+  h.imports['expo-file-system'].File.prototype.write = value => writes.push(JSON.parse(value))
+  h.native.presented = () => ({ clock, pid: 42, startupInterrupted: false, uptimeMs: 95, activityElapsedMs: 15, processElapsedMs: 45 })
+  h.context.__stage9BootstrapReady({ initialErrors: 0 }, chat)
+  const unmountRoot = h.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
+  await flush()
+  const root = createRoot()
+  const render = active => root.render(React.createElement(home.HomeScreenContent, { active }))
+  t.after(async () => { await act(async () => root.unmount()) })
+  await act(async () => render(true))
+  return Object.assign(h, { history, usage, range, display, conversation, snapshot, store, key, reads, commits, repository,
+    render, unmountRoot, startup: writes[0],
+    async begin(error, overrides = {}) {
+      await act(async () => {
+        const pending = h.context.command('stream-history-observe', { sampleId, history, usage, ...overrides })
+        h.result = error ? assert.rejects(pending, error) : pending
+        await flush()
+      })
+    },
+    async commit() { commits.at(-1).onCommitLayoutEffect(); await flush() },
+    async play() { h.layout(h.texts.at(-1)); h.drain(); h.layout(h.texts.at(-1)); await flush() },
+    async finish() {
+      let receipt
+      await act(async () => { h.frames.shift()(); receipt = await h.result })
+      return receipt && JSON.parse(JSON.stringify(receipt))
+    },
+    restored() {
+      h.clean()
+      assert.equal(store.getState().streamingText.size, 1)
+      assert.equal(store.getState().streamingText.get('other'), 'preserve')
+      assert.equal(commits.at(-1).data, display.messages)
+    },
+  })
+}
+
+test('the host consumes 30 consecutive app receipts from the same mounted history and retained Usage snapshot', async t => {
+  const h = await historyHost(t), events = []
+  const summary = await collectStreamHistoryBatch({ status: h.status, startup: h.startup, pid: 42,
+    history: { fixtureId: 'b'.repeat(32), expectedMessages: 1000 }, usage: h.usage,
+    record: event => events.push(event),
+    shell: name => name === 'pidof com.islemind.stage9' ? '42' : 'mResumedActivity: com.islemind.stage9/.MainActivity',
+    async command(name, args) {
+      if (name !== 'stream-history-observe') return JSON.parse(JSON.stringify(await h.context.command(name, args)))
+      await h.begin(undefined, args)
+      await h.commit()
+      await h.play()
+      const receipt = await h.finish()
+      h.restored()
+      return receipt
+    },
+  })
+  assert.equal(summary.latency.count, 30)
+  assert.equal(summary.visibleIndex, 999)
+  assert.equal(summary.nativeQualified, false)
+  assert.equal(h.reads.length, 62)
+  assert.equal(events.length, 35)
+})
+
+test('the app streams into one visible row without rewriting history or rerendering the list per batch', async t => {
+  const h = await historyHost(t), original = JSON.stringify(h.conversation)
+  const read = h.repository.load
+  h.repository.load = options => { assert.equal(h.starts.length, h.stops.length); return read(options) }
+  await h.begin()
+  assert.equal(h.reads.length, 1)
+  assert.deepEqual(h.texts, [''])
+  assert.equal(h.starts.length, 0)
+  const props = h.commits.at(-1), tail = props.data.at(-1)
+  assert.equal(props.data.length, 1000)
+  assert.ok(props.data.slice(0, -1).every((m, index) => m === h.display.messages[index]))
+  assert.equal(tail.status, 'streaming')
+  assert.equal(tail.content, '')
+  assert.equal(props.renderItem({ item: tail, index: 999 }).props.children.key, sampleId + '-1')
+  assert.equal(props.renderItem({ item: props.data[0], index: 0 }).props.children.key, null)
+  await h.commit()
+  await h.play()
+  assert.equal(h.commits.at(-1), props)
+  assert.deepEqual(h.texts.map(text => text.length), Array.from({ length: 26 }, (_, i) => 40 * i))
+  assert.equal(h.reads.length, 1)
+  const reply = await h.finish()
+  assert.equal(h.reads.length, 2)
+  assert.equal(reply.scope, 'isolated-streaming-history-tail')
+  assert.equal(reply.nativeQualified, false)
+  assert.equal(reply.visibleIndex, 999)
+  assert.equal(reply.displayedMessages, 1000)
+  assert.equal(reply.startupReference.uptimeMs, 95)
+  assert.deepEqual(reply.usage, h.usage)
+  assert.deepEqual(reply.androidObservation.workload, { streamEvents: 1000, usageRecords: 1000, historyMessages: 1000 })
+  assert.equal(JSON.stringify(h.conversation), original)
+  h.restored()
+})
+
+for (const fault of ['hidden', 'unmount', 'background', 'timeout', 'offscreen', 'history', 'usage']) {
+  test('discard the history attempt and remove only its overlay: ' + fault, async t => {
+    const h = await historyHost(t)
+    await h.begin(/active Home|interrupted|timed out|visible streaming tail|fixture changed|fixture identity/)
+    await h.commit()
+    await assert.rejects(h.context.command('usage-fixture-inspect', {}), /stream measurement/)
+    if (['history', 'usage', 'offscreen'].includes(fault)) {
+      await h.play()
+      if (fault === 'history') h.conversation.messages[0].content += '!'
+      if (fault === 'usage') h.snapshot.records[0].id += '!'
+      if (fault === 'offscreen') h.range.endIndex--
+      await h.finish()
+    } else await act(async () => {
+      if (fault === 'hidden') h.render(false)
+      if (fault === 'unmount') h.unmountRoot()
+      if (fault === 'background') h.change('background')
+      if (fault === 'timeout') h.tick(30000)
+      await flush()
+    })
+    await h.result
+    h.restored()
+  })
+}
+
+test('late list commits and text layouts cannot start or finish the next attempt', async t => {
+  const h = await historyHost(t)
+  await h.begin(/timed out/)
+  const oldCommit = h.commits.at(-1).onCommitLayoutEffect, oldLayout = h.context.__stage9StreamTextLayout
+  await act(async () => { h.tick(30000); await h.result })
+  h.restored()
+  await h.begin()
+  oldCommit()
+  await flush()
+  assert.equal(h.starts.length, 0)
+  await h.commit()
+  oldLayout(layout('wrong'))
+  await h.play()
+  assert.equal((await h.finish()).commandId, sampleId + '-2')
+  h.restored()
+})
+
+test('a hidden Home, stale Usage or occupied tail cannot start native sampling', async t => {
+  const h = await historyHost(t)
+  await act(async () => h.render(false))
+  await h.begin(/active Home/)
+  await h.result
+  await act(async () => h.render(true))
+  await h.begin(/retained Usage/, { usage: { ...h.usage, seededAt: h.usage.seededAt + 1 } })
+  await h.result
+  for (const field of ['activeStreams', 'streamingText', 'streamingTraces', 'persistTimers']) {
+    const occupied = h.store.getState()[field]
+    occupied.set(h.key, 'reserved')
+    await h.begin(/live streaming state/)
+    await h.result
+    assert.equal(occupied.get(h.key), 'reserved')
+    occupied.delete(h.key)
+  }
+  assert.equal(h.starts.length, 0)
+  h.restored()
+})
+
+test('background during a pending preflight aborts the read and never mounts an overlay', async t => {
+  const h = await historyHost(t)
+  let signal, reply
+  h.repository.load = options => { signal = options.signal; return new Promise(resolve => { reply = resolve }) }
+  await h.begin(/interrupted/)
+  h.change('background')
+  await h.result
+  assert.equal(signal.aborted, true)
+  reply(h.snapshot)
+  await flush()
+  assert.deepEqual(h.texts, [])
+  assert.equal(h.starts.length, 0)
+  h.restored()
+})
 
 test('a drained 1000-event buffer is not a presentation until the full text layout and native frames arrive', async () => {
   const h = host(), result = h.start()

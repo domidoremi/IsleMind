@@ -428,6 +428,88 @@ test('the mounted root retries a failed post-clear restart on foreground return 
   }
 })
 
+test.each([
+  ['once', 'mounted'], ['daily', 'mounted'], ['weekly', 'mounted'], ['once', 'late'],
+] as const)('successful clear retry restores only new %s work for a %s root without a restart', async (repeat, attachment) => {
+  const f = fixture(), failure = new Error('Synthetic partial clear')
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const mount = () => renderHook(() => useAgentTaskScheduling(true))
+  let root: Awaited<ReturnType<typeof mount>> | undefined
+  try {
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    if (attachment === 'mounted') root = await mount()
+    await expect(f.runtime.withSuspended(async () => { throw failure })).rejects.toBe(failure)
+    root ??= await mount()
+    const change = events.mock.calls[0][1] as (state: AppStateStatus) => void
+    f.time.now = firstDueAt
+    change('background')
+    change('active')
+    await flush()
+    expect(f.runtime.hasFailedReset()).toBe(true)
+    expect(f.start).not.toHaveBeenCalled()
+    await f.runtime.withSuspended(() => f.runtime.clearData())
+    await flush()
+    expect(f.runtime.hasFailedReset()).toBe(false)
+    expect(await f.runtime.plans.get(plan.id)).toBeNull()
+    const { enabled: _enabled, ...input } = plan
+    const fresh = await f.runtime.create({ ...input, id: f.runtime.newPlanId(), repeat, text: 'Fresh after retry', firstDueAt: firstDueAt + 60_000 })
+    await flush()
+    await f.wake()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.start.mock.calls[0][0].text).toBe('Fresh after retry')
+    const [{ claim }] = await f.runtime.listLatestOccurrences({ planIds: [fresh.id] })
+    expect(claim.state).toBe('accepted')
+    change('background')
+    change('active')
+    await flush()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ runId: claim.runId, state: 'running' }])
+    await f.emit(run(claim.runId, 'succeeded'), 'run.succeeded')
+    expect(await f.rows()).toMatchObject([{ runId: claim.runId, state: 'succeeded' }])
+  } finally {
+    await root?.unmount()
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
+test('a late root ignores plan edits after a partial clear and detaches before the retry finishes', async () => {
+  const f = fixture(), failure = new Error('Synthetic partial clear')
+  const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const gate = deferred(), entered = deferred()
+  let clearing: Promise<void> | undefined
+  try {
+    await expect(f.runtime.withSuspended(async () => { throw failure })).rejects.toBe(failure)
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await flush()
+    expect(f.subscribe).not.toHaveBeenCalled()
+    clearing = f.runtime.withSuspended(async () => {
+      await f.runtime.clearData()
+      entered.resolve()
+      await gate.promise
+    })
+    await Promise.race([entered.promise, clearing])
+    await root.unmount()
+    gate.resolve()
+    await clearing
+    await flush()
+    expect(f.subscribe).not.toHaveBeenCalled()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.timers).toHaveLength(0)
+  } finally {
+    gate.resolve()
+    await Promise.allSettled([clearing])
+    events.mockRestore()
+    runtime.restore()
+    await f.close()
+  }
+})
+
 test('a root receiving the module after a failed reset cannot run leftover due work on foreground return', async () => {
   const f = fixture(), failure = new Error('Synthetic partial clear')
   const runtime = jest.replaceProperty(scheduling, 'agentTaskScheduling', f.runtime)

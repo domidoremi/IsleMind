@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react-native'
+import { act, render, waitFor } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { Platform } from 'react-native'
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
@@ -16,8 +16,10 @@ import { IsleDialogContext } from '@/components/ui/isle/isleDialogContext'
 import type { IsleDialogApi } from '@/components/ui/isle/isleDialogTypes'
 import type { UsageStatisticsContentProps } from './UsageStatisticsContent'
 import { UsageStatisticsScreen } from './UsageStatisticsScreen'
+import { notifyUsageStatisticsInvalidated } from '@/bootstrap/usageStatisticsInvalidation'
 
 let mockContent: UsageStatisticsContentProps
+const mockContents = new Map<string | undefined, UsageStatisticsContentProps>()
 let mockEntries: UsagePricingEntry[]
 let mockLanguage = 'en'
 const mockTranslate = (key: string) => key
@@ -41,14 +43,14 @@ const mockProviders: AIProvider[] = []
 const mockModelDisplayAliases: SettingsModelDisplayAlias[] = []
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() }, useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
 jest.mock('expo-crypto', () => ({ getRandomBytes: (length: number) => mockPricingRandomBytes(length) }))
-jest.mock('./UsageStatisticsContent', () => ({ USAGE_PRICING_CONFLICT: 'usage_pricing_conflict', UsageStatisticsContent: (props: UsageStatisticsContentProps) => { mockContent = props; return null } }))
+jest.mock('./UsageStatisticsContent', () => ({ USAGE_PRICING_CONFLICT: 'usage_pricing_conflict', UsageStatisticsContent: (props: UsageStatisticsContentProps) => { mockContent = props; mockContents.set(props.filters.provider, props); return null } }))
 jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
   listUsagePricingEntries: () => mockListPricingEntries(),
   loadUsageStatistics: (request: UsageRecordPageRequest) => mockLoadStatistics(request),
   loadUsageConversationTitles: (ids: string[]) => mockLoadTitles(ids),
   saveUsagePricingEntry: (entry: UsagePricingEntry, expectedRevision?: string) => mockSave(entry, expectedRevision),
   deleteUsagePricingEntry: (id: string, expectedRevision?: string) => mockDeletePricing(id, expectedRevision),
-  clearUsageStatistics: () => mockClear(),
+  clearUsageStatistics: () => mockClear().then(() => require('@/bootstrap/usageStatisticsInvalidation').notifyUsageStatisticsInvalidated()),
   exportUsageStatistics: (...args: unknown[]) => mockExport(...args),
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ providers: mockProviders, settings: { modelDisplayAliases: mockModelDisplayAliases } }) }))
@@ -79,6 +81,7 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
 beforeEach(() => {
   jest.clearAllMocks()
+  mockContents.clear()
   mockLanguage = 'en'
   mockProviders.length = 0
   mockModelDisplayAliases.length = 0
@@ -1173,6 +1176,44 @@ it('drops cleared history before reloading and keeps it hidden if reloading fail
   expect(mockClear).toHaveBeenCalledTimes(1)
 })
 
+it('invalidates a retained statistics page when another open page clears usage history', async () => {
+  const endAt = 1_700_000_000_000
+  const old = usageRequestPage('old', 'provider-a', endAt)
+  mockSnapshot = { ...old, summary: { ...old.summary, logicalRequestCount: 3 } }
+  const first = parseUsageRoute({ range: 'all', providerId: 'provider-a', endAt: String(endAt) })
+  const second = parseUsageRoute({ range: 'all', providerId: 'provider-b' })
+  await render(<>
+    <UsageStatisticsScreen initialFilters={first.filters} initialView="requests" initialOffset={100} />
+    <UsageStatisticsScreen initialFilters={second.filters} />
+  </>)
+  await waitFor(() => {
+    expect(mockContents.get('provider-a')?.summary.requests).toBe('3')
+    expect(mockContents.get('provider-b')?.summary.requests).toBe('3')
+  })
+  const oldActions = mockContents.get('provider-a')!
+  expect(oldActions.requests).toHaveLength(1)
+  mockClear.mockRejectedValueOnce(new Error('Storage unavailable'))
+  await act(() => mockContents.get('provider-b')!.onClear())
+  expect(mockContents.get('provider-a')?.summary.requests).toBe('3')
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(2)
+  mockClear.mockImplementationOnce(async () => { mockSnapshot = usageSnapshot([]) })
+  await act(() => mockContents.get('provider-b')!.onClear())
+  await waitFor(() => expect(mockContents.get('provider-a')?.summary.requests).toBe('0'))
+  expect(mockContents.get('provider-b')?.summary.requests).toBe('0')
+  expect(mockContents.get('provider-a')?.requests).toEqual([])
+  expect(mockContents.get('provider-a')?.activeTab).toBe('requests')
+  expect(mockLoadStatistics.mock.calls.filter(([request]) => request.filter?.providerIds?.[0] === 'provider-a')).toEqual([
+    [{ filter: { endAt, includeEstimated: false, providerIds: ['provider-a'] }, offset: 100, limit: 100 }],
+    [{ filter: { endAt, includeEstimated: false, providerIds: ['provider-a'] }, offset: 100, limit: 100 }],
+  ])
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(4)
+  expect(mockListPricingEntries).toHaveBeenCalledTimes(2)
+  await act(() => { oldActions.onRequestPress('request:old'); oldActions.onExport('csv'); oldActions.onClear() })
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockExport).not.toHaveBeenCalled()
+  expect(mockClear).toHaveBeenCalledTimes(2)
+})
+
 it.each(['success', 'false', 'reject'] as const)('reports only a verified usage clipboard export: %s', async outcome => {
   if (outcome === 'reject') mockClipboardWrite.mockRejectedValueOnce(new Error('clipboard denied'))
   else mockClipboardWrite.mockResolvedValueOnce(outcome === 'success')
@@ -1217,6 +1258,55 @@ function pendingUsageExport<T>() {
   const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
   return { promise, resolve, reject }
 }
+
+it('drops a late export payload after clearing and accepts a fresh export', async () => {
+  const pending = pendingUsageExport<string>()
+  mockExport.mockReturnValueOnce(pending.promise)
+  await render(<UsageStatisticsScreen />)
+  await act(() => mockContent.onExport('json'))
+  await act(() => notifyUsageStatisticsInvalidated())
+  await act(() => pending.resolve('cleared usage'))
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportCancelledByClear' }))
+  expect(mockContent.exportingFormat).toBeNull()
+  await act(() => mockContent.onExport('json'))
+  expect(mockClipboardWrite).toHaveBeenCalledTimes(1)
+  expect(mockClipboardWrite).toHaveBeenCalledWith('usage fixture')
+})
+
+it.each([true, false])('does not hand off a cleared export after the native sharing check returns %s', async available => {
+  mockDirectory = 'file:///owned-cache/'
+  const pending = pendingUsageExport<boolean>()
+  mockSharingAvailable.mockReturnValueOnce(pending.promise)
+  await render(<UsageStatisticsScreen />)
+  await act(() => mockContent.onExport('csv'))
+  expect(mockSharingAvailable).toHaveBeenCalledTimes(1)
+  await act(() => notifyUsageStatisticsInvalidated())
+  await act(() => pending.resolve(available))
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockFileWrite).not.toHaveBeenCalled()
+  expect(mockShare).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportCancelledByClear' }))
+  expect(mockContent.exportingFormat).toBeNull()
+})
+
+it('removes only the unshared file if usage was cleared during its write', async () => {
+  mockDirectory = 'file:///owned-cache/'
+  mockSharingAvailable.mockResolvedValue(true)
+  const pending = pendingUsageExport<void>()
+  mockFileWrite.mockReturnValueOnce(pending.promise)
+  await render(<UsageStatisticsScreen />)
+  await act(() => mockContent.onExport('json'))
+  expect(mockFileWrite).toHaveBeenCalledTimes(1)
+  await act(() => notifyUsageStatisticsInvalidated())
+  expect(mockFileDelete).not.toHaveBeenCalled()
+  await act(() => pending.resolve())
+  expect(mockFileDelete).toHaveBeenCalledTimes(1)
+  expect(mockFileDelete).toHaveBeenCalledWith(mockFileWrite.mock.calls[0][0], { idempotent: true })
+  expect(mockShare).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportCancelledByClear' }))
+  expect(mockContent.exportingFormat).toBeNull()
+})
 
 it('ignores an older Web usage export handler while another source owns the clipboard', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
@@ -1477,6 +1567,7 @@ it.each(['resolved', 'rejected'] as const)('retains the usage share source while
   await act(async () => { mockContent.onExport('json') })
   expect(mockShare).toHaveBeenCalledTimes(1)
   expect(mockContent.exportingFormat).toBe('json')
+  await act(() => notifyUsageStatisticsInvalidated())
   expect(mockFileDelete).not.toHaveBeenCalled()
   await act(async () => {
     if (outcome === 'resolved') resolveShare()

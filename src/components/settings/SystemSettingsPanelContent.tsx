@@ -47,7 +47,7 @@ import { encodeConversationRouteParam } from '@/presentation/app-shell/conversat
 import { useSettingsStore } from '@/store/settingsStore'
 import { ConversationRepositoryDataError } from '@/modules/conversations'
 import { UsageRecordRepositoryDataError } from '@/modules/diagnostics'
-import { MAX_PORTABLE_DATA_IMPORT_BYTES, PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
+import { MAX_PORTABLE_DATA_IMPORT_BYTES, PortableImportRecoveryPendingError, PortableUsagePreservationError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
 import { MAX_TAVERN_WORKSPACE_LINKS, MAX_TAVERN_WORKSPACE_SCOPES } from '@/modules/workspaces'
 import {
   clearPortableApplicationData,
@@ -376,10 +376,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const logCopyPending = Platform.OS === 'web' && clipboardWritePending
   const maintenanceOperation = useSettingsOperation(panel)
-  const [maintenanceOutcome, setMaintenanceOutcome] = useState<'resetDone' | 'clearDone' | 'resetRecoveryPending' | 'clearRecoveryPending' | null>(null)
+  const [maintenanceOutcome, setMaintenanceOutcome] = useState<'resetDone' | 'clearDone' | 'resetRecoveryPending' | 'clearRecoveryPending' | 'clearUsagePending' | null>(null)
   const [deletingConversations, setDeletingConversations] = useState(false)
   const maintenanceBusy = maintenanceOperation.busy || deletingConversations
-  const maintenanceFailed = maintenanceOperation.failed || maintenanceOutcome === 'clearRecoveryPending' || maintenanceOutcome === 'resetRecoveryPending'
+  const maintenanceFailed = maintenanceOperation.failed || (maintenanceOutcome !== null && maintenanceOutcome !== 'clearDone' && maintenanceOutcome !== 'resetDone')
   useSettingsDraft(false, maintenanceBusy, () => undefined)
   const [diagnostics, setDiagnostics] = useState<RuntimeDiagnosticsSummary | null>(null)
   const [pluginCatalog, setPluginCatalog] = useState<PluginManifestCatalogSnapshot | null>(null)
@@ -773,6 +773,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           if (kind === 'reset') await resetPersistedSettings(signal)
           else await clearPortableApplicationData()
         } catch (error) {
+          if (kind === 'clear' && error instanceof PortableUsagePreservationError) {
+            if (!signal.aborted) setMaintenanceOutcome('clearUsagePending')
+            return
+          }
           if (!(error instanceof PortableImportRecoveryPendingError)) throw error
           if (!signal.aborted) setMaintenanceOutcome(kind === 'reset' ? 'resetRecoveryPending' : 'clearRecoveryPending')
           return

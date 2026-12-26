@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.381.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.383.md)
 
 ### What’s new in the source
 
-- If a knowledge import saves the text but indexing stops, you can rebuild the index in Knowledge recovery without importing the document again.
-- Fixed an issue that could cause a scheduled task to be skipped if preparation was interrupted or took too long.
-- Before you edit an earlier question, you can see how many later messages will be deleted and whether your draft will be replaced. Cancelling keeps the reply running.
-- After a restart, scheduled tasks keep showing a warning that results may be out of date until the app can verify them.
-- With “Send after reply,” queued messages and attachments now wait for the reply to finish, even if it pauses or you reopen the chat. You can still cancel and return the content to your draft.
+- Clearing local data now preserves usage from older conversations even if you’ve never opened usage statistics.
+- If the records can’t be saved, cleanup stops before deleting chats or drafts and explains how to retry.
+- Clearing usage history now removes old records from open statistics, request details and connection pages. Pending confirmations close so they cannot delete newer records.
+- Clearing usage history cancels exports that have not yet reached the system share sheet or clipboard and removes unshared temporary copies.
+- Scheduled tasks can resume without restarting the app after a successful retry of local data cleanup.
 
 ## Documentation
 

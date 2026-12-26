@@ -1,4 +1,4 @@
-import { createPortableDataResetRuntime } from '@/modules/data-management'
+import { createPortableDataResetRuntime, PortableUsagePreservationError } from '@/modules/data-management'
 import { createSqliteAssistantRunPersistence, createSqliteAgentDefinitionRepository } from '@/modules/assistant-runtime'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import type { AIProvider } from '@/types/providerContracts'
@@ -17,6 +17,7 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { portableKnowledgeSnapshot } from './knowledgePortableSnapshot'
 import { withKnowledgeImportsSuspended } from './knowledgeImportLifecycle'
 import { withSettledPortableImport } from './portableImportRecovery'
+import { ensureLegacyUsageImported } from './usageStatisticsRuntime'
 import { clearProviderHealthSnapshot } from './providerHealthRepository'
 import { providerModelAvailabilityRuntime } from './providerModelAvailabilityRuntime'
 import { clearAllCompactStates } from './providerCompactStateRepository'
@@ -66,7 +67,14 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
     () => withSettledPortableImport(() => withKnowledgeImportsSuspended(clear)),
   ),
   async prepare() {
-    return { providers: await readApplicationDataRecord<AIProvider[]>('PROVIDERS') ?? [] }
+    const providers = await readApplicationDataRecord<AIProvider[]>('PROVIDERS') ?? []
+    // Until the first import commits, old replies may be the only copy of retained usage.
+    try {
+      await ensureLegacyUsageImported()
+    } catch {
+      throw new PortableUsagePreservationError()
+    }
+    return { providers }
   },
   // A failed draft deletion must leave its chat and document owners intact.
   beforeClear: clearConversationComposerDraftPersistence,

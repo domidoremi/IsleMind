@@ -255,6 +255,7 @@ export interface UsageStatisticsContentProps {
   exportingFormat?: UsageExportFormat | null
   exportDisabled?: boolean
   onClear: () => void
+  historyRevision?: number
   clearing?: boolean
   onRefresh?: () => void
   refreshing?: boolean
@@ -388,6 +389,7 @@ export function UsageStatisticsContent({
   exportingFormat = null,
   exportDisabled = false,
   onClear,
+  historyRevision = 0,
   clearing = false,
   onRefresh,
   refreshing = false,
@@ -454,7 +456,7 @@ export function UsageStatisticsContent({
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [overviewGroup, setOverviewGroup] = useState<'providers' | 'models'>('providers')
   const providerBreakdown = activeTab === 'providers' || (activeTab === 'overview' && overviewGroup === 'providers')
-  const [clearConfirmationOpen, setClearConfirmationOpen] = useState(false)
+  const [clearConfirmationRevision, setClearConfirmationRevision] = useState<number | null>(null)
   const [pricingDraft, setPricingDraft] = useState<PricingDraftState | null>(null)
   const [pricingSubmitting, setPricingSubmitting] = useState(false)
   const [pricingError, setPricingError] = useState<'conflict' | 'saveFailed'>()
@@ -893,7 +895,7 @@ export function UsageStatisticsContent({
           feedbackPhase={clearing ? 'pending' : 'idle'}
           icon={foreground => <AppIcon name="delete" color={foreground} size={14} />}
           disabled={clearing}
-          onPress={() => setClearConfirmationOpen(true)}
+          onPress={() => setClearConfirmationRevision(historyRevision)}
         />
       </View>
 
@@ -926,10 +928,10 @@ export function UsageStatisticsContent({
         </View>
       </UsageSheet>
 
-      <UsageSheet visible={clearConfirmationOpen} title={copy.clearTitle} closeLabel={copy.close} onClose={() => setClearConfirmationOpen(false)}>
+      <UsageSheet visible={clearConfirmationRevision === historyRevision} title={copy.clearTitle} closeLabel={copy.close} onClose={() => setClearConfirmationRevision(null)}>
         <Text style={[styles.sheetBody, { color: colors.textSecondary }]}>{copy.clearDetail}</Text>
         <View style={styles.sheetActions}>
-          <IsleButton label={copy.cancel} onPress={() => setClearConfirmationOpen(false)} />
+          <IsleButton label={copy.cancel} onPress={() => setClearConfirmationRevision(null)} />
           <IsleButton
             tone="danger"
             label={clearing ? copy.clearing : copy.confirmClear}
@@ -939,7 +941,7 @@ export function UsageStatisticsContent({
             disabled={clearing}
             onPress={() => {
               onClear()
-              setClearConfirmationOpen(false)
+              setClearConfirmationRevision(null)
             }}
           />
         </View>

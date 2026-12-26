@@ -14,6 +14,11 @@ jest.mock('@/modules/assistant-runtime', () => ({
   createSqliteAgentDefinitionRepository: () => ({ clear: async () => undefined }),
 }))
 jest.mock('@/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => ({}) }))
+jest.mock('./agentTaskScheduling', () => ({ agentTaskScheduling: {
+  withSuspended: (work: () => Promise<void>) => work(),
+  clearData: async () => undefined,
+} }))
+jest.mock('./usageStatisticsRuntime', () => ({ ensureLegacyUsageImported: async () => undefined }))
 jest.mock('./applicationDataRecords', () => ({
   APPLICATION_DATA_STORAGE_KEYS: jest.requireActual('./applicationDataRecordRuntime').APPLICATION_DATA_STORAGE_KEYS,
   deleteApplicationDataRecord: jest.fn(async () => undefined),

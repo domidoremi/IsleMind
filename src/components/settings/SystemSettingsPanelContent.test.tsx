@@ -22,7 +22,7 @@ import { resolveProviderModelAccess, type ProviderModelAccessSettings } from '@/
 import { IsleButton } from '@/components/ui/isle'
 import { ConversationRepositoryDataError } from '@/modules/conversations'
 import { UsageRecordRepositoryDataError } from '@/modules/diagnostics'
-import { createPortableDataApplication, PortableImportRecoveryPendingError, type PortableDataRestorePreview } from '@/modules/data-management'
+import { createPortableDataApplication, PortableImportRecoveryPendingError, PortableUsagePreservationError, type PortableDataRestorePreview } from '@/modules/data-management'
 import { createAsyncStoragePortableImportRecoveryStore } from '@/platform/storage/portableImportRecoveryStore'
 import { changeAppLanguage } from '@/i18n'
 import type { ApkUpdateIgnoreState, ThemeBackgroundMotion } from '@/types/settingsContracts'
@@ -2058,6 +2058,22 @@ it.each(['reset', 'clear'] as const)('reports that pending import recovery preve
   expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
 })
 
+it('distinguishes a stopped usage migration from a partial cleanup and requires confirmation again', async () => {
+  mockClearData.mockRejectedValueOnce(new PortableUsagePreservationError())
+  const screen = await render(<SystemSettingsPanelContent panel="danger" />)
+  const button = () => screen.getByRole('button', { name: 'settings.clearData' })
+  await fireEvent.press(button())
+  expect(screen.getByText('maintenanceExperience.clearUsagePending')).toHaveProp('accessibilityLiveRegion', 'polite')
+  expect(screen.queryByText('maintenanceExperience.clearDone')).toBeNull()
+  expect(screen.queryByText('maintenanceExperience.maintenanceFailed')).toBeNull()
+  expect(button()).toBeEnabled()
+  await fireEvent.press(button())
+  expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+  expect(mockClearData).toHaveBeenCalledTimes(2)
+  expect(screen.queryByText('maintenanceExperience.clearUsagePending')).toBeNull()
+  expect(screen.getByText('maintenanceExperience.clearDone')).toBeTruthy()
+})
+
 describe('maintenance confirmation focus lifetime', () => {
   async function maintenanceScreen(kind: 'reset' | 'clear') {
     const label = kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData'
@@ -2073,7 +2089,7 @@ describe('maintenance confirmation focus lifetime', () => {
   }
 
   function expectNoMaintenanceOutcome(screen: Awaited<ReturnType<typeof render>>) {
-    for (const outcome of ['resetDone', 'clearDone', 'resetRecoveryPending', 'clearRecoveryPending', 'maintenanceFailed']) {
+    for (const outcome of ['resetDone', 'clearDone', 'resetRecoveryPending', 'clearRecoveryPending', 'clearUsagePending', 'maintenanceFailed']) {
       expect(screen.queryByText(`maintenanceExperience.${outcome}`)).toBeNull()
     }
     expect(mockDialog.toast).not.toHaveBeenCalled()

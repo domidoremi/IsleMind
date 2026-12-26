@@ -44,6 +44,10 @@ jest.mock('@/modules/assistant-runtime', () => ({ ...jest.requireActual('@/modul
   createSqliteAgentDefinitionRepository: () => ({ clear: jest.fn() }),
 }))
 jest.mock('./portableDataPayload', () => ({ portableDataPayloadRuntime: {} }))
+jest.mock('./usageStatisticsRuntime', () => ({
+  ...jest.requireActual('./usageStatisticsRuntime'),
+  ensureLegacyUsageImported: async () => undefined,
+}))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
   loadReplacementSnapshot: async () => [],
   readComposerDraftOwner: async () => ({ generation: '0', acceptsUnversionedPrimary: true }),

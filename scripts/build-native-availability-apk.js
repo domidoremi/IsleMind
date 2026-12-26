@@ -9,7 +9,8 @@ const { spawnSync } = require('node:child_process')
 const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, configureQualificationGradle, configureQualificationManifest,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
-  instrumentQualificationUsageRoute, instrumentQualificationStreamText } = require('./native-availability-qualification')
+  instrumentQualificationUsageRoute, instrumentQualificationStreamText, instrumentQualificationHistoryHome,
+  instrumentQualificationHistoryStreamList } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const args = process.argv.slice(2)
@@ -372,6 +373,8 @@ edit('app/_layout.tsx', instrumentQualificationStartupRoot)
 edit('src/components/settings/UsageStatisticsScreen.tsx', instrumentQualificationUsageScreen)
 edit('app/settings/usage.tsx', instrumentQualificationUsageRoute)
 edit('src/components/chat/MessageContent.tsx', instrumentQualificationStreamText)
+edit('src/components/main/HomeScreenContent.tsx', instrumentQualificationHistoryHome)
+edit('src/components/chat/ChatActiveMessageVirtualList.tsx', instrumentQualificationHistoryStreamList)
 edit('src/platform/storage/expoSqliteDatabase.ts', text => replaceOnce(text,
   '      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))',
   '      ;(globalThis as any).__stage9SqlRead?.(source)\n      return database.getAllAsync<Row>(source, ...(parameters as SQLite.SQLiteVariadicBindParams))'))
@@ -395,6 +398,8 @@ for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-ava
   'src/modules/diagnostics/adapters/sqliteUsageRecordRepository.ts', 'src/modules/diagnostics/application/usageStatistics.ts',
   'src/components/settings/UsageStatisticsScreen.tsx', 'app/settings/usage.tsx',
   'scripts/NativeStreamEvidenceScreen.tsx', 'scripts/native-stream-fixture.ts', 'src/modules/providers/providerStreamEventBuffer.ts',
+  'scripts/native-history-stream.ts', 'src/components/main/HomeScreenContent.tsx', 'src/store/chatStreamingStore.ts',
+  'src/components/chat/ChatActiveMessageVirtualList.tsx', 'src/components/chat/ChatActiveMessageItem.tsx',
   'src/components/chat/MessageContent.tsx', 'src/components/chat/MessageBubble.tsx',
   'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'scripts/NativeModelEvidenceScreen.tsx', 'scripts/useNativeModelEvidencePage.ts',

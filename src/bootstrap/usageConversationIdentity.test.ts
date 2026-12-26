@@ -225,6 +225,41 @@ it.each(['archived', 'retained'] as const)('cold-restores %s legacy usage once w
   }
 })
 
+it('invalidates readers once after a committed clear, never after a SQLite rollback', async () => {
+  const fixture = await loadProviderAdmissionStoreFixture({ persistUsage: true })
+  try {
+    const runtime = require('./usageStatisticsRuntime') as typeof UsageRuntime
+    const history = require('./usageStatisticsInvalidation') as typeof import('./usageStatisticsInvalidation')
+    const now = Date.now()
+    expect(await recordUsage(runtime, 'chat', 'request', 7, now)).toBe(true)
+    const revision = history.getUsageStatisticsInvalidationRevision()
+    const changed = jest.fn(() => history.getUsageStatisticsInvalidationRevision())
+    const unsubscribeBroken = history.subscribeUsageStatisticsInvalidation(() => { throw new Error('Disposed view') })
+    const unsubscribe = history.subscribeUsageStatisticsInvalidation(changed)
+    fixture.hooks.beforeSql = async sql => {
+      if (sql === 'DELETE FROM usage_daily_rollups') throw new Error('Storage unavailable')
+    }
+    await expect(runtime.clearUsageStatistics()).rejects.toThrow('Storage unavailable')
+    expect(changed).not.toHaveBeenCalled()
+    expect(history.getUsageStatisticsInvalidationRevision()).toBe(revision)
+    expect((await runtime.usagePortableSnapshotRepository.load()).records).toHaveLength(1)
+    fixture.hooks.beforeSql = undefined
+    await Promise.all([runtime.clearUsageStatistics(), runtime.clearUsageStatistics()])
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(changed).toHaveReturnedWith(revision + 1)
+    expect((await runtime.usagePortableSnapshotRepository.load()).records).toEqual([])
+    unsubscribeBroken()
+    unsubscribe()
+    expect(await recordUsage(runtime, 'chat', 'another-request', 8, now)).toBe(true)
+    await runtime.clearUsageStatistics()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(history.getUsageStatisticsInvalidationRevision()).toBe(revision + 2)
+    expect((await runtime.usagePortableSnapshotRepository.load()).records).toEqual([])
+  } finally {
+    await fixture.close()
+  }
+})
+
 it('does not resurrect cleared legacy usage after restoring a portable snapshot to a cold database', async () => {
   const now = Date.now()
   const scope = { filter: { endAt: now } }
