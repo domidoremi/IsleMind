@@ -24,13 +24,13 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
     if (!dependencies.isActive() || !dependencies.isForeground()) throw new Error('Scheduled task preparation requires foreground ownership')
   }
 
-  async function readBinding(input: LaunchIdentity, signal?: AbortSignal) {
+  async function readBinding(input: LaunchIdentity, state: 'claimed' | 'dispatching', signal?: AbortSignal) {
     assertForeground(signal)
     const recorded = await dependencies.claims.readOccurrence(input.id)
     assertForeground(signal)
     if (!recorded || recorded.claim.id !== input.id || recorded.claim.planId !== input.planId
       || recorded.claim.occurrenceId !== input.occurrenceId || recorded.claim.runId !== input.runId
-      || recorded.claim.state !== 'dispatching') {
+      || recorded.claim.state !== state) {
       throw new Error('The scheduled dispatch identity is no longer current')
     }
     const plan = await dependencies.plans.get(input.planId, signal)
@@ -53,21 +53,28 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
       throwIfAborted(signal)
       return run ? { runId: run.id, status: run.status } : null
     },
-    async launch(input, { signal }) {
+    dispatchAfterPreparation: true,
+    async launch(input, { signal, beginDispatch }) {
       let admissionStarted = false
+      const state = beginDispatch ? 'claimed' : 'dispatching'
       try {
-        const captured = await readBinding(input, signal)
+        const captured = await readBinding(input, state, signal)
         const run = await dependencies.tasks.start({ conversationId: captured.plan.conversationId,
           agentId: captured.plan.agentId, text: captured.plan.text }, {
           runId: asAssistantRunId(input.runId), agentRevision: captured.plan.agentRevision,
           analysisOnly: captured.plan.analysisOnly, signal,
           onAdmissionStarted() { admissionStarted = true },
           async assertCurrent() {
-            const current = await readBinding(input, signal)
+            const current = await readBinding(input, state, signal)
             if (current.recorded.claim.revision !== captured.recorded.claim.revision
               || current.plan.revision !== captured.plan.revision) {
               throw new Error('The scheduled preparation binding has changed')
             }
+            // A suspended or killed preparation is still safe to reclaim. Only
+            // cross the durable barrier at the final pre-Harness check.
+            if (beginDispatch && !await beginDispatch()) throw new ScheduledOccurrenceNotDueError()
+            assertForeground(signal)
+            if (dependencies.clock.now() < current.recorded.occurrence.dueAt) throw new ScheduledOccurrenceNotDueError()
           },
         })
         // Public start returns durable admission, not final success. Preserve the

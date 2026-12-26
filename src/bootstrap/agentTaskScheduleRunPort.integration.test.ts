@@ -253,8 +253,8 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   }
 }
 
-test.each(['once', 'daily', 'weekly'] as const)(
-  'backgrounded %s preparation preserves its unstarted occurrence for one real foreground launch', async repeat => {
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [{ repeat, expired: false }, { repeat, expired: true }]))(
+  'backgrounded $repeat preparation preserves one foreground launch (lease expired: $expired)', async ({ repeat, expired }) => {
     const f = await fixture('succeeded', false, repeat)
     const preparing = deferred<void>(), prepare = deferred<void>()
     mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
@@ -264,9 +264,10 @@ test.each(['once', 'daily', 'weekly'] as const)(
     try {
       await preparing.promise
       const [original] = await f.claims()
-      expect(original.state).toBe('dispatching')
+      expect(original.state).toBe('claimed')
       state.foreground = false
       controller.abort()
+      if (expired) f.setNow(dueAt + 101)
       prepare.resolve(undefined)
       expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
       expect(await f.persistence().get(asAssistantRunId(original.runId))).toBeUndefined()
@@ -274,15 +275,18 @@ test.each(['once', 'daily', 'weekly'] as const)(
       expect((await f.claims())[0]).toMatchObject({ id: original.id, runId: original.runId, state: 'claimed' })
 
       state.foreground = true
-      f.setNow(dueAt - 1)
+      if (expired) await f.reopen()
       const foreground = await f.coordinator('integration-after-background', state)
-      const recoveryClaimIds = await foreground.claims.readRecoveryClaimIds({ now: dueAt - 1 })
-      expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0, reconciled: 0 })
-      expect(await foreground.claims.readNextWakeAt({ now: dueAt - 1, recoveryClaimIds })).toBe(dueAt)
-      expect(f.start).toHaveBeenCalledTimes(1)
-      expect(f.stream).not.toHaveBeenCalled()
-      f.setNow(dueAt)
-      expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1, reconciled: 1 })
+      if (!expired) {
+        f.setNow(dueAt - 1)
+        const recoveryClaimIds = await foreground.claims.readRecoveryClaimIds({ now: dueAt - 1 })
+        expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0, reconciled: 0 })
+        expect(await foreground.claims.readNextWakeAt({ now: dueAt - 1, recoveryClaimIds })).toBe(dueAt)
+        expect(f.start).toHaveBeenCalledTimes(1)
+        expect(f.stream).not.toHaveBeenCalled()
+        f.setNow(dueAt)
+      }
+      expect(await foreground.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1, reconciled: 1, needsReview: 0 })
       await f.entered.promise
       f.release.resolve(undefined)
       await f.waitForTerminal(original.runId)
@@ -295,6 +299,20 @@ test.each(['once', 'daily', 'weekly'] as const)(
       const reopened = await f.coordinator('integration-background-reopened', state)
       expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
       expect(f.start).toHaveBeenCalledTimes(2)
+
+      const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+      f.setNow(dueAt + period)
+      const next = await reopened.scheduler.tick()
+      if (repeat === 'once') {
+        expect(next).toMatchObject({ claimed: 0, dispatched: 0 })
+      } else {
+        expect(next).toMatchObject({ claimed: 1, accepted: 1 })
+        const [, following] = await f.claims()
+        expect(following.runId).not.toBe(original.runId)
+        await f.waitForTerminal(following.runId)
+        expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+      }
+      expect(f.stream).toHaveBeenCalledTimes(repeat === 'once' ? 1 : 2)
       expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
     } finally {
       prepare.resolve(undefined)
@@ -304,6 +322,77 @@ test.each(['once', 'daily', 'weekly'] as const)(
     }
   }, 10_000,
 )
+
+test.each([true, false])('a foreground preparation slower than every lease finishes once (provider available: %s)', async available => {
+  const f = await fixture()
+  try {
+    mockProviderAvailable = available
+    mockDefinitionRead = async () => { f.setNow(f.now() + 101); return mockDefinition }
+    const owner = await f.coordinator('long-preparation')
+    expect(await owner.scheduler.tick()).toMatchObject({ accepted: available ? 1 : 0, conflicts: 0, needsReview: 0 })
+    const [original] = await f.claims()
+    if (available) {
+      await f.entered.promise
+      f.release.resolve(undefined)
+      await f.waitForTerminal(original.runId)
+    }
+    expect(await owner.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(await f.claims()).toEqual([expect.objectContaining({ runId: original.runId,
+      state: available ? 'succeeded' : 'failed', reason: available ? null : 'preparation-failed' })])
+    expect(await owner.claims.readNextWakeAt({ now: f.now() })).toBeNull()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(available ? 1 : 0)
+  } finally { await f.dispose() }
+}, 10_000)
+
+test('a second owner taking the expired lease during preparation fences the late starter before Harness', async () => {
+  const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
+  mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
+  const first = await f.coordinator('slow-preparation')
+  const tick = first.scheduler.tick()
+  try {
+    await preparing.promise
+    const [original] = await f.claims()
+    f.setNow(dueAt + 101)
+    mockDefinitionRead = async () => mockDefinition
+    const second = await f.coordinator('replacement-preparation')
+    expect(await second.scheduler.tick()).toMatchObject({ claimed: 0, accepted: 1, needsReview: 0 })
+    await f.entered.promise
+    prepare.resolve(undefined)
+    expect(await tick).toMatchObject({ accepted: 0, conflicts: 1 })
+    expect(await f.claims()).toEqual([expect.objectContaining({ runId: original.runId, state: 'accepted' })])
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    expect(await second.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+  } finally {
+    prepare.resolve(undefined)
+    await tick
+    await f.dispose()
+  }
+}, 10_000)
+
+test.each([false, true])('a dispatch write error during final preparation surfaces without admitting Harness (committed: %s)', async committed => {
+  const f = await fixture(), error = new Error('Synthetic dispatch write error')
+  try {
+    const first = await f.coordinator('dispatch-write')
+    const compare = first.claims.compareAndSet
+    jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(async (...args) => {
+      if (committed) await compare(...args)
+      throw error
+    })
+    await expect(first.scheduler.tick()).rejects.toBe(error)
+    const [original] = await f.claims()
+    expect(original.state).toBe(committed ? 'dispatching' : 'claimed')
+    expect(await f.persistence().get(asAssistantRunId(original.runId))).toBeUndefined()
+    f.setNow(dueAt + 101)
+    const resumed = await f.coordinator('dispatch-write-recovery')
+    expect(await resumed.scheduler.tick()).toMatchObject({ accepted: committed ? 0 : 1, needsReview: committed ? 1 : 0 })
+    if (!committed) await f.entered.promise
+    expect(f.stream).toHaveBeenCalledTimes(committed ? 0 : 1)
+  } finally { await f.dispose() }
+}, 10_000)
 
 test('background loss of a real admission reply remains uncertain and never restores or replays its running Harness', async () => {
   const f = await fixture(), admitted = deferred<void>(), reply = deferred<void>()

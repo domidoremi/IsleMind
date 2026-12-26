@@ -70,8 +70,8 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
  * unsettled occurrence (including paused, approval-waiting and unknown runs).
  * CAS must reject stale/expired claims; dispatching additionally rechecks the
  * occurrence deadline and plan admission. A non-dispatching update releases the lease.
- * A valid dispatching claim may return to claimed only before launch is called
- * or after a matching, authoritative not-started receipt from the run adapter.
+ * A valid claimed lease can be released in place. A dispatching claim may
+ * return to claimed only before launch or on a matching not-started receipt.
  * An authoritative preparation-failed receipt settles only this occurrence;
  * it never retries the fixed run or treats an unknown launch error as absence.
  * Recovery may retire expired/unowned claimed work with revoked admission;
@@ -80,6 +80,11 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
 export interface AgentTaskSchedulerClaimsPort {
   claimUnsettled(options: AgentTaskSchedulerBatchOptions): Promise<readonly AgentTaskSchedulerClaim[]>
   claimDue(options: AgentTaskSchedulerBatchOptions): Promise<readonly AgentTaskSchedulerClaim[]>
+  /** Acquire a fresh revision only for this owner's unchanged, expired claimed
+   * occurrence. Never reclaim a dispatch or grant launch authority by itself. */
+  reclaimPrepared?(
+    expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
+  ): Promise<AgentTaskSchedulerClaim | undefined>
   compareAndSet(
     expected: AgentTaskSchedulerClaim,
     update: AgentTaskSchedulerClaimUpdate,
@@ -95,9 +100,13 @@ export interface AgentTaskSchedulerRunSnapshot {
 /** Observation and admission to the existing executor, not a second executor. */
 export interface AgentTaskSchedulerRunsPort {
   read(runId: string, options: { readonly signal?: AbortSignal }): Promise<AgentTaskSchedulerRunSnapshot | null>
+  /** Direct launchers cross the durable barrier before launch. An adapter with
+   * interruptible preparation must instead await beginDispatch exactly once
+   * after preparation and must not invoke Harness unless it returns true. */
+  readonly dispatchAfterPreparation?: true
   launch(
     input: Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenceId' | 'runId'>,
-    options: { readonly signal?: AbortSignal },
+    options: { readonly signal?: AbortSignal; readonly beginDispatch?: () => Promise<boolean> },
   ): Promise<
     | { readonly runId: string; readonly kind?: 'accepted' }
     /** Preparation was cancelled or deferred before the adapter invoked Harness start. */
@@ -160,31 +169,59 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
       const batchOptions = () => ({ ...operationOptions(), limit: batchSize })
 
       try {
-        async function dispatch(claim: AgentTaskSchedulerClaim, recovered = false): Promise<ReturnType<typeof blocked>> {
-          let stop = blocked(signal)
-          if (stop) return stop
-          const dispatching = await dependencies.claims.compareAndSet(
-            claim, { state: 'dispatching' }, operationOptions(),
-          )
-          stop = blocked(signal)
+        async function recordPreparation(claim: AgentTaskSchedulerClaim, update: AgentTaskSchedulerClaimUpdate,
+          options: AgentTaskSchedulerOperationOptions) {
+          const recorded = await dependencies.claims.compareAndSet(claim, update, options)
+          if (recorded || claim.state !== 'claimed' || !dependencies.runs.dispatchAfterPreparation || blocked(signal)) return recorded
+          // Preparation itself can be longer than every lease. Avoid repeating
+          // it forever, but never use an expired revision to authorize a run.
+          const fresh = await dependencies.claims.reclaimPrepared?.(claim, operationOptions())
+          if (!fresh || blocked(signal)) return undefined
+          return dependencies.claims.compareAndSet(fresh, update, operationOptions())
+        }
+
+        async function reserveDispatch(claim: AgentTaskSchedulerClaim) {
+          const dispatching = await recordPreparation(claim, { state: 'dispatching' }, operationOptions())
           if (!dispatching) {
             counts.conflicts += 1
-            return stop
+            return undefined
           }
           if (dispatching.runId !== claim.runId || dispatching.id !== claim.id
             || dispatching.planId !== claim.planId || dispatching.occurrenceId !== claim.occurrenceId
             || dispatching.state !== 'dispatching') {
             throw new Error('Scheduled task dispatch changed its fixed claim identity.')
           }
-          if (stop) {
-            // launch has not been called: with a still-valid CAS this is known
-            // undispatched work, not an uncertain external effect. Cleanup must
-            // not inherit cancellation, but still uses current-time lease CAS.
-            const restored = await dependencies.claims.compareAndSet(
-              dispatching, { state: 'claimed' }, { now: dependencies.clock.now() },
-            )
-            if (!restored) counts.conflicts += 1
-            return blocked(signal) ?? stop
+          return dispatching
+        }
+
+        async function releaseUnstarted(claim: AgentTaskSchedulerClaim) {
+          // Do not inherit cancellation. The original lease and revision still
+          // fence this cleanup, even when preparation outlived the lease.
+          const restored = await dependencies.claims.compareAndSet(
+            claim, { state: 'claimed' }, { now: dependencies.clock.now() },
+          )
+          if (!restored) counts.conflicts += 1
+        }
+
+        async function dispatch(claim: AgentTaskSchedulerClaim, recovered = false): Promise<ReturnType<typeof blocked>> {
+          let stop = blocked(signal)
+          if (stop) return stop
+          let reservation: ReturnType<typeof reserveDispatch> | undefined
+          async function beginDispatch() {
+            if (reservation || blocked(signal)) return false
+            reservation = reserveDispatch(claim)
+            return !!(await reservation) && !blocked(signal)
+          }
+          const deferred = dependencies.runs.dispatchAfterPreparation
+          if (!deferred) {
+            reservation = reserveDispatch(claim)
+            const reserved = await reservation
+            stop = blocked(signal)
+            if (!reserved) return stop
+            if (stop) {
+              await releaseUnstarted(reserved)
+              return blocked(signal) ?? stop
+            }
           }
 
           let acknowledgement: Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>> | undefined
@@ -192,26 +229,26 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           try {
             acknowledgement = await dependencies.runs.launch({
               id: claim.id, planId: claim.planId, occurrenceId: claim.occurrenceId, runId: claim.runId,
-            }, { signal })
+            }, deferred ? { signal, beginDispatch } : { signal })
           } catch {
             // Dispatch may have been accepted before the error. Persist unknown
             // status and reconcile this exact run later; never retry launch.
           }
+          // Observe the actual CAS even if the starter caught its rejection as
+          // a preparation error. A lost write reply is not a failed preparation.
+          const dispatching = await reservation
+          if (reservation && !dispatching) return blocked(signal)
+          const current = dispatching ?? claim
           if (acknowledgement?.kind === 'not-started' && acknowledgement.runId === claim.runId) {
-            // Only this explicit not-started receipt permits a later launch.
-            // Restore even after cancellation, but never bypass lease/revision CAS.
-            const restored = await dependencies.claims.compareAndSet(
-              dispatching, { state: 'claimed' }, { now: dependencies.clock.now() },
-            )
-            if (!restored) counts.conflicts += 1
+            await releaseUnstarted(current)
             return blocked(signal)
           }
           if (acknowledgement?.kind === 'preparation-failed' && acknowledgement.runId === claim.runId) {
             // The adapter observed that Harness was never invoked. Settle this
             // occurrence, including a transient preparation error, without
             // replaying it or blocking a later independent periodic occurrence.
-            const failed = await dependencies.claims.compareAndSet(
-              dispatching, { state: 'failed', reason: 'preparation-failed' }, { now: dependencies.clock.now() },
+            const failed = await recordPreparation(
+              current, { state: 'failed', reason: 'preparation-failed' }, { now: dependencies.clock.now() },
             )
             if (!failed) counts.conflicts += 1
             else if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
@@ -219,12 +256,12 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           }
           stop = blocked(signal)
           if (stop) return stop
-          const update: AgentTaskSchedulerClaimUpdate = !acknowledgement
+          const update: AgentTaskSchedulerClaimUpdate = !acknowledgement || !dispatching
             ? { state: 'needs-review', reason: 'launch-unconfirmed' }
             : acknowledgement.runId !== claim.runId
               ? { state: 'needs-review', reason: 'run-id-mismatch' }
               : { state: 'accepted' }
-          const recorded = await dependencies.claims.compareAndSet(dispatching, update, operationOptions())
+          const recorded = await dependencies.claims.compareAndSet(current, update, operationOptions())
           if (recorded) {
             if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
             if (update.state === 'accepted') counts.accepted += 1
