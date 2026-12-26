@@ -92,6 +92,23 @@ test('foreground changes during initialization update intent without creating an
   expect(f.driver.start.mock.calls).toEqual([[false]])
 })
 
+test.each(['initialization', 'first tick'])('visibility changes before driver creation cannot mask a %s failure', async stage => {
+  const f = fixture(), initialization = deferred<AgentTaskScheduleDriver>()
+  const failure = new Error('Synthetic startup failure')
+  f.createDriver.mockReturnValueOnce(initialization.promise)
+  const starting = f.lifecycle.start(true)
+  await f.lifecycle.setForeground(false)
+  await f.lifecycle.setForeground(true)
+  if (stage === 'initialization') initialization.reject(failure)
+  else {
+    f.driver.start.mockRejectedValueOnce(failure)
+    initialization.resolve(f.driver)
+  }
+  await expect(starting).rejects.toBe(failure)
+  expect(f.lifecycle.shouldRetryStart()).toBe(true)
+  expect(f.lifecycle.isActive()).toBe(false)
+})
+
 test.each(['async', 'sync'])('a %s initialization failure is fail-closed and only an explicit start retries', async (mode) => {
   const f = fixture(), error = new Error('synthetic initialization failed')
   if (mode === 'async') f.createDriver.mockRejectedValueOnce(error)

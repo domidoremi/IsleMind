@@ -42,6 +42,7 @@ export function createAgentTaskScheduleLifecycle(
   let resetFailed = false
   let foreground = false
   let generation = 0
+  let visibilityGeneration = 0
   let suspended = false
   const mutations = new Set<Promise<unknown>>()
 
@@ -74,12 +75,23 @@ export function createAgentTaskScheduleLifecycle(
     return pending
   }
 
+  // The driver can reuse a physical worker across background/return. Only the
+  // newest visibility request of this owner should report that worker's failure.
+  async function observeVisibility(owner: number, work: () => Promise<void>): Promise<void> {
+    const visibility = visibilityGeneration
+    try { await work() }
+    catch (error) {
+      if (owner === generation && visibility !== visibilityGeneration) return
+      throw error
+    }
+  }
+
   async function arm(owner: number): Promise<void> {
     if (!current(owner)) return
     try {
       const ready = await getDriver()
       if (!current(owner)) return
-      await ready.start(foreground)
+      await observeVisibility(owner, () => ready.start(foreground))
     } catch (error) {
       if (owner === generation) {
         status = 'start-failed'
@@ -109,9 +121,11 @@ export function createAgentTaskScheduleLifecycle(
     // A real return would normally make the mounted root retry start(). Keep
     // that intent behind the reset fence; only successful release may arm it.
     if (value && !foreground && status === 'start-failed' && (suspended || resetFailed)) status = 'active'
+    if (value !== foreground) visibilityGeneration += 1
     foreground = value
-    if (!state.isActive() || !driver) return Promise.resolve()
-    return driver.setForeground(value)
+    const ready = driver
+    if (!state.isActive() || !ready) return Promise.resolve()
+    return observeVisibility(generation, () => ready.setForeground(value))
   }
 
   function refresh(): Promise<void> {

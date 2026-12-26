@@ -406,6 +406,36 @@ test('run events sharing a worker across background return leave failure feedbac
   } finally { await f.close() }
 })
 
+test.each(['start', 'return'])('a foreground failure during an interrupted %s belongs only to the latest return', async origin => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  const failure = new Error('Synthetic latest foreground read failure')
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(false)
+    f.time.now = firstDueAt
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(f.runtime.observationRecovery.needed()) })
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const previous = origin === 'start' ? f.runtime.start(true) : f.runtime.setForeground(true)
+    await entered.promise
+    await f.runtime.setForeground(false)
+    f.provider.get.mockRejectedValueOnce(failure)
+    const returning = f.runtime.setForeground(true)
+    release.resolve()
+    const results = await Promise.allSettled([previous, returning])
+    expect(results).toEqual([{ status: 'fulfilled', value: undefined }, { status: 'rejected', reason: failure }])
+    expect(f.runtime.shouldRetryStart()).toBe(false)
+    expect(changes).toEqual([true])
+    expect(f.start).not.toHaveBeenCalled()
+    await f.emit(run('another-agent', 'running'), 'run.started')
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    expect(f.onError).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally { release.resolve(); await f.close() }
+})
+
 test('a missed foreground observation notifies the mounted page and cannot be retried behind the root', async () => {
   const f = fixture(), failure = new Error('Synthetic foreground schedule read failed')
   try {
