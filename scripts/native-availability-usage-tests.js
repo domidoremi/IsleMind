@@ -206,7 +206,8 @@ async function batchFixture() {
   let offset = 0
   const f = await readyFixture({ store, samplingStart: start => ({ ...start, uptimeMs: start.uptimeMs + offset }) })
   const options = {
-    status: { state: 'ready', runId: f.native.runId, package: f.native.packageName, hermes: true, dev: false },
+    status: { state: 'ready', runId: f.native.runId, package: f.native.packageName, mode: f.native.mode,
+      processStartUptimeMs: f.native.processStartUptimeMs, hermes: true, dev: false },
     startup: f.writes[0], expectedRecords: 101,
     record(event) { events.push(structuredClone(event)) },
     async command(name, args) {
@@ -258,10 +259,29 @@ test('Usage batch rejects a stale launch, non-offline package or invalid workloa
   assert.deepEqual(events, [])
 })
 
+for (const patch of [{ mode: 'bench' }, { processStartUptimeMs: 71 }]) {
+  test('Usage refuses a mismatched ' + Object.keys(patch)[0] + ' before writing a fixture', async () => {
+    const { options, commands, events } = await batchFixture()
+    await assert.rejects(collectUsageBatch({ ...options, status: { ...options.status, ...patch } }))
+    assert.deepEqual(commands, [])
+    assert.deepEqual(events, [])
+  })
+}
+
 for (const [reason, mutate] of [
   ['wrong fixture', result => { result.seededAt++ }],
   ['wrong sample', result => { result.sampleId = 'other' }],
   ['wrong process', result => { result.startupReference.pid++ }],
+  ['another sample presentation', result => { result.presented.commandId = 'old-2' }],
+  ['restarted attempt counter', result => { result.presented.commandId = result.sampleId + '-1' }],
+  ['different presentation clock', result => { result.presented.clock = 'hermes-performance-now' }],
+  ['changed process start with the same PID', result => { result.presented.processElapsedMs-- }],
+  ['recreated Activity between samples', result => { result.presented.activityElapsedMs = result.presented.uptimeMs - 123 }],
+  ['expired sampler', result => {
+    const end = result.androidObservation.start.atMs + 30000
+    Object.assign(result.presented, { uptimeMs: end, activityElapsedMs: end - 75, processElapsedMs: end - 70 })
+    result.androidObservation.end.atMs = end
+  }],
   ['overlapping intervals', result => { result.androidObservation.start.atMs = 81 }],
   ['missing memory', result => { result.androidObservation.memorySamples = [] }],
   ['changed sampler', result => { result.androidObservation.memorySampleIntervalMs++ }],
@@ -281,6 +301,18 @@ for (const [reason, mutate] of [
     assert.deepEqual(structuredClone(store.current), original)
   })
 }
+
+test('Usage requires the original startup Activity even on the first presentation', async () => {
+  const { store, original, options, commands } = await batchFixture()
+  await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
+    const receipt = await options.command(name, args)
+    if (name === 'usage-ui-observe') receipt.presented.activityElapsedMs = receipt.presented.uptimeMs - 81
+    return receipt
+  } }), /Activity/)
+  assert.equal(commands.length, 3)
+  assert.equal(commands.at(-1).name, 'usage-fixture-remove')
+  assert.deepEqual(structuredClone(store.current), original)
+})
 
 test('Usage rejects an incorrect fixed delay even on the first receipt and restores the fixture', async () => {
   const { store, original, options, commands } = await batchFixture()
