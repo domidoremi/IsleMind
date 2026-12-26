@@ -7,6 +7,7 @@ import { isWebClipboardWritePending, writeClipboardText } from '@/platform/nativ
 import { buildUsageRecordFilter, parseUsageRoute } from '@/presentation/features/settings/usageNavigation'
 import { useSettingsStore } from '@/store/settingsStore'
 import { UsageExecutionDetailScreen } from './UsageExecutionDetailScreen'
+import { notifyUsageStatisticsInvalidated } from '@/bootstrap/usageStatisticsInvalidation'
 
 const mockPush = jest.fn(), mockReplace = jest.fn(), mockBack = jest.fn(), mockToast = jest.fn()
 let mockHasBack = false, mockFocused = true
@@ -489,6 +490,40 @@ it('cancels superseded detail reads and ignores results arriving after a switch'
   await view.unmount()
   expect(loader.mock.calls[1][1]?.aborted).toBe(true)
   await act(() => pending.reject(new Error('Closed detail')))
+})
+
+it('hides a retained detail immediately after history clear and rejects its old copy handler', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const saved = detail()
+  const pending = deferred<UsageExecutionDetail | undefined>()
+  const loader = jest.fn().mockResolvedValueOnce(saved).mockReturnValueOnce(pending.promise)
+  const view = await render(<UsageExecutionDetailScreen reference={saved.reference} params={{}} loadDetail={loader} />)
+  await view.findByTestId('usage-execution-detail')
+  const staleCopy = summaryCopyHandler(view)
+  await act(() => { notifyUsageStatisticsInvalidated(); staleCopy() })
+  expect(view.queryByTestId('usage-execution-detail')).toBeNull()
+  expect(view.getByText('common.loading')).toBeTruthy()
+  await act(() => staleCopy())
+  expect(jest.mocked(Clipboard.setStringAsync)).not.toHaveBeenCalled()
+  await act(() => pending.resolve(undefined))
+  await waitFor(() => expect(view.getByText('usage.detailUnavailable')).toBeTruthy())
+  expect(loader).toHaveBeenCalledTimes(2)
+})
+
+it('cancels a covered detail read on clear and ignores late data after a failed reload', async () => {
+  const saved = detail()
+  const pending = deferred<UsageExecutionDetail>()
+  const loader = jest.fn().mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('Local read failed')).mockResolvedValueOnce(undefined)
+  const view = await render(<UsageExecutionDetailScreen reference={saved.reference} params={{}} loadDetail={loader} />)
+  mockFocused = false
+  const signal = loader.mock.calls[0][1]
+  await act(() => notifyUsageStatisticsInvalidated())
+  expect(signal.aborted).toBe(true)
+  await act(() => pending.resolve(saved))
+  expect(view.queryByTestId('usage-execution-detail')).toBeNull()
+  expect(view.getByText('usage.loadFailed')).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  expect(view.getByText('usage.detailUnavailable')).toBeTruthy()
 })
 
 it('keeps retry, missing records and truncated results explicit', async () => {

@@ -1,5 +1,5 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
 import { Platform, View, type GestureResponderEvent } from 'react-native'
 import { router, useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
@@ -9,14 +9,19 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { useSettingsLeave } from '@/components/settings/SettingsEditBoundary'
 import type { UsageStatisticsSnapshot } from '@/modules/diagnostics'
 import { usageDateTime, usageKnownCost, usageResultLabel } from '@/presentation/features/settings/usageExecutionPresentation'
+import {
+  getUsageStatisticsInvalidationRevision,
+  subscribeUsageStatisticsInvalidation,
+} from '@/bootstrap/usageStatisticsInvalidation'
 
 /** Local diagnostics only. Supplier balances are queried by the separate, explicit quota action. */
 export function ProviderLocalUsage({ providerId, active }: { providerId: string; active: boolean }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const leave = useSettingsLeave()
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [snapshot, setSnapshot] = useState<UsageStatisticsSnapshot>()
+  const [state, setState] = useState<'loading' | 'error' | { revision: number; providerId: string; snapshot: UsageStatisticsSnapshot }>('loading')
+  const usageHistoryRevision = useSyncExternalStore(subscribeUsageStatisticsInvalidation, getUsageStatisticsInvalidationRevision, getUsageStatisticsInvalidationRevision)
+  const snapshot = typeof state === 'object' && state.revision === usageHistoryRevision && state.providerId === providerId ? state.snapshot : undefined
   const [refresh, setRefresh] = useState(0)
   const titleRef = useRef<View>(null)
   useFocusEffect(useCallback(() => {
@@ -27,10 +32,10 @@ export function ProviderLocalUsage({ providerId, active }: { providerId: string;
       filter: { providerIds: [providerId], includeEstimated: true, startAt: Date.now() - 30 * 24 * 60 * 60 * 1000 },
       limit: 5,
     })).then(result => {
-      if (current) { setSnapshot(result); setState('ready') }
+      if (current) setState({ revision: usageHistoryRevision, providerId, snapshot: result })
     }, () => { if (current) setState('error') })
     return () => { current = false }
-  }, [providerId, active, refresh]))
+  }, [providerId, active, refresh, usageHistoryRevision]))
   function retry(event: GestureResponderEvent) {
     if (Platform.OS === 'web') {
       const trigger = event?.currentTarget as unknown as HTMLElement | undefined

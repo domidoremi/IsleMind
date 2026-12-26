@@ -638,6 +638,19 @@ it('requires a history clear confirmation, supports cancellation and shows a dis
   expect(screen.getByRole('button', { name: 'Clear usage' })).not.toBeDisabled()
 })
 
+it('retires a pending clear confirmation when another page clears that history', async () => {
+  const value = props()
+  const screen = await render(page({ ...value, historyRevision: 1 }))
+  await fireEvent.press(screen.getByRole('button', { name: 'Clear' }))
+  expect(screen.getByRole('button', { name: 'Clear usage' })).toBeTruthy()
+  await screen.rerender(page({ ...value, historyRevision: 2 }))
+  expect(screen.queryByRole('button', { name: 'Clear usage' })).toBeNull()
+  expect(value.onClear).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'Clear' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'Clear usage' }))
+  expect(value.onClear).toHaveBeenCalledTimes(1)
+})
+
 it('blocks Web usage export controls without implying an export started or blocking other actions', async () => {
   const value = props()
   const screen = await render(page({ ...value, exportDisabled: true }))

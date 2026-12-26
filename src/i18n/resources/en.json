@@ -5089,6 +5089,7 @@
     "exporting": "Exporting",
     "exportTitle": "Export usage",
     "exportCopied": "Usage copied",
+    "exportCancelledByClear": "Export cancelled because usage history was cleared.",
     "exportFailed": "Could not export usage",
     "clearTitle": "Clear usage history?",
     "clearDetail": "This removes stored request usage and cannot be undone.",

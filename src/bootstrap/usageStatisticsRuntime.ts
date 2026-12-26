@@ -25,6 +25,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import { getProviderEffectiveBaseUrl } from '@/types/providerBaseUrls'
 import { conversationPersistence } from '@/bootstrap/conversationPersistence'
 import { responseUsageReceipts } from './responseUsageReceipts'
+import { notifyUsageStatisticsInvalidated } from './usageStatisticsInvalidation'
 
 const usageRecordRepository = createSqliteUsageRecordRepository(createExpoSqliteDatabaseProvider())
 const durableUsageSnapshots = createSqliteUsagePortableSnapshotRepository(
@@ -252,12 +253,20 @@ export function deleteUsagePricingEntry(id: string, expectedRevision?: string): 
   return usageStatisticsService.deletePricingEntry(id, expectedRevision)
 }
 
-export async function clearUsageStatistics(): Promise<void> {
+let pendingUsageClear: Promise<void> | undefined
+
+export function clearUsageStatistics(): Promise<void> {
+  pendingUsageClear ??= performUsageClear().finally(() => { pendingUsageClear = undefined })
+  return pendingUsageClear
+}
+
+async function performUsageClear(): Promise<void> {
   await Promise.allSettled([...pendingUsageWrites])
   await usageStatisticsService.clear(LEGACY_CONVERSATION_USAGE_IMPORT)
   legacyImportGeneration += 1
   legacyImportPromise = Promise.resolve()
   responseUsageReceipts.clear()
+  notifyUsageStatisticsInvalidated()
 }
 
 async function waitForUsageRecords({ requireLegacyImport = false, signal }: {

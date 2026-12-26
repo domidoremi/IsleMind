@@ -20,6 +20,10 @@ import {
   loadUsageStatistics,
   saveUsagePricingEntry,
 } from '@/bootstrap/usageStatisticsRuntime'
+import {
+  getUsageStatisticsInvalidationRevision,
+  subscribeUsageStatisticsInvalidation,
+} from '@/bootstrap/usageStatisticsInvalidation'
 import { describeUserFacingError } from '@/core'
 import { useIsleDialog } from '@/components/ui/isle'
 import type {
@@ -87,12 +91,14 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const runtimeFilter = useMemo(() => buildUsageRecordFilter(filters), [filters])
   const filterKey = JSON.stringify(runtimeFilter)
   const queryKey = JSON.stringify([runtimeFilter, offset])
-  const [result, setResult] = useState<{ queryKey: string; filterKey: string; snapshot: UsageStatisticsSnapshot | null }>()
+  const [usageHistoryRevision, setUsageHistoryRevision] = useState(getUsageStatisticsInvalidationRevision)
+  const [result, setResult] = useState<{ queryKey: string; filterKey: string; snapshot: UsageStatisticsSnapshot | null; revision: number }>()
   const [loadError, setLoadError] = useState<{ queryKey: string; message: string }>()
   const errorMessage = loadError?.queryKey === queryKey ? loadError.message : undefined
-  const screenState = errorMessage !== undefined ? 'error' : result?.queryKey === queryKey ? 'ready' : 'loading'
-  const snapshot = result?.queryKey === queryKey ? result.snapshot : null
-  const filterSnapshot = result?.filterKey === filterKey ? result.snapshot : null
+  const currentResult = result?.revision === usageHistoryRevision ? result : undefined
+  const screenState = errorMessage !== undefined ? 'error' : currentResult?.queryKey === queryKey ? 'ready' : 'loading'
+  const snapshot = currentResult?.queryKey === queryKey ? currentResult.snapshot : null
+  const filterSnapshot = currentResult?.filterKey === filterKey ? currentResult.snapshot : null
   const requestTotal = snapshot?.requests.total
   const pastLastRequestPage = requestTotal !== undefined && offset > 0 && offset >= requestTotal
   const showMissingRequestPage = activeTab === 'requests' && pastLastRequestPage && requestTotal > 0
@@ -121,6 +127,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const exportLock = useRef(false)
   const clearLock = useRef(false)
+  const reloadAfterClear = useRef<Promise<void> | undefined>(undefined)
   const [savingPricingOverrideId, setSavingPricingOverrideId] = useState<string | 'new' | null>(null)
   const pendingPricingDeletes = useRef(new Set<string>())
   const [deletingPricingOverrideIds, setDeletingPricingOverrideIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -142,16 +149,17 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   useEffect(() => () => { loadSequence.current += 1; pricingLoadSequence.current += 1 }, [])
 
   const refresh = useCallback(async (manual = false) => {
+    const historyRevision = getUsageStatisticsInvalidationRevision()
     const sequence = loadSequence.current + 1
     loadSequence.current = sequence
     if (manual || result) setRefreshing(true)
     setLoadError(undefined)
     try {
       const nextSnapshot = await loadUsageStatistics({ filter: runtimeFilter, limit: REQUESTS_PER_PAGE, offset })
-      if (loadSequence.current !== sequence) return
-      setResult({ queryKey, filterKey, snapshot: nextSnapshot })
+      if (loadSequence.current !== sequence || getUsageStatisticsInvalidationRevision() !== historyRevision) return
+      setResult({ queryKey, filterKey, snapshot: nextSnapshot, revision: historyRevision })
     } catch (error) {
-      if (loadSequence.current !== sequence) return
+      if (loadSequence.current !== sequence || getUsageStatisticsInvalidationRevision() !== historyRevision) return
       setLoadError({ queryKey, message: describeUserFacingError(error, t, { headlineKey: 'usage.loadFailed' }) })
     } finally {
       if (loadSequence.current === sequence) setRefreshing(false)
@@ -179,6 +187,21 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   useEffect(() => {
     void refresh(false)
   }, [runtimeFilter, offset])
+
+  useLayoutEffect(() => {
+    // Each retained page reloads its own query once, including the page that cleared it.
+    function invalidate() {
+      const revision = getUsageStatisticsInvalidationRevision()
+      if (revision === usageHistoryRevision) return
+      setUsageHistoryRevision(revision)
+      setResult(undefined)
+      setRequestDetail(null)
+      reloadAfterClear.current = refreshCurrent.current?.usage(true)
+    }
+    const unsubscribe = subscribeUsageStatisticsInvalidation(invalidate)
+    invalidate()
+    return unsubscribe
+  }, [usageHistoryRevision])
 
   useEffect(() => { void refreshPricing() }, [refreshPricing])
 
@@ -368,7 +391,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   }), [t, showMissingRequestPage])
 
   function openRequestDetail(requestId: string) {
-    if (screenState !== 'ready') return
+    if (screenState !== 'ready' || usageHistoryRevision !== getUsageStatisticsInvalidationRevision()) return
     const request = snapshot?.requests.requests.find(item => `${item.reference.kind}:${item.reference.id}` === requestId)
     if (!request) return
     const navigation = usageRouteSnapshot(filters, activeTab, offset, runtimeFilter)
@@ -452,13 +475,18 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   }
 
   async function exportUsage(format: UsageExportFormat) {
-    if (exportLock.current || (Platform.OS === 'web' && isWebClipboardWritePending())) return
+    const historyCleared = () => usageHistoryRevision !== getUsageStatisticsInvalidationRevision()
+    if (exportLock.current || historyCleared() || (Platform.OS === 'web' && isWebClipboardWritePending())) return
+    const reportCancellation = () => dialog.toast({ title: t('usage.exportCancelledByClear'), tone: 'amber' })
     exportLock.current = true
     setExportingFormat(format)
     try {
       const payload = await exportUsageStatistics(runtimeFilter, format)
+      if (historyCleared()) return reportCancellation()
       const directory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory
-      if (Platform.OS === 'web' || !directory || !(await Sharing.isAvailableAsync())) {
+      const canShare = Platform.OS !== 'web' && directory && await Sharing.isAvailableAsync()
+      if (historyCleared()) return reportCancellation()
+      if (!canShare) {
         if (Platform.OS === 'web' && isWebClipboardWritePending()) return
         if (await writeClipboardText(payload) !== true) throw new Error(t('chat.clipboardUnavailable'))
         dialog.toast({ title: t('usage.exportCopied'), tone: 'mint' })
@@ -476,6 +504,10 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
         }
         throw error
       }
+      if (historyCleared()) {
+        await FileSystem.deleteAsync(uri, { idempotent: true })
+        return reportCancellation()
+      }
       await Sharing.shareAsync(uri, {
         mimeType: format === 'json' ? 'application/json' : 'text/csv',
         dialogTitle: t('usage.exportTitle'),
@@ -489,7 +521,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   }
 
   async function clearStatistics() {
-    if (clearLock.current) return
+    if (clearLock.current || usageHistoryRevision !== getUsageStatisticsInvalidationRevision()) return
     clearLock.current = true
     setClearing(true)
     try {
@@ -499,10 +531,8 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
         dialog.toast({ title: t('usage.clearFailed'), tone: 'danger', replaceKey: historyClearFeedbackKey, dedupeKey: historyClearFeedbackKey })
         return
       }
-      setResult(undefined)
-      setRequestDetail(null)
       dialog.toast({ title: t('usage.historyCleared'), tone: 'mint', replaceKey: historyClearFeedbackKey, dedupeKey: historyClearFeedbackKey })
-      await refreshCurrent.current?.usage(true)
+      await reloadAfterClear.current
     } finally {
       clearLock.current = false
       setClearing(false)
@@ -555,6 +585,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
           exportingFormat={exportingFormat}
           exportDisabled={Platform.OS === 'web' && clipboardWritePending}
           onClear={() => void clearStatistics()}
+          historyRevision={usageHistoryRevision}
           clearing={clearing}
           onRefresh={() => {
             setTitleRevision(value => value + 1)

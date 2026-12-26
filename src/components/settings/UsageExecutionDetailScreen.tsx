@@ -20,6 +20,10 @@ import { usageRouteIdentity, routeValue, parseUsageRoute, encodeUsageRouteSnapsh
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useSettingsLifetime } from './SettingsEditBoundary'
 import { UsageExecutionRequestCard } from './UsageExecutionRequestCard'
+import {
+  getUsageStatisticsInvalidationRevision,
+  subscribeUsageStatisticsInvalidation,
+} from '@/bootstrap/usageStatisticsInvalidation'
 
 type DetailState = { kind: 'loading' | 'missing' | 'error' }
   | { kind: 'ready'; detail: UsageExecutionDetail; timeline: ReturnType<typeof prepareUsageTimeline> }
@@ -35,12 +39,14 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   const lifetime = useSettingsLifetime()
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const summaryCopyPending = Platform.OS === 'web' && clipboardWritePending
-  const [state, setState] = useState<DetailState>({ kind: 'loading' })
+  const [loaded, setLoaded] = useState<{ revision: number; state: DetailState }>()
+  const usageHistoryRevision = useSyncExternalStore(subscribeUsageStatisticsInvalidation, getUsageStatisticsInvalidationRevision, getUsageStatisticsInvalidationRevision)
   const [reload, setReload] = useState(0)
   const titleRef = useRef<View>(null)
   const returningTo = useRef<{ trigger?: HTMLElement } | undefined>(undefined)
 
   function openDestination(href: Href, event: GestureResponderEvent) {
+    if (getUsageStatisticsInvalidationRevision() !== usageHistoryRevision) return
     if (Platform.OS === 'web') {
       const press = (event?.nativeEvent ?? event) as unknown as Event | undefined
       const keyboard = press?.type === 'keyup' || (press?.type === 'click' && (press as MouseEvent).detail === 0)
@@ -99,6 +105,7 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
     return () => subscription.remove()
   }, [back]))
   useEffect(() => {
+    const setState = (state: DetailState) => setLoaded({ revision: usageHistoryRevision, state })
     if (!reference) { setState({ kind: 'missing' }); return }
     const controller = new AbortController()
     const { signal } = controller
@@ -106,9 +113,12 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
     void loadDetail(reference, signal).then(detail => {
       if (signal.aborted) return
       setState(detail ? { kind: 'ready', detail, timeline: prepareUsageTimeline(detail) } : { kind: 'missing' })
-    }, () => { if (!signal.aborted) setState({ kind: 'error' }) })
+    }, () => {
+      if (!signal.aborted) setState({ kind: 'error' })
+    })
     return () => controller.abort()
-  }, [reference?.kind, reference?.id, reload, loadDetail])
+  }, [reference?.kind, reference?.id, reload, loadDetail, usageHistoryRevision])
+  const state: DetailState = loaded?.revision === usageHistoryRevision ? loaded.state : { kind: 'loading' }
   const title = t(reference?.kind === 'response' ? 'usage.responseDetail' : 'usage.requestDetail')
   const typography = colors.design!.semantic.typography
   return <ThemeDetailFrame kind="usage" title={title} titleRef={titleRef} onBack={back} backLabel={t('common.back')}>
@@ -135,10 +145,14 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
           <View style={styles.actions}>
             <IsleButton label={t('usage.copyRedactedSummary')} disabled={summaryCopyPending} busy={summaryCopyPending} onPress={() => {
               const signal = lifetime.current?.signal
-              if (!signal || signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
+              const historyRevision = usageHistoryRevision
+              if (!signal || signal.aborted || getUsageStatisticsInvalidationRevision() !== historyRevision || (Platform.OS === 'web' && isWebClipboardWritePending())) return
               void writeClipboardText(redactedUsageExecutionSummary(state.detail, t, i18n.language)).then(ok => {
+                if (getUsageStatisticsInvalidationRevision() !== historyRevision) return
                 dialog.toast({ title: t(ok ? 'common.copied' : 'chat.clipboardUnavailable'), tone: ok ? 'mint' : 'danger' })
-              }).catch(() => dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'danger' }))
+              }).catch(() => {
+                if (getUsageStatisticsInvalidationRevision() === historyRevision) dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'danger' })
+              })
             }} />
           </View>
           </WorkspaceSurface>

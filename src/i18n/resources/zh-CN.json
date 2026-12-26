@@ -5070,6 +5070,7 @@
     "exporting": "正在导出",
     "exportTitle": "导出使用统计",
     "exportCopied": "使用统计已复制",
+    "exportCancelledByClear": "使用记录已清除，导出已取消。",
     "exportFailed": "使用统计导出失败",
     "clearTitle": "清除使用记录？",
     "clearDetail": "这会删除已保存的请求用量，且无法撤销。",

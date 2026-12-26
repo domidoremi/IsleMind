@@ -5053,6 +5053,7 @@
     "exporting": "エクスポート中",
     "exportTitle": "使用統計をエクスポート",
     "exportCopied": "使用統計をコピーしました",
+    "exportCancelledByClear": "使用履歴が消去されたため、エクスポートをキャンセルしました。",
     "exportFailed": "使用統計をエクスポートできませんでした",
     "clearTitle": "使用履歴を消去しますか？",
     "clearDetail": "保存されたリクエスト使用量を削除します。この操作は元に戻せません。",

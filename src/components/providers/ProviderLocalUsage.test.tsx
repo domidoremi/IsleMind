@@ -2,6 +2,7 @@ import { act, fireEvent, render, waitFor, within } from '@testing-library/react-
 import { useImperativeHandle } from 'react'
 import { Platform, type View, type ViewProps } from 'react-native'
 import { router } from 'expo-router'
+import { notifyUsageStatisticsInvalidated } from '@/bootstrap/usageStatisticsInvalidation'
 import type { UsageRecordPageRequest, UsageStatisticsSnapshot } from '@/modules/diagnostics'
 import { summarizeUsageRecords } from '@/modules/diagnostics/application/usageSummary'
 import { ProviderLocalUsage } from './ProviderLocalUsage'
@@ -32,6 +33,21 @@ const empty: UsageStatisticsSnapshot = { summary: summarizeUsageRecords([]), tre
   records: { records: [], hasMore: false, total: 0 }, requests: { requests: [], hasMore: false, total: 0 } }
 beforeEach(() => { jest.clearAllMocks(); mockLoad.mockReset(); mockFocus = undefined })
 afterEach(() => jest.restoreAllMocks())
+
+it('refreshes local usage after clearing only while the panel is active', async () => {
+  mockLoad.mockResolvedValueOnce(empty).mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce(empty)
+  const view = await render(<ProviderLocalUsage providerId="connection" active />)
+  await view.findByText('usage.emptyTitle')
+  await act(() => notifyUsageStatisticsInvalidated())
+  expect(await view.findByText('usage.loadFailed')).toBeTruthy()
+  expect(view.queryByText('usage.emptyTitle')).toBeNull()
+  await view.rerender(<ProviderLocalUsage providerId="connection" active={false} />)
+  await act(() => notifyUsageStatisticsInvalidated())
+  expect(mockLoad).toHaveBeenCalledTimes(2)
+  await view.rerender(<ProviderLocalUsage providerId="connection" active />)
+  expect(await view.findByText('usage.emptyTitle')).toBeTruthy()
+  expect(mockLoad).toHaveBeenCalledTimes(3)
+})
 
 it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001])('shows a usable local usage date for stored timestamp %s while retaining the exact request', async time => {
   const saved: UsageStatisticsSnapshot = { ...empty, requests: { total: 1, hasMore: false, requests: [{
