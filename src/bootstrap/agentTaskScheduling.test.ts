@@ -274,6 +274,57 @@ test('filters stream fragments, provider events, ordinary Chat and child runs bu
   } finally { await f.close() }
 })
 
+test.each(['once', 'daily', 'weekly'] as const)('%s interrupted success stays stale after a failed startup read until root recovery', async repeat => {
+  const f = fixture(), failure = new Error('Synthetic run lookup failed on restart')
+  try {
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.runtime.refresh()
+    const [first] = await f.rows()
+    expect(first.state).toBe('running')
+    f.runtime.stop()
+    // Harness committed the terminal result, but the owner never received it.
+    f.runs.set(first.runId, run(first.runId, 'succeeded'))
+    f.time.now += 8 * 86_400_000
+    const next = f.owner(), changes: boolean[] = []
+    const recovery = next.observationRecovery
+    const unsubscribe = next.subscribe(() => { changes.push(recovery.needed()) })
+    f.get.mockClear().mockRejectedValueOnce(failure)
+    await expect(next.start(true)).rejects.toBe(failure)
+    await flush()
+    expect(changes).toEqual([true])
+    expect(f.onError).not.toHaveBeenCalled()
+    await recovery.retry()
+    const [current] = await next.listLatestOccurrences({ planIds: [plan.id] })
+    expect(current.claim).toMatchObject({ runId: first.runId, state: 'running' })
+    expect(recovery.needed()).toBe(true)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.get).toHaveBeenCalledTimes(1)
+    expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
+
+    // Returning before lease expiry can re-arm the driver without obtaining
+    // a fresh run observation. The row must not look current during that gap.
+    await next.start(true)
+    await flush()
+    expect(changes).toEqual([true, false])
+    expect(await next.listLatestOccurrences({ planIds: [plan.id] })).toMatchObject([
+      { observationPending: true, claim: { runId: first.runId, state: 'running' } },
+    ])
+    expect(f.get).toHaveBeenCalledTimes(1)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    await f.wake()
+    expect((await next.listLatestOccurrences({ planIds: [plan.id] }))[0].observationPending).toBeUndefined()
+    const rows = await f.rows()
+    expect(rows[0]).toMatchObject({ runId: first.runId, state: 'succeeded' })
+    expect(rows).toHaveLength(repeat === 'once' ? 1 : 2)
+    if (repeat !== 'once') expect(rows[1].runId).not.toBe(first.runId)
+    await next.refresh()
+    expect(f.start).toHaveBeenCalledTimes(rows.length)
+    unsubscribe()
+  } finally { await f.close() }
+})
+
 test('a missed foreground observation notifies the mounted page and cannot be retried behind the root', async () => {
   const f = fixture(), failure = new Error('Synthetic foreground schedule read failed')
   try {

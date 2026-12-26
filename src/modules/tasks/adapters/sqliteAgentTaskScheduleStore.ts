@@ -321,8 +321,12 @@ export function createSqliteAgentTaskScheduleStore(
       const latest = new Map<string, AgentTaskScheduleLatestOccurrence>()
       for (const raw of rows) {
         const current = latest.get(raw.planId)
-        if (!current) latest.set(raw.planId, snapshot(parseRow(raw)))
-        else if (!terminalStates.has(current.claim.state) && raw.planRevision === current.occurrence.planRevision) {
+        if (!current) {
+          const row = parseRow(raw), result = snapshot(row)
+          // Expiry permits another owner to reconcile; it is not itself a result.
+          latest.set(row.planId, row.leaseOwner !== null && !terminalStates.has(row.state)
+            ? { ...result, observationPending: true } : result)
+        } else if (!terminalStates.has(current.claim.state) && raw.planRevision === current.occurrence.planRevision) {
           latest.set(raw.planId, { ...current, previousResult: snapshot(parseRow(raw)) })
         }
       }

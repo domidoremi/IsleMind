@@ -112,7 +112,9 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     },
     list: plans.list,
     observationRecovery: {
-      needed: lifecycle.hasFailedObservation,
+      // A successful page read cannot prove that the initial run reconciliation
+      // succeeded. Only the root may restart a failed owner on foreground return.
+      needed: () => lifecycle.shouldRetryStart() || lifecycle.hasFailedObservation(),
       async retry() {
         // The mounted root still owns admission. Never create a driver here or
         // turn routine page reads into scheduling events.
@@ -130,9 +132,13 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    start(foreground: boolean) {
+    async start(foreground: boolean) {
       unsubscribe ??= dependencies.tasks.subscribe(observeRun)
-      return lifecycle.start(foreground)
+      try { await lifecycle.start(foreground) }
+      catch (error) {
+        if (lifecycle.shouldRetryStart()) publish()
+        throw error // The root reports the startup failure once.
+      }
     },
     shouldRetryStart: lifecycle.shouldRetryStart,
     hasFailedReset: lifecycle.hasFailedReset,

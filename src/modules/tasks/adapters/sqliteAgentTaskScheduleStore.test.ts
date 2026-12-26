@@ -545,6 +545,9 @@ for (const state of ['claimed', 'dispatching', 'accepted', 'running', 'paused', 
       const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
       await f.database.run('UPDATE agent_task_schedule_claims SET state = ? WHERE id = ?', [state, claim.id])
       const before = await f.rows()
+      const [latest] = await store.listLatestOccurrences({ planIds: [claim.planId] })
+      expect(latest.observationPending).toBe(true)
+      expect(latest).not.toHaveProperty('leaseOwner')
       expect(await store.readNextWakeAt({ now: 1_000 })).toBe(1_100)
       expect(await store.readNextWakeAt({ now: 1_200 })).toBe(1_200)
       expect(await f.rows()).toEqual(before)
@@ -563,6 +566,8 @@ for (const state of ['dispatching', 'accepted', 'running', 'paused', 'awaiting-c
       await f.database.run('UPDATE agent_task_schedule_claims SET state = ?, leaseOwner = ?, leaseExpiresAt = ? WHERE id = ?',
         [state, terminal ? 'dispatcher-a' : null, terminal ? 1_100 : null, claim.id])
       const before = await f.rows()
+      const [latest] = await store.listLatestOccurrences({ planIds: [claim.planId] })
+      expect(latest.observationPending).toBeUndefined()
       expect(await store.readNextWakeAt({ now: 1_000 })).toBeNull()
       expect(await store.readNextWakeAt({ now: 1_200 })).toBeNull()
       expect(await f.rows()).toEqual(before)

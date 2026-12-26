@@ -204,6 +204,29 @@ it.each([
   if (reason) expect(view.getByText(`agentSchedules.reason.${reason}`)).toBeTruthy()
 })
 
+it('distinguishes readable stale results from a failed list read while startup recovery belongs to the root', async () => {
+  const fx = fixture([plan()], [snapshot(plan(), { state: 'running' })])
+  const recovery = fx.mocks.observationRecovery
+  recovery.needed.mockReturnValue(true)
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={() => {}} />)
+  await view.findByText('agentSchedules.stale')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(fx.mocks.listLatestOccurrences).toHaveBeenCalledTimes(2)
+  expect(view.getByText('agentTasks.status.running')).toBeTruthy()
+  expect(view.getByText('agentSchedules.stale')).toBeTruthy()
+  expect(view.queryByText('agentSchedules.loadFailed')).toBeNull()
+  fx.replace([plan()], [{ ...snapshot(plan(), { state: 'running' }), observationPending: true }])
+  recovery.needed.mockReturnValue(false)
+  await act(async () => fx.emit())
+  expect(view.getByText('agentSchedules.stale')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(recovery.retry).toHaveBeenCalledTimes(1)
+  fx.replace([plan()], [snapshot(plan(), { state: 'succeeded' })])
+  await act(async () => fx.emit())
+  await view.findByText('agentTasks.status.succeeded')
+  expect(view.queryByText('agentSchedules.stale')).toBeNull()
+})
+
 it('keeps failed observations stale across reads until explicit refresh reconciles the same run', async () => {
   const fx = fixture(), open = jest.fn(), applying = deferred<void>()
   const recovery = fx.mocks.observationRecovery

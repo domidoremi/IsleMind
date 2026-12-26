@@ -36,6 +36,9 @@ export interface AgentTaskScheduleOccurrenceSnapshot {
 }
 
 export interface AgentTaskScheduleLatestOccurrence extends AgentTaskScheduleOccurrenceSnapshot {
+  /** The last observation is still reserved for dispatch or reconciliation.
+   * A successful list read does not confirm the current Harness state. */
+  readonly observationPending?: true
   /** While unsettled, retain the preceding result from this revision, even if
    * preparation failed before the Harness created a run. Never a history chain. */
   readonly previousResult?: AgentTaskScheduleOccurrenceSnapshot
