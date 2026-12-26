@@ -90,6 +90,8 @@ test.each([
   ['journal from another run', (_, rows) => { rows[1].journal[2].runId = runIds[0] }],
   ['duplicate sequence', (_, rows) => { rows[0].journal[1].sequence = 1 }],
   ['wrong event', (_, rows) => { rows[1].journal[3].type = 'run.paused' }],
+  ['wrong cancellation output length', (_, rows) => { rows[1].journal.at(-1).data.outputLength = 0 }],
+  ['missing cancellation event count', (_, rows) => { delete rows[1].journal.at(-1).data.streamEventCount }],
 ])('pre-kill evidence rejects %s', (_, mutate) => {
   const ack = copy(baseline), rows = copy(before)
   mutate(ack, rows)
@@ -103,6 +105,8 @@ test.each([
   ['changed checkpoint', rows => { rows[0].run.checkpoint.streamEventCount++ }],
   ['changed cancellation', rows => { rows[1].run.completedAt++ }],
   ['wrong interruption', rows => { rows[0].journal.at(-1).data.recovery = 'other' }],
+  ['wrong interrupted output length', rows => { rows[0].journal.at(-1).data.outputLength = 0 }],
+  ['missing interrupted event count', rows => { delete rows[0].journal.at(-1).data.streamEventCount }],
   ['wrong final sequence', rows => { rows[0].run.journalSequence++ }],
 ])('first restart rejects %s', (_, mutate) => {
   const rows = copy(after)

@@ -343,6 +343,10 @@ describe('background process interruption', () => {
     ['rewritten journal', e => { e.after.runs[0].journal[2].occurredAt++ }],
     ['duplicate terminal event', e => { e.after.runs[0].journal.push(e.after.runs[0].journal.at(-1)) }],
     ['unrelated failure', e => { delete e.after.runs[0].journal.at(-1).data.recovery }],
+    ['code point count instead of checkpoint output length', e => {
+      e.after.runs[0].journal.at(-1).data.outputLength = Array.from(e.start.run.checkpoint.outputText).length
+    }],
+    ['lost stream events in terminal journal', e => { e.after.runs[0].journal.at(-1).data.streamEventCount-- }],
     ['success with interrupted failure', e => { e.after.runs[0].run.status = 'succeeded' }],
     ['spurious result', e => { e.after.runs[0].run.result = { outputText: 'done' } }],
     ['uncleared segments', e => { e.after.segments = e.before.segments }],

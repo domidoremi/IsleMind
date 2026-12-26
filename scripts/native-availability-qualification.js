@@ -198,6 +198,13 @@ function assertQualificationLifecycleSeed(runId, seed) {
   }, 'Missing or stale continuation for this launch')
 }
 
+function assertTerminalCheckpoint(terminal, checkpoint) {
+  // Both Harness terminal writers use JS string length (UTF-16 units),
+  // including when recovery reads a checkpoint assembled from segments.
+  assert.equal(terminal.data?.outputLength, checkpoint.outputText.length, 'Terminal output length differs from the acknowledged checkpoint')
+  assert.equal(terminal.data?.streamEventCount, checkpoint.streamEventCount, 'Terminal stream count differs from the acknowledged checkpoint')
+}
+
 // These two isolated activities emit one text delta and never call a provider.
 // Only the second is cancelled; the first must still be in flight at death.
 function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text }, rows) {
@@ -224,6 +231,7 @@ function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text
     }
     assert.equal(journal[2].data.eventType, 'text-delta')
     assert.equal(journal[2].data.text, text)
+    if (index === 1) assertTerminalCheckpoint(journal.at(-1), start.checkpoint)
   }
   assert.equal(cancelled.status, 'cancelled')
   assert(Number.isSafeInteger(cancelled.cancellationRequestedAt) && Number.isSafeInteger(cancelled.completedAt))
@@ -243,6 +251,7 @@ function assertInterruptedActivityRecovery(previous, { run, journal }) {
   assert.equal(terminal.sequence, journal.length)
   assert.equal(terminal.type, 'run.failed')
   assert.equal(terminal.data?.recovery, 'interrupted_after_restart')
+  assertTerminalCheckpoint(terminal, previous.run.checkpoint)
   assert.equal(run.failure?.code, 'interrupted')
   assert(Number.isSafeInteger(run.completedAt))
   assert.deepEqual(run, { ...previous.run, status: 'failed', completedAt: run.completedAt,
