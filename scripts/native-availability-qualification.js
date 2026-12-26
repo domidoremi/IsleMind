@@ -211,6 +211,8 @@ function assertQualificationLifecycleRead(startup, value) {
   assert.equal(value.lifecycle.at(-1).state, 'active', 'Lifecycle read requires the foreground app')
 }
 
+const lifecycleConversationId = 'local-qualification-conversation'
+
 function assertQualificationLifecycleSeed(runId, seed) {
   assert(typeof runId === 'string' && runId.trim() && runId !== 'manual', 'Missing qualification launch ID')
   assert.deepEqual(seed?.compact, {
@@ -220,7 +222,7 @@ function assertQualificationLifecycleSeed(runId, seed) {
   // Compute the expected payload here, independently of the device's write acknowledgement.
   const text = runId + '\n' + 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8)
   const { conversation, document } = seed
-  assert(conversation?.id === 'local-qualification-conversation' && Array.isArray(conversation.messages)
+  assert(conversation?.id === lifecycleConversationId && Array.isArray(conversation.messages)
     && conversation.messages.length === 1, 'Missing qualification conversation')
   const [message] = conversation.messages
   assert(message?.id === 'local-qualification-message' && message.role === 'assistant'
@@ -359,6 +361,12 @@ function assertQualificationLifecycleBaseline({ runIds, started, cancelled, text
     assert.deepEqual(run.checkpoint, start.checkpoint)
     assert.equal(run.journalSequence, journal.length)
     assert.deepEqual(journal.map(entry => entry.type), index === 0 ? prefix : [...prefix, 'run.cancellation-requested', 'run.cancelled'])
+    // Both activities emit the same text. Check each binding against its original input.
+    for (const binding of [start, run, journal[0].data]) {
+      assert.equal(binding?.conversationId, lifecycleConversationId, 'Activity belongs to another conversation')
+      assert.equal(binding?.responseMessageId, `${id}-message`, 'Activity belongs to another reply')
+      assert.equal(binding?.contextSnapshotId, `${id}-context`, 'Activity belongs to another context')
+    }
     for (const [position, entry] of journal.entries()) {
       assert.equal(entry.runId, id)
       assert.equal(entry.sequence, position + 1)

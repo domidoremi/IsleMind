@@ -131,6 +131,16 @@ test('the isolated Harness preserves cancellation and appends only one interrupt
 
 test.each([
   ['wrong start identity', (ack) => { ack.started[1].id = runIds[0] }],
+  ['start bound to the other context', ack => { ack.started[1].contextSnapshotId = ack.started[0].contextSnapshotId }],
+  ['cancellation bound to the other reply', (ack, rows) => {
+    ack.cancelled.responseMessageId = rows[1].run.responseMessageId = ack.started[0].responseMessageId
+  }],
+  ['creation logged against the other reply', (_, rows) => {
+    rows[0].journal[0].data.responseMessageId = rows[1].run.responseMessageId
+  }],
+  ['consistently wrong conversation', (ack, rows) => {
+    ack.started[0].conversationId = rows[0].run.conversationId = rows[0].journal[0].data.conversationId = 'another-chat'
+  }],
   ['wrong checkpoint', (ack) => { ack.text += 'lost' }],
   ['missing cancellation acknowledgement', (ack) => { ack.cancelled = ack.started[1] }],
   ['cancellation not committed until restart', (ack, rows) => {
