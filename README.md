@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.396.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.397.md)
 
 ### What’s new in the source
 
+- Refreshing search results or scrolling through history no longer discards an unsaved conversation title. If saving fails, you can keep editing and retry.
+- If the task scheduler fails to start, you can now refresh manually to retry while the app is in the foreground.
 - If a document won’t open, you can still read and copy its recovered draft or save it as a new document. You can retry a failed save without overwriting the original or a newer draft in another window.
 - If a batch of scheduled tasks is interrupted, tasks that haven’t started can resume sooner without relaunching tasks that are running or awaiting confirmation.
 - Selective restore no longer resets your theme, font size or language when the backup contains only Agent profiles or no settings. Older backups without a language source also keep your choice of whether to follow the system language.
-- If the clock moves back just before a scheduled task starts, the task waits until its original due time without an extra delay.
-- Approving a character memory now checks it against the latest saved memories. Duplicates and conflicts stay pending with a label, and you can still approve other changes in the set.
 
 ## Documentation
 
