@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
   assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
-  assertQualificationLifecycleRecovery, assertQualificationAppStateTransition } = require('./native-availability-qualification')
+  assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
 const profile = qualificationProfile(cli.includes('--network'))
@@ -459,9 +459,10 @@ async function lifecycleQualification() {
     // Force-stop dispatches process death without an application SQLite close.
     // am kill is advisory and may leave the process alive on an OEM build.
     record('background-process-kill', shell(`am force-stop ${pkg}`))
-    await until(() => !shell(`pidof ${pkg} || true`), 'qualification process death')
-    await launchApp('after-kill-startup')
-    assert.notEqual(shell(`pidof ${pkg}`), beforePid)
+    await until(() => readAndroidPids(shell, pkg).length === 0, 'qualification process death')
+    const restarted = await launchApp('after-kill-startup')
+    assert.notEqual(restarted.pid, startup.pid, 'The original process survived the requested stop')
+    assert.deepEqual(readAndroidPids(shell, pkg), [String(restarted.pid)], 'Restarted app PID changed')
     const recovered = record('after-kill-recovery', await command('lifecycle-inspect', input))
     assertData(seed, recovered)
     assertQualificationLifecycleRecovery(foreground.runs, recovered.runs)

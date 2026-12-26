@@ -105,6 +105,18 @@ function instrumentQualificationStartupRoot(source) {
   ].join(newline))
 }
 
+// A remote no-match is different from an ADB failure. Keep the remote exit
+// status in the reply and reject diagnostics instead of certifying process death.
+function readAndroidPids(shell, pkg) {
+  const reply = shell(`pidof ${pkg} 2>&1; echo status=$?`).trim()
+  if (reply === 'status=1') return []
+  const match = /^([1-9]\d*(?:[ \t]+[1-9]\d*)*)[ \t]*\r*\nstatus=0$/.exec(reply)
+  assert(match, 'Invalid Android pidof response')
+  const pids = match[1].split(/\s+/)
+  assert(pids.every(pid => Number.isSafeInteger(Number(pid))), 'Invalid Android PID')
+  return pids
+}
+
 function assertQualificationStartupReady(value) {
   assert(value?.startupPhase === 'root-navigation-presented' && value.bootstrapReady === true && value.fontsReady === true,
     'Startup needs a committed fonts-ready navigation root, not bootstrap completion alone')
@@ -324,7 +336,7 @@ function validateQualificationProbe(receipt) {
 }
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
-  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
+  instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady, readAndroidPids,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
