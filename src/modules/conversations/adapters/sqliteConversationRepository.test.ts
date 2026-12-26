@@ -41,6 +41,28 @@ it.each([8_640_000_000_000_001, -8_640_000_000_000_001, 0, 8_640_000_000_000_000
   },
 )
 
+it.each(['save', 'replaceAll'] as const)('omits live files from both normalized and deferred legacy rows on %s', async method => {
+  const { native, repository, provider } = referenceDatabase()
+  try {
+    native.exec(`CREATE TABLE conversation_records (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+      providerId TEXT NOT NULL, model TEXT NOT NULL, updatedAt INTEGER NOT NULL, payloadJson TEXT NOT NULL);`)
+    native.query('INSERT INTO conversation_records VALUES (?, ?, ?, ?, ?, ?)').run('legacy', 'Legacy', 'p', 'm', 1, '{unresolved')
+    const record = referenceRecord('new-chat')
+    const file = { id: 'pdf', type: 'pdf' as const, name: 'Note.pdf', uri: 'file:///fixture/Note.pdf', base64: 'YWJj', mimeType: 'application/pdf', size: 3 }
+    record.messages[0].attachments = [file]
+    const original = JSON.stringify(record)
+    if (method === 'save') await repository.save(record)
+    else await repository.replaceAll([record])
+    const expected = [{ ...file, uri: '', base64: undefined }]
+    const mirror = native.query('SELECT payloadJson FROM conversation_records WHERE id = ?').get(record.id)
+    const row = native.query('SELECT messageJson FROM conversation_message_records WHERE conversationId = ?').get(record.id)
+    expect(JSON.parse(row.messageJson).attachments).toEqual(expected)
+    expect(JSON.parse(mirror.payloadJson).messages[0].attachments).toEqual(expected)
+    expect((await createSqliteConversationRepository(provider).loadRecord(record.id))?.messages[0].attachments).toEqual(expected)
+    expect(JSON.stringify(record)).toBe(original)
+  } finally { native.close() }
+})
+
 it('keeps document snapshot text through real SQLite reads and rejects uncaptured handles and invalid snapshots', async () => {
   const { native, repository } = referenceDatabase()
   try {

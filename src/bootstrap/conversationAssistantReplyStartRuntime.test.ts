@@ -1,6 +1,6 @@
-import type { BoundConversation } from '@/types/chatContracts'
+import type { Attachment, BoundConversation } from '@/types/chatContracts'
 import type { useChatStore } from '@/store/chatStore'
-import { loadProviderAdmissionStoreFixture } from './testing/providerAdmissionStoreFixture'
+import { loadProviderAdmissionStoreFixture, type ProviderAdmissionStoreFixture } from './testing/providerAdmissionStoreFixture'
 
 jest.mock('./applicationAssistantRuntime', () => ({ applicationAssistantRuntime: {} }))
 
@@ -16,16 +16,41 @@ const chat: BoundConversation = {
 
 type ChatStore = ReturnType<typeof useChatStore.getState>
 
-async function stopDuringAdmission(options: {
-  outcome: 'cancelled' | 'ready'
-  beforeRetry?: (store: ChatStore) => Promise<void>
-  afterStop?: (store: ChatStore, retryId: string) => void | Promise<void>
-}) {
+async function withStoredChat<Result>(
+  run: (store: ChatStore, fixture: ProviderAdmissionStoreFixture) => Promise<Result>,
+  attachments?: Attachment[],
+) {
   const fixture = await loadProviderAdmissionStoreFixture()
   const { useChatStore } = require('@/store/chatStore') as typeof import('@/store/chatStore')
   const persistence = require('@/presentation/features/conversations/conversationStorePersistenceCommand') as
     typeof import('@/presentation/features/conversations/conversationStorePersistenceCommand')
   const { conversationStorePersistence } = require('./conversationStorePersistence') as typeof import('./conversationStorePersistence')
+  persistence.bindConversationStorePersistence(conversationStorePersistence)
+  try {
+    await conversationStorePersistence.saveRecord(chat)
+    const current = attachments ? { ...chat, messages: chat.messages.map(message =>
+      message.id === 'question' ? { ...message, attachments } : message) } : chat
+    useChatStore.setState({ conversations: [current], currentId: chat.id })
+    return await run(useChatStore.getState(), fixture)
+  } finally {
+    persistence.releaseConversationStorePersistence(conversationStorePersistence)
+    await fixture.close()
+  }
+}
+
+type AdmissionOptions = {
+  outcome: 'cancelled' | 'ready'
+  beforeRetry?: (store: ChatStore) => Promise<void>
+  afterStop?: (store: ChatStore, retryId: string) => void | Promise<void>
+}
+
+function stopDuringAdmission(options: AdmissionOptions) {
+  return withStoredChat((store, fixture) => retryAndStop(store, fixture, options))
+}
+
+async function retryAndStop(store: ChatStore, fixture: ProviderAdmissionStoreFixture, options: AdmissionOptions) {
+  const persistence = require('@/presentation/features/conversations/conversationStorePersistenceCommand') as
+    typeof import('@/presentation/features/conversations/conversationStorePersistenceCommand')
   const { stopConversationMessage } = require('@/presentation/features/conversations/conversationControlCommand') as
     typeof import('@/presentation/features/conversations/conversationControlCommand')
   const { conversationProviderAdmissionRuntime } = require('./conversationProviderAdmissionRuntime') as typeof import('./conversationProviderAdmissionRuntime')
@@ -34,12 +59,8 @@ async function stopDuringAdmission(options: {
   const { conversationAnswerGroups } = require('@/modules/conversations') as typeof import('@/modules/conversations')
   const provider = { id: 'alternate', name: 'Alternate', type: 'openai' as const, apiKey: '', enabled: true, models: ['second'] }
   fixture.useSettingsStore.setState({ providers: [provider] })
-  persistence.bindConversationStorePersistence(conversationStorePersistence)
   const admission = jest.spyOn(conversationProviderAdmissionRuntime, 'admitConversation')
   try {
-    await conversationStorePersistence.saveRecord(chat)
-    useChatStore.setState({ conversations: [chat], currentId: chat.id })
-    const store = useChatStore.getState()
     await options.beforeRetry?.(store)
     admission.mockImplementationOnce(async ({ conversation, signal }) => {
       const retry = conversation.messages.at(-1)!
@@ -63,10 +84,76 @@ async function stopDuringAdmission(options: {
     return { saved, selected: conversationAnswerGroups(saved).at(-1)?.selected.id }
   } finally {
     admission.mockRestore()
-    persistence.releaseConversationStorePersistence(conversationStorePersistence)
-    await fixture.close()
   }
 }
+
+function liveAttachments(): Attachment[] {
+  const image: Attachment = { id: 'image', type: 'image', name: 'example.png', uri: 'file:///fixture/example.png',
+    base64: 'YWJj', mimeType: 'image/png', size: 3 }
+  return [
+    image,
+    { ...image, id: 'content', uri: 'content://fixture/image' },
+    { ...image, id: 'remote', uri: 'https://example.invalid/image.png' },
+    { id: 'saved-document:doc', type: 'text', name: 'Note', uri: '', mimeType: 'text/plain', size: 18,
+      textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'doc', revision: 'rev',
+        title: 'Note', text: 'Synthetic snapshot', updatedAt: 1 } },
+  ]
+}
+
+function expectTransientPayloadsOnlyInMemory(store: ChatStore, fixture: ProviderAdmissionStoreFixture) {
+  const attachments = liveAttachments()
+  expect(store.getCurrent()!.messages[0].attachments).toEqual(attachments)
+  const row = fixture.native.prepare('SELECT messageJson FROM conversation_message_records WHERE conversationId = ? AND id = ?')
+    .get(chat.id, 'question')
+  expect(JSON.parse(row.messageJson).attachments).toEqual([
+    { ...attachments[0], uri: '', base64: undefined },
+    { ...attachments[1], uri: '', base64: undefined },
+    { ...attachments[2], base64: undefined },
+    attachments[3],
+  ])
+}
+
+it.each(['ready', 'cancelled'] as const)('keeps attachment payloads out of SQLite after %s admission', async outcome => {
+  await withStoredChat(async (store, fixture) => {
+    const { saved } = await retryAndStop(store, fixture, { outcome })
+    expect(saved.maxTokens).toBe(outcome === 'ready' ? 768 : 1024)
+    expectTransientPayloadsOnlyInMemory(store, fixture)
+  }, liveAttachments())
+})
+
+it('reopens an interrupted retry without resending an incomplete turn or adding another attempt', async () => {
+  await withStoredChat(async (store, fixture) => {
+    const { useChatStore } = require('@/store/chatStore') as typeof import('@/store/chatStore')
+    const { retryConversationMessage } = require('@/presentation/features/conversations/conversationControlCommand') as
+      typeof import('@/presentation/features/conversations/conversationControlCommand')
+    const { conversationProviderAdmissionRuntime } = require('./conversationProviderAdmissionRuntime') as typeof import('./conversationProviderAdmissionRuntime')
+    const { saved } = await retryAndStop(store, fixture, { outcome: 'cancelled' })
+    useChatStore.setState({ conversations: [] })
+    await expect(store.ensureLoaded(chat.id)).resolves.toBe(true)
+    const reopened = store.getCurrent()!
+    expect(reopened.messages.map(message => message.id)).toEqual(saved.messages.map(message => message.id))
+    const admission = jest.spyOn(conversationProviderAdmissionRuntime, 'admitConversation')
+    try {
+      await expect(retryConversationMessage(chat.id, saved.messages.at(-1)!.id)).rejects.toThrow('conversation_attachment_unavailable')
+      expect(admission).not.toHaveBeenCalled()
+      expect(fixture.effects.streamWire).not.toHaveBeenCalled()
+      expect(fixture.effects.fallbackWire).not.toHaveBeenCalled()
+      expect(store.getCurrent()).toBe(reopened)
+    } finally { admission.mockRestore() }
+  }, liveAttachments())
+})
+
+it('keeps attachment payloads out of SQLite when changing the conversation context threshold', async () => {
+  await withStoredChat(async (store, fixture) => {
+    const { conversationContextPolicyRevision } = require('@/modules/conversations') as typeof import('@/modules/conversations')
+    const { saveConversationContextPolicy } = require('./conversationContextPolicyRuntime') as typeof import('./conversationContextPolicyRuntime')
+    const result = await saveConversationContextPolicy(chat.id, {
+      schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.7,
+    }, conversationContextPolicyRevision(chat))
+    expect(result.persisted).toBe(true)
+    expectTransientPayloadsOnlyInMemory(store, fixture)
+  }, liveAttachments())
+})
 
 it('reopens the answer selected after stop even if cancelled admission saves last', async () => {
   const { saved, selected } = await stopDuringAdmission({

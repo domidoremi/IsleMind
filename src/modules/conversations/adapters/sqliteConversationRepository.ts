@@ -23,6 +23,7 @@ import {
   CONVERSATION_COMPOSER_DRAFT_TTL_MS, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX, type ConversationComposerDraftOwner,
 } from '../application/conversationComposerDraft'
 import { projectConversationProviderReference, type ConversationProviderReferenceReader } from '../application/conversationProviderReferences'
+import { sanitizeAttachmentsForPersistence } from '../application/conversationAttachmentPolicy'
 
 interface ConversationRecordRow {
   id?: string
@@ -666,14 +667,14 @@ export function createSqliteConversationRepository(
       })
     },
     async save(conversation) {
-      conversation = snapshotPlainData(conversation)
+      conversation = prepareLocalAttachmentRows(snapshotPlainData(conversation))
       const value = await database()
       await value.transaction(async (transaction) => {
         await upsertConversation(transaction, conversation, await needsLegacyPayloadOnInsert(transaction), true)
       })
     },
     async replaceAll(conversations) {
-      conversations = snapshotPlainData(conversations)
+      conversations = snapshotPlainData(conversations).map(prepareLocalAttachmentRows)
       const value = await database()
       await value.transaction(async transaction => {
         await advanceSearchRevision(transaction)
@@ -904,6 +905,17 @@ function assertNormalizedRecoveryCoverage(
   }
   for (const id of recordIds) {
     if (!stateIds.has(id)) throw new ConversationRepositoryDataError()
+  }
+}
+
+// Admission and settings can save live messages without going through the chat store.
+// Prepare both the legacy mirror and normalized rows, never the exact restore snapshot.
+function prepareLocalAttachmentRows(conversation: Conversation): Conversation {
+  if (!conversation.messages.some(message => message.attachments?.length)) return conversation
+  return {
+    ...conversation,
+    messages: conversation.messages.map(message => message.attachments?.length
+      ? { ...message, attachments: sanitizeAttachmentsForPersistence(message.attachments) } : message),
   }
 }
 
