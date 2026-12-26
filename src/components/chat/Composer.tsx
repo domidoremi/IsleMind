@@ -284,9 +284,6 @@ export function Composer({
     // A stale review must not remove a newly selected attachment with the same ID.
     return isConversationTextAttachment(attachment) && removeDraftAttachment(attachment)
   }, [removeDraftAttachment])
-  usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length, captureUnchangedDraft,
-    textAttachments: contextTextAttachments,
-    removeTextAttachment: draftReady && !disabled && !sending && !draftResetPending ? removeContextTextAttachment : undefined })
   const editor = useComposerLongDraftEditor({
     value: content,
     onValueChange: setContent,
@@ -345,6 +342,12 @@ export function Composer({
   const hasSendableDraft = !!content.trim() || attachments.length > 0
   const hasBlockedAttachment = !!blockedAttachmentPolicy
   const sendBusy = sending || documentSendPending
+  usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length, captureUnchangedDraft,
+    // Stopping the reply can dispatch a queued send. Finish pending input and handoffs before a history edit.
+    historyEditBusy: sendBusy || draftEditingLocked || recording || voiceBusy || pickingAttachment
+      || !!(workspace?.intentDraft || workspace?.pendingStreamingMessage || workspace?.quickStartDraft),
+    textAttachments: contextTextAttachments,
+    removeTextAttachment: draftReady && !disabled && !sending && !draftResetPending ? removeContextTextAttachment : undefined })
   const draftReadyToSubmit = draftReady && !hasBlockedAttachment && !hasUnavailableFiles
   const hasRestoredSendableDraft = draftReadyToSubmit && hasSendableDraft && !draftOverLimit
   const canSend = !disabled && !sendBusy && hasRestoredSendableDraft

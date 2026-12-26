@@ -3950,7 +3950,7 @@ it.each([
   }
 })
 
-it.each(['typing during stop', 'typing before render', 'added file', 'replaced file', 'unchanged'] as const)(
+it.each(['queued', 'cancel', 'typing before confirm', 'typing during stop', 'typing before render', 'added file', 'replaced file', 'unchanged'] as const)(
   'protects the current composer during a delayed question edit (%s)', async change => {
     jest.useFakeTimers()
     const key = `edit-question-${change}`
@@ -3960,19 +3960,23 @@ it.each(['typing during stop', 'typing before render', 'added file', 'replaced f
     const file: Attachment = { id: 'file', type: 'pdf', name: 'Notes.pdf', uri: 'file:///notes.pdf', mimeType: 'application/pdf', size: 4 }
     const replacement = { ...file, name: 'Updated.pdf', uri: 'file:///updated.pdf' }
     const question = { id: 'question', role: 'user' as const, content: 'Earlier question', timestamp: 1, status: 'done' as const,
-      attachments: change === 'added file' ? [file] : undefined }
+      attachments: change === 'added file' || change === 'cancel' ? [file] : undefined }
     const conversation: Conversation = { id: key, title: 'Chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
       temperature: 0.7, maxTokens: 128, createdAt: 1, updatedAt: 2, messages: [question] }
     const previous = useChatStore.getState()
     const stop = Promise.withResolvers<boolean>()
     const safeStopMessage = jest.fn(() => stop.promise)
+    const prompt = Promise.withResolvers<boolean>()
+    const confirm = jest.fn(() => prompt.promise)
     const updateConversation = jest.fn(), toast = jest.fn(), setActiveActionMessageId = jest.fn()
+    const workspace = createRef<ReturnType<typeof useChatWorkspaceDraftSession>>()
     const selection = createRef<ReturnType<typeof useChatMessageSelectionController>>()
     function Workspace() {
       const { t } = useTranslation()
       const session = useChatWorkspaceDraftSession(key)
+      useImperativeHandle(workspace, () => session)
       const actions = useChatMessageSelectionController({ conversation, t, safeStopMessage,
-        updateConversation, dialog: { toast, confirm: jest.fn() }, setActiveActionMessageId, onApplyStarter: session.applyQuickStartDraft })
+        updateConversation, dialog: { toast, confirm }, setActiveActionMessageId, onApplyStarter: session.applyQuickStartDraft })
       useImperativeHandle(selection, () => actions)
       return <ChatWorkspaceDraftContext.Provider value={session}>
         <Composer draftPersistenceKey={key} onSend={jest.fn()} utilitiesOpen initialDraft={session.quickStartDraft?.content}
@@ -3990,6 +3994,9 @@ it.each(['typing during stop', 'typing before render', 'added file', 'replaced f
       if (change === 'unchanged') {
         await act(() => { editing = selection.current?.editUserMessage(question) })
         expect(safeStopMessage).not.toHaveBeenCalled()
+        expect(confirm).not.toHaveBeenCalled()
+        expect(toast).toHaveBeenCalledWith({ title: 'messageBubble.editBusy', tone: 'amber' })
+        toast.mockClear()
       }
       await act(finishRead)
       const input = () => screen.getByLabelText('chat.inputAccessibility')
@@ -3999,8 +4006,36 @@ it.each(['typing during stop', 'typing before render', 'added file', 'replaced f
         expect(screen.getByText(item.name)).toBeTruthy()
       }
       expect(input()).toHaveProp('value', original)
+      if (change === 'queued') {
+        await act(() => workspace.current?.setPendingStreamingMessage({ conversationId: key, intent: 'queue',
+          content: 'Send this later', attachments: [file], requestedOutput: 'auto' }))
+        await act(() => selection.current?.editUserMessage(question))
+        expect(confirm).not.toHaveBeenCalled()
+        expect(toast).toHaveBeenCalledWith({ title: 'messageBubble.editBusy', tone: 'amber' })
+        expect(safeStopMessage).not.toHaveBeenCalled()
+        expect(workspace.current?.pendingStreamingMessage).toMatchObject({ content: 'Send this later', attachments: [file] })
+        expect(input()).toHaveProp('value', original)
+        return
+      }
       if (change === 'replaced file' || change === 'unchanged') await attach(file)
+      if (change === 'cancel') await attach(replacement)
       await act(() => { editing = selection.current?.editUserMessage(question) })
+      expect(confirm).toHaveBeenCalledTimes(1)
+      const warning = ['messageBubble.editConfirmLast', 'messageBubble.editConfirmReplaceText']
+      if (change === 'cancel') warning.push('messageBubble.editConfirmReplaceFiles')
+      if (change === 'replaced file' || change === 'unchanged') warning.push('messageBubble.editConfirmKeepFiles')
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: warning.join('\n'), confirmLabel: 'messageBubble.editConfirmMove' }))
+      expect(safeStopMessage).not.toHaveBeenCalled()
+      if (change === 'typing before confirm') await fireEvent.changeText(input(), 'New text')
+      await act(() => { prompt.resolve(change !== 'cancel') })
+      if (change === 'typing before confirm' || change === 'cancel') {
+        await editing
+        expect(safeStopMessage).not.toHaveBeenCalled()
+        expect(updateConversation).not.toHaveBeenCalled()
+        expect(input()).toHaveProp('value', change === 'cancel' ? original : 'New text')
+        if (change === 'cancel') expect(screen.getByText(replacement.name)).toBeTruthy()
+        return
+      }
       expect(safeStopMessage).toHaveBeenCalledWith(key)
       if (change === 'typing during stop') await fireEvent.changeText(input(), 'New text')
       await act(async () => { stop.resolve(true); await editing })
@@ -4026,6 +4061,7 @@ it.each(['typing during stop', 'typing before render', 'added file', 'replaced f
       await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
       await expect(restart().load(key)).resolves.toMatchObject({ content: expected })
     } finally {
+      prompt.resolve(false)
       stop.resolve(false)
       await act(finishRead)
       await editing

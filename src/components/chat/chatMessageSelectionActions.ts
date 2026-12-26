@@ -11,6 +11,8 @@ import { buildConversationDeepLink } from '@/presentation/app-shell/conversation
 import { getConversationStoreRestoreRevision, isConversationStoreRestoreBlocked } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Conversation, Message } from '@/types/chatContracts'
 
+import type { ChatContextDraft } from './chatContextDraft'
+import { isUnfinishedReply } from './chatMessageEditState'
 import { buildSelectedMessagesExportFileName, formatSelectedMessagesForExport } from './messageSelectionFormatting'
 
 export type MessageActionDialog = {
@@ -169,6 +171,29 @@ export async function exportSelectedMessagesMarkdown({
     // Closing the share sheet does not establish that its receiver finished reading.
     if (ownedDirectory && (!fileWritten || !sharingStarted)) await FileSystem.deleteAsync(ownedDirectory, { idempotent: true }).catch(() => undefined)
   }
+}
+
+export function confirmChatMessageEdit({ range, draft, dialog, t, signal }: {
+  range: Message[]
+  draft?: ChatContextDraft
+  dialog: MessageActionDialog
+  t: TFunction
+  signal: AbortSignal
+}) {
+  const count = range.length - 1
+  const details = [count ? t('messageBubble.editConfirmHistory', { count }) : t('messageBubble.editConfirmLast')]
+  if (range.some(isUnfinishedReply)) details.push(t('messageBubble.editConfirmStop'))
+  if (draft?.text.trim()) details.push(t('messageBubble.editConfirmReplaceText'))
+  if (draft?.attachmentCount) details.push(range[0].attachments?.length
+    ? t('messageBubble.editConfirmReplaceFiles') : t('messageBubble.editConfirmKeepFiles'))
+  return dialog.confirm({
+    title: t('messageBubble.editConfirmTitle'),
+    message: details.join('\n'),
+    confirmLabel: count ? t('messageBubble.editConfirm') : t('messageBubble.editConfirmMove'),
+    cancelLabel: t('common.cancel'),
+    tone: 'danger',
+    signal,
+  })
 }
 
 export async function deleteSelectedMessagesWithConfirmation({

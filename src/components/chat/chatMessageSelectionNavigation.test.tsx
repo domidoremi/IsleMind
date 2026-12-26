@@ -1041,6 +1041,84 @@ function singleMessageConfirmationFixture(action: 'regenerate' | 'branch' | 'bra
   return { source, next, original, records, saveRecord, runtime, release }
 }
 
+it.each([
+  ['zh-CN', '2 条消息', '未完成的回复也会停止', '取消'],
+  ['en', '2 messages', 'unfinished reply will also stop', 'Cancel'],
+  ['ja', 'メッセージ2件', '未完了の返信も停止', 'キャンセル'],
+])('can cancel an edit without interrupting the active reply or deleting any answer version (%s)', async (lng, count, stop, cancel) => {
+  mockTranslationInstance = createInstance()
+  await mockTranslationInstance.init({ lng, fallbackLng: false, resources: {
+    en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zhCN },
+  } })
+  const { original, records, persistence, runtime, finish, release } = delayedControlFixture(true)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'Edit first message' }))
+    expect(runtime.getLatestResponseRun).not.toHaveBeenCalled()
+    expect(view.getByText(new RegExp(count))).toBeVisible()
+    expect(view.getByText(new RegExp(stop))).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: cancel }))
+    await mockEditing
+    expect(runtime.getLatestResponseRun).not.toHaveBeenCalled()
+    expect(runtime.cancelResponseRun).not.toHaveBeenCalled()
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    expect(JSON.stringify([...records.values()])).toBe(original)
+  } finally {
+    finish(false)
+    await view?.unmount()
+    await mockEditing
+    release()
+    mockTranslationInstance = undefined
+  }
+}, 15000)
+
+it.each(['new reply', 'changed reply', 'restore', 'leave', 'different question'] as const)(
+  'retires old edit approval before it can interrupt or erase a later turn (%s)', async change => {
+    const { source, next, records, saveRecord, runtime, release } = singleMessageConfirmationFixture('edit follow-up')
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+      await act(() => router.push('/chat/source'))
+      await fireEvent.press(view.getByRole('button', { name: 'Edit first message' }))
+      const first = mockEditing
+      const acceptOld = view.getByRole('button', { name: 'messageBubble.editConfirm' }).props.onClick
+      if (change === 'different question') {
+        await fireEvent.press(view.getByRole('button', { name: 'Edit follow-up' }))
+      } else if (change === 'leave') {
+        await act(() => router.push('/settings'))
+        await act(() => router.back())
+      } else if (change === 'restore') {
+        await act(() => withConversationStoreRestore(async () => undefined))
+      } else {
+        const before = change === 'changed reply' ? source.messages.slice(0, -1) : source.messages
+        const reply = { ...source.messages[3], id: change === 'changed reply' ? source.messages[3].id : 'new-reply',
+          content: 'A later reply', status: 'streaming' as const }
+        const latest = { ...source, messages: [...before, reply] }
+        records.set(source.id, latest)
+        await act(() => useChatStore.setState({ conversations: [latest, next] }))
+      }
+      const oldPrompt = view.queryByRole('button', { name: 'messageBubble.editConfirm' })
+      await act(() => acceptOld({ nativeEvent: {} }))
+      if (change === 'different question') {
+        expect(view.getByText('messageBubble.editConfirmTitle')).toBeVisible()
+        await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+      } else expect(oldPrompt).toBeNull()
+      await Promise.all([first, mockEditing])
+      expect(runtime.getLatestResponseRun).not.toHaveBeenCalled()
+      expect(saveRecord).not.toHaveBeenCalled()
+      expect(mockApplyStarter).not.toHaveBeenCalled()
+      expect(useChatStore.getState().conversations).toEqual([...records.values()])
+    } finally {
+      await view?.unmount()
+      release()
+    }
+  }, 15000,
+)
+
 it('does not redirect a regeneration prompt to an earlier question after an edit removes its answer', async () => {
   const { source, records, runtime, release } = singleMessageConfirmationFixture('edit follow-up')
   mockMotion = 'full'
@@ -1051,6 +1129,7 @@ it('does not redirect a regeneration prompt to an earlier question after an edit
     await act(() => router.push('/chat/source'))
     jest.useFakeTimers()
     await fireEvent.press(view.getByRole('button', { name: 'Edit follow-up' }))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.editConfirm' }))
     await act(async () => { await mockEditing })
     expect(view.getByTestId('rewinding-message-count')).toHaveTextContent(/^2$/)
     await fireEvent.press(view.getByRole('button', { name: 'Regenerate message source-latest-answer' }))
@@ -1330,6 +1409,7 @@ it('keeps earlier messages when an edit clears the selection behind a deletion p
     await act(() => router.push('/chat/source'))
     jest.useFakeTimers()
     await fireEvent.press(view.getByRole('button', { name: 'Edit follow-up' }))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.editConfirm' }))
     expect(runtime.getLatestResponseRun).toHaveBeenCalledWith(source.id, 'source-attempt')
     await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
     await fireEvent.press(view.getByRole('button', { name: 'Delete selected messages' }))
@@ -1684,6 +1764,7 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
       expect(await view.findByTestId('selection-route-active')).toHaveTextContent(/^true$/)
       jest.useFakeTimers()
       await fireEvent.press(view.getByRole('button', { name: 'Edit first message' }))
+      await fireEvent.press(view.getByRole('button', { name: 'messageBubble.editConfirm' }))
       if (phase === 'rewinding') {
         await mockEditing
         expect(view.getByTestId('rewinding-message-count')).toHaveTextContent(/^2$/)
@@ -1737,6 +1818,7 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
       expect(view.getByTestId('selection-route-active')).toHaveTextContent(/^true$/)
       expect(view.getByTestId('rewinding-message-count')).toHaveTextContent(/^0$/)
       await fireEvent.press(view.getByRole('button', { name: 'Edit first message' }))
+      await fireEvent.press(view.getByRole('button', { name: 'messageBubble.editConfirm' }))
       await mockEditing
       await act(() => jest.advanceTimersByTime(180))
       expect(mockApplyStarter).toHaveBeenCalledTimes(1)
