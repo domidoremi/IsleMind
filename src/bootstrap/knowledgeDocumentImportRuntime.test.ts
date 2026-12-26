@@ -3,8 +3,11 @@ import * as FileSystem from 'expo-file-system/legacy'
 import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import { readContentUriUtf8 } from '@/platform/native/contentUriReader'
 import { pickBrowserFile } from '@/platform/native/browserFilePicker'
+import { appendRuntimeLog, readStoredRuntimeLogOptions } from '@/platform/native/runtimeLog'
 import { ProviderConfigurationConflictError, ProviderContextCapacityError, reportProviderExecutionTarget, type ProviderRuntimeChatRequest } from '@/modules/providers'
 import { importKnowledgeFile, importKnowledgePlainText, type KnowledgeDocumentImportOptions } from './knowledgeDocumentImportRuntime'
+import { withKnowledgeImportsSuspended } from './knowledgeImportLifecycle'
+import { deferred } from './testing/providerAdmissionStoreFixture'
 import type { Settings } from '@/types/settingsContracts'
 import type { AIProvider } from '@/types/providerContracts'
 
@@ -24,6 +27,7 @@ jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('@/modules/knowledge', () => ({
   createKnowledgeDocumentImporter: jest.fn(() => ({ import: (...args: unknown[]) => mockImport(...args) })),
   ...jest.requireActual('@/modules/knowledge/application/knowledgeDocumentImport'),
+  ...jest.requireActual('@/modules/knowledge/application/knowledgeRetrievalUseCase'),
 }))
 jest.mock('@/bootstrap/providerRuntime', () => ({ generateProviderText: jest.fn() }))
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
@@ -35,7 +39,10 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: { listMemories: () => mockInitialize(), listDocuments: async () => [] },
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: mockSettings }) } }))
-jest.mock('@/services/runtimeHealthLog', () => ({ logContextOperation: async () => undefined }))
+jest.mock('@/platform/native/runtimeLog', () => ({
+  readStoredRuntimeLogOptions: jest.fn(async () => ({ enabled: true })),
+  appendRuntimeLog: jest.fn(async () => undefined),
+}))
 
 const blobDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Blob')
 const BrowserFile: typeof File = require('node:buffer').File
@@ -403,6 +410,86 @@ it.each(['https://fixture.invalid/qa.txt', 'blob:http://127.0.0.1:8097/unselecte
   await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal })).rejects.toThrow('Invalid document picker asset URI')
   expect(mockImport).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+})
+
+it.each(['file', 'text'] as const)('does not hold a cancelled %s import open for failure diagnostics', async kind => {
+  const logging = deferred<{ enabled: boolean }>()
+  jest.mocked(readStoredRuntimeLogOptions).mockReturnValueOnce(logging.promise)
+  mockInitialize.mockRejectedValueOnce(new Error('Catalog unavailable'))
+  const uri = 'file:///owned-cache/notes.txt'
+  if (kind === 'file') pickNativeText(uri, 10)
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  const settled = jest.fn()
+  const pending = (kind === 'file'
+    ? importKnowledgeFile(undefined, undefined, options)
+    : importKnowledgePlainText('Notes', 'Owned text', undefined, options)).catch(settled)
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(readStoredRuntimeLogOptions).toHaveBeenCalledTimes(1)
+    expect(settled).not.toHaveBeenCalled()
+    controller.abort()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' }))
+    if (kind === 'file') expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+    expect(mockImport).not.toHaveBeenCalled()
+  } finally {
+    logging.reject(new Error('Late diagnostic failure'))
+    await pending
+  }
+})
+
+it('does not append an old import error after data reset while log settings were pending', async () => {
+  const logging = deferred<{ enabled: boolean }>()
+  jest.mocked(readStoredRuntimeLogOptions).mockReturnValueOnce(logging.promise)
+  const failure = new Error('Catalog unavailable')
+  mockInitialize.mockRejectedValueOnce(failure)
+  const options = { signal: new AbortController().signal }
+  const pending = importKnowledgePlainText('Notes', 'Owned text', undefined, options).catch((error: unknown) => error)
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(readStoredRuntimeLogOptions).toHaveBeenCalledTimes(1)
+    const clear = jest.fn(async () => undefined)
+    await withKnowledgeImportsSuspended(clear)
+    expect(clear).toHaveBeenCalledTimes(1)
+    logging.resolve({ enabled: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(appendRuntimeLog).not.toHaveBeenCalled()
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' })
+    mockInitialize.mockRejectedValueOnce(failure)
+    await expect(importKnowledgePlainText('New', 'New text', undefined, options)).rejects.toBe(failure)
+    expect(appendRuntimeLog).toHaveBeenCalledWith('context.operation', expect.objectContaining({
+      phase: 'knowledge_import', title: 'New', detail: 'import_knowledge_plain_text_failed',
+    }), { enabled: true })
+  } finally {
+    logging.resolve({ enabled: false })
+    await pending
+  }
+})
+
+it('waits for a provider upgrade but not failure diagnostics when cancelling a failed text import', async () => {
+  const upgrade = deferred<void>(), logging = deferred<{ enabled: boolean }>()
+  jest.mocked(readStoredRuntimeLogOptions).mockReturnValueOnce(logging.promise)
+  mockImport.mockImplementationOnce(async () => {
+    mockObserveUpgrade.mock.calls[0][0](upgrade.promise)
+    throw new Error('Status acknowledgement failed')
+  })
+  const controller = new AbortController(), settled = jest.fn()
+  const pending = importKnowledgePlainText('Notes', 'Owned text', undefined, { signal: controller.signal }).catch(settled)
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(readStoredRuntimeLogOptions).toHaveBeenCalledTimes(1)
+    controller.abort()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(settled).not.toHaveBeenCalled()
+    upgrade.resolve()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' }))
+  } finally {
+    upgrade.resolve()
+    logging.resolve({ enabled: true })
+    await pending
+  }
 })
 
 it('waits for a tracked provider upgrade after cancelling its canonical import port', async () => {

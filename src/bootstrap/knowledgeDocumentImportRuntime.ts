@@ -6,6 +6,7 @@ import {
   createKnowledgeDocumentImporter,
   createKnowledgeDocumentImportUseCase,
   KnowledgeDocumentImportCancelledError,
+  reportKnowledgeDiagnosticBestEffort,
   type KnowledgeDocumentImportIdentity,
 } from '@/modules/knowledge'
 import { generateProviderText } from '@/bootstrap/providerRuntime'
@@ -177,7 +178,7 @@ export async function importKnowledgeFile(
       || error instanceof ProviderExecutionTargetObserverError && error.cause instanceof ProviderConfigurationConflictError)) {
       return { ok: false, message: st('settingsWorkspace.conflict') }
     }
-    await logContextOperation({
+    await reportKnowledgeDiagnosticBestEffort(logContextOperation, {
       phase: 'knowledge_import',
       status: 'error',
       detail: 'import_knowledge_file_failed',
@@ -186,7 +187,8 @@ export async function importKnowledgeFile(
       providerId: provider?.id,
       model,
       error,
-    }).catch(() => undefined)
+      signal,
+    }, signal)
     if (extractingPdf && error instanceof ProviderContextCapacityError && error.code === 'media_estimate_unavailable') {
       return { ok: false, message: st('contextImport.pdfCapacityUnavailable'), reason: 'pdf_capacity_unavailable' }
     }
@@ -194,10 +196,7 @@ export async function importKnowledgeFile(
   } finally {
     try {
       await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
-      if (signal.aborted) {
-        await Promise.all(upgrades)
-        throwIfAborted(signal)
-      }
+      if (signal.aborted) await finishCancelledImport(upgrades)
     } finally {
       lifetime.close()
     }
@@ -215,6 +214,7 @@ export async function importKnowledgePlainText(
   const resolvedTitle = title.trim() || st('contextImport.pastedTextTitle', { time: new Date().toLocaleString() })
   const lifetime = beginKnowledgeImport(options.signal)
   const { signal } = lifetime
+  const upgrades: Promise<void>[] = []
   try {
     throwIfAborted(signal)
     await initializeKnowledgeRepository(signal)
@@ -226,12 +226,13 @@ export async function importKnowledgePlainText(
       provider,
       options,
       lifetime,
+      upgrades,
     )
     throwIfAborted(signal)
     return { ok: true, message: st('contextImport.pastedTextImported') }
   } catch (error) {
     if (signal.aborted || isCancellationError(error)) throw createAbortError()
-    await logContextOperation({
+    await reportKnowledgeDiagnosticBestEffort(logContextOperation, {
       phase: 'knowledge_import',
       status: 'error',
       detail: 'import_knowledge_plain_text_failed',
@@ -239,11 +240,19 @@ export async function importKnowledgePlainText(
       title: resolvedTitle,
       providerId: provider?.id,
       error,
-    }).catch(() => undefined)
+      signal,
+    }, signal)
+    if (signal.aborted) await finishCancelledImport(upgrades)
     throw error
   } finally {
     lifetime.close()
   }
+}
+
+// Cancellation can start during diagnostics or file cleanup, after the import port settled.
+async function finishCancelledImport(upgrades: Promise<void>[]): Promise<never> {
+  await Promise.all(upgrades)
+  throw createAbortError()
 }
 
 function selectKnowledgeFile(signal: AbortSignal): Promise<DocumentPicker.DocumentPickerResult> {
@@ -291,7 +300,7 @@ async function importKnowledgeDocumentThroughTarget(
   provider: AIProvider | undefined,
   options: KnowledgeDocumentImportOptions,
   lifetime: ReturnType<typeof beginKnowledgeImport>,
-  upgrades: Promise<void>[] = [],
+  upgrades: Promise<void>[],
 ) {
   const { signal, trackEffect } = lifetime
   const { settings } = options
