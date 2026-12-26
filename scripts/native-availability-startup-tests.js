@@ -6,7 +6,8 @@ const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
 const { collectColdStartup, collectWarmStartup } = require('./native-startup-measurement')
 const { instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady,
-  assertQualificationAppStateTransition } = require('./native-availability-qualification')
+  assertQualificationAppStateTransition, assertQualificationLifecycleLaunch,
+  assertQualificationLifecycleRead } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
@@ -43,8 +44,10 @@ function fixture(initialState = 'active', mode = 'app', startupPssRequested = fa
       },
     },
     '../src/i18n': { initI18n() {} },
+    './native-lifecycle-evidence': { nativeLifecycleEvidence: async () => ({ runs: [] }) },
     '../src/store/settingsStore': { useSettingsStore: { getState: () => ({ settings: {
-      autoUpdateCheckEnabled: false, lastPreferredModel: { model: 'synthetic-model' },
+      autoUpdateCheckEnabled: false, lastPreferredModel: { schema: 'islemind.global-model-preference.v1',
+        providerId: 'stage9-provider-0', model: 'fixture-preferred-model' },
     } }) } },
   }
   const context = vm.createContext({
@@ -347,6 +350,47 @@ test('each HOME requires new AppState evidence from the same launch, including a
   assertQualificationAppStateTransition(runId, active, second, 'background')
   assert.throws(() => assertQualificationAppStateTransition(runId, active, first, 'background'), /AppState/)
   assert.throws(() => assertQualificationAppStateTransition(runId, active, active, 'background'), /AppState/)
+})
+
+test('each restart must preserve the acknowledged preferences and start a new process', async () => {
+  const f = await warmFixture(), receipt = f.receipts()[0]
+  const startup = { ...receipt.value, runId: receipt.id }
+  const preferences = structuredClone(startup.fixtureSettings)
+  assertQualificationLifecycleLaunch(preferences, startup)
+  const next = { ...startup, runId: 'restart', pid: 43, uptimeMs: 200 }
+  assertQualificationLifecycleLaunch(preferences, next, startup)
+  for (const change of [{ runId: startup.runId }, { pid: startup.pid }, { processElapsedMs: 130 }]) {
+    assert.throws(() => assertQualificationLifecycleLaunch(preferences, { ...next, ...change }, startup), /new process/)
+  }
+  for (const change of [{ autoUpdateCheckEnabled: true }, { lastPreferredModel: undefined },
+    { lastPreferredModel: { ...preferences.lastPreferredModel, providerId: 'another' } },
+    { lastPreferredModel: { ...preferences.lastPreferredModel, model: 'another' } }]) {
+    const fixtureSettings = { ...preferences, ...change }
+    assert.throws(() => assertQualificationLifecycleLaunch(preferences, { ...next, fixtureSettings }, startup), /preferences/)
+    // Agreement with a stale or incomplete initial write is not a successful recovery.
+    assert.throws(() => assertQualificationLifecycleLaunch(fixtureSettings, { ...startup, fixtureSettings }), /preferences/)
+  }
+})
+
+test('lifecycle inspection belongs to the foreground process that presented startup, even if Android reuses the Intent', async () => {
+  const f = await warmFixture(null), receipt = f.receipts()[0]
+  const startup = { ...receipt.value, runId: receipt.id }
+  const read = async () => ({ ...structuredClone(await vm.runInContext("command('lifecycle-inspect', {})", f.context)),
+    observedPids: [String(startup.pid)] })
+  const snapshot = await read()
+  assertQualificationLifecycleRead(startup, snapshot)
+  for (const observedPids of [[], ['43'], ['42', '43']]) {
+    assert.throws(() => assertQualificationLifecycleRead(startup, { ...snapshot, observedPids }), /PID/)
+  }
+  for (const lifecycle of [[], undefined, snapshot.lifecycle.map(event => ({ ...event, processStartUptimeMs: 180 })),
+    [{ ...snapshot.lifecycle[0], runId: 'previous' }, ...snapshot.lifecycle.slice(1)]]) {
+    assert.throws(() => assertQualificationLifecycleRead(startup, { ...snapshot, lifecycle }), /AppState/)
+  }
+  f.transition('background')
+  const hidden = await read()
+  assert.throws(() => assertQualificationLifecycleRead(startup, hidden), /foreground/)
+  f.transition('active')
+  assertQualificationLifecycleRead(startup, await read())
 })
 
 test('bootstrap completion cannot present or write startup while the root still waits for fonts', () => {

@@ -132,17 +132,39 @@ function assertQualificationStartupReady(value) {
   return true
 }
 
+function assertAppStateOwner(runId, start, current) {
+  assert(typeof runId === 'string' && runId.length > 0 && Number.isSafeInteger(start) && start >= 0
+    && Array.isArray(current) && current.length > 0 && current.every(event => event?.runId === runId
+    && event.processStartUptimeMs === start && Number.isSafeInteger(event.at)), 'AppState launch or process changed')
+}
+
 // The previous file can survive a process restart. Compare the ordered history,
 // not Date.now() values: wall-clock corrections must not imply a transition.
 function assertQualificationAppStateTransition(runId, previous, current, target) {
-  assert(typeof runId === 'string' && runId.length > 0 && Array.isArray(previous) && previous.length > 0
-    && Array.isArray(current) && current.length > previous.length, 'Missing new AppState events')
-  const start = previous[0]?.processStartUptimeMs
-  assert(Number.isSafeInteger(start) && start >= 0 && current.every(event => event?.runId === runId
-    && event.processStartUptimeMs === start && Number.isSafeInteger(event.at)), 'AppState launch or process changed')
+  assert(Array.isArray(previous) && previous.length > 0 && Array.isArray(current) && current.length > previous.length,
+    'Missing new AppState events')
+  assertAppStateOwner(runId, previous[0]?.processStartUptimeMs, current)
   assert.deepEqual(current.slice(0, previous.length), previous, 'AppState history changed')
   assert.equal(previous.at(-1).state, target === 'active' ? 'background' : 'active', 'Unexpected previous AppState')
   assert.equal(current.at(-1).state, target, 'Missing target AppState')
+}
+
+function assertQualificationLifecycleLaunch(preferences, startup, previous) {
+  assert.deepEqual(preferences, { autoUpdateCheckEnabled: false, lastPreferredModel: {
+    schema: 'islemind.global-model-preference.v1', providerId: 'stage9-provider-0', model: 'fixture-preferred-model',
+  } }, 'Missing acknowledged offline preferences')
+  assert.deepEqual(startup.fixtureSettings, preferences, 'Startup changed the acknowledged offline preferences')
+  if (previous) {
+    assert(startup.runId !== previous.runId && startup.pid !== previous.pid
+      && startup.uptimeMs - startup.processElapsedMs > previous.uptimeMs, 'Expected a new process after restart')
+  }
+}
+
+function assertQualificationLifecycleRead(startup, value) {
+  // Android may reuse the launch Intent (including its runId) for a replacement process.
+  assert.deepEqual(value.observedPids, [String(startup.pid)], 'App PID changed during the lifecycle read')
+  assertAppStateOwner(startup.runId, startup.uptimeMs - startup.processElapsedMs, value.lifecycle)
+  assert.equal(value.lifecycle.at(-1).state, 'active', 'Lifecycle read requires the foreground app')
 }
 
 function assertQualificationLifecycleSeed(runId, seed) {
@@ -337,6 +359,7 @@ function validateQualificationProbe(receipt) {
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupRoot, assertQualificationStartupReady, readAndroidPids,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,

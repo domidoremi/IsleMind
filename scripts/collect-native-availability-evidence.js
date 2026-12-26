@@ -7,6 +7,7 @@ const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead,
   assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
@@ -407,11 +408,6 @@ async function lifecycleQualification() {
   const identity = installedIdentity()
   const events = []
   const record = (name, value) => { events.push({ name, value, at: new Date().toISOString() }); save('lifecycle-progress.json', events); return value }
-  const launchApp = async name => {
-    const value = record(name, await launch('app'))
-    assert(value.hermes && value.dev === false && value.initialErrors === 0, 'Full app startup must succeed on optimized Hermes')
-    return value
-  }
   const assertData = (seed, value) => {
     assert.deepEqual(value.conversation, seed.conversation, 'Acknowledged conversation changed')
     assert.deepEqual(value.document, seed.document, 'Acknowledged document changed')
@@ -424,7 +420,13 @@ async function lifecycleQualification() {
   }
   try {
     await launch()
-    record('offline-preferences', await command('prepare-startup'))
+    const preferences = record('offline-preferences', await command('prepare-startup'))
+    const launchApp = async (name, previous) => {
+      const value = record(name, await launch('app'))
+      assertQualificationLifecycleLaunch(preferences, value, previous)
+      assert.deepEqual(readAndroidPids(shell, pkg), [String(value.pid)], 'App PID changed after startup')
+      return value
+    }
     const startup = await launchApp('full-app-launch')
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assertQualificationLifecycleSeed(startup.runId, seed)
@@ -433,12 +435,16 @@ async function lifecycleQualification() {
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
     const input = { documentId: seed.document.id, runIds }
-    const before = record('before-background', await command('lifecycle-inspect', input))
-    assertData(seed, before)
+    const inspect = async (name, owner) => {
+      const snapshot = await command('lifecycle-inspect', input)
+      const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
+      assertQualificationLifecycleRead(owner, value)
+      assertData(seed, value)
+      return value
+    }
+    const before = await inspect('before-background', startup)
     assertQualificationLifecycleBaseline({ runIds, started, cancelled, text: seed.conversation.messages[0].content }, before.runs)
     const beforePid = String(startup.pid)
-    assert.equal(shell(`pidof ${pkg}`), beforePid)
-    assert.equal(before.lifecycle[0].processStartUptimeMs, startup.uptimeMs - startup.processElapsedMs)
     shell('input keyevent KEYCODE_HOME')
     await sleep(1500)
     const hidden = await waitForAppState(before.lifecycle, 'background')
@@ -447,9 +453,8 @@ async function lifecycleQualification() {
     shell(`am start -W -n ${pkg}/.MainActivity --es stage9Mode app --es stage9RunId ${runId}`)
     assert.equal(shell(`pidof ${pkg}`), beforePid, 'Foreground/background test unexpectedly recreated the process')
     const active = await waitForAppState(hidden, 'active')
-    const foreground = record('foreground-read', await command('lifecycle-inspect', input))
+    const foreground = await inspect('foreground-read', startup)
     assert.deepEqual(foreground.lifecycle, active, 'AppState changed again before the foreground read')
-    assertData(seed, foreground)
     assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
     shell('input keyevent KEYCODE_HOME')
     await sleep(500)
@@ -460,16 +465,12 @@ async function lifecycleQualification() {
     // am kill is advisory and may leave the process alive on an OEM build.
     record('background-process-kill', shell(`am force-stop ${pkg}`))
     await until(() => readAndroidPids(shell, pkg).length === 0, 'qualification process death')
-    const restarted = await launchApp('after-kill-startup')
-    assert.notEqual(restarted.pid, startup.pid, 'The original process survived the requested stop')
-    assert.deepEqual(readAndroidPids(shell, pkg), [String(restarted.pid)], 'Restarted app PID changed')
-    const recovered = record('after-kill-recovery', await command('lifecycle-inspect', input))
-    assertData(seed, recovered)
+    let restarted = await launchApp('after-kill-startup', startup)
+    const recovered = await inspect('after-kill-recovery', restarted)
     assertQualificationLifecycleRecovery(foreground.runs, recovered.runs)
     for (let index = 0; index < 3; index++) {
-      await launchApp(`repeat-startup-${index}`)
-      const next = record(`repeat-read-${index}`, await command('lifecycle-inspect', input))
-      assertData(seed, next)
+      restarted = await launchApp(`repeat-startup-${index}`, restarted)
+      const next = await inspect(`repeat-read-${index}`, restarted)
       assert.deepEqual(next.runs, recovered.runs, 'Recovery duplicated or modified a terminal journal')
     }
     const productionAfter = publicSnapshot('after-lifecycle')
