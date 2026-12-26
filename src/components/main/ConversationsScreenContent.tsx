@@ -196,6 +196,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const conversationListOffsetCacheRef = useRef(new Map<string, number[]>())
   const pendingRelativeTimeRefreshRef = useRef(false)
   const [query, setQuery] = useState('')
+  const latestQueryRef = useRef('')
   const [showScrollTopAction, setShowScrollTopAction] = useState(false)
   const [scrollTopActionLocked, setScrollTopActionLocked] = useState(false)
   const [showCurrentConversationAction, setShowCurrentConversationAction] = useState(false)
@@ -238,6 +239,12 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     unreadable, total: searchTotal, context: searchContext,
     retry: retrySearch, refresh: refreshSearch } = useHistorySearch(scanQuery, providers, searchTranslate)
   const pendingSearchSubmitRef = useRef<{ normalized: string; label: string; context: typeof searchContext } | null>(null)
+  const updateSearchQuery = useCallback((value: string) => {
+    // Input and Enter can arrive before React commits the new controlled value.
+    latestQueryRef.current = value
+    pendingSearchSubmitRef.current = null
+    setQuery(value)
+  }, [])
   const searchPending = active && searchActive && (!scanQuery || scanPending)
   const searchIncomplete = searchFailed || (!searchPending && unreadable > 0)
   // FlatList only reports changes in visible key membership, even after ranking
@@ -516,13 +523,12 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const resetSearchAfterConversationOpen = useCallback(() => {
     clearSearchResetFrame()
     searchResetKeyRef.current = ''
-    pendingSearchSubmitRef.current = null
     searchWasActiveRef.current = false
     searchReturnScrollOffsetRef.current = null
     setSearchInputFocused(false)
-    setQuery('')
+    updateSearchQuery('')
     setScrollTopActionVisibility(false)
-  }, [clearSearchResetFrame, setScrollTopActionVisibility])
+  }, [clearSearchResetFrame, setScrollTopActionVisibility, updateSearchQuery])
 
   const applyRelativeTimeRefresh = useCallback(() => {
     setRelativeTimeNow(Date.now())
@@ -656,9 +662,9 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     Keyboard.dismiss()
     setSearchInputFocused(false)
     select(null)
-    if (hasRawSearchInput) resetSearchAfterConversationOpen()
+    if (latestQueryRef.current) resetSearchAfterConversationOpen()
     navigateToChat()
-  }, [hasRawSearchInput, navigateToChat, resetSearchAfterConversationOpen, select])
+  }, [navigateToChat, resetSearchAfterConversationOpen, select])
 
   const openConversation = useCallback((id: string) => {
     pendingSearchSubmitRef.current = null
@@ -825,10 +831,9 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
 
   const handleSearchChange = useCallback((value: string) => {
     clearCurrentConversationVisibilityFrame()
-    pendingSearchSubmitRef.current = null
     if (value.trim().length > 0 && !searchWasActiveRef.current) captureSearchReturnScrollOffset()
-    setQuery(value)
-  }, [captureSearchReturnScrollOffset, clearCurrentConversationVisibilityFrame])
+    updateSearchQuery(value)
+  }, [captureSearchReturnScrollOffset, clearCurrentConversationVisibilityFrame, updateSearchQuery])
 
   const handleSearchFocus = useCallback(() => {
     clearCurrentConversationVisibilityFrame()
@@ -848,9 +853,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const clearSearch = useCallback(() => {
     clearSearchResetFrame()
     searchResetKeyRef.current = ''
-    pendingSearchSubmitRef.current = null
     const returnOffset = searchReturnScrollOffsetRef.current
-    setQuery('')
+    updateSearchQuery('')
     setSearchInputFocused(true)
     searchInputRef.current?.focus()
     if (!searchWasActiveRef.current && returnOffset !== null) {
@@ -862,7 +866,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
       setScrollTopActionVisibility(lastNonSearchScrollOffsetRef.current > SCROLL_TOP_ACTION_OFFSET)
       syncCurrentConversationActionVisibility()
     }
-  }, [clearSearchResetFrame, scheduleListScrollToOffset, setScrollTopActionVisibility, syncCurrentConversationActionVisibility])
+  }, [clearSearchResetFrame, scheduleListScrollToOffset, setScrollTopActionVisibility, syncCurrentConversationActionVisibility, updateSearchQuery])
 
   const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const offset = event.nativeEvent.contentOffset.y
@@ -986,25 +990,32 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   useEffect(() => {
     const pendingSubmit = pendingSearchSubmitRef.current
     if (!pendingSubmit) return
-    if (!active || !searchActive || searchIncomplete || pendingSubmit.normalized !== normalizedQuery ||
-      pendingSubmit.context !== searchContext) {
+    if (!active || pendingSubmit.context !== searchContext) {
       pendingSearchSubmitRef.current = null
       return
     }
-    if (searchPending) return
+    if (pendingSubmit.normalized !== normalizedQuery || searchPending) return
+    if (searchIncomplete) {
+      pendingSearchSubmitRef.current = null
+      return
+    }
     finishFirstSearchResultOpen(pendingSubmit.label)
-  }, [active, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchContext, searchIncomplete, searchPending])
+  }, [active, finishFirstSearchResultOpen, normalizedQuery, searchContext, searchIncomplete, searchPending])
 
   const openFirstSearchResult = useCallback(() => {
-    if (!active || searchIncomplete) return
-    if (!searchActive) {
+    if (!active) return
+    const label = latestQueryRef.current.trim()
+    if (!label) {
       clearSearch()
       return
     }
-    pendingSearchSubmitRef.current = { normalized: normalizedQuery, label: trimmedQuery, context: searchContext }
-    if (searchPending) return
-    finishFirstSearchResultOpen(trimmedQuery)
-  }, [active, clearSearch, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchContext, searchIncomplete, searchPending, trimmedQuery])
+    const normalized = normalizeSearchText(label)
+    if (normalized !== normalizedQuery || searchPending) {
+      pendingSearchSubmitRef.current = { normalized, label, context: searchContext }
+      return
+    }
+    if (!searchIncomplete) finishFirstSearchResultOpen(label)
+  }, [active, clearSearch, finishFirstSearchResultOpen, normalizedQuery, searchContext, searchIncomplete, searchPending])
 
   const renderConversationRow = useCallback(
     ({ item, index }: { item: ConversationRowData; index: number }) => {

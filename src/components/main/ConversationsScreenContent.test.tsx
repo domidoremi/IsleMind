@@ -1222,6 +1222,48 @@ it('holds Enter during the initial history read and opens the matching result on
   }
 })
 
+it.each(['empty', 'complete', 'incomplete'])('submits the latest input before rerendering (previous search: %s)', async previous => {
+  const nextPage = deferredPage()
+  const old = { ...record('original', 'Itinerary'), messages: [message('old-hit', 'Archived itinerary')] }
+  const next = { ...record('replacement', 'Checklist'), messages: [message('next-hit', 'Revised itinerary')] }
+  if (previous !== 'empty') mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([old], undefined, previous === 'incomplete' ? 1 : 0))
+  mockLoadHistorySearchPage.mockReturnValueOnce(nextPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  if (previous !== 'empty') {
+    await fireEvent.changeText(input, 'Archived')
+    expect(await screen.findByRole('button', { name: old.title })).toBeEnabled()
+  }
+
+  await act(async () => {
+    input.props.onChangeText(' Revised ')
+    input.props.onSubmitEditing({ nativeEvent: { text: ' Revised ' } })
+  })
+  expect(router.push).not.toHaveBeenCalled()
+  expect(input).toHaveProp('value', ' Revised ')
+  await act(async () => { nextPage.resolve(searchPage([old, next])) })
+  await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: next.id, messageId: 'next-hit', returnTo: 'history' } })
+  expect(mockToast).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
+it('does not open the previous match when submitting a just-cleared search', async () => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  await fireEvent.changeText(input, 'Archived')
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  await act(async () => {
+    input.props.onChangeText(' ')
+    input.props.onSubmitEditing({ nativeEvent: { text: ' ' } })
+  })
+  expect(router.push).not.toHaveBeenCalled()
+  expect(input).toHaveProp('value', '')
+  expect(mockToast).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
 it('aborts the old query and discards its pending Enter when the term changes', async () => {
   const pendingPage = deferredPage()
   const replacementMatch = record('replacement', 'Revised checklist')
