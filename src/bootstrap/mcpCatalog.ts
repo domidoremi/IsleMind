@@ -22,6 +22,7 @@ import {
   createBuiltInCapabilityToolManifests,
   mergeBuiltInCapabilityToolDescriptors,
   listApplicationBuiltInToolDescriptors,
+  applyMcpToolApprovals,
   createMcpCatalogPolicy,
   createMcpClientAdapter,
   MCP_CATALOG_DEFAULT_TTL_MS,
@@ -132,7 +133,9 @@ export const mcpCatalog = createMcpCatalogPolicy<McpServerConfig>({
   now: Date.now,
 })
 
-export const listMcpServers = (options?: McpCatalogOperationOptions) => mcpCatalog.listServers(options)
+export const listMcpServersForSettings = (options?: McpCatalogOperationOptions) => mcpCatalog.listServers(options)
+export const listMcpServers = async (options?: McpCatalogOperationOptions) =>
+  (await mcpCatalog.listServers(options)).map(applyMcpToolApprovals)
 export const saveMcpServers = (servers: McpServerConfig[], options?: McpCatalogOperationOptions) =>
   mcpCatalog.saveServers(servers, options)
 export const clearMcpServerRecords = (): Promise<void> =>

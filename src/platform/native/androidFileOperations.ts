@@ -93,8 +93,8 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function parseReceipt(value: unknown, id: string, action: AndroidNativeFileAction): AndroidFileOperationReceipt | undefined {
   if (!record(value) || value.requestId !== id || value.action !== action
-    || !['succeeded', 'failed', 'cancelled'].includes(String(value.status))
-    || !['none', 'applied', 'partial', 'uncertain'].includes(String(value.effect))
+    || (value.status !== 'succeeded' && value.status !== 'failed' && value.status !== 'cancelled')
+    || (value.effect !== 'none' && value.effect !== 'applied' && value.effect !== 'partial' && value.effect !== 'uncertain')
     || typeof value.bytesCopied !== 'number' || !Number.isSafeInteger(value.bytesCopied) || value.bytesCopied < 0
     || value.bytesCopied > 64 * 1024 * 1024
     || value.effect === 'none' && (value.bytesCopied !== 0 || Array.isArray(value.completedSteps) && value.completedSteps.length !== 0)
@@ -107,8 +107,8 @@ function parseReceipt(value: unknown, id: string, action: AndroidNativeFileActio
   if (value.status === 'succeeded') {
     if (!data || value.effect === 'partial' || value.effect === 'uncertain') return undefined
     if (action === 'scan' && (!Array.isArray(data.entries) || data.entries.length > 1000 || typeof data.directoryUri !== 'string')) return undefined
-    if (action === 'mkdir' && (typeof data.uri !== 'string' || !['created', 'existing'].includes(String(data.status)))) return undefined
-    if (action !== 'scan' && action !== 'mkdir' && !['done', 'skipped'].includes(String(data.status))) return undefined
+    if (action === 'mkdir' && (typeof data.uri !== 'string' || (data.status !== 'created' && data.status !== 'existing'))) return undefined
+    if (action !== 'scan' && action !== 'mkdir' && data.status !== 'done' && data.status !== 'skipped') return undefined
     const applied = action === 'mkdir' ? data.status === 'created' : data.status === 'done'
     if (action === 'scan') {
       if (value.effect !== 'none') return undefined
@@ -118,8 +118,8 @@ function parseReceipt(value: unknown, id: string, action: AndroidNativeFileActio
         || (action === 'mkdir' ? data.uri : data.targetUri) !== value.targetUri))) return undefined
   }
   return {
-    requestId: id, action, status: value.status as AndroidFileOperationReceipt['status'],
-    effect: value.effect as AndroidFileEffect, bytesCopied: value.bytesCopied,
+    requestId: id, action, status: value.status,
+    effect: value.effect, bytesCopied: value.bytesCopied,
     reason: value.reason as string | undefined ?? undefined,
     targetUri: value.targetUri as string | undefined ?? undefined, data,
     completedSteps: value.completedSteps as AndroidFileOperationReceipt['completedSteps'],

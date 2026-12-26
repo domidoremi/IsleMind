@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-reader-controls",
+  "createdAtMs": 1798240259790,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/presentation/features/knowledge/KnowledgeDocumentScreen.tsx",
+    "src/presentation/features/knowledge/KnowledgeDocumentScreen.test.tsx"
+  ],
+  "texts": {
+    "en": "Closing search in a saved knowledge document now ignores late typing from the old field. A previous reader no longer takes you back from another page.",
+    "zh-CN": "关闭知识文档搜索后，迟到的输入不会重新打开搜索框。切换页面后，旧阅读器的返回操作也不会带你离开当前页面。",
+    "ja": "ナレッジ文書の検索を閉じた後、遅れて届いた入力で検索欄が再び開くことがなくなりました。ページを移動した後も、以前の閲覧画面の戻る操作は現在のページに影響しません。"
+  }
+}

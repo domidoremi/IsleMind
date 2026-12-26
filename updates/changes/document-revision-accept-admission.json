@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "document-revision-accept-admission",
+  "createdAtMs": 1798200214723,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/presentation/features/documents/DocumentRevisionPanel.tsx",
+    "src/presentation/features/documents/DocumentEditorScreen.test.tsx"
+  ],
+  "texts": {
+    "en": "While accepting a document revision, retained Generate and Refresh Source actions cannot start another request before the busy state renders. The admitted draft update continues without automatic save or replay; after acceptance, a new explicit request is available.",
+    "zh-CN": "接受文档修订期间，即使忙碌状态尚未显示，保留的生成／刷新来源操作也不会再启动请求。已准入的草稿更新继续，不自动保存或重放；接受完成后可再次主动操作。",
+    "ja": "文書の修正案を受け入れている間、処理中表示が反映される前でも、保持された生成・参照元更新の操作から新しい要求を開始しません。開始済みの下書き更新は自動保存や再実行をせず継続し、完了後は改めて操作できます。"
+  }
+}

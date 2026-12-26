@@ -384,6 +384,9 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const [diagnostics, setDiagnostics] = useState<RuntimeDiagnosticsSummary | null>(null)
   const [pluginCatalog, setPluginCatalog] = useState<PluginManifestCatalogSnapshot | null>(null)
   const refreshingDiagnostics = diagnosticsOperation.busy
+  const diagnosticStatus = diagnosticsOperation.failed ? undefined : refreshingDiagnostics
+    ? t('settings.runtimeDiagnosticsRefreshing')
+    : t(diagnostics ? 'settings.runtimeDiagnosticsReady' : 'settings.runtimeDiagnosticsIdle')
   const [diagnosticsCheckedAt, setDiagnosticsCheckedAt] = useState<number | null>(null)
   const [logDetailsOpen, setLogDetailsOpen] = useState(false)
   const [diagnosticDetailsOpen, setDiagnosticDetailsOpen] = useState(false)
@@ -1231,9 +1234,17 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     try {
       const { readRuntimeLogText } = await import('@/platform/native/runtimeLog')
       if (signal.aborted) return
-      const text = await readRuntimeLogText()
+      const text = await readRuntimeLogText(undefined, { throwOnError: true }).catch(() => null)
       if (signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
-      if (await writeClipboardText(text || t('settings.runtimeLogEmpty')) !== true) throw new Error(t('chat.clipboardUnavailable'))
+      if (text === null) {
+        dialog.toast({ title: t('settings.runtimeLogCopyFailed'), tone: 'danger' })
+        return
+      }
+      if (!text.trim()) {
+        dialog.toast({ title: t('settings.runtimeLogEmpty'), tone: 'amber' })
+        return
+      }
+      if (await writeClipboardText(text) !== true) throw new Error(t('chat.clipboardUnavailable'))
       if (!signal.aborted) dialog.toast({ title: t('settings.runtimeLogCopied'), tone: 'mint' })
     } catch (error) {
       if (!signal.aborted) dialog.toast({
@@ -1253,6 +1264,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       if (signal.aborted) return
       const logInfo = await getRuntimeLogInfo()
       if (signal.aborted) return
+      if (logInfo.unavailable) {
+        dialog.toast({ title: t('settings.runtimeLogShareFailed'), tone: 'danger' })
+        return
+      }
       if (!logInfo.exists || logInfo.size <= 0) {
         await copyRuntimeLogTail(signal)
         return
@@ -1597,7 +1612,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             style={foldoutBodyStyle}
           >
             <SettingsCapabilityCard title={t('maintenanceExperience.diagnosticsTitle')} description={t('maintenanceExperience.diagnosticsHint')}
-              metadata={<IsleChip tone={diagnosticsOperation.failed ? 'amber' : 'default'}>{t(refreshingDiagnostics ? 'settings.runtimeDiagnosticsRefreshing' : diagnostics ? 'settings.runtimeDiagnosticsReady' : 'settings.runtimeDiagnosticsIdle')}</IsleChip>}>
+              metadata={diagnosticStatus ? <IsleChip>{diagnosticStatus}</IsleChip> : null}>
               {diagnosticsCheckedAt ? <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 21 }}>{t('maintenanceExperience.checkedAt', { time: new Date(diagnosticsCheckedAt).toLocaleString(i18n.language) })}</Text> : null}
               {diagnosticsOperation.failed ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 22 }}>{t(diagnostics ? 'maintenanceExperience.diagnosticsStale' : 'settings.runtimeDiagnosticsRefreshFailed')}</Text> : null}
               <IsleButton testID="settings-diagnostics-run" label={t(refreshingDiagnostics ? 'settings.runtimeDiagnosticsRefreshing' : diagnostics ? 'settings.runtimeDiagnosticsRefresh' : 'settings.runtimeDiagnosticsRun')}
@@ -1608,13 +1623,13 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               <RuntimeRepairTaskActions repairPlan={diagnostics.timeline.repairPlan} onOpenTask={openRuntimeRepairTask} />
             ) : null}
             {diagnostics ? <View style={{ gap: 12 }}>
-              <IsleDisclosure title={t('settings.runtimeDiagnosticDetails')} summary={t('settings.runtimeDiagnosticsReady')}
+              <IsleDisclosure title={t('settings.runtimeDiagnosticDetails')} summary={refreshingDiagnostics ? undefined : diagnosticStatus}
                 expanded={diagnosticDetailsOpen} onPress={() => setDiagnosticDetailsOpen(open => !open)} />
               {diagnosticDetailsOpen ? <RuntimeDiagnosticsDetails diagnostics={diagnostics} pluginCatalog={pluginCatalog} /> : null}
             </View> : null}
             <WorkspaceSurface role="task" testID="settings-runtime-log" style={{ gap: 12, marginTop: 12 }}>
               <Text accessibilityRole="header" style={[colors.design!.semantic.typography.title, { color: colors.text }]}>{t('settings.runtimeLogFile')}</Text>
-              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{diagnostics
+              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{diagnostics && !diagnostics.log.unavailable
                 ? t('settings.runtimeLogState', { size: diagnostics.log.size, max: diagnostics.log.maxBytes })
                 : t('maintenanceExperience.logUnknown')}</Text>
               <IsleButton label={t('settings.runtimeLogCopy')} busy={logCopyPending} disabled={logOperation.busy || refreshingDiagnostics || logCopyPending}

@@ -5,7 +5,7 @@ import {
   type KnowledgeChunkRecord, type KnowledgeDocumentRecord, type KnowledgeFtsSearchHit,
   type KnowledgeRepositoryOperationOptions,
 } from '../contracts'
-import { createSqliteKnowledgeRepository, KnowledgeRepositoryCancelledError } from './sqliteKnowledgeRepository'
+import { createSqliteKnowledgeRepository, KnowledgeRepositoryCancelledError, KnowledgeRepositoryDataError } from './sqliteKnowledgeRepository'
 
 function deferred() {
   let resolve!: () => void
@@ -99,6 +99,50 @@ async function fixture(chunkCount = 1) {
     close: () => native.close(),
   }
 }
+
+it.each(['new IDs', 'reused ID', 'no chunks'] as const)(
+  'replaces a selected document and all its old searchable text with %s', async mode => {
+    const f = await fixture(2)
+    try {
+      const before = await f.repository.loadSnapshot()
+      const document = before.documents.find(item => item.id === 'a')
+      const first = before.chunks.find(item => item.id === 'a-chunk-0')
+      if (!document || !first) throw new Error('Missing local document fixture')
+      const chunks = mode === 'no chunks' ? [] : [{ ...first,
+        id: mode === 'new IDs' ? 'replacement' : first.id, content: 'Updated transcript',
+      }]
+      const replacement = { ...document, chunkCount: chunks.length }
+      const target = f.repository.prepareReplacementSnapshot({ memories: [], documents: [replacement], chunks }, before)
+      await f.repository.replaceSnapshot(target, { expectedSnapshots: [before] })
+
+      expect(await f.repository.readLocalSource({ type: 'knowledge', documentId: 'a' }))
+        .toEqual({ type: 'knowledge', document: replacement, chunks })
+      expect(await f.repository.listChunks('b')).toEqual(before.chunks.filter(item => item.documentId === 'b'))
+      const search = async (query: string) => (await f.repository.searchFts({ query, limit: 10 })).map(hit => hit.id)
+      expect(await search('archive')).toEqual(['b-chunk-0'])
+      expect(await search('transcript')).toEqual(chunks.map(chunk => chunk.id))
+    } finally { f.close() }
+  },
+)
+
+it.each(['different owner', 'missing chunk', 'missing document'] as const)(
+  'rejects a conflicting selective document restore before changing SQLite: %s', async conflict => {
+    const f = await fixture()
+    try {
+      const before = await f.repository.loadSnapshot()
+      const document = before.documents.find(item => item.id === 'a')
+      const chunk = before.chunks.find(item => item.documentId === 'a')
+      if (!document || !chunk) throw new Error('Missing local document fixture')
+      const incoming = { ...chunk, id: conflict === 'different owner' ? 'b-chunk-0' : chunk.id, content: 'Changed' }
+      expect(() => f.repository.prepareReplacementSnapshot({
+        memories: [], documents: conflict === 'missing document' ? [] : [document],
+        chunks: conflict === 'missing chunk' ? [] : [incoming],
+      }, before)).toThrow(KnowledgeRepositoryDataError)
+      expect(await f.repository.loadSnapshot()).toEqual(before)
+      expect(await f.search()).toEqual(f.hits)
+    } finally { f.close() }
+  },
+)
 
 it('retains order, duplicate scores, and candidates after repeated hit attribution at the same clock', async () => {
   const f = await fixture()

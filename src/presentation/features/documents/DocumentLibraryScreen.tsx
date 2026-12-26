@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { router } from 'expo-router'
+import { router, useNavigation } from 'expo-router'
 import { Platform, StyleSheet, View, type GestureResponderEvent, type TextInput } from 'react-native'
 import { FlatList } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
@@ -21,12 +21,16 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
+  const navigation = useNavigation()
   const controller = useDocumentCatalogController(repository)
   const { documents, rows, query, openedId, visible, retainingRows, status, language } = controller
   const distinctions = useMemo(() => describeSameTitleDocuments(documents, language,
     number => t('documents.sameTimeNumber', { number })), [documents, language, t])
   const layout = useWorkspaceLayout()
-  const create = () => router.push('/documents/edit')
+  const create = () => {
+    if (!navigation.isFocused()) return
+    router.push('/documents/edit')
+  }
   const [showStorage, setShowStorage] = useState(false)
   const searchRef = useRef<TextInput>(null)
   const titleRef = useRef<View>(null)
@@ -91,7 +95,12 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
           {...controller.scrollIntentProps}
           onLayout={event => controller.onViewport(event.nativeEvent.layout.height)}
           onContentSizeChange={(_width, height) => controller.onContent(height)}
-          onScroll={event => controller.onScroll(event.nativeEvent.contentOffset.y)} scrollEventThrottle={64}
+          onScroll={event => {
+            const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
+            // A hidden list's zero geometry cannot replace its saved reading position.
+            if (contentSize.height <= 0 || layoutMeasurement.height <= 0) return
+            controller.onScroll(contentOffset.y)
+          }} scrollEventThrottle={64}
           ListEmptyComponent={<View>
             {status === 'loading' && !retainingRows ? <View testID="document-library-loading"
               accessibilityLabel={t('common.loading')} accessibilityState={{ busy: true }} style={styles.loading}>
@@ -124,6 +133,7 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
             : <DocumentCatalogItem document={item.document} selected={openedId === item.document.id} language={language}
               distinction={distinctions.get(item.document.id)}
               onOpen={() => {
+                if (!navigation.isFocused()) return
                 controller.setOpenedId(item.document.id)
                 // Expo decodes query params again in useLocalSearchParams.
                 router.push({ pathname: '/documents/edit', params: { id: encodeURIComponent(item.document.id) } })

@@ -2,11 +2,18 @@ import { describe, expect, it } from '@jest/globals'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import type { ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { getProviderConfigIssue } from '@/types/providerBaseUrls'
+import type { AIProvider } from '@/types/providerContracts'
 import { createSqliteModelAvailabilityRepository } from './sqliteModelAvailabilityRepository'
 import type { ProviderModelObservationInput, ProviderModelScopeIdentity } from '../providerModelAvailabilityContracts'
-import { createProviderModelAvailabilityRuntime } from '../providerModelAvailabilityRuntime'
+import { createProviderModelAvailabilityRuntime, providerModelScopeConfigurationChanged } from '../providerModelAvailabilityRuntime'
 import type { ProviderModelDiscoveryResult } from '../providerModelDiscoveryEvidence'
+import { createProviderChatResolutionRuntime } from '../providerChatResolution'
+import { createProviderFallbackCandidateBuilder } from '../providerFallbackCandidates'
+import { isProviderModelEnabled } from '../providerModelSelection'
+import { resolveProviderEndpointVariant } from '../providerRouteAssembly'
 
 const identity: ProviderModelScopeIdentity = { providerId: 'p', credentialSource: { kind: 'primary' }, protocolAdapterId: 'openai-chat', endpointVariant: 'direct' }
 const success = (eventKey: string, observedAt = 100): ProviderModelObservationInput => ({ eventKey, modelId: 'm', observedAt, source: 'generation', outcome: 'success', evidence: { kind: 'generation_success' } })
@@ -282,6 +289,64 @@ describe('model availability (real SQLite)', () => {
         await expect(runtime.beginExecution(target, 'during-import')).rejects.toThrow('configuration changed')
       })
       expect((await runtime.getAvailability(target)).availability).toBe('unknown')
+    } finally { native.close() }
+  })
+
+  it('rejects a same-family endpoint change during group consent without advancing rotation', async () => {
+    const { repo, native } = fixture()
+    const availability = createProviderModelAvailabilityRuntime({ repository: repo, refresh: async () => {}, retest: async () => {}, now: () => 200, writeBatchSize: 2, queryPageSize: 2 })
+    const providers: AIProvider[] = ['a', 'b', 'c'].map(id => ({
+      id, name: id, type: 'openai-compatible', wireProtocol: 'openai-compatible', enabled: id !== 'a',
+      baseUrl: `https://${id}.invalid/v1`, apiKey: `fixture-${id}`, models: ['m'], enabledModels: ['m'],
+    }))
+    const plan: ModelRoutingPlan = {
+      schema: 'islemind.model-routing-plan.v1', id: 'endpoint-consent', name: 'Endpoint consent',
+      mode: 'group', primary: { providerId: 'a', model: 'm' }, crossProvider: 'ask',
+      group: { model: 'm', strategy: 'round-robin', members: providers.map(provider => ({ providerId: provider.id, model: 'm' })) },
+    }
+    const runtime = createProviderChatResolutionRuntime({
+      readProviders: async () => providers, isOnline: async () => true,
+      buildCandidates: createProviderFallbackCandidateBuilder({
+        projectModel: (_provider, model) => ({ deprecated: false, upstreamModel: model, capabilities: ['text'] }),
+      }),
+      loadHealthRecords: async () => ({}),
+      configurationValid: provider => !getProviderConfigIssue(provider, provider.apiKey),
+      accessAllowed: isProviderModelEnabled,
+      resolveIdentity: (provider, model, credentialSource) => ({ ...identity, providerId: provider.id, model,
+        credentialSource, endpointVariant: resolveProviderEndpointVariant(provider) }),
+      getAvailability: target => availability.getAvailability(target),
+      captureConfiguration: () => availability.captureConfiguration(), healthAllows: async () => true,
+    })
+    const request = { preferred: plan.primary, routingPlan: plan, signal: new AbortController().signal }
+    const confirmed: string[] = []
+    const changedBaseUrl = 'https://changed-b.invalid/v1'
+    try {
+      const target = { ...identity, providerId: 'b', model: 'm', endpointVariant: resolveProviderEndpointVariant(providers[1]) }
+      const before = await availability.getAvailability(target)
+      const checkConfiguration = availability.captureConfiguration()
+      const result = await runtime.resolvePreferred({ ...request, confirmFallback: async candidate => {
+        confirmed.push(candidate.providerId)
+        expect(candidate.providerId).toBe('b')
+        const updates = { baseUrl: changedBaseUrl }
+        expect(providerModelScopeConfigurationChanged(providers[1], updates)).toBe(true)
+        await availability.withProviderMutation('b', async () => { providers[1] = { ...providers[1], ...updates } })
+        return true
+      } })
+      expect(result).toEqual({ kind: 'blocked', reason: 'candidate_changed' })
+      const after = await availability.getAvailability(target)
+      expect(after.scope.scopeId).toBe(before.scope.scopeId)
+      expect(after.scope.epoch).not.toBe(before.scope.epoch)
+      expect(resolveProviderEndpointVariant(providers[1])).toBe(target.endpointVariant)
+      expect(checkConfiguration).toThrow('Provider configuration changed during admission')
+
+      const next = await runtime.resolvePreferred({ ...request, confirmFallback: async candidate => {
+        confirmed.push(candidate.providerId)
+        return true
+      } })
+      expect(next).toMatchObject({ kind: 'ready', selection: {
+        provider: { id: 'b', baseUrl: changedBaseUrl }, constraint: { scope: after.scope },
+      } })
+      expect(confirmed).toEqual(['b', 'b'])
     } finally { native.close() }
   })
 })

@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "provider-discovery-search",
+  "createdAtMs": 1798248584000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "web"
+  ],
+  "files": [
+    "src/components/settings/ApiKeyPanel.tsx",
+    "src/components/providers/ProviderModelBrowseScope.tsx",
+    "src/components/settings/__tests__/ApiKeyPanel.discovery.test.tsx"
+  ],
+  "texts": {
+    "en": "A model refresh now keeps any search you enter while it runs, so you can review matching models without typing it again.",
+    "zh-CN": "刷新模型期间输入的搜索词会保留，刷新后可直接查看匹配的模型。",
+    "ja": "モデルの更新中に入力した検索語が保持され、更新後も入力し直さずに一致するモデルを確認できます。"
+  }
+}

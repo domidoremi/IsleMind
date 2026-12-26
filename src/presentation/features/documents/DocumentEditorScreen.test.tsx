@@ -296,6 +296,83 @@ it('keeps current input after recovery write failure and retries the latest edit
   await view.unmount()
 })
 
+it.each(['second press', 'save', 'later edit'] as const)('keeps a single recovery retry in flight through a %s', async action => {
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  recovery.write.mockRejectedValueOnce(Error('storage full'))
+    .mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+  if (action !== 'later edit') recovery.write.mockRejectedValueOnce(Error('unexpected duplicate write'))
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Unsaved text')
+    const retry = view.getByRole('button', { name: 'common.retry' })
+    const queuedPress = retainedPress(retry)
+    await fireEvent.press(retry)
+    expect(recovery.write).toHaveBeenCalledTimes(2)
+    if (action === 'second press') await act(queuedPress)
+    if (action === 'save') await fireEvent.press(view.getByTestId('document-save-action'))
+    if (action === 'later edit') {
+      expect(view.getByRole('button', { name: 'common.retry' })).toBeDisabled()
+      await fireEvent.changeText(view.getByTestId('document-body'), 'Newer text')
+    }
+    expect(f.save).not.toHaveBeenCalled()
+    await act(() => gate.resolve())
+    expect(recovery.write).toHaveBeenCalledTimes(action === 'later edit' ? 3 : 2)
+    expect(view.queryByRole('alert')).toBeNull()
+    if (action === 'save') {
+      expect(f.save).toHaveBeenCalledTimes(1)
+      expect(f.durable().body).toBe('Unsaved text')
+    } else {
+      const retained = await recovery.read()
+      expect(retained.content?.draft.body).toBe(action === 'later edit' ? 'Newer text' : 'Unsaved text')
+      await act(queuedPress)
+      expect(await recovery.read()).toEqual(retained)
+      expect(view.queryByRole('alert')).toBeNull()
+      expect(f.save).not.toHaveBeenCalled()
+    }
+  } finally { gate.resolve(); await view.unmount() }
+})
+
+it('retains an edit delivered as the recovery retry settles', async () => {
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  const editor = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    recovery.write.mockRejectedValueOnce(Error('storage full'))
+    await act(() => editor.result.current.editDraft({ body: 'Unsaved text' }))
+    recovery.write.mockImplementationOnce((cursor, content) => gate.promise.then(() => write(cursor, content)))
+    await act(() => editor.result.current.retryRecovery())
+    expect(recovery.write).toHaveBeenCalledTimes(2)
+    const retry: Promise<void> = recovery.write.mock.results[1].value
+    await act(async () => {
+      const edit = retry.then(() => editor.result.current.editDraft({ body: 'Edit at settlement' }))
+      gate.resolve()
+      await edit
+    })
+    expect(editor.result.current.draft?.body).toBe('Edit at settlement')
+    expect((await recovery.read()).content?.draft.body).toBe('Edit at settlement')
+    expect(editor.result.current.recoveryError).toBeNull()
+  } finally { gate.resolve(); await editor.unmount() }
+})
+
+it('ignores a recovery retry while another screen covers the editor', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  recovery.write.mockRejectedValueOnce(Error('storage full'))
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Unsaved text')
+    const retry = view.getByRole('button', { name: 'common.retry' })
+    mockEditorFocused = false
+    await fireEvent.press(retry)
+    expect(recovery.write).toHaveBeenCalledTimes(1)
+    expect(view.getByRole('alert')).toHaveTextContent('documents.recoverySaveFailed')
+    mockEditorFocused = true
+    await fireEvent.press(retry)
+    expect((await recovery.read()).content?.draft.body).toBe('Unsaved text')
+    expect(view.queryByRole('alert')).toBeNull()
+  } finally { await view.unmount() }
+})
+
 it.each(['latest edit', 'reverted to saved'] as const)('stages the %s only on actual Web page exit while SQLite is behind', async ending => {
   jest.replaceProperty(Platform, 'OS', 'web')
   const { browser, restore } = installTestBrowser()
@@ -362,6 +439,38 @@ it('offers a deliberate exit after a failed undo cleanup without discarding anot
     expect((await recovery.read()).content?.draft.body).toBe('A newer edit')
     expect(f.save).not.toHaveBeenCalled()
   } finally { await view.unmount() }
+})
+
+it.each(['success', 'failure'] as const)('joins a retried undo cleanup on back and respects its %s', async outcome => {
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Old edit')
+    recovery.write.mockRejectedValueOnce(Error('Cannot clear recovery'))
+      .mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+    await fireEvent.changeText(view.getByTestId('document-body'), f.durable().body)
+    await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+    expect(view.getByRole('button', { name: 'common.retry' })).toBeDisabled()
+    const [blocked, onRemove] = jest.mocked(usePreventRemove).mock.lastCall!
+    expect(blocked).toBe(true)
+    await act(() => { onRemove({ data: { action: { type: 'GO_BACK' } } }) })
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    await act(() => { if (outcome === 'success') gate.resolve(); else gate.reject(Error('Still unavailable')) })
+    expect(recovery.write).toHaveBeenCalledTimes(3)
+    expect(recovery.write).toHaveBeenLastCalledWith(expect.any(DocumentRecoveryCursor), null)
+    if (outcome === 'success') {
+      expect(mockEditorNavigation.dispatch).toHaveBeenCalledTimes(1)
+      expect((await recovery.read()).content).toBeNull()
+      expect(view.queryByRole('alert')).toBeNull()
+    } else {
+      expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+      expect((await recovery.read()).content?.draft.body).toBe('Old edit')
+      expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryClearFailed')
+      expect(view.getByRole('button', { name: 'common.retry' })).toBeEnabled()
+    }
+  } finally { await act(() => gate.resolve()); await view.unmount() }
 })
 
 it('does not repeat an in-flight undo cleanup when the app goes into the background', async () => {
@@ -854,7 +963,7 @@ it.each([
       expect(title.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
       expect(ownerDocument.activeElement).toBe(transfer ? title : focused ? body : other)
     }
-    if (outcome === 'failure') expect(view.getByRole('button', { name: 'common.retry' })).toBeTruthy()
+    if (outcome === 'failure') expect(view.getByRole('button', { name: 'common.retry' })).toBeEnabled()
     else expect(view.queryByRole('alert')).toBeNull()
     if (recovery || outcome === 'success') expect(view.getByTestId('document-body').props.value).toBe(recovery ? 'Latest unsaved document bytes' : 'Before body')
     if (store && outcome === 'success') expect((await store.read()).content?.draft.body).toBe('Latest unsaved document bytes')
@@ -2547,6 +2656,52 @@ it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('
       expect(view.getByTestId('document-review-body')).toHaveTextContent('Proposed body')
       expect(view.getByTestId('document-review-source-0')).toHaveTextContent(f.source.text)
     }
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally {
+    await act(() => pending.resolve(f.durable()))
+    await view.unmount()
+  }
+})
+
+it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'].flatMap(acceptAction =>
+  ['documents.revision.generate', 'documents.revision.refreshSource'].map(requestAction => [requestAction, acceptAction] as const),
+))('does not start %s in the same batch as an admitted %s action', async (requestAction, acceptAction) => {
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const accept = retainedPress(view.getByRole('button', { name: acceptAction }))
+    const request = retainedPress(view.getByRole('button', { name: requestAction }))
+    const reads = f.get.mock.calls.length
+    f.get.mockReturnValueOnce(pending.promise)
+    await act(() => {
+      accept()
+      expect(f.get).toHaveBeenCalledTimes(reads + 1)
+      request()
+      expect(f.port.propose).toHaveBeenCalledTimes(1)
+      expect(f.port.readSource).toHaveBeenCalledTimes(1)
+    })
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    await act(() => pending.resolve(f.durable()))
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+    expect(view.queryByText('documents.revision.staleProposal')).toBeNull()
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.port.readSource).toHaveBeenCalledTimes(1)
+    if (acceptAction === 'documents.revision.acceptWithSources') {
+      expect(view.getByTestId('document-review-body')).toHaveTextContent('Proposed body')
+      expect(view.getByTestId('document-review-source-0')).toHaveTextContent(f.source.text)
+    }
+    expect(f.get).toHaveBeenCalledTimes(reads + 1)
+    await fireEvent.press(view.getByTestId('document-origin-toggle'))
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: requestAction }))
+    expect(f.port.propose).toHaveBeenCalledTimes(requestAction === 'documents.revision.generate' ? 2 : 1)
+    expect(f.port.readSource).toHaveBeenCalledTimes(requestAction === 'documents.revision.refreshSource' ? 2 : 1)
     expect(f.save).not.toHaveBeenCalled()
     expect(f.durable().body).toBe('Before body')
   } finally {

@@ -1,5 +1,6 @@
 import {
   createKnowledgeQueryEmbeddingUseCase,
+  KnowledgeQueryEmbeddingCancelledError,
 } from './knowledgeQueryEmbedding'
 
 describe('knowledge query embedding fallback diagnostics', () => {
@@ -101,5 +102,60 @@ describe('knowledge query embedding fallback diagnostics', () => {
     const result = await useCase.resolve({ query: 'test', availableSources: ['provider'],
       provider: {}, providerConfigured: true, providerSupportsEmbeddings: true })
     expect(result.source).toBe('local')
+  })
+})
+
+describe('knowledge query embedding cancellation', () => {
+  it('does not start embedding or diagnostics for an already-cancelled request', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const dependencies = {
+      embedWithOnnx: jest.fn(async () => null),
+      embedWithProvider: jest.fn(async () => ({ embedding: [1, 0], model: 'provider-model' })),
+      notifyProviderUnsupported: jest.fn(),
+    }
+
+    await expect(createKnowledgeQueryEmbeddingUseCase(dependencies).resolve({
+      query: 'cancelled query', availableSources: ['onnx', 'provider'],
+      provider: { id: 'provider' }, providerConfigured: true, providerSupportsEmbeddings: true,
+      signal: controller.signal,
+    })).rejects.toBeInstanceOf(KnowledgeQueryEmbeddingCancelledError)
+    expect(dependencies.embedWithOnnx).not.toHaveBeenCalled()
+    expect(dependencies.embedWithProvider).not.toHaveBeenCalled()
+    expect(dependencies.notifyProviderUnsupported).not.toHaveBeenCalled()
+  })
+
+  it.each(['onnx', 'provider'] as const)('observes a started %s port whose startup cancels the request', async source => {
+    const controller = new AbortController()
+    let rejectPort: (error: Error) => void = () => { throw new Error('Port not started.') }
+    const pending = new Promise<{ embedding: number[]; model: string }>((_resolve, reject) => { rejectPort = reject })
+    const observation = jest.spyOn(pending, 'then')
+    const start = jest.fn(() => { controller.abort(); return pending })
+    const embedWithOnnx = source === 'onnx' ? start : jest.fn(async () => null)
+    const embedWithProvider = source === 'provider' ? start : jest.fn(async () => ({ embedding: [1, 0], model: 'provider-model' }))
+    const notifyProviderUnsupported = jest.fn()
+    const onResolved = jest.fn()
+    const useCase = createKnowledgeQueryEmbeddingUseCase({ embedWithOnnx, embedWithProvider, notifyProviderUnsupported })
+
+    try {
+      await expect(useCase.resolve({
+        query: 'cancelled query', availableSources: [source, 'provider'],
+        embeddingMode: source === 'onnx' ? 'hybrid' : 'provider',
+        provider: { id: 'provider' }, providerConfigured: true, providerSupportsEmbeddings: true,
+        signal: controller.signal, onResolved,
+      })).rejects.toBeInstanceOf(KnowledgeQueryEmbeddingCancelledError)
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(observation.mock.calls.some(([, reject]) => typeof reject === 'function')).toBe(true)
+      if (source === 'onnx') expect(embedWithProvider).not.toHaveBeenCalled()
+      else expect(embedWithOnnx).not.toHaveBeenCalled()
+      expect(notifyProviderUnsupported).not.toHaveBeenCalled()
+      expect(onResolved).not.toHaveBeenCalled()
+    } finally {
+      // Observe the test-owned operation even when its production observer is missing.
+      const settled = pending.catch(() => undefined)
+      rejectPort(new Error('Late embedding failure'))
+      await settled
+      observation.mockRestore()
+    }
   })
 })

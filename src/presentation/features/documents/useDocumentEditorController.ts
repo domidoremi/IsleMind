@@ -35,6 +35,7 @@ type EditorContent = {
   loading: boolean
   error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'reloadFailed' | 'conflict' | null
   recoveryError: RecoveryError | null
+  recoveryRetrying?: boolean
   clearingRecovery?: boolean
   operation: EditorOperation | null
   promotedId?: string
@@ -112,7 +113,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     setState(next)
   }, [resetCopyFeedback])
   // Hide the former document immediately, except when adopting our own create/copy result.
-  const { draft, saved, initialDraft, loading, error, recoveryError, clearingRecovery, operation, beforeRevision } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
+  const { draft, saved, initialDraft, loading, error, recoveryError, recoveryRetrying, clearingRecovery, operation, beforeRevision } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
   const busy = operation !== null
   const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const sessionRef = useRef<EditorSession | null>(null)
@@ -190,7 +191,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   function updateRecoveryError(recovery: RecoverySession, recoveryError: RecoveryError | null) {
     const session = sessionRef.current
     if (session?.recovery === recovery) update(session, {
-      recoveryError, clearingRecovery: !recovery.conflicted && recovery.pending === null,
+      recoveryError, recoveryRetrying: false, clearingRecovery: !recovery.conflicted && recovery.pending === null,
     })
   }
 
@@ -208,22 +209,30 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (recovery.writing) return recovery.tail
     recovery.writing = true
     recovery.tail = Promise.resolve().then(async () => {
-      while (recovery.pending !== undefined && !recovery.retired) {
-        const next = recovery.pending
-        recovery.pending = undefined
-        try {
-          await store.write(recovery.cursor, next)
+      try {
+        while (recovery.pending !== undefined && !recovery.retired) {
+          const next = recovery.pending
+          recovery.pending = undefined
+          try {
+            await store.write(recovery.cursor, next)
+          } catch (reason) {
+            if (recovery.pending === undefined) recovery.pending = next
+            recovery.conflicted = reason instanceof DocumentRecoveryConflictError
+            updateRecoveryError(recovery, recovery.conflicted ? 'recoveryConflict' : 'recoverySaveFailed')
+            return false
+          }
           recovery.content = next
-          updateRecoveryError(recovery, null)
-        } catch (reason) {
-          if (recovery.pending === undefined) recovery.pending = next
-          recovery.conflicted = reason instanceof DocumentRecoveryConflictError
-          updateRecoveryError(recovery, recovery.conflicted ? 'recoveryConflict' : 'recoverySaveFailed')
-          return false
+          // Save and background flushes may have requested this same draft while the write was pending.
+          if (sameRecoveryContent(recovery.pending, next)) recovery.pending = undefined
         }
+        updateRecoveryError(recovery, null)
+        return true
+      } finally {
+        // Release before another microtask can queue an edit on an already drained writer.
+        recovery.writing = false
       }
-      return true
-    }).finally(() => { recovery.writing = false })
+    })
+    if (snapshot.recoveryError === 'recoverySaveFailed') update(session, { recoveryRetrying: true })
     return recovery.tail
   }
 
@@ -559,6 +568,14 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     setReadAttempt(value => value + 1)
   }
 
+  function retryRecovery() {
+    const session = currentSession()
+    const snapshot = latestState.current
+    if (!session || !navigation.isFocused() || session.confirmation || snapshot.operation || session.recovery?.writing
+      || snapshot.recoveryError !== 'recoverySaveFailed') return
+    void requestRecovery(session, snapshot, true)
+  }
+
   async function save(asCopy = false) {
     const session = currentSession()
     const snapshot = latestState.current
@@ -697,6 +714,6 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
     save, reload, remove, copyText, acceptRevision, removeReview, returnFromEditor, retryRead,
     undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
-    retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session, latestState.current, true) },
+    retryRecovery, recoveryRetrying,
   }
 }

@@ -46,6 +46,7 @@ import { getPausedConversationResponseAction, type PausedConversationResponseIde
 import { usePausedReplyAdmission } from './usePausedReplyAdmission'
 import { clampTraceText, redactSensitiveText, relocalizeUserFacingError } from '@/core'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
+import { hasAndroidUndoDraftOperations } from '@/services/chatAndroidUndoPrompt'
 import { isMessageResponseActive, normalizeMessageUsageExecution, safeResponseLifecycleTraceSummary } from '@/modules/conversations'
 import { summarizeWorkArtifact, validateWorkArtifactQuality } from '@/utils/workArtifact'
 import { resolveChatAssistantDisplayName } from './chatIdentityPresentation'
@@ -231,7 +232,7 @@ function MessageBubbleComponent({
   const canConfirmAction = !!pendingWorkflowAction?.confirmable && !!pendingWorkflowAction.resumeToolRequest && !!onConfirmAction
   const canContinueAgentWorkflow = (pendingWorkflowAction?.reason === 'step_limit_reached' || (pendingWorkflowAction?.reason === 'permission_required' && hasSafeAgentActionPrompt(pendingWorkflowAction.suggestedUserPrompt)) || !!workflowContinuationAction) && !!onContinueAgentWorkflow
   const canRepairAgentEvidence = !!evidenceRepairAction && !!onRepairAgentEvidence
-  const canPrepareAndroidUndo = !isUser && hasAndroidUndoFollowUp(processTraces) && !!onPrepareAndroidUndo
+  const canPrepareAndroidUndo = !isUser && !!onPrepareAndroidUndo && hasAndroidUndoFollowUp(processTraces) && hasAndroidUndoDraftOperations(message)
   const canOpenWorkflowSettings = !!workflowRecoveryAction && workflowRecoveryAction.reason !== 'workflow-selection-ambiguous' && !!onConfigure
   const reviewWorkflowSettingsLabel = agentWorkflowRecoveryActionLabel(t, workflowRecoveryAction)
   const workflowSkillSuggestion = !isUser ? getWorkflowSkillSuggestionFromMessage(message) : undefined
@@ -1685,7 +1686,14 @@ const areMessagesEqual = (
 
   // 附件和 traces 长度比较
   if (prevMsg.attachments?.length !== nextMsg.attachments?.length) return false
-  if (processTraceSignature(prevMsg) !== processTraceSignature(nextMsg)) return false
+  if (Boolean(prevProps.onPrepareAndroidUndo) !== Boolean(nextProps.onPrepareAndroidUndo)) return false
+  if (prevMsg.toolCalls !== nextMsg.toolCalls || prevMsg.reasoning !== nextMsg.reasoning || prevMsg.retrievalTrace !== nextMsg.retrievalTrace) {
+    const previous = collectVisibleProcessTraces(prevMsg)
+    const next = collectVisibleProcessTraces(nextMsg)
+    // The text signature omits the manifest used by the undo action and its callback.
+    if (nextProps.onPrepareAndroidUndo && (hasAndroidUndoFollowUp(previous) || hasAndroidUndoFollowUp(next))) return false
+    if (createProcessTraceSignature(previous) !== createProcessTraceSignature(next)) return false
+  }
 
   // 其他关键 props 比较
   if (prevProps.index !== nextProps.index) return false
@@ -1704,10 +1712,6 @@ const areMessagesEqual = (
   if (prevProps.onResumePaused !== nextProps.onResumePaused) return false
 
   return true
-}
-
-function processTraceSignature(message: Message): string {
-  return createProcessTraceSignature(collectVisibleProcessTraces(message))
 }
 
 function responseLifecycleSignature(lifecycle: MessageResponseLifecycle | undefined): string {

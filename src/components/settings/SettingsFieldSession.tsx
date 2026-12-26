@@ -28,7 +28,7 @@ export function useSettingsFieldSession() {
     setEntries(latestEntries.current)
   }
   useSettingsDraft(Object.keys(entries).length > 0, busy, () => updateEntries(() => ({})), entries,
-    () => latestEntries.current, () => Object.keys(latestEntries.current).length > 0)
+    () => latestEntries.current, () => Object.keys(latestEntries.current).length > 0, () => lock.current)
   function discard(key: keyof Settings) {
     if (lock.current || lifetime.current?.signal.aborted) return
     updateEntries(current => { const next = { ...current }; delete next[key]; return next })

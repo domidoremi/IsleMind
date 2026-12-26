@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-search-cancel-diagnostics",
+  "createdAtMs": 1798245503976,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/knowledge/application/knowledgeRetrievalUseCase.ts",
+    "src/modules/knowledge/application/knowledgeRetrievalUseCase.test.ts",
+    "src/bootstrap/knowledgeRetrievalRuntime.test.ts"
+  ],
+  "texts": {
+    "en": "Cancelling a knowledge search no longer leaves other local tasks waiting for the search log to finish writing.",
+    "zh-CN": "取消知识检索后，后续本地任务不再因等待检索日志写入而卡住。",
+    "ja": "ナレッジ検索をキャンセルした後、検索ログの書き込み待ちで次のローカルタスクが止まる問題を修正しました。"
+  }
+}

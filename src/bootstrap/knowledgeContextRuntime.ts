@@ -11,6 +11,7 @@ import {
   resolveKnowledgeScopeReferences,
   conversationMemoryScopes,
   type KnowledgeMemoryScope,
+  reportKnowledgeDiagnosticBestEffort,
   runAgenticRag,
 } from '@/modules/knowledge'
 import { st } from '@/i18n/service'
@@ -142,20 +143,25 @@ async function retrieveCapturedConversationKnowledgeContext(
   throwIfCancelled(signal)
   let selectedKnowledge: string[] | undefined
   try {
-    const [, catalog] = await Promise.all([
+    const reads = [
       settings.memoryEnabled ? knowledgeRepository.listMemories({ signal }) : undefined,
       documents ? knowledgeRepository.listDocuments({ signal }) : [],
-    ])
+    ] as const
+    const [, catalog] = await Promise.all(reads).catch(async (error: unknown) => {
+      // A failed read cannot release the local permit while the other SQLite query is still running.
+      await Promise.allSettled(reads)
+      throw error
+    })
     throwIfCancelled(signal)
     if (documents?.exact) selectedKnowledge = resolveKnowledgeScopeReferences(documents.values, catalog).ids
   } catch (error) {
     rethrowCancellation(error, signal)
-    await logContextOperationBestEffort({
+    await reportKnowledgeDiagnosticBestEffort(logContextOperation, {
       phase: 'initialize',
       status: 'error',
       detail: 'retrieve_context',
       error,
-    })
+    }, signal)
     throwIfCancelled(signal)
     return { sources: [], prompt: '' }
   }
@@ -426,16 +432,6 @@ async function logRagEvaluationBestEffort(
     await ragEvaluationRepository.log(input)
   } catch {
     // Evaluation telemetry is diagnostic only and must not fail Chat retrieval.
-  }
-}
-
-async function logContextOperationBestEffort(
-  input: Parameters<typeof logContextOperation>[0],
-): Promise<void> {
-  try {
-    await logContextOperation(input)
-  } catch {
-    // Initialization failure fallback must not depend on health-log storage.
   }
 }
 

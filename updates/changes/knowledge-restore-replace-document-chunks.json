@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-restore-replace-document-chunks",
+  "createdAtMs": 1798280537000,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts",
+    "src/modules/knowledge/adapters/sqliteKnowledgeFtsLifecycle.test.ts"
+  ],
+  "texts": {
+    "en": "Selective knowledge restore now replaces all passages of a matching document so old text no longer appears in reading or search. Conflicting passage IDs cannot overwrite another document.",
+    "zh-CN": "选择性恢复知识文档时整组替换分段，避免阅读和搜索仍出现旧正文。遇到其他文档已使用的分段编号时停止恢复。",
+    "ja": "知識を選択して復元する際、同じ文書の分割データをすべて置き換え、閲覧や検索に古い本文が残らないようにしました。別の文書と分割データの ID が衝突した場合は復元を中止します。"
+  }
+}

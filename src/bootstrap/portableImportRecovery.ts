@@ -128,12 +128,14 @@ export interface PortableApplicationImportPlan {
   readonly settings: Settings | null
   readonly languagePreferenceSource?: LanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
+  readonly providerMergeBase?: readonly AIProvider[] | null
   readonly credentialProviders: readonly AIProvider[]
   readonly skills: readonly SkillDefinition[]
   readonly skillMergeBase?: readonly SkillDefinition[] | null
   readonly mcpServers: readonly McpServerConfig[]
   readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
-  readonly knowledge: Partial<PortableKnowledgeSnapshot>
+  readonly knowledge?: Partial<PortableKnowledgeSnapshot>
+  readonly reviewedKnowledgeRevision?: string
   readonly usage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
@@ -815,6 +817,7 @@ function createApplicationRecordParticipant(
         [APPLICATION_RECORD_KEYS.providers, {
           selected: isPortableCategorySelected(plan, 'providers') || isPortableCategorySelected(plan, 'models'),
           value: JSON.stringify(plan.providerMetadata),
+          mergeBase: JSON.stringify(plan.providerMergeBase),
         }],
         [APPLICATION_RECORD_KEYS.skills, {
           selected: isPortableCategorySelected(plan, 'skills'),
@@ -915,8 +918,14 @@ function createKnowledgeParticipant(
       throwIfCancelled(signal)
       let source: KnowledgeRepositorySnapshot = { memories: [], documents: [], chunks: [] }
       let target = source
-      if (isPortableCategorySelected(plan, 'knowledge')) {
+      // Older backups can omit knowledge. Only an explicit empty snapshot clears it.
+      if (isPortableCategorySelected(plan, 'knowledge') && plan.knowledge !== undefined) {
         const current = await knowledgeRepository.loadSnapshot({ signal })
+        // Check after the read: later edits are guarded by the replacement transaction.
+        if (plan.reviewedKnowledgeRevision !== undefined &&
+            await knowledgeRepository.loadRestoreRevision({ signal }) !== plan.reviewedKnowledgeRevision) {
+          throw new PortableImportPreviewChangedError('Knowledge changed while preparing the import.')
+        }
         source = canonicalKnowledgeSnapshot(current)
         // Merge against the exact snapshot the atomic replacement will check.
         target = canonicalKnowledgeSnapshot(

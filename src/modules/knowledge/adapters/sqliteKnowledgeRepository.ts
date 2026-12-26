@@ -66,6 +66,7 @@ const MAX_METADATA_ITEMS = 64
 const MAX_FTS_QUERY_LENGTH = 16_384
 const FTS_HIT_FILTER_BATCH_SIZE = 400
 
+const DOCUMENT_SELECT_COLUMNS = `id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt`
 const MEMORY_SELECT_COLUMNS = `id, content, status, scopeKind, scopeId, subject, factKey, factValue,
   sensitivity, sourceMessageIdsJson, validFrom, validUntil, supersedesId, conflictWithId,
   conversationId, sourceKind, sourceDetail, confidence, lastHitAt, lastConfirmedAt, createdAt, updatedAt`
@@ -195,7 +196,9 @@ export class KnowledgeRepositoryCancelledError extends Error {
 export function createSqliteKnowledgeRepository(
   databaseProvider: SqliteDatabaseProvider,
   options: SqliteKnowledgeRepositoryOptions = {},
-): KnowledgeRepository {
+): KnowledgeRepository & {
+  loadRestoreRevision(operation?: KnowledgeRepositoryOperationOptions): Promise<string>
+} {
   const clock = options.clock ?? systemClock
   const ids = options.ids ?? createSystemIdGenerator(clock)
   let initialized: Promise<void> | undefined
@@ -676,7 +679,7 @@ export function createSqliteKnowledgeRepository(
     operation: KnowledgeRepositoryOperationOptions = {},
   ): Promise<readonly KnowledgeDocumentRecord[]> {
     const rows = await (await database(operation.signal)).getAll<Record<string, unknown>>(
-      `SELECT id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt
+      `SELECT ${DOCUMENT_SELECT_COLUMNS}
        FROM knowledge_documents ORDER BY updatedAt DESC`,
     )
     throwIfAborted(operation.signal)
@@ -735,6 +738,18 @@ export function createSqliteKnowledgeRepository(
     })
     throwIfAborted(operation.signal)
     return source
+  }
+
+  async function loadRestoreRevision(operation: KnowledgeRepositoryOperationOptions = {}): Promise<string> {
+    const value = await database(operation.signal)
+    // Review source changes without loading memory or chunk text, hit times or derived indexes.
+    const rows = await value.transaction(transaction => Promise.all([
+      transaction.getAll('SELECT id, retrievalRevision FROM memories ORDER BY id'),
+      transaction.getAll(`SELECT ${DOCUMENT_SELECT_COLUMNS} FROM knowledge_documents ORDER BY id`),
+      transaction.getAll('SELECT id, retrievalRevision FROM knowledge_chunks ORDER BY id'),
+    ]))
+    throwIfAborted(operation.signal)
+    return snapshotValueKey(rows)
   }
 
   async function loadSnapshot(
@@ -961,10 +976,7 @@ export function createSqliteKnowledgeRepository(
     snapshot: KnowledgeRepositorySnapshot,
     mergeBase?: KnowledgeRepositorySnapshot,
   ): KnowledgeRepositorySnapshot & { memories: readonly KnowledgeMemoryRecord[] } {
-    const documents = (mergeBase ? mergeSnapshotRecords(mergeBase.documents, snapshot.documents) : snapshot.documents)
-      .map(normalizeDocumentRecord)
-    const chunks = (mergeBase ? mergeSnapshotRecords(mergeBase.chunks, snapshot.chunks) : snapshot.chunks)
-      .map(normalizeChunkRecord)
+    const { documents, chunks } = prepareDocumentReplacement(snapshot, mergeBase)
     // Keep the last imported record for each ID, replacing the saved record
     // before checking incoming facts against the remaining local facts.
     const imported = snapshot.memories.map(memory => normalizeMemoryWrite(memory, clock, ids))
@@ -1034,6 +1046,7 @@ export function createSqliteKnowledgeRepository(
     clearMemories,
     searchMemories,
     importMemories,
+    loadRestoreRevision,
     loadSnapshot,
     prepareReplacementSnapshot,
     saveDocument,
@@ -1178,10 +1191,39 @@ async function ensureColumns(
   }
 }
 
-function mergeSnapshotRecords<T extends { id: string }>(base: readonly T[], incoming: readonly T[]): T[] {
-  const byId = new Map(base.map(record => [record.id, record]))
-  for (const record of incoming) byId.set(record.id, record)
-  return [...byId.values()]
+function prepareDocumentReplacement(snapshot: KnowledgeRepositorySnapshot, base?: KnowledgeRepositorySnapshot) {
+  const documents = snapshot.documents.map(normalizeDocumentRecord)
+  const chunks = snapshot.chunks.map(normalizeChunkRecord)
+  if (!base) return { documents, chunks }
+
+  // A selected document replaces its entire chunk set, even if it now has no chunks.
+  const byDocument = new Map<string, KnowledgeChunkRecord[]>()
+  for (const document of documents) {
+    if (byDocument.has(document.id)) throw new KnowledgeRepositoryDataError('A document import ID is repeated.')
+    byDocument.set(document.id, [])
+  }
+  const owners = new Map<string, string>()
+  for (const chunk of chunks) {
+    const group = byDocument.get(chunk.documentId)
+    if (!group || owners.has(chunk.id)) throw new KnowledgeRepositoryDataError('An imported chunk is orphaned or repeated.')
+    group.push(chunk)
+    owners.set(chunk.id, chunk.documentId)
+  }
+  for (const document of documents) validateDocumentBundle(document, byDocument.get(document.id) ?? [])
+
+  for (const record of base.documents) {
+    const document = normalizeDocumentRecord(record)
+    if (!byDocument.has(document.id)) documents.push(document)
+  }
+  for (const record of base.chunks) {
+    const chunk = normalizeChunkRecord(record)
+    const owner = owners.get(chunk.id)
+    if (owner !== undefined && owner !== chunk.documentId) {
+      throw new KnowledgeRepositoryDataError('A chunk import ID belongs to another document.')
+    }
+    if (!byDocument.has(chunk.documentId)) chunks.push(chunk)
+  }
+  return { documents, chunks }
 }
 
 async function readSnapshot(
@@ -1196,7 +1238,7 @@ async function readSnapshot(
        FROM memories ORDER BY updatedAt DESC, id ASC`,
     ),
     memoriesOnly ? [] : transaction.getAll<Record<string, unknown>>(
-      `SELECT id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt
+      `SELECT ${DOCUMENT_SELECT_COLUMNS}
        FROM knowledge_documents ORDER BY updatedAt DESC, id ASC`,
     ),
     memoriesOnly ? [] : transaction.getAll<Record<string, unknown>>(

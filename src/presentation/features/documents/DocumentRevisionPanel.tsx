@@ -132,7 +132,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   }
 
   async function read(citationId: string) {
-    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || !draft.origin || latest.current.disabled || sourceRead.current || operation.current) return
+    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || !draft.origin || latest.current.disabled || accepting.current || sourceRead.current || operation.current) return
     invalidate()
     updateInputs((current) => {
       const next = new Map(current.sources)
@@ -161,7 +161,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     const current = inputsRef.current
     const selectedTarget = current.selectedTarget
     const target = selectedTarget && current.targets.find((item) => sameDocumentRevisionTarget(item, selectedTarget))
-    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || latest.current.disabled
+    if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || latest.current.disabled || accepting.current
       || latest.current.draft !== draft || latest.current.saved !== saved
       || operation.current || sourceRead.current || !target || !current.instruction.trim()) return
     const controller = new AbortController()

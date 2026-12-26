@@ -4706,6 +4706,16 @@ const chatWorkspaceExtractionContracts = [
       'createEmptyMessageScrollViewport',
       'shouldReplaceMessageScrollViewport',
     ],
+    localDefinitionHelpers: [
+      'AssistantNavigationItem',
+      'AssistantNavigationScrollOptions',
+      'MessageScrollViewport',
+      'buildAssistantNavigationItems',
+      'createAssistantNavigationItemsBuilder',
+      'buildMessageScrollViewport',
+      'createEmptyMessageScrollViewport',
+      'shouldReplaceMessageScrollViewport',
+    ],
   },
   {
     helperFile: 'src/components/chat/MessageMultiSelectBar.tsx',
@@ -5689,6 +5699,13 @@ function runCurrentArchitectureBoundaryShapeChecks(tempRoot) {
       issue: 'must import createAssistantNavigationItemsBuilder',
       mutate: source => source.replace('createAssistantNavigationItemsBuilder, buildMessageScrollViewport', 'buildMessageScrollViewport'),
       message: 'the scrolling controller must import the extracted navigation builder factory',
+    },
+    {
+      relativePath: 'src/components/chat/chatMessageListScrollState.ts',
+      checkId: 'chat-workspace-extraction-boundary',
+      issue: 'defines local buildAssistantNavigationItems',
+      mutate: source => `${source}\nfunction buildAssistantNavigationItems() {}\n`,
+      message: 'the scrolling controller must not redefine the extracted public navigation builder',
     },
   ]
   for (const testCase of currentBoundaryShapeNegativeCases) {

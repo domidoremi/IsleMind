@@ -15,6 +15,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import ConversationRoute from '../../../app/chat/[id]'
 
 const mockToast = jest.fn()
+const mockScrollToIndex = jest.fn()
 const mockLoadHistorySearchPage = jest.fn<Promise<ConversationSearchPage>, [input?: ConversationSearchPageInput]>()
 const mockFormatSearchSummary = jest.fn((field?: string, value?: string) => `${field}: ${value}`)
 const mockOnWebSearchCellFocus = jest.fn()
@@ -73,9 +74,9 @@ jest.mock('@/components/ui/isle', () => {
   )
   return {
     ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleButton: Button,
-    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, onBlur, onKeyPress,
+    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, onFocus, onBlur, onKeyPress,
       'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
-      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, onBlur, onKeyPress }} aria-busy={ariaBusy} />
+      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing, blurOnSubmit, onFocus, onBlur, onKeyPress }} aria-busy={ariaBusy} />
     ),
     IsleEmptyState: ({ title }: { title: string }) => <Text>{title}</Text>,
     useIsleDialog: () => ({ toast: mockToast }),
@@ -135,17 +136,22 @@ function MockWebSearchList(props: MockListProps) {
 }
 
 jest.mock('@shopify/flash-list', () => ({
-  FlashList: (props: MockListProps) => mockHistoryList(props, 'history-list'),
+  FlashList: function MockFlashList({ ref, ...props }: MockListProps & { ref?: React.Ref<unknown> }) {
+    const { useImperativeHandle } = require('react') as typeof import('react')
+    useImperativeHandle(ref, () => ({ scrollToIndex: mockScrollToIndex, scrollToOffset: jest.fn(), recomputeViewableItems: jest.fn() }), [])
+    return mockHistoryList(props, 'history-list')
+  },
 }))
 jest.mock('@/components/ui/AppScrollView', () => ({
   FlatList: MockWebSearchList,
 }))
 jest.mock('@/components/conversations/ConversationRow', () => ({ ConversationRow: ({
-  conversation, onOpen, interactionDisabled, searchMatchSummary, searchMatchAccessibilitySummary,
+  conversation, index, onRenameFocus, onOpen, interactionDisabled, searchMatchSummary, searchMatchAccessibilitySummary,
 }: React.ComponentProps<typeof import('@/components/conversations/ConversationRow').ConversationRow>) => {
   const { Pressable, Text } = require('react-native')
   return <>
-    <Pressable accessibilityRole="button" accessibilityLabel={conversation.title} disabled={interactionDisabled} onPress={() => onOpen?.(conversation.id)}>
+    <Pressable accessibilityRole="button" accessibilityLabel={conversation.title} disabled={interactionDisabled}
+      onPress={() => onOpen?.(conversation.id)} onLongPress={() => onRenameFocus?.(index, conversation.id)}>
       <Text testID={`history-row-title-${conversation.id}`}>{conversation.title}</Text>
       {conversation.preview ? <Text testID={`history-row-preview-${conversation.id}`}>{conversation.preview}</Text> : null}
       {conversation.status ? <Text testID={`history-row-status-${conversation.id}`}>{conversation.status}</Text> : null}
@@ -201,6 +207,7 @@ beforeAll(async () => {
 beforeEach(() => {
   mockHistoryProviders = []
   mockToast.mockClear()
+  mockScrollToIndex.mockClear()
   mockLoadHistorySearchPage.mockReset()
   jest.mocked(router.push).mockClear()
   loadHistoryPage.mockReset()
@@ -397,6 +404,54 @@ it('ignores stale FlashList tokens without losing valid history row visibility',
   // A recycled holder can still identify the current conversation with its old index.
   await act(() => onViewableItemsChanged!({ viewableItems: [stale, token(data[0], 1)], changed: [] }))
   expect(screen.queryByRole('button', currentAction)).toBeNull()
+})
+
+it.each([
+  ['current', 'row removed above'], ['current', 'changed current'], ['current', 'removed target'],
+  ['current', 'search'], ['current', 'focus'], ['current', 'drag'], ['current', 'inactive'],
+  ['rename', 'row removed above'], ['rename', 'removed target'], ['rename', 'inactive'], ['rename', 'search'],
+  ['rename', 'focus'], ['rename', 'drag'],
+] as const)('resolves the %s scroll against the latest history rows: %s', async (action, change) => {
+  useChatStore.setState({ conversations: [recent, target, partial], currentId: action === 'current' ? target.id : recent.id })
+  jest.useFakeTimers()
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const list = screen.getByTestId('history-list')
+    const { data, onViewableItemsChanged } = list.props as MockListProps
+    expect(data[1].id).toBe(target.id)
+    if (action === 'current') {
+      await act(() => onViewableItemsChanged?.({
+        viewableItems: [{ item: data[2], key: data[2].id, index: 2, isViewable: true }], changed: [],
+      }))
+      await fireEvent.press(screen.getByRole('button', { name: 'conversation.scrollToCurrent' }))
+    } else {
+      await fireEvent(screen.getByRole('button', { name: target.title }), 'longPress')
+    }
+    expect(mockScrollToIndex).not.toHaveBeenCalled()
+    if (change === 'row removed above') {
+      await act(() => useChatStore.setState({ conversations: [target, partial] }))
+    } else if (change === 'changed current') {
+      await act(() => useChatStore.setState({ currentId: recent.id }))
+    } else if (change === 'removed target') {
+      await act(() => useChatStore.setState({ conversations: [recent, partial] }))
+    } else if (change === 'search') {
+      mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial]))
+      await fireEvent.changeText(screen.getByLabelText(searchLabel), 'summary')
+    } else if (change === 'focus') {
+      await fireEvent(screen.getByLabelText(searchLabel), 'focus')
+    } else if (change === 'drag') {
+      await fireEvent(list, 'scrollBeginDrag')
+    } else {
+      await screen.rerender(<ConversationsScreenContent active={false} />)
+    }
+    await act(() => { jest.advanceTimersByTime(32) })
+    if (change === 'row removed above') {
+      expect(mockScrollToIndex).toHaveBeenCalledTimes(1)
+      expect(mockScrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 0, animated: true }))
+    } else expect(mockScrollToIndex).not.toHaveBeenCalled()
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 it.each([
@@ -1220,6 +1275,103 @@ it('holds Enter during the initial history read and opens the matching result on
   } finally {
     jest.useRealTimers()
   }
+})
+
+it.each(['android', 'ios', 'web'] as const)('submits the current search text when input changes and Enter share a batch on %s', async (os) => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const replacementPage = deferredPage()
+  const replacementMatch = record('replacement', 'Revised checklist')
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target])).mockReturnValueOnce(replacementPage.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+    const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+    await act(async () => {
+      onChangeText('Revised')
+      onSubmitEditing()
+    })
+
+    expect(router.push).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    await waitFor(() => expect(searchCursors()).toEqual([undefined, undefined]))
+    await act(async () => { replacementPage.resolve(searchPage([replacementMatch])) })
+    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: replacementMatch.id, returnTo: 'history' } })
+    expect(mockToast).not.toHaveBeenCalled()
+    expectBrowsingUnchanged()
+  } finally {
+    platform.restore()
+  }
+})
+
+it.each(['empty', 'failed', 'unreadable'] as const)('queues a newly edited query from %s search state before the next render', async (previousState) => {
+  const replacementPage = deferredPage()
+  const replacementMatch = record('replacement', 'Revised checklist')
+  if (previousState === 'failed') mockLoadHistorySearchPage.mockRejectedValueOnce(new Error('temporary read failure'))
+  if (previousState === 'unreadable') mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target], undefined, 1))
+  mockLoadHistorySearchPage.mockReturnValueOnce(replacementPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  if (previousState !== 'empty') {
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    expect(await screen.findByRole('alert')).toBeVisible()
+  }
+  const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+  await act(async () => {
+    onChangeText('Revised')
+    onSubmitEditing()
+  })
+
+  expect(screen.getByLabelText(searchLabel)).toHaveProp('value', 'Revised')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalledTimes(previousState === 'empty' ? 1 : 2))
+  await act(async () => { replacementPage.resolve(searchPage([replacementMatch])) })
+  await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: replacementMatch.id, returnTo: 'history' } })
+  expect(mockToast).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
+it.each(['', '   '])('does not open an old result when search is cleared to "%s" and submitted in one batch', async (value) => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+  await act(async () => {
+    onChangeText(value)
+    onSubmitEditing()
+  })
+
+  expect(screen.getByLabelText(searchLabel)).toHaveProp('value', '')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(searchCursors()).toEqual([undefined])
+  expectBrowsingUnchanged()
+})
+
+it('opens complete results immediately when the latest input has the same normalized query', async () => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  const { onChangeText, onSubmitEditing } = screen.getByLabelText(searchLabel).props
+
+  await act(async () => {
+    onChangeText('  ARCHIVED\t ')
+    onSubmitEditing()
+    expect(router.push).toHaveBeenCalledTimes(1)
+  })
+
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+  expect(searchCursors()).toEqual([undefined])
+  expect(mockToast).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
 })
 
 it.each(['empty', 'complete', 'incomplete'])('submits the latest input before rerendering (previous search: %s)', async previous => {

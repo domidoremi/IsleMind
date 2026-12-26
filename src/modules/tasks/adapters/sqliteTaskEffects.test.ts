@@ -354,6 +354,73 @@ test('SQLite receipt commit failure rolls back the task sequence and fences subs
   } finally { f.dispose() }
 })
 
+test.each(['target_exists', 'private detail'])(
+  'reopened task feedback describes only a known file conflict: %s', async reason => {
+    const f = fixture()
+    try {
+      const task = await create(f)
+      const result = await f.runtime().execute(task.id, { async execute(_, { effects }) {
+        await effects.begin(intent())
+        await effects.settle({ id: 'saf-1', status: 'skipped', effect: 'none', bytesCopied: 0, reason })
+        return {}
+      } })
+      expect(result).toMatchObject({ ok: false, error: { code: 'executor_failed' } })
+      f.reopen()
+      const summary = await f.runtime().getEffectSummary(task.id)
+      expect(summary).toContain('"skipped":1')
+      expect(summary).not.toContain('private detail')
+      if (reason === 'target_exists') expect(summary).toContain('destination already exists')
+      else expect(summary).not.toContain('destination already exists')
+    } finally { f.dispose() }
+  },
+)
+
+test('an array-valued effect cannot settle a write or admit the next operation', async () => {
+  const f = fixture()
+  try {
+    const task = await create(f)
+    const rejected = jest.fn()
+    const dispatchNext = jest.fn()
+    const result = await f.runtime().execute(task.id, { async execute(_, { effects }) {
+      await effects.begin(intent())
+      // @ts-expect-error Simulate a malformed executor result and an attempt to continue after rejection.
+      await effects.settle({ ...receipt(), effect: ['uncertain'] }).catch(rejected)
+      await effects.begin(intent('next'))
+      dispatchNext()
+      await effects.settle(receipt('next'))
+      return {}
+    } })
+    expect(result).toMatchObject({ ok: false, error: { code: 'executor_failed' } })
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: 'Invalid task effect receipt' }))
+    expect(dispatchNext).not.toHaveBeenCalled()
+    f.reopen()
+    expect((await f.store.list(task.id)).map(entry => entry.type)).toEqual([
+      'task.created', 'task.started', 'task.effect-started', 'task.failed',
+    ])
+    expect((await f.store.listEffects(runId)).entries).toMatchObject([{ state: 'uncertain' }])
+    expect(await f.runtime().getEffectSummary(task.id)).toContain('"missing":1')
+  } finally { f.dispose() }
+})
+
+test.each([
+  { field: 'action', type: 'task.effect-started', data: { intent: { ...intent(), action: ['copy'] } } },
+  { field: 'status', type: 'task.effect-settled', data: { receipt: { ...receipt(), status: ['succeeded'] } } },
+  { field: 'effect', type: 'task.effect-settled', data: { receipt: { ...receipt(), effect: ['applied'] } } },
+])('an array-valued $field in the journal fails both effect reads after reopen', async ({ type, data }) => {
+  const f = fixture()
+  try {
+    const task = await create(f)
+    const result = await f.runtime().execute(task.id, { async execute(_, { effects }) {
+      await effects.begin(intent()); await effects.settle(receipt()); return {}
+    } })
+    expect(result.ok).toBe(true)
+    await f.database.run('UPDATE assistant_task_journal SET dataJson = ? WHERE type = ?', [JSON.stringify(data), type])
+    f.reopen()
+    await expect(f.store.listEffects(runId)).rejects.toThrow('Invalid task effect record')
+    await expect(f.runtime().getEffectSummary(task.id)).rejects.toThrow('Invalid task effect record')
+  } finally { f.dispose() }
+})
+
 test('malformed or duplicated receipts fail the read rather than projecting success', async () => {
   const f = fixture()
   try {

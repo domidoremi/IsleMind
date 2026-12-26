@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "chat-hosted-configuration",
+  "createdAtMs": 1798272699940,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/components/chat/conversationHealth.ts",
+    "src/bootstrap/conversationRoutingGroupHealth.test.ts"
+  ],
+  "texts": {
+    "en": "Chat now flags unsupported hosted connections before sending. A model group can still show as ready when another member supports chat.",
+    "zh-CN": "聊天页会在发送前提示不支持的托管服务配置。若模型组的首选连接不可用，会继续检查其他成员。",
+    "ja": "チャットでは送信前に未対応のホスト型サービス設定をお知らせします。モデルグループの優先接続が使えない場合は、他のメンバーの設定も確認します。"
+  }
+}

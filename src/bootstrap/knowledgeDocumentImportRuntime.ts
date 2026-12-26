@@ -6,6 +6,7 @@ import {
   createKnowledgeDocumentImporter,
   createKnowledgeDocumentImportUseCase,
   KnowledgeDocumentImportCancelledError,
+  reportKnowledgeDiagnosticBestEffort,
   type KnowledgeDocumentImportIdentity,
 } from '@/modules/knowledge'
 import { generateProviderText } from '@/bootstrap/providerRuntime'
@@ -83,11 +84,11 @@ export async function importKnowledgeFile(
       : asset.mimeType === 'application/pdf' || filename.endsWith('.pdf') ? 'pdf' : undefined
     if (!sourceType) return { ok: false, message: st('contextImport.unsupportedFileType') }
 
-    const resolvedSize = (await assertImportFileSizeByUri(asset.uri, {
+    const resolvedSize = await assertImportFileSizeByUri(asset.uri, {
       size: asset.file?.size ?? asset.size,
       limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
       signal,
-    })) ?? asset.size ?? 0
+    })
     throwIfAborted(signal)
     if (resolveProvider) {
       const resolved = await resolveProvider(signal)
@@ -106,8 +107,10 @@ export async function importKnowledgeFile(
         signal,
       })
       throwIfAborted(signal)
+      // Keep missing metadata unknown until the reader has checked the file and its fallback.
+      const size = resolvedSize || new TextEncoder().encode(text).byteLength
       await importKnowledgeDocumentThroughTarget(
-        { title: asset.name, mimeType: asset.mimeType, size: resolvedSize, text, sourceUri: asset.name },
+        { title: asset.name, mimeType: asset.mimeType, size, text, sourceUri: asset.name },
         provider,
         options,
         lifetime,
@@ -175,7 +178,7 @@ export async function importKnowledgeFile(
       || error instanceof ProviderExecutionTargetObserverError && error.cause instanceof ProviderConfigurationConflictError)) {
       return { ok: false, message: st('settingsWorkspace.conflict') }
     }
-    await logContextOperation({
+    await reportKnowledgeDiagnosticBestEffort(logContextOperation, {
       phase: 'knowledge_import',
       status: 'error',
       detail: 'import_knowledge_file_failed',
@@ -184,7 +187,8 @@ export async function importKnowledgeFile(
       providerId: provider?.id,
       model,
       error,
-    }).catch(() => undefined)
+      signal,
+    }, signal)
     if (extractingPdf && error instanceof ProviderContextCapacityError && error.code === 'media_estimate_unavailable') {
       return { ok: false, message: st('contextImport.pdfCapacityUnavailable'), reason: 'pdf_capacity_unavailable' }
     }
@@ -192,10 +196,7 @@ export async function importKnowledgeFile(
   } finally {
     try {
       await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
-      if (signal.aborted) {
-        await Promise.all(upgrades)
-        throwIfAborted(signal)
-      }
+      if (signal.aborted) await finishCancelledImport(upgrades)
     } finally {
       lifetime.close()
     }
@@ -213,6 +214,7 @@ export async function importKnowledgePlainText(
   const resolvedTitle = title.trim() || st('contextImport.pastedTextTitle', { time: new Date().toLocaleString() })
   const lifetime = beginKnowledgeImport(options.signal)
   const { signal } = lifetime
+  const upgrades: Promise<void>[] = []
   try {
     throwIfAborted(signal)
     await initializeKnowledgeRepository(signal)
@@ -224,12 +226,13 @@ export async function importKnowledgePlainText(
       provider,
       options,
       lifetime,
+      upgrades,
     )
     throwIfAborted(signal)
     return { ok: true, message: st('contextImport.pastedTextImported') }
   } catch (error) {
     if (signal.aborted || isCancellationError(error)) throw createAbortError()
-    await logContextOperation({
+    await reportKnowledgeDiagnosticBestEffort(logContextOperation, {
       phase: 'knowledge_import',
       status: 'error',
       detail: 'import_knowledge_plain_text_failed',
@@ -237,11 +240,19 @@ export async function importKnowledgePlainText(
       title: resolvedTitle,
       providerId: provider?.id,
       error,
-    }).catch(() => undefined)
+      signal,
+    }, signal)
+    if (signal.aborted) await finishCancelledImport(upgrades)
     throw error
   } finally {
     lifetime.close()
   }
+}
+
+// Cancellation can start during diagnostics or file cleanup, after the import port settled.
+async function finishCancelledImport(upgrades: Promise<void>[]): Promise<never> {
+  await Promise.all(upgrades)
+  throw createAbortError()
 }
 
 function selectKnowledgeFile(signal: AbortSignal): Promise<DocumentPicker.DocumentPickerResult> {
@@ -289,7 +300,7 @@ async function importKnowledgeDocumentThroughTarget(
   provider: AIProvider | undefined,
   options: KnowledgeDocumentImportOptions,
   lifetime: ReturnType<typeof beginKnowledgeImport>,
-  upgrades: Promise<void>[] = [],
+  upgrades: Promise<void>[],
 ) {
   const { signal, trackEffect } = lifetime
   const { settings } = options
@@ -338,11 +349,11 @@ function validatePickerAsset(value: unknown): { uri: string; name: string; mimeT
   if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(mimeType)) {
     throw new Error('Invalid document picker asset MIME type.')
   }
-  const rawSize = candidate.size
-  if (rawSize !== undefined && (!Number.isSafeInteger(rawSize) || (rawSize as number) < 0)) {
+  const rawSize = candidate.size ?? undefined
+  if (rawSize !== undefined && (typeof rawSize !== 'number' || !Number.isSafeInteger(rawSize) || rawSize < 0)) {
     throw new Error('Invalid document picker asset size.')
   }
-  return { uri, name, mimeType, ...(rawSize === undefined ? {} : { size: rawSize as number }),
+  return { uri, name, mimeType, ...(rawSize === undefined ? {} : { size: rawSize }),
     ...(uri.startsWith('blob:') ? { file: candidate.file as Blob } : {}) }
 }
 

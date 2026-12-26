@@ -95,7 +95,11 @@ function toCitation(source: Record<string, unknown>): ContextCitation[] {
 }
 
 function raceWithAbort<Value>(operation: Promise<Value>, signal: AbortSignal): Promise<Value> {
-  if (signal.aborted) return Promise.reject(createAbortError())
+  if (signal.aborted) {
+    // A retrieval port may cancel during startup but still fail later.
+    void operation.catch(() => undefined)
+    return Promise.reject(createAbortError())
+  }
   return new Promise<Value>((resolve, reject) => {
     const abort = () => {
       cleanup()

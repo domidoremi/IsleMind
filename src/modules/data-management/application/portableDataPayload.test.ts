@@ -92,6 +92,67 @@ it.each(['', '   '])('rejects a provider with a blank ID before preview or resto
   expect(target.importedPlans).toEqual([])
 })
 
+it.each(['full', 'selective'] as const)('rejects a %s backup with missing knowledge text before preview or recovery', async mode => {
+  const exported = await runtime().payloadRuntime.exportPayload()
+  const context = {
+    memories: [],
+    documents: [{ id: 'd1', title: 'Notes', mimeType: 'text/plain', size: 12, chunkCount: 1,
+      status: 'ready' as const, createdAt: 1, updatedAt: 1 }],
+    chunks: [{ id: 'c1', documentId: 'd1', title: 'Notes', content: '', ordinal: 0, createdAt: 1 }],
+  }
+  const backup = createPortableBackupEnvelope({ ...exported, context }, { mode, categories: ['knowledge'] })
+  const target = runtime()
+  const confirmRestore = jest.fn(async () => true)
+
+  expect(await target.payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toEqual({
+    ok: false, kind: 'invalid', reason: 'invalid_structure',
+  })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(target.importedPlans).toEqual([])
+})
+
+it('requires a selected knowledge snapshot but ignores unselected data and supports legacy backups', async () => {
+  const { payloadRuntime, importedPlans, dependencies } = runtime()
+  const revision = jest.spyOn(dependencies.knowledge, 'loadRestoreRevision')
+  const payload = await payloadRuntime.exportPayload()
+  const selected = createPortableBackupEnvelope(payload, { mode: 'selective', categories: ['knowledge'] })
+  const confirmRestore = jest.fn(async () => true)
+  for (const context of [undefined, null, { memories: [], documents: [], chunks: {} }]) {
+    const invalid = { ...selected, payload: { ...selected.payload, context } }
+    expect(await payloadRuntime.importJson(JSON.stringify(invalid), { confirmRestore })).toMatchObject({ ok: false, reason: 'invalid_structure' })
+  }
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(importedPlans).toEqual([])
+
+  const unrelated = createPortableBackupEnvelope(payload, { mode: 'selective', categories: ['skills'] })
+  const ignored = { ...unrelated, payload: { ...unrelated.payload, context: { documents: [{}] } } }
+  expect(await payloadRuntime.importJson(JSON.stringify(ignored), { confirmRestore })).toMatchObject({ ok: true })
+  expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({ counts: expect.objectContaining({ knowledge: 0 }) }))
+  expect(importedPlans[0].knowledge).toEqual({ memories: [], documents: [], chunks: [] })
+  expect(await payloadRuntime.importJson(JSON.stringify({ ...payload, version: 1, context: undefined }), { confirmRestore })).toMatchObject({ ok: true })
+  expect(importedPlans[1].knowledge).toBeUndefined()
+  expect(revision).not.toHaveBeenCalled()
+})
+
+it.each(['cancelled', 'failed'] as const)('stops a full restore when the knowledge preview read is %s', async outcome => {
+  const { payloadRuntime, dependencies, importedPlans } = runtime()
+  const backup = JSON.stringify(await payloadRuntime.exportPayload())
+  const controller = new AbortController()
+  const confirmRestore = jest.fn(() => true)
+  const revision = jest.spyOn(dependencies.knowledge, 'loadRestoreRevision').mockImplementationOnce(async () => {
+    if (outcome === 'failed') throw new Error('Unavailable knowledge database')
+    controller.abort()
+    return 'stale'
+  })
+
+  expect(await payloadRuntime.importJson(backup, { confirmRestore, signal: controller.signal })).toMatchObject({
+    ok: false, reason: outcome === 'failed' ? 'persistence_failed' : 'operation_cancelled',
+  })
+  expect(revision).toHaveBeenCalledWith({ signal: controller.signal })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(importedPlans).toEqual([])
+})
+
 const duplicateIdentityCases = [
   {
     label: 'provider', category: 'providers' as const,
@@ -355,6 +416,46 @@ it.each(['added', 'removed'] as const)('requires a fresh review when a model set
   } })
   expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
   expect(target.importedPlans).toEqual([])
+})
+
+it.each([
+  { enabledModels: [] },
+  { modelAliases: [{ alias: 'local', model: 'current' }] },
+  { modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: { current: { maxTokens: 200 } } } },
+  { modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1', models: { current: { contextWindow: 65536 } } } },
+] satisfies Partial<AIProvider>[])('does not overwrite changed model preferences on a reviewed connection: %j', async edits => {
+  const live = [provider({ manualModels: ['current'] })]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [provider()]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['providers', 'models'] },
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    Object.assign(live[0], edits)
+    return true
+  } })
+  expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+  expect(target.importedPlans).toEqual([])
+})
+
+it.each(['models', 'providers'] as const)('merges unreviewed local changes when restoring only %s', async category => {
+  const live = [provider({ manualModels: ['current'] }), provider({ id: 'neighbor' })]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [provider({ manualModels: ['backup'] })]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: [category] },
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    live[0] = { ...live[0], models: ['catalog'], lastModelSyncStatus: 'ok', lastTestStatus: 'ok' }
+    if (category === 'providers') live[0].manualModels = ['local']
+    live[1].manualModels = ['other edit']
+    return true
+  } })
+  expect(result.ok).toBe(true)
+  expect(target.importedPlans[0].providerMetadata).toMatchObject([
+    { id: live[0].id, manualModels: [category === 'models' ? 'backup' : 'local'], models: ['catalog'], lastTestStatus: 'ok' },
+    { id: 'neighbor', manualModels: ['other edit'] },
+  ])
 })
 
 it('retains the catalog in a full legacy restore that supplies its own credentials', async () => {
@@ -1174,6 +1275,7 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
     },
     conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
     knowledge: {
+      loadRestoreRevision: async () => 'revision',
       exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
       importMemoriesForReview: async () => undefined,
     },
@@ -1728,6 +1830,7 @@ describe('portable provider identity validation', () => {
       },
       conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
+        loadRestoreRevision: async () => 'revision',
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
       },
@@ -1785,6 +1888,7 @@ describe('portable provider identity validation', () => {
       },
       conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
+        loadRestoreRevision: async () => 'revision',
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
       },
@@ -1848,6 +1952,7 @@ describe('portable provider identity validation', () => {
       },
       conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
+        loadRestoreRevision: async () => 'revision',
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
       },

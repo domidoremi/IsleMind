@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "runtime-admission-cancellation-contracts",
+  "createdAtMs": 1798135668902,
+  "audience": "internal",
+  "priority": "routine",
+  "delivery": "none",
+  "category": "fixes",
+  "platforms": [],
+  "files": [
+    "src/modules/assistant-runtime/application/unifiedConversationCapabilityPolicy.ts",
+    "src/modules/assistant-runtime/application/unifiedConversationCapabilityPolicy.test.ts",
+    "src/modules/knowledge/application/knowledgeDocumentImport.ts",
+    "src/modules/knowledge/application/knowledgeDocumentImport.test.ts",
+    "src/modules/providers/adapters/sqliteModelAvailabilityRepository.test.ts"
+  ],
+  "texts": {
+    "en": "Preserve explicit Web admission in preplanning, observe late import-port failures after startup cancellation, and cover same-family endpoint changes during model-group consent with host SQLite. Production triggers and device acceptance have not been established.",
+    "zh-CN": "预规划保留明确的联网准入值，观察启动期间取消后的导入端口迟到失败，并以主机 SQLite 覆盖模型组确认期间的同家族换址。尚未建立真实生产触发或设备验收证据。",
+    "ja": "事前計画で明示的な Web 利用許可を保持し、起動時キャンセル後のインポートポートの遅延エラーを監視します。モデルグループの確認中に同じ系統の接続先が変更された場合をホスト SQLite で検証します。本番での発生条件と端末での受け入れ検証は未確認です。"
+  }
+}

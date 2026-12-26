@@ -33,6 +33,38 @@ export interface PortableKnowledgeSnapshot {
   chunks: KnowledgeChunk[]
 }
 
+/** Validate the selected backup before preview and preparation without rebuilding chunk metadata. */
+export function assertPortableKnowledgeSnapshot(snapshot: PortableKnowledgeSnapshot): void {
+  if (!Array.isArray(snapshot?.memories) || !Array.isArray(snapshot.documents) || !Array.isArray(snapshot.chunks)) {
+    throw new TypeError('The knowledge backup must contain memory, document and chunk lists.')
+  }
+  for (const memory of snapshot.memories) {
+    if (!hasText(memory?.id) || !hasText(memory?.content)) throw new TypeError('The backup contains an incomplete memory.')
+  }
+  const documents = new Map<string, { count: number; ordinals: Set<number> }>()
+  for (const document of snapshot.documents) {
+    const id = optionalText(document?.id)
+    if (!id || documents.has(id) || !hasText(document.title) || optionalNonNegativeInteger(document.chunkCount) === undefined) {
+      throw new TypeError('The backup contains an invalid or repeated document.')
+    }
+    documents.set(id, { count: document.chunkCount, ordinals: new Set() })
+  }
+  const chunkIds = new Set<string>()
+  for (const chunk of snapshot.chunks) {
+    const id = optionalText(chunk?.id)
+    const document = documents.get(optionalText(chunk?.documentId) ?? '')
+    if (!id || chunkIds.has(id) || !document || !hasText(chunk.content)
+      || optionalNonNegativeInteger(chunk.ordinal) === undefined || document.ordinals.has(chunk.ordinal)) {
+      throw new TypeError('The backup contains an invalid or repeated document chunk.')
+    }
+    chunkIds.add(id)
+    document.ordinals.add(chunk.ordinal)
+  }
+  for (const { count, ordinals } of documents.values()) {
+    if (ordinals.size !== count) throw new TypeError('The backup document chunk count does not match its chunks.')
+  }
+}
+
 /** Untrusted portable representation; structured fields remain optional for legacy exports. */
 export interface PortableMemoryItem {
   id: string
@@ -122,8 +154,8 @@ export function createPortableKnowledgeSnapshotService(
       const now = dependencies.clock.now()
       // Portable claims are not local approval or retrieval evidence.
       const records = memories
+        .filter(memory => memory.id && memory.content?.trim())
         .map((memory) => toImportedMemoryWrite({ ...memory, status: 'pending', lastConfirmedAt: undefined, lastHitAt: undefined }, now))
-        .filter((memory): memory is KnowledgeMemoryWrite => memory !== undefined)
       throwIfAborted(options.signal)
       await dependencies.repository.importMemories(records, { signal: options.signal })
       // The repository has committed; later cancellation cannot undo this import.
@@ -136,23 +168,20 @@ function prepareImportedKnowledgeSnapshot(
   now: number,
   fallbackChunkTitle: () => string,
 ): KnowledgeRepositorySnapshot {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    throw new TypeError('The knowledge backup must be an object.')
+  }
+  const { memories = [], documents = [], chunks = [] } = snapshot
+  assertPortableKnowledgeSnapshot({ memories, documents, chunks })
   return {
-    memories: (Array.isArray(snapshot.memories) ? snapshot.memories : [])
-      .map((memory) => toImportedMemoryWrite(memory, now))
-      .filter((memory): memory is KnowledgeMemoryWrite => memory !== undefined),
-    documents: (Array.isArray(snapshot.documents) ? snapshot.documents : [])
-      .map((document) => toImportedDocumentRecord(document, now))
-      .filter((document): document is KnowledgeDocumentRecord => document !== undefined),
-    chunks: (Array.isArray(snapshot.chunks) ? snapshot.chunks : [])
-      .map((chunk) => toImportedChunkRecord(chunk, now, fallbackChunkTitle))
-      .filter((chunk): chunk is KnowledgeChunkRecord => chunk !== undefined),
+    memories: memories.map(memory => toImportedMemoryWrite(memory, now)),
+    documents: documents.map(document => toImportedDocumentRecord(document, now)),
+    chunks: chunks.map(chunk => toImportedChunkRecord(chunk, now, fallbackChunkTitle)),
   }
 }
 
-function toImportedMemoryWrite(memory: Partial<PortableMemoryItem>, now: number): KnowledgeMemoryWrite | undefined {
-  if (!memory.id) return undefined
-  const content = normalizeText(memory.content ?? '')
-  if (!content) return undefined
+function toImportedMemoryWrite(memory: PortableMemoryItem, now: number): KnowledgeMemoryWrite {
+  const content = normalizeText(memory.content)
   const sourceKind = memory.sourceKind == null ? 'imported' : normalizeMemorySourceKind(memory.sourceKind)
   return {
     id: memory.id,
@@ -179,19 +208,16 @@ function toImportedMemoryWrite(memory: Partial<PortableMemoryItem>, now: number)
   }
 }
 
-function toImportedDocumentRecord(document: Partial<KnowledgeDocument>, now: number): KnowledgeDocumentRecord | undefined {
-  const id = optionalText(document.id)
-  const title = optionalText(document.title)
-  if (!id || !title) return undefined
+function toImportedDocumentRecord(document: KnowledgeDocument, now: number): KnowledgeDocumentRecord {
   const sourceUri = document.sourceUri?.trim()
   const rawPath = document.rawPath?.trim()
   return {
     schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
-    id,
-    title,
+    id: normalizeText(document.id),
+    title: normalizeText(document.title),
     mimeType: optionalText(document.mimeType) ?? 'text/plain',
     size: nonNegativeInteger(document.size),
-    chunkCount: nonNegativeInteger(document.chunkCount),
+    chunkCount: document.chunkCount,
     status: document.status === 'extracting' || document.status === 'error' ? document.status : 'ready',
     ...(optionalText(document.error) ? { error: optionalText(document.error) } : {}),
     ...(sourceUri ? { sourceUri } : {}),
@@ -203,21 +229,17 @@ function toImportedDocumentRecord(document: Partial<KnowledgeDocument>, now: num
 }
 
 function toImportedChunkRecord(
-  chunk: Partial<KnowledgeChunk>,
+  chunk: KnowledgeChunk,
   now: number,
   fallbackChunkTitle: () => string,
-): KnowledgeChunkRecord | undefined {
-  const id = optionalText(chunk.id)
-  const documentId = optionalText(chunk.documentId)
-  const content = chunk.content ?? ''
-  if (!id || !documentId || !content) return undefined
+): KnowledgeChunkRecord {
+  const { content, ordinal } = chunk
   const title = optionalText(chunk.title) ?? fallbackChunkTitle()
   const metadata = buildKnowledgeChunkMetadata(content, title)
-  const ordinal = nonNegativeInteger(chunk.ordinal)
   return {
     schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA,
-    id,
-    documentId,
+    id: normalizeText(chunk.id),
+    documentId: normalizeText(chunk.documentId),
     title,
     content,
     ordinal,
@@ -282,6 +304,10 @@ function toKnowledgeChunk(record: KnowledgeChunkRecord): KnowledgeChunk {
     ...(relations ? { relations: [...relations] } : {}),
     ...(rerankSignals ? { rerankSignals: { ...rerankSignals } } : {}),
   }
+}
+
+function hasText(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 function normalizeText(value: string): string {

@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-import-cancel-diagnostics",
+  "createdAtMs": 1798257070735,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/knowledgeDocumentImportRuntime.ts",
+    "src/bootstrap/knowledgeDocumentImportRuntime.test.ts",
+    "src/services/runtimeHealthLog.ts"
+  ],
+  "texts": {
+    "en": "Cancelling a failed knowledge import no longer waits for diagnostics. Pending index updates and temporary-file cleanup still finish, and clearing app data prevents late import logs from being added.",
+    "zh-CN": "取消失败的知识导入时不再等待诊断日志，仍会等已启动的索引更新和临时文件清理完成。清除应用数据后，旧导入不会再补写错误日志。",
+    "ja": "ナレッジの取り込みに失敗してキャンセルした場合、診断ログを待たずに処理を終了します。開始済みの索引更新と一時ファイルの削除は完了まで待ち、アプリデータの消去後に古い取り込みエラーを記録しません。"
+  }
+}

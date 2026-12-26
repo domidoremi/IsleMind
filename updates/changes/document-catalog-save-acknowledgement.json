@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "document-catalog-save-acknowledgement",
+  "createdAtMs": 1798137647541,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/presentation/features/documents/useDocumentLibraryViewState.ts",
+    "src/presentation/features/documents/useDocumentLibraryViewState.test.tsx",
+    "src/presentation/features/documents/useDocumentEditorController.test.tsx"
+  ],
+  "texts": {
+    "en": "Keep an unchanged document's pending save valid when a catalog refresh changes other rows or their order. Preserve rejection of late results after the same document changes or is deleted. Controlled host regressions are not device acceptance.",
+    "zh-CN": "目录刷新只改变其他文档或顺序时，保留未变化文档的待完成保存归属，避免成功保存的摘要被忽略。仍拒绝同文档变化或删除后的迟到结果。受控主机回归不等于真实设备验收。",
+    "ja": "一覧の再読み込みで別の文書や表示順だけが変わった場合、変更のない文書の保留中の保存を有効に保ちます。同じ文書の変更や削除後に届く古い結果は引き続き拒否します。制御されたホスト回帰テストは実機での受け入れ検証ではありません。"
+  }
+}

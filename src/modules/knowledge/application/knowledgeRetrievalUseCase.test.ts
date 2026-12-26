@@ -12,8 +12,17 @@ function createBlockedDiagnostic(detail: KnowledgeRetrievalDiagnosticEvent['deta
   const blocked = new Promise<void>((resolve) => { release = resolve })
 
   return {
-    started,
-    release() { release() },
+    async expectCancellation(controller: AbortController, search: Promise<unknown>) {
+      await started
+      try {
+        controller.abort()
+        const nextTurn = new Promise<void>(resolve => setImmediate(resolve))
+        await expect(Promise.race([search, nextTurn])).rejects.toMatchObject({ name: 'AbortError' })
+      } finally {
+        release()
+        await Promise.allSettled([search])
+      }
+    },
     async report(event: KnowledgeRetrievalDiagnosticEvent) {
       if (event.detail !== detail) return
       announceStarted()
@@ -89,11 +98,7 @@ describe('knowledge retrieval diagnostics', () => {
       embeddingMode: 'local',
       signal: controller.signal,
     })
-    await diagnostic.started
-    controller.abort()
-    diagnostic.release()
-
-    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+    await diagnostic.expectCancellation(controller, search)
     expect(fallbackCalls).toBe(0)
   })
 
@@ -118,11 +123,7 @@ describe('knowledge retrieval diagnostics', () => {
       embeddingMode: 'local',
       signal: controller.signal,
     })
-    await diagnostic.started
-    controller.abort()
-    diagnostic.release()
-
-    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+    await diagnostic.expectCancellation(controller, search)
   })
 
   it('rejects cancellation during failed FTS fallback reporting', async () => {
@@ -144,11 +145,7 @@ describe('knowledge retrieval diagnostics', () => {
       embeddingMode: 'local',
       signal: controller.signal,
     })
-    await diagnostic.started
-    controller.abort()
-    diagnostic.release()
-
-    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+    await diagnostic.expectCancellation(controller, search)
   })
 
   it('rejects cancellation during agentic failure reporting', async () => {
@@ -168,11 +165,7 @@ describe('knowledge retrieval diagnostics', () => {
       limit: 1,
       signal: controller.signal,
     })
-    await diagnostic.started
-    controller.abort()
-    diagnostic.release()
-
-    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+    await diagnostic.expectCancellation(controller, search)
   })
 
   it('keeps fast Chat retrieval on FTS without invoking advanced indexes', async () => {

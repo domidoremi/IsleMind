@@ -43,11 +43,17 @@ export function summarizeTaskEffects(task: Task, journal: readonly TaskJournalEn
   }
   if (!effects.size) return undefined
   const counts = { applied: 0, partial: 0, uncertain: 0, none: 0, succeeded: 0, failed: 0, cancelled: 0, skipped: 0, missing: 0 }
+  let targetConflict = false
   for (const receipt of effects.values()) {
     if (!receipt) { counts.missing++; counts.uncertain++ }
-    else { counts[receipt.effect]++; counts[receipt.status]++ }
+    else {
+      counts[receipt.effect]++
+      counts[receipt.status]++
+      if (receipt.status === 'skipped' && receipt.reason === 'target_exists') targetConflict = true
+    }
   }
   return `Durable local effects for task ${task.id} (task status: ${task.status}): ${JSON.stringify(counts)}. `
+    + (targetConflict ? 'A file operation was skipped because the destination already exists. ' : '')
     + 'Task cancellation does not undo applied effects. Missing receipts are uncertain, not evidence of no change. '
     + 'Inspect the per-operation Tasks ledger before any retry; this summary is not permission to replay.'
 }
@@ -55,7 +61,8 @@ export function summarizeTaskEffects(task: Task, journal: readonly TaskJournalEn
 export function freezeTaskEffectIntent(input: unknown): TaskEffectIntent {
   const value = copyRecord(input)
   if (!only(value, ['id', 'kind', 'action', 'sourceUri', 'sourceParentUri', 'targetParentUri', 'targetName'])
-    || !identity(value.id) || value.kind !== 'file' || !['mkdir', 'copy', 'move', 'rename'].includes(String(value.action))
+    || !identity(value.id) || value.kind !== 'file'
+    || typeof value.action !== 'string' || !['mkdir', 'copy', 'move', 'rename'].includes(value.action)
     || !['sourceUri', 'sourceParentUri', 'targetParentUri'].every(key => value[key] === undefined || uri(value[key]))
     || value.targetName !== undefined && (typeof value.targetName !== 'string' || !value.targetName || value.targetName.length > 255)) {
     throw new Error('Invalid task effect intent')
@@ -66,8 +73,9 @@ export function freezeTaskEffectIntent(input: unknown): TaskEffectIntent {
 export function freezeTaskEffectReceipt(input: unknown): TaskEffectReceipt {
   const value = copyRecord(input)
   if (!only(value, ['id', 'status', 'effect', 'targetUri', 'bytesCopied', 'completedSteps', 'reason'])
-    || !identity(value.id) || !['succeeded', 'failed', 'cancelled', 'skipped'].includes(String(value.status))
-    || !['none', 'applied', 'partial', 'uncertain'].includes(String(value.effect))
+    || !identity(value.id)
+    || typeof value.status !== 'string' || !['succeeded', 'failed', 'cancelled', 'skipped'].includes(value.status)
+    || typeof value.effect !== 'string' || !['none', 'applied', 'partial', 'uncertain'].includes(value.effect)
     || value.targetUri !== undefined && !uri(value.targetUri)
     || typeof value.bytesCopied !== 'number' || !Number.isSafeInteger(value.bytesCopied) || value.bytesCopied < 0 || value.bytesCopied > 64 * 1024 * 1024
     || value.reason !== undefined && (typeof value.reason !== 'string' || value.reason.length > 100)

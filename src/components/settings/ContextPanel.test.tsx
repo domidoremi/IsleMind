@@ -290,8 +290,8 @@ beforeEach(() => {
   mockMemoryClear.mockReset().mockResolvedValue(undefined)
   mockDocumentDelete.mockReset().mockResolvedValue(undefined)
   mockDocumentClear.mockReset().mockResolvedValue(undefined)
-  mockImportFile.mockReset().mockResolvedValue({ ok: true, message: 'Imported' })
-  mockImportPlainText.mockReset().mockResolvedValue({ ok: true, message: 'Imported' })
+  mockImportFile.mockReset().mockImplementation(async (_provider, _model, options) => completeImport(options))
+  mockImportPlainText.mockReset().mockImplementation(async (_title, _text, _provider, options) => completeImport(options))
   mockPrimaryProvider.mockReset().mockResolvedValue(undefined)
   mockLocalModels.mockReset().mockResolvedValue([])
   mockModelDownload.mockReset().mockResolvedValue(undefined)
@@ -1863,7 +1863,7 @@ it('opens file import without waiting for credentials and uses the displayed con
   mockImportFile.mockImplementationOnce((_provider, _model, options) => new Promise(resolve => {
     select = async () => {
       await options.resolveProvider(options.signal)
-      resolve({ ok: true, message: 'Imported' })
+      resolve(completeImport(options))
     }
   }))
   mockSettings.embeddingMode = 'local'; mockSettings.localEmbeddingModelId = 'reviewed-local'
@@ -2418,14 +2418,81 @@ it.each(['file', 'text'] as const)('contains %s import failures, retains drafts,
   expect(screen.getByLabelText('contextPanel.body').props.value).toBe(kind === 'file' ? 'Retained text' : '')
 })
 
-describe('interrupted knowledge import readback', () => {
-  const identity = { id: 'reviewed', contentHash: 'original', createdAt: 1 }
+const importIdentity = { id: 'reviewed', contentHash: 'original', createdAt: 1 }
+
+function completeImport(options: { onDocumentPrepared: (identity: typeof importIdentity) => void }) {
+  options.onDocumentPrepared(importIdentity)
+  mockDocuments.mockResolvedValue([{ ...reviewedDocument(), ...importIdentity }])
+  return { ok: true, message: 'Imported' }
+}
+
+describe('knowledge import readback', () => {
+  const identity = importIdentity
   async function withDraft() {
     const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
     await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge/ }))
     await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Original draft')
     return screen
   }
+
+  it.each(['missing', 'changed hash', 'reused ID', 'empty', 'file', 'retry', 'no identity'])(
+    'does not confirm an acknowledged import without its current document (%s)', async mismatch => {
+      const screen = await withDraft()
+      const operation = mismatch === 'file' ? mockImportFile : mockImportPlainText
+      if (mismatch === 'no identity') operation.mockResolvedValueOnce({ ok: true, message: 'Unverified' })
+      const press = () => fireEvent.press(screen.getByLabelText(mismatch === 'file' ? 'contextPanel.importKnowledgeFile' : 'contextPanel.importPastedText'))
+      if (mismatch === 'retry') {
+        operation.mockRejectedValueOnce(new Error('First write failed'))
+        await press()
+        await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+        await waitFor(() => expect(screen.getByLabelText('contextPanel.importPastedText')).not.toBeDisabled())
+        mockDocuments.mockRejectedValueOnce(new Error('Readback unavailable'))
+      }
+      const changed = { ...reviewedDocument(), ...identity,
+        ...(mismatch === 'changed hash' ? { contentHash: 'replacement' } : {}),
+        ...(mismatch === 'reused ID' ? { createdAt: 2 } : {}),
+        ...(mismatch === 'empty' ? { chunkCount: 0 } : {}),
+      }
+      mockDocuments.mockResolvedValueOnce(['missing', 'file', 'retry'].includes(mismatch) ? [] : [changed])
+      await press()
+      if (mismatch === 'retry') {
+        await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
+        expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'Original draft')
+        await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+      }
+      await waitFor(() => expect(screen.getByLabelText('contextPanel.importKnowledgeFile')).not.toBeDisabled())
+      expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'Original draft')
+      expect(screen.getByLabelText('contextPanel.importPastedText')).not.toBeDisabled()
+      expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy()
+      expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+      expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+      expect(operation).toHaveBeenCalledTimes(mismatch === 'retry' ? 2 : 1)
+      expect(mockReadKnowledgeSource).not.toHaveBeenCalled()
+    })
+
+  it('keeps a new draft when retry verifies a previously acknowledged import', async () => {
+    const screen = await withDraft()
+    mockDocuments.mockRejectedValueOnce(new Error('Readback unavailable'))
+    await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
+    await waitFor(() => expect(screen.getByText('contextPanel.knowledgeImportUnverified')).toBeTruthy())
+    await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'New draft')
+    await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated' })))
+    expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'New draft')
+    expect(screen.getByLabelText('contextPanel.importPastedText')).not.toBeDisabled()
+    expect(mockImportPlainText).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers index repair instead of confirming an acknowledged import that is no longer ready', async () => {
+    const screen = await withDraft()
+    mockDocuments.mockResolvedValueOnce([{ ...reviewedDocument(), ...identity, status: 'error' }])
+    await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
+    await waitFor(() => expect(screen.getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy())
+    expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'Original draft')
+    expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy()
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeImportNeedsIndex' }))
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+  })
 
   it.each(['changed hash', 'reused id', 'empty', 'missing chunk', 'replaced source'])(
     'does not mark an unconfirmed draft as saved (%s)', async mismatch => {
@@ -2776,6 +2843,39 @@ describe('memory review focus lifetime', () => {
   }
 
   describe.each(['replace', 'confirm', 'reject'] as const)('%s', kind => {
+    it('rejects retained review actions after idle blur and accepts fresh consent after refocus', async () => {
+      const confirmation = deferredModel<boolean>()
+      mockConfirm.mockReturnValueOnce(confirmation.promise)
+      const { screen, reviewed, press, focus, adapter } = await memoryReviewScreen(kind)
+      const retained = { ...mockMemoryProps }
+      const retainedAction = () => kind === 'replace' ? retained.onToggleMemory(reviewed)
+        : kind === 'confirm' ? retained.onConfirmPendingMemories([reviewed], true)
+          : retained.onRejectPendingMemories([reviewed])
+      try {
+        await focus(false)
+        await act(async () => { retainedAction() })
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockMemoryUpdate).not.toHaveBeenCalled()
+        expect(mockMemoryClear).not.toHaveBeenCalled()
+        expect(mockMemoryProps.confirmingMemories).toBe(false)
+        expect(mockDocuments).toHaveBeenCalledTimes(1)
+
+        await focus(true)
+        await act(async () => { press() })
+        expect(mockConfirm).toHaveBeenCalledTimes(1)
+        expect(mockConfirm.mock.calls[0][0].signal.aborted).toBe(false)
+        expect(adapter).not.toHaveBeenCalled()
+        await act(async () => { confirmation.resolve(true); await confirmation.promise })
+        await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
+        expect(mockConfirm).toHaveBeenCalledTimes(1)
+        expect(mockDocuments).toHaveBeenCalledTimes(2)
+      } finally {
+        await act(async () => { confirmation.resolve(false); await confirmation.promise })
+        await screen.unmount()
+      }
+    })
+
     it.each(['approval', 'error'] as const)('retires stale %s after blur, retains the pending lock, and accepts fresh consent', async settlement => {
       const confirmation = deferredModel<boolean>()
       mockConfirm.mockReturnValueOnce(confirmation.promise)
@@ -3074,7 +3174,7 @@ it.each(['contextPanel.knowledgeTitle', 'contextPanel.body'])('allows same-batch
 
 it('retains a newer plain-text draft entered in the same batch as an earlier import completes', async () => {
   let finish!: () => void
-  mockImportPlainText.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Earlier draft imported' }) }))
+  mockImportPlainText.mockImplementationOnce((_title, _text, _provider, options) => new Promise(resolve => { finish = () => resolve(completeImport(options)) }))
   const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeTitle'), 'Earlier title')
@@ -3095,7 +3195,7 @@ it('retains a newer plain-text draft entered in the same batch as an earlier imp
 
 it('retains a newer knowledge text draft when an earlier import completes', async () => {
   let finish!: () => void
-  mockImportPlainText.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Imported earlier draft' }) }))
+  mockImportPlainText.mockImplementationOnce((_title, _text, _provider, options) => new Promise(resolve => { finish = () => resolve(completeImport(options)) }))
   const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeTitle'), 'Earlier title')
@@ -3128,7 +3228,7 @@ it.each(['changed', 'changed-and-restored'])('does not import a retained text ca
 
 it('preserves a changed-and-restored text draft when its earlier import completes', async () => {
   let finish!: () => void
-  mockImportPlainText.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Earlier draft imported' }) }))
+  mockImportPlainText.mockImplementationOnce((_title, _text, _provider, options) => new Promise(resolve => { finish = () => resolve(completeImport(options)) }))
   const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Reviewed text')
@@ -3156,10 +3256,14 @@ it.each(['file', 'text'] as const)('does not announce %s import success while sa
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated' }))
   await act(async () => { fail(new Error('readback unavailable')) })
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
+  if (kind === 'text') expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'Saved text')
   expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated' }))
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   await waitFor(() => expect(screen.queryByText('settingsSubsystem.operationReadbackFailed')).toBeNull())
+  expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated', message: 'Imported' }))
+  if (kind === 'text') expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', '')
+  expect(mockReadKnowledgeSource).not.toHaveBeenCalled()
   expect(operation).toHaveBeenCalledTimes(1)
   await screen.unmount()
 })
@@ -3263,7 +3367,8 @@ it.each(['file', 'text'] as const)('waits for successful %s readback before succ
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(2))
   expect(mockToast).not.toHaveBeenCalled()
   expect(screen.getByLabelText('contextPanel.importKnowledgeFile')).toBeDisabled()
-  await act(async () => { finish([reviewedDocument()]) })
+  if (kind === 'text') expect(screen.getByLabelText('contextPanel.body')).toHaveProp('value', 'Saved text')
+  await act(async () => { finish([{ ...reviewedDocument(), ...importIdentity }]) })
   await waitFor(() => expect(screen.getByText('Reviewed document')).toBeTruthy())
   expect(mockToast).toHaveBeenCalledTimes(1)
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated' }))
@@ -3398,7 +3503,7 @@ it('keeps an earlier cancel callback from aborting a later import', async () => 
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(1))
   const earlierCancel = mockImportPresses['contextPanel.cancelKnowledgeImport']
-  await act(async () => { finish({ ok: true, message: 'Imported first file' }) })
+  await act(async () => { finish(completeImport(mockImportFile.mock.calls[0][2])) })
   await waitFor(() => expect(screen.getByLabelText('contextPanel.importKnowledgeFile')).not.toBeDisabled())
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(2))
@@ -3447,13 +3552,14 @@ it('retires a cancel action once its import acknowledgement has entered readback
   const signal = mockImportFile.mock.calls[0][2].signal
   let readback!: (documents: KnowledgeDocument[]) => void
   mockDocuments.mockImplementationOnce(() => new Promise(resolve => { readback = resolve }))
-  await act(async () => { finish({ ok: true, message: 'Committed' }) })
+  await act(async () => { finish(completeImport(mockImportFile.mock.calls[0][2])) })
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(2))
   expect(screen.queryByLabelText('contextPanel.cancelKnowledgeImport')).toBeNull()
   await act(async () => { cancel() })
   expect(signal.aborted).toBe(false)
-  await act(async () => { readback([reviewedDocument()]) })
+  await act(async () => { readback([{ ...reviewedDocument(), ...importIdentity }]) })
   await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated' }))
   await screen.unmount()
 })
 
@@ -3845,6 +3951,36 @@ describe('local model focus lifetime', () => {
     })
     return reset
   }
+
+  it.each(['download', 'delete'] as const)('rejects retained %s actions after blur and requires fresh approval after refocus', async kind => {
+    const approval = deferredModel<boolean>()
+    mockConfirm.mockReturnValueOnce(approval.promise)
+    const { screen, action } = await localModelScreen(kind)
+    const adapter = kind === 'download' ? mockModelDownload : mockModelDelete
+    try {
+      await focus(screen, false)
+      await act(async () => { action() })
+      expect(mockConfirm).not.toHaveBeenCalled()
+      expect(mockModelDownload).not.toHaveBeenCalled()
+      expect(mockModelDelete).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockFlush).not.toHaveBeenCalled()
+
+      await focus(screen, true)
+      await act(async () => { mockModelPresses[localModelAction(kind)]() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect((mockConfirm.mock.calls[0][0].signal as AbortSignal).aborted).toBe(false)
+      expect(adapter).not.toHaveBeenCalled()
+      await act(async () => { approval.resolve(true); await approval.promise })
+      await waitFor(() => {
+        expect(adapter).toHaveBeenCalledTimes(1)
+        expect(mockFlush).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      await act(async () => { approval.resolve(false); await approval.promise })
+      await screen.unmount()
+    }
+  })
 
   it.each([
     ['download', 'approval'], ['delete', 'approval'],

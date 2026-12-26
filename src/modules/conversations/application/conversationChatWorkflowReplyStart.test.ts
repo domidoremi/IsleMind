@@ -185,6 +185,44 @@ it('keeps confirmation available when the final admission check declines', async
   expect(test.startRun).toHaveBeenCalledTimes(1)
 })
 
+it('waits for asynchronous admission and leaves declined confirmation retryable', async () => {
+  const test = fixture()
+  const admission = deferred<boolean>()
+  const lifecycle = { ...test.lifecycle, canStart: jest.fn(() => admission.promise) }
+  const pending = test.start(test.request(), 'original request', {}, lifecycle)
+  await Promise.resolve()
+  await Promise.resolve()
+  const projectedBeforeAdmission = test.addMessage.mock.calls.length
+  admission.resolve(false)
+  await pending
+  expect(projectedBeforeAdmission).toBe(0)
+  expect(test.read().messages.map(message => message.id)).toEqual(['user', 'confirmation'])
+  expect(test.lifecycle.onReplyProjected).not.toHaveBeenCalled()
+  expect(test.startRun).not.toHaveBeenCalled()
+  await test.start(test.request(), 'original request', {}, test.lifecycle)
+  expect(test.startRun).toHaveBeenCalledTimes(1)
+})
+
+it.each(['request', 'store'] as const)('rechecks %s ownership after asynchronous admission', async change => {
+  const test = fixture()
+  const admission = deferred<boolean>()
+  const lifecycle = { ...test.lifecycle, canStart: jest.fn(() => admission.promise) }
+  const pending = test.start(test.request(), 'original request', {}, lifecycle)
+  await Promise.resolve()
+  await Promise.resolve()
+  if (change === 'request') {
+    test.replace({ ...test.read(), messages: test.read().messages.map(message =>
+      message.id === 'user' ? { ...message, content: 'New request' } : message) })
+  } else {
+    test.startGuard.mockImplementation(() => { throw new Error('store replaced') })
+  }
+  admission.resolve(true)
+  await expect(pending).rejects.toThrow(change === 'request' ? 'request changed' : 'store replaced')
+  expect(test.addMessage).not.toHaveBeenCalled()
+  expect(test.lifecycle.onReplyProjected).not.toHaveBeenCalled()
+  expect(test.startRun).not.toHaveBeenCalled()
+})
+
 it.each(['stop', 'projection'] as const)('preserves confirmation and permits retry after %s rejects before a replacement exists', async stage => {
   const test = fixture()
   const failure = new Error(`${stage} failed`)

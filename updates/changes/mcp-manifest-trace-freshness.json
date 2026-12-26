@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "mcp-manifest-trace-freshness",
+  "createdAtMs": 1798274526511,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "scripts/mcp-compatibility-tests.js",
+    "src/bootstrap/conversationMcpContextRuntime.ts"
+  ],
+  "texts": {
+    "en": "Chat activity details now show tools from an expired MCP list under the last connection instead of counting them as currently available.",
+    "zh-CN": "聊天过程详情会把过期清单中的 MCP 工具列在“上次连接”下，不再计入当前可用数量。",
+    "ja": "チャットの処理詳細では、期限切れの一覧に含まれる MCP ツールを「前回の接続」に表示し、現在利用可能な件数には含めません。"
+  }
+}

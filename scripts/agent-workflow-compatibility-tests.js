@@ -1790,6 +1790,57 @@ function assertWorkflowPendingActionPolicy() {
   assert.equal(evidence.blockedReason, evidence.repairStrategy)
   assert.match(policy.formatPendingActionOutput(evidence, 'fallback'), /Confirmation unavailable:/)
 
+  for (const toolRequest of [
+    { name: 'android.files.apply_operations', arguments: detached.resumeToolRequest.arguments },
+    { name: 'android.files.undo_operations', arguments: undo.resumeToolRequest.arguments },
+    { toolId: 'android:files.apply_operations' },
+  ]) {
+    const step = {
+      ...waitingStep,
+      toolRequest: { ...toolRequest, source: 'android' },
+      observation: {
+        ...genericStep.observation,
+        errorCode: 'evidence_insufficient',
+        output: 'One change recorded. Check the secret receipt.',
+      },
+    }
+    const { completion } = stepOutcomePolicy.resolve({
+      runId: 'run-file-review', goal: 'Move the files', planSteps: [step], observedSteps: [step], step, runtimeState: {},
+    })
+    const review = completion.pendingAction
+    assert.equal(completion.status, 'waiting')
+    assert.equal(completion.transitionReason, 'evidence-insufficient')
+    assert.equal(review.confirmable, false)
+    assert.equal(review.resumeToolRequest, undefined)
+    assert.equal(review.summary, 'One change recorded. Check the [redacted] receipt.')
+    assert.equal(completion.failureMetadata.repairNextStep, review.repairStrategy)
+    assert.match(completion.finalOutput, /Operation outcome unknown.*Inspect the target.*One change recorded/s)
+    assert.match(review.suggestedUserPrompt, /operation receipts.*target files.*Do not repeat.*One change recorded/s)
+    for (const text of [completion.finalOutput, review.suggestedUserPrompt]) {
+      assert.doesNotMatch(text, /confirm|secret|Applies [0-9]|retrying only this step/i)
+    }
+  }
+
+  const noReceipt = policy.buildPendingAction('run-missing', 'Undo files', {
+    ...waitingStep,
+    toolRequest: undo.resumeToolRequest,
+    observation: { ...genericStep.observation, output: '', errorCode: 'evidence_insufficient' },
+  })
+  assert.match(noReceipt.summary, /Inspect the target/)
+  assert.doesNotMatch(noReceipt.suggestedUserPrompt, /confirm/i)
+  assert.equal(policy.formatPendingActionOutput(noReceipt, '').split(noReceipt.summary).length, 2, 'show the review hint once')
+
+  const longResult = policy.buildPendingAction('run-long', 'Move files', {
+    ...waitingStep,
+    toolRequest: detached.resumeToolRequest,
+    observation: { ...genericStep.observation, output: 'Moved one. '.repeat(200), errorCode: 'evidence_insufficient' },
+  })
+  assert.ok(longResult.summary.length <= 900)
+  assert.match(longResult.suggestedUserPrompt, /Do not repeat.*Moved one.*Step: 1[/]2/s)
+  const shortOutput = completionPolicy.finalizeOutput(policy.formatPendingActionOutput(longResult, ''), 512)
+  assert.match(shortOutput, /Inspect the target/)
+  assert.match(shortOutput, /Moved one/)
+
   const unsafeCases = []
   unsafeCases.push(['top-level array', []])
   const cycle = {}
@@ -2260,6 +2311,37 @@ function assertWorkflowFailurePolicy() {
   assert.equal(JSON.stringify(frozenStep), frozenBefore, 'failure projection does not mutate frozen input')
   assert.deepEqual(policy.formatAndroidPartialFailureRecovery('{malformed'), [])
   assert.deepEqual(policy.formatAndroidPartialFailureRecovery('[]'), [])
+
+  const undoFailure = Object.freeze({
+    source: 'android', toolId: 'android:files.undo_operations', mode: 'undo', partialFailure: true,
+    applied: 1, skipped: -1, failureCount: 0.5, failedOperationId: 'failed-sk-secret-value',
+    undoOperations: [{ id: 'legacy-redo' }], nextStep: 'Repeat all operations.',
+  })
+  const fileDetails = (metadata, request) => policy.formatToolFailureDetails({
+    toolRequest: request,
+    observation: { output: 'Task execution failed.', diagnostic: { metadata } },
+  })
+  for (const text of [fileDetails(undoFailure), policy.formatAndroidPartialFailureRecovery(JSON.stringify(undoFailure)).join('\n')]) {
+    assert.match(text, /Failed operation: failed-\[redacted\]/)
+    assert.match(text, /Next step: .*Tasks ledger.*Do not rerun the batch/)
+    assert.doesNotMatch(text, /Repeat all|Undo operations available|Skipped operations:|Failed operations:/)
+  }
+  for (const change of [{ source: 'builtin' }, { toolId: 'android:files.scan' }, { mode: 'apply' }, { partialFailure: false }]) {
+    assert.doesNotMatch(fileDetails({ ...undoFailure, ...change }), /partial file operation failure/)
+  }
+  assert.doesNotMatch(fileDetails(undoFailure, { source: 'mcp' }), /partial file operation failure/)
+  assert.doesNotMatch(fileDetails(undoFailure, { toolId: 'android:files.apply_operations' }), /partial file operation failure/)
+  assert.doesNotMatch(fileDetails(undoFailure, { name: 'android.files.apply_operations' }), /partial file operation failure/)
+  assert.doesNotMatch(policy.formatToolFailureDetails({ toolRequest: { source: 'builtin' }, observation: { output: partialDetail } }), /Android partial file operation failure/)
+  const legacyDetails = toolRequest => policy.formatToolFailureDetails({ toolRequest, observation: { output: partialDetail } })
+  for (const identity of [{ name: 'android.files.undo_operations' }, { toolId: 'android:files.undo_operations' }]) {
+    const text = legacyDetails(identity)
+    assert.match(text, /Next step: .*Do not rerun the batch/)
+    assert.doesNotMatch(text, /Undo operations available|Next step: Confirm the undo action/)
+  }
+  assert.doesNotMatch(legacyDetails({ source: 'android', name: 'android.files.scan' }), /Android partial file operation failure/)
+  assert.deepEqual(policy.formatAndroidPartialFailureRecovery(JSON.stringify({ ...undoFailure, source: 'mcp' })), [])
+  assert.deepEqual(policy.formatAndroidPartialFailureRecovery(JSON.stringify({ ...undoFailure, mode: 'apply' })), [])
 
   let getterCalls = 0
   const getterStep = {}

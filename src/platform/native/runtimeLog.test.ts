@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer'
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as FileSystem from 'expo-file-system/legacy'
-import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogPath, readRuntimeLogText } from './runtimeLog'
+import { logMcpOperation } from '@/services/runtimeHealthLog'
+import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogInfo, getRuntimeLogPath, readRuntimeLogText, readStoredRuntimeLogOptions } from './runtimeLog'
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///documents/',
@@ -14,6 +16,7 @@ jest.mock('expo-file-system/legacy', () => ({
 const maxBytes = 4096
 
 beforeEach(() => {
+  jest.mocked(AsyncStorage.getItem).mockReset()
   jest.mocked(FileSystem.getInfoAsync).mockReset()
   jest.mocked(FileSystem.readAsStringAsync).mockReset()
   jest.mocked(FileSystem.writeAsStringAsync).mockReset()
@@ -94,9 +97,83 @@ it('returns no incomplete line when the tail contains no complete record', async
   setLogFile(jsonLine(5000))
 
   expect(await readRuntimeLogText(maxBytes)).toBe('')
+  await expect(readRuntimeLogText(maxBytes, { throwOnError: true })).rejects.toThrow()
+})
+
+it('returns empty text for an absent or empty file even for an explicit copy', async () => {
+  setLogFile('')
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: false, uri: getRuntimeLogPath(), isDirectory: false })
+  await expect(readRuntimeLogText(undefined, { throwOnError: true })).resolves.toBe('')
+  await expect(readRuntimeLogText(undefined, { throwOnError: true })).resolves.toBe('')
+})
+
+it('distinguishes missing files from unavailable metadata when sharing a log', async () => {
+  jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValueOnce({ exists: false, uri: getRuntimeLogPath(), isDirectory: false })
+  expect(await getRuntimeLogInfo()).toMatchObject({ unavailable: true })
+  expect(await getRuntimeLogInfo()).toEqual({ path: getRuntimeLogPath(), exists: false, size: 0 })
+})
+
+it.each(['inspection', 'read'] as const)('reports %s errors for copying but allows best-effort diagnostics', async stage => {
+  const error = new Error('log storage unavailable')
+  setLogFile(jsonLine(75))
+  if (stage === 'inspection') jest.mocked(FileSystem.getInfoAsync).mockRejectedValue(error)
+  else jest.mocked(FileSystem.readAsStringAsync).mockRejectedValue(error)
+
+  await expect(readRuntimeLogText(undefined, { throwOnError: true })).rejects.toBe(error)
+  await expect(readRuntimeLogText()).resolves.toBe('')
 })
 
 describe('runtime log clearing', () => {
+  const settings = JSON.stringify({ runtimeLogEnabled: true, runtimeLogMaxBytes: maxBytes })
+  const absent = { exists: false, uri: getRuntimeLogPath(), isDirectory: false } as const
+
+  it.each([true, false])('does not recreate a cleared log from a pending MCP settings read (exists: %s)', async exists => {
+    if (exists) setLogFile(jsonLine(75))
+    else jest.mocked(FileSystem.getInfoAsync).mockResolvedValue(absent)
+    const pending = Promise.withResolvers<string>()
+    jest.mocked(AsyncStorage.getItem).mockReturnValueOnce(pending.promise).mockResolvedValue(settings)
+    const log = (id: string) => logMcpOperation({
+      phase: 'manifest_refresh', status: 'done',
+      server: { id, name: id, transport: 'streamable-http', status: 'connected', url: 'https://example.invalid/' },
+    })
+
+    const previous = log('previous')
+    expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1)
+    await clearRuntimeLog()
+    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(exists ? 1 : 0)
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValue(absent)
+    pending.resolve(settings)
+    await previous
+    expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+
+    await log('current')
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1])).toMatchObject({
+      event: 'mcp.operation', serverId: 'current',
+    })
+  })
+
+  it('orders delayed appends against successful and failed clears without dropping newer events', async () => {
+    jest.mocked(AsyncStorage.getItem).mockResolvedValue(settings)
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValue(absent)
+    const previous = await readStoredRuntimeLogOptions()
+    const first = clearRuntimeLog()
+    const stale = appendRuntimeLog('storage.operation', { marker: 'before' }, previous)
+    const current = await readStoredRuntimeLogOptions()
+    await Promise.all([first, stale])
+    expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+
+    const failure = new Error('inspection failed')
+    jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(failure)
+    const second = clearRuntimeLog()
+    const retained = appendRuntimeLog('storage.operation', { marker: 'after' }, current)
+    await expect(second).rejects.toBe(failure)
+    await retained
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]).marker).toBe('after')
+  })
+
   it.each(['inspection', 'deletion'] as const)('reports a failed %s and keeps subsequent log operations usable', async stage => {
     const original = `${JSON.stringify({ marker: 'retained log' })}\n`
     const error = new Error(`Synthetic log ${stage} failure`)
@@ -131,6 +208,48 @@ describe('runtime log retention', () => {
     record.note = 'x'.repeat(512 - Buffer.byteLength(`${JSON.stringify(record)}\n`))
     return `${JSON.stringify(record)}\n`
   }
+
+  it.each(['failure', 'empty read'] as const)('preserves existing entries on a transient %s and resumes at the next append', async outcome => {
+    setLogFile(labelledLine(0))
+    if (outcome === 'failure') jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('read unavailable'))
+    else jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('')
+
+    const failed = appendRuntimeLog('storage.operation', { marker: 'unreadable' }, { enabled: true, maxBytes })
+    const next = appendRuntimeLog('storage.operation', { marker: 'next' }, { enabled: true, maxBytes })
+    await Promise.all([failed, next])
+
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    expect(written.trimEnd().split('\n').map(line => JSON.parse(line).marker)).toEqual(['recent-0', 'next'])
+  })
+
+  it('keeps the full new event when its final newline fits exactly', async () => {
+    setLogFile(labelledLine(0))
+    const details = [...Array.from({ length: 24 }, () => 'x'.repeat(160)), '']
+    const sample = { details, schema: 'islemind.runtime-log.v1', ts: new Date().toISOString(), event: 'upstream.error', level: 'error' }
+    details[details.length - 1] = 'y'.repeat(maxBytes - Buffer.byteLength(JSON.stringify(sample)) - 1)
+
+    await appendRuntimeLog('upstream.error', { details }, { enabled: true, maxBytes })
+
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    expect(Buffer.byteLength(written)).toBe(maxBytes)
+    expect(JSON.parse(written).details).toEqual(details)
+  })
+
+  it('keeps a bounded summary rather than an oversized new entry and preserves recent history', async () => {
+    const recent = labelledLine(0)
+    setLogFile(recent)
+    const details = Array.from({ length: 20 }, () => '日志🙂'.repeat(30))
+    await appendRuntimeLog('upstream.error', { details }, { enabled: true, maxBytes })
+
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    expect(Buffer.byteLength(written)).toBeLessThanOrEqual(maxBytes)
+    expect(written.startsWith(recent)).toBe(true)
+    expect(written.endsWith('\n')).toBe(true)
+    expect(JSON.parse(written.slice(recent.length))).toEqual({
+      schema: 'islemind.runtime-log.v1', ts: expect.any(String), event: 'upstream.error', level: 'error', truncated: true,
+    })
+  })
 
   it.each([8, 9])('retains the newest complete records from an existing %i-line file at or above capacity', async count => {
     const lines = Array.from({ length: count }, (_, index) => labelledLine(index))

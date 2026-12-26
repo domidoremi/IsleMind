@@ -11,6 +11,7 @@ import {
   type DocumentRepository,
 } from '@/modules/documents'
 import { useDocumentEditorController } from './useDocumentEditorController'
+import { useDocumentLibraryViewState } from './useDocumentLibraryViewState'
 
 const mockConfirm = jest.fn(async () => true)
 const mockDispatch = jest.fn()
@@ -64,6 +65,33 @@ function deferred<T>() {
 }
 
 beforeEach(() => { jest.clearAllMocks(); mockDocumentId = 'saved' })
+
+it('publishes a completed editor save after a catalog refresh changes an unrelated document', async () => {
+  const f = fixture(false)
+  const other = { id: 'other', title: 'Other report', createdAt: 2, updatedAt: 2 }
+  const updatedOther = { ...other, title: 'Updated other report', updatedAt: 3 }
+  f.repository.list = jest.fn().mockResolvedValueOnce([f.saved, other]).mockResolvedValueOnce([updatedOther, { ...f.saved }])
+  const pending = deferred<typeof f.saved>()
+  f.repository.save = jest.fn().mockReturnValueOnce(pending.promise)
+  const library = await renderHook(() => useDocumentLibraryViewState(f.repository))
+  const { signal } = new AbortController()
+  await act(() => library.result.current.refreshDocuments(signal))
+  const editor = await renderHook(() => useDocumentEditorController(f.repository))
+  await act(() => editor.result.current.editDraft({ title: 'Saved report', body: 'Saved edits' }))
+  let saving: Promise<void> | undefined
+  await act(() => { saving = editor.result.current.save() })
+  expect(f.repository.save).toHaveBeenCalledWith(f.saved.id, f.saved.revision,
+    { title: 'Saved report', body: 'Saved edits', reviewContext: null })
+
+  await act(() => library.result.current.refreshDocuments(signal))
+  const saved = { ...f.saved, title: 'Saved report', body: 'Saved edits', revision: 'r2', updatedAt: 4 }
+  await act(async () => { pending.resolve(saved); await saving })
+
+  expect(editor.result.current.saved).toEqual(saved)
+  expect(library.result.current.documents).toEqual([
+    { id: saved.id, title: saved.title, createdAt: saved.createdAt, updatedAt: saved.updatedAt }, updatedOther,
+  ])
+})
 
 it.each([false, true])('retries retaining the current draft after discard cleanup fails (retry also fails: %s)', async retryFails => {
   const f = fixture()

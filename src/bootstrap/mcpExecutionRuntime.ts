@@ -7,6 +7,7 @@ import {
   parseToolArguments,
   normalizeMcpToolContent,
   normalizeMcpToolExecutionResult,
+  applyMcpToolApprovals,
   createMcpExecutionApplicationPolicy,
   type ExternalToolExecutionResult,
   type ExternalToolObservationErrorCode,
@@ -159,13 +160,15 @@ const mcpExecution = createMcpExecutionApplicationPolicy<
 
 /** Concrete MCP tool-call composition over admission, target observation, dispatch, and runtime-health adapters. */
 export async function callMcpTool(
-  server: McpServerConfig,
+  configuredServer: McpServerConfig,
   toolName: string,
   args: Record<string, unknown> = {},
   approve?: (request: McpApprovalRequest) => Promise<boolean>,
   options: McpCallOptions = {}
 ): Promise<McpCallResult> {
   const startedAt = Date.now()
+  // Direct callers can supply a settings snapshot. Task confirmation is separate from tool enablement.
+  const server = applyMcpToolApprovals(configuredServer)
   const admission = await mcpExecution.admit({
     server,
     toolName,
@@ -334,9 +337,8 @@ async function admitApplicationBuiltInTask(input: {
   | { ok: true }
   | { ok: false; reason: string; errorCode: 'cancelled' | 'permission_required' | 'tool_unavailable' }
 > {
-  if (input.signal?.aborted) {
-    return { ok: false, reason: 'The application operation was cancelled.', errorCode: 'cancelled' }
-  }
+  const cancelled = { ok: false, reason: 'The application operation was cancelled.', errorCode: 'cancelled' } as const
+  if (input.signal?.aborted) return cancelled
   if (!input.taskId) {
     return {
       ok: false,
@@ -354,9 +356,7 @@ async function admitApplicationBuiltInTask(input: {
       errorCode: 'tool_unavailable',
     }
   }
-  if (input.signal?.aborted) {
-    return { ok: false, reason: 'The application operation was cancelled.', errorCode: 'cancelled' }
-  }
+  if (input.signal?.aborted) return cancelled
   const expectedToolId = `builtin:${BUILTIN_SERVER_ID}:${input.tool.name}`
   if (!task || task.id !== input.taskId || task.toolId !== expectedToolId) {
     return {
@@ -365,6 +365,8 @@ async function admitApplicationBuiltInTask(input: {
       errorCode: 'permission_required',
     }
   }
+  // The request is persisted before the terminal state and can outlive the caller's signal.
+  if (task.cancellationRequestedAt !== undefined) return cancelled
   const confirmed = Number.isFinite(task.confirmationConfirmedAt)
   // Tasks retain the original requires-confirmation policy after approval.
   // Only its durable confirmation, not a UI flag, admits that running task.

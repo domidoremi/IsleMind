@@ -120,7 +120,8 @@ export function ConversationContextWorkspace({
     updatePreview()
     setFeedback(undefined)
   }
-  useSettingsDraft(dirty, saving, () => resetEditor(), editor, () => latestEditor.current, () => isEditorDirty(latestEditor.current))
+  useSettingsDraft(dirty, saving, () => resetEditor(), editor, () => latestEditor.current,
+    () => isEditorDirty(latestEditor.current), () => saveLock.current?.session === renderedSession)
 
   useEffect(() => {
     const controller = new AbortController()

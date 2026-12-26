@@ -10,7 +10,12 @@ const mockNavigate = jest.fn()
 let mockFocused = true
 let mockRemove: (event: { data: { action: unknown } }) => void
 const mockDialog = { confirm: mockConfirm }
-const mockNavigation = { dispatch: mockDispatch }
+let mockBeforeRemove: ((event: { data: { action: unknown }; defaultPrevented: boolean; preventDefault: () => void }) => void) | undefined
+const mockRemoveListener = jest.fn()
+const mockNavigation = { dispatch: mockDispatch, addListener: jest.fn((_event: string, listener: NonNullable<typeof mockBeforeRemove>) => {
+  mockBeforeRemove = listener
+  return mockRemoveListener
+}) }
 const mockTranslate = (key: string) => key
 const mockDraftActions: Record<string, () => void> = {}
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => mockDialog }))
@@ -22,7 +27,7 @@ jest.mock('expo-router', () => ({
 }))
 jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
-function Form({ busy = false, live = false }: { busy?: boolean; live?: boolean }) {
+function Form({ busy = false, live = false, readBusy }: { busy?: boolean; live?: boolean; readBusy?: () => boolean }) {
   const [draft, setDraft] = useState('')
   const [help, setHelp] = useState(false)
   const snapshot = useRef({ draft })
@@ -31,7 +36,7 @@ function Form({ busy = false, live = false }: { busy?: boolean; live?: boolean }
     setDraft(draft)
   }
   const replaceDraft = useSettingsDraft(Boolean(draft), busy, () => changeDraft(''), draft,
-    live ? () => snapshot.current : undefined, live ? () => Boolean(snapshot.current.draft) : undefined)
+    live ? () => snapshot.current : undefined, live ? () => Boolean(snapshot.current.draft) : undefined, readBusy)
   const leave = useSettingsLeave()
   mockDraftActions.leave = () => { void leave(mockNavigate) }
   mockDraftActions.replace = () => { void replaceDraft(mockNavigate) }
@@ -40,7 +45,7 @@ function Form({ busy = false, live = false }: { busy?: boolean; live?: boolean }
     <MockPressable testID="replace" onPress={() => void replaceDraft(mockNavigate)}><Text>Replace</Text></MockPressable>
     <MockPressable testID="leave" onPress={() => void leave(mockNavigate)}><Text>Leave</Text></MockPressable></>
 }
-beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockConfirm.mockReset().mockResolvedValue(false) })
+beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockBeforeRemove = undefined; mockConfirm.mockReset().mockResolvedValue(false) })
 it('reading help does not submit, discard or serialize a draft', async () => {
   const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
   await fireEvent.changeText(screen.getByTestId('draft'), 'partial configuration')
@@ -71,6 +76,75 @@ it('guards native/route removal and blocks navigation during saving', async () =
   await act(async () => { mockRemove({ data: { action: { type: 'POP' } } }); await Promise.resolve() })
   expect(mockDispatch).toHaveBeenCalledWith({ type: 'POP' })
   expect(screen.getByTestId('draft').props.value).toBe('')
+})
+
+it.each(['leave', 'replace'])('blocks same-batch %s during a live save and requires an explicit retry', async action => {
+  let saving = false
+  const screen = await render(<SettingsEditBoundary><Form readBusy={() => saving} /></SettingsEditBoundary>)
+  try {
+    await act(() => {
+      saving = true
+      mockDraftActions[action]()
+      expect(mockNavigate).not.toHaveBeenCalled()
+    })
+    expect(mockConfirm).not.toHaveBeenCalled()
+    saving = false
+    expect(mockNavigate).not.toHaveBeenCalled()
+    await act(() => mockDraftActions[action]())
+    expect(mockNavigate).toHaveBeenCalledTimes(1)
+    expect(mockConfirm).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
+})
+
+it.each(['leave', 'replace'])('rejects %s consent if a live save starts without rendering', async action => {
+  let saving = false
+  let accept: ((approved: boolean) => void) | undefined
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { accept = resolve }))
+  const screen = await render(<SettingsEditBoundary><Form readBusy={() => saving} /></SettingsEditBoundary>)
+  try {
+    await fireEvent.changeText(screen.getByTestId('draft'), 'kept draft')
+    await act(() => mockDraftActions[action]())
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    saving = true
+    await act(() => accept?.(true))
+    expect(mockNavigate).not.toHaveBeenCalled()
+    expect(screen.getByTestId('draft')).toHaveProp('value', 'kept draft')
+    saving = false
+    expect(mockNavigate).not.toHaveBeenCalled()
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(() => mockDraftActions[action]())
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(mockNavigate).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('draft')).toHaveProp('value', '')
+  } finally {
+    await act(() => accept?.(true))
+    await screen.unmount()
+  }
+})
+
+it('blocks same-batch Android removal during a live save and releases its listener', async () => {
+  let saving = false
+  const previousPlatform = Platform.OS
+  Platform.OS = 'android'
+  const screen = await render(<SettingsEditBoundary><Form readBusy={() => saving} /></SettingsEditBoundary>)
+  try {
+    expect(mockNavigation.addListener).toHaveBeenCalledWith('beforeRemove', expect.any(Function))
+    const event = { data: { action: { type: 'GO_BACK' } }, defaultPrevented: false, preventDefault: jest.fn() }
+    await act(() => {
+      saving = true
+      mockBeforeRemove?.(event)
+      mockRemove(event)
+      expect(event.preventDefault).toHaveBeenCalledTimes(1)
+      expect(mockDispatch).not.toHaveBeenCalled()
+    })
+    expect(mockConfirm).not.toHaveBeenCalled()
+    saving = false
+    const retry = { ...event, preventDefault: jest.fn() }
+    await act(() => mockBeforeRemove?.(retry))
+    expect(retry.preventDefault).not.toHaveBeenCalled()
+    await screen.unmount()
+    expect(mockRemoveListener).toHaveBeenCalledTimes(1)
+  } finally { await screen.unmount(); Platform.OS = previousPlatform }
 })
 
 it.each(['leave', 'replace'])('ignores a late %s approval after the editor unmounts', async action => {
@@ -291,6 +365,27 @@ function browserFixture(deferReplay = false) {
     else Reflect.deleteProperty(globalThis, 'window')
   } }
 }
+
+it('blocks same-batch browser traversal during a live save without replaying it', async () => {
+  let saving = false
+  const browser = browserFixture()
+  const screen = await render(<SettingsEditBoundary><Form readBusy={() => saving} /></SettingsEditBoundary>)
+  try {
+    const back = browser.traverse('previous-entry')
+    await act(() => {
+      saving = true
+      browser.navigation.dispatchEvent(back)
+      expect(back.defaultPrevented).toBe(true)
+    })
+    expect(browser.navigation.traverseTo).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    saving = false
+    expect(browser.navigation.traverseTo).not.toHaveBeenCalled()
+    const retry = browser.traverse('previous-entry')
+    await act(() => browser.navigation.dispatchEvent(retry))
+    expect(retry.defaultPrevented).toBe(false)
+  } finally { await screen.unmount(); browser.restore() }
+})
 
 it('protects the first live input on browser unload before rendering and releases clean drafts', async () => {
   const browser = browserFixture()

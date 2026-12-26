@@ -93,3 +93,20 @@ it.each(['android', 'ios'] as const)('preserves independent native writes on %s'
     await first
   }
 })
+
+it('releases shared ownership when a pending notification fails before the write starts', async () => {
+  const failure = new Error('Synthetic clipboard subscriber failure')
+  const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  const unsubscribe = subscribeWebClipboardWrites(() => {
+    if (isWebClipboardWritePending()) throw failure
+  })
+  try {
+    await expect(writeClipboardText('Unstarted source')).rejects.toBe(failure)
+    expect(write).not.toHaveBeenCalled()
+    expect(isWebClipboardWritePending()).toBe(false)
+  } finally {
+    unsubscribe()
+  }
+  await expect(writeClipboardText('Retry source')).resolves.toBe(true)
+  expect(write.mock.calls).toEqual([['Retry source']])
+})

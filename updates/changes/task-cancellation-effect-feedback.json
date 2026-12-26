@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "task-cancellation-effect-feedback",
+  "createdAtMs": 1798222692334,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/bootstrap/taskBoundToolRuntime.ts",
+    "src/bootstrap/taskBoundToolEffects.test.ts",
+    "src/modules/tasks/application/taskEffect.ts",
+    "src/modules/tasks/adapters/sqliteTaskEffects.test.ts"
+  ],
+  "texts": {
+    "en": "Cancelling a repeat request now shows file changes already recorded for the task. If a file was skipped because the destination already exists, the task summary explains why.",
+    "zh-CN": "取消重复请求时，反馈会保留任务已记录的文件变动。因目标已存在而跳过文件时，任务摘要会说明原因。",
+    "ja": "同じリクエストを再度送ってキャンセルした場合も、タスクに記録されたファイルの変更が表示されます。コピー先や移動先に同名のファイルがあり操作をスキップした場合は、タスクの概要に理由が表示されます。"
+  }
+}

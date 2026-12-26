@@ -530,6 +530,45 @@ it.each(['quick action', 'menu action'] as const)('reads only the displayed repl
   expect(jest.mocked(speakText).mock.calls[0]?.[0]).toBe(visible)
 })
 
+it.each(['apply', 'undo', 'missing', 'oversized', 'removed manifest', 'removed handler'] as const)(
+  'offers Android undo only when the history message can supply a complete reverse move: %s', async kind => {
+    const onPrepareAndroidUndo = jest.fn()
+    const root = 'content://documents/tree/reports'
+    const move = { id: 'undo-move', action: 'move', requiresUserConfirmation: true,
+      sourceUri: root + '/document/' + (kind === 'oversized' ? 'x'.repeat(2450) : 'file'),
+      sourceParentUri: root, targetParentUri: root + '/document/archive', targetName: 'file.txt' }
+    const answer: Message = { ...message, status: 'done', content: 'File operation complete.',
+      reasoning: [{ id: 'old-workflow', type: 'system', title: 'Agent workflow', status: 'done', metadata: {
+        androidUndoOperationCount: 1, androidUndoToolName: 'android.files.undo_operations', androidUndoRequiresVisibleConfirmation: true,
+      } }],
+      toolCalls: [{ id: 'result', type: 'tool', title: 'Files', status: 'done', metadata: {
+        source: 'android', toolId: kind === 'undo' ? 'android:files.undo_operations' : 'android:files.apply_operations',
+        undoOperations: kind === 'missing' ? [] : [move],
+      } }],
+    }
+    const traces = jest.requireActual<typeof import('./tracePresentation')>('./tracePresentation')
+    jest.mocked(collectVisibleProcessTraces).mockImplementation(traces.collectVisibleProcessTraces)
+    const bubble = (item: Message, enabled = true) => <MessageBubble {...props} message={item} onQuote={jest.fn()}
+      onPrepareAndroidUndo={enabled ? onPrepareAndroidUndo : undefined} />
+    const view = await render(bubble(answer))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    const undo = () => view.queryByRole('menuitem', { name: 'messageBubble.prepareAndroidUndo' })
+    if (kind === 'apply') {
+      await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.prepareAndroidUndo' }))
+      expect(onPrepareAndroidUndo).toHaveBeenCalledWith(answer)
+      return
+    }
+    if (kind === 'removed manifest' || kind === 'removed handler') {
+      expect(undo()).not.toBeNull()
+      const toolCalls = answer.toolCalls?.map(trace => ({ ...trace, metadata: { ...trace.metadata, undoOperations: [] } }))
+      await view.rerender(kind === 'removed manifest' ? bubble({ ...answer, toolCalls }) : bubble(answer, false))
+      expect(view.getByRole('menuitem', { name: 'messageBubble.quote' })).toBeTruthy()
+    }
+    expect(undo()).toBeNull()
+    expect(onPrepareAndroidUndo).not.toHaveBeenCalled()
+  },
+)
+
 it('does not offer read-aloud for a reply with no visible text', async () => {
   jest.mocked(speakText).mockClear()
   const answer: Message = { ...message, status: 'done', content: '<think>hidden-only</think> \n ' }

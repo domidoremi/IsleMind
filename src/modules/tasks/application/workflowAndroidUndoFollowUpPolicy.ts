@@ -20,10 +20,7 @@ export interface WorkflowAndroidUndoFollowUpRun {
 export function buildWorkflowAndroidUndoFollowUp(
   run: WorkflowAndroidUndoFollowUpRun,
 ): WorkflowAndroidUndoFollowUp | undefined {
-  const undoOperationCount = run.steps
-    .map((step) => readUndoOperationCount(step.observation?.metadata?.undoOperations)
-      ?? parseUndoOperationCount(step.observation?.output))
-    .find((count) => count !== undefined && count > 0)
+  const undoOperationCount = firstApplyUndoCount(run.steps)
   if (!undoOperationCount) return undefined
 
   return {
@@ -63,11 +60,27 @@ export function projectWorkflowAndroidUndoFollowUpMetadata(
   }
 }
 
+function firstApplyUndoCount(steps: readonly WorkflowAndroidUndoFollowUpStep[]): number | undefined {
+  for (const { observation } of steps) {
+    if (!observation || !matchesApplyReceipt(observation.metadata)) continue
+    const count = readUndoOperationCount(observation.metadata?.undoOperations) ?? parseUndoOperationCount(observation.output)
+    if (count) return count
+  }
+  return undefined
+}
+
+// Legacy receipts can omit identity, but an explicit non-apply result must never offer a redo.
+function matchesApplyReceipt(receipt: Readonly<Record<string, unknown>> | undefined): boolean {
+  return (receipt?.source === undefined || receipt.source === 'android') &&
+    (receipt?.toolId === undefined || receipt.toolId === 'android:files.apply_operations') &&
+    (receipt?.mode === undefined || receipt.mode === 'apply')
+}
+
 function parseUndoOperationCount(value: string | undefined): number | undefined {
   if (!value) return undefined
   try {
     const parsed: unknown = JSON.parse(value)
-    if (!isPlainRecord(parsed)) return undefined
+    if (!isPlainRecord(parsed) || !matchesApplyReceipt(parsed)) return undefined
     return readUndoOperationCount(parsed.undoOperations)
   } catch {
     return undefined

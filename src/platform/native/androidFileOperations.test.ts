@@ -47,6 +47,15 @@ test('cancellation waits for the real receipt and preserves partial changes', as
   expect(await result).toMatchObject({ status: 'cancelled', effect: 'partial', bytesCopied: 128, targetUri: expect.stringContaining('/partial') })
 })
 
+test('a native cancellation after the write retains its applied effect', async () => {
+  const { port, native } = setup()
+  const targetUri = 'content://files/tree/root/document/result'
+  native.executeFileOperation = jest.fn(async (requestId, action) => ({ requestId, action,
+    status: 'cancelled', effect: 'applied', bytesCopied: 12, targetUri, reason: 'cancelled',
+    data: { ok: true, status: 'done', targetUri } }))
+  expect(await port.execute('copy', {})).toMatchObject({ status: 'cancelled', effect: 'applied', bytesCopied: 12, targetUri })
+})
+
 test('late abort retains applied effect and removes the abort listener', async () => {
   const { port, native } = setup()
   const controller = new AbortController()
@@ -94,6 +103,8 @@ test('native failure and bridge rejection cannot become success or safe replay',
 
 test.each([
   { requestId: 'wrong' }, { status: 'done' }, { effect: 'partial' }, { bytesCopied: -1 },
+  { status: ['succeeded'] }, { status: 'failed', effect: ['none'] },
+  { effect: 'none', data: { ok: false, status: ['skipped'] } },
   { bytesCopied: 65 * 1024 * 1024 }, { data: {} }, { targetUri: 'file:///private' },
   { effect: 'none', bytesCopied: 0, completedSteps: ['created'], data: { ok: false, status: 'skipped' } },
 ])('malformed or mismatched receipt fails closed: %j', async override => {
@@ -103,4 +114,15 @@ test.each([
     targetUri: 'content://files/tree/root/document/result',
     data: { ok: true, status: 'done', targetUri: 'content://files/tree/root/document/result' }, ...override }))
   expect(await port.execute('copy', {})).toMatchObject({ status: 'failed', effect: 'uncertain', reason: 'invalid_receipt' })
+})
+
+test('mkdir accepts an existing directory only with a string result status', async () => {
+  const { port, native } = setup()
+  const existing = { ok: true, uri: 'content://files/tree/root', status: 'existing' }
+  native.executeFileOperation = jest.fn(async (requestId, action) => ({ requestId, action,
+    status: 'succeeded', effect: 'none', bytesCopied: 0, data: existing }))
+  expect(await port.execute('mkdir', {})).toMatchObject({ status: 'succeeded', effect: 'none', data: existing })
+  native.executeFileOperation = jest.fn(async (requestId, action) => ({ requestId, action,
+    status: 'succeeded', effect: 'none', bytesCopied: 0, data: { ...existing, status: ['existing'] } }))
+  expect(await port.execute('mkdir', {})).toMatchObject({ status: 'failed', effect: 'uncertain', reason: 'invalid_receipt' })
 })

@@ -1544,9 +1544,28 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
     'activity checkpoints journal bounded citation, text, tool, usage, and trace evidence',
   )
   assert.deepEqual(
-    persistedTransitions.at(-2).run.checkpoint,
+    persistedTransitions.filter((event) => event.journalEntry.type === 'stream.event')
+      .map((event) => event.run.checkpoint),
+    [
+      { outputText: '', streamEventCount: 1 },
+      { outputText: 'Durable ', streamEventCount: 2 },
+      { outputText: '', streamEventCount: 3 },
+      { outputText: '', streamEventCount: 4 },
+      { outputText: '', streamEventCount: 5 },
+      { outputText: '', streamEventCount: 6 },
+    ],
+    'normalized events atomically checkpoint ordinary text but exclude an uncompleted tool turn from restored answers',
+  )
+  assert.equal(persistedTransitions.at(-2).journalEntry.type, 'stream.event')
+  assert.equal(persistedTransitions.at(-1).journalEntry.type, 'run.succeeded')
+  assert.deepEqual(
+    persistedTransitions.at(-1).run.checkpoint,
     { outputText: 'Durable Chat activity.', streamEventCount: 6 },
-    'the final normalized stream event atomically projects the accumulated checkpoint',
+    'successful activity completion atomically checkpoints the complete accumulated output',
+  )
+  assert.deepEqual(
+    persistedTransitions.at(-1).run.result,
+    { outputText: 'Durable Chat activity.', streamEventCount: 6 },
   )
   const row = await database.getFirst(
     'SELECT kind, workspaceWritebackHandoffJson FROM assistant_runs WHERE id = ?',
@@ -1559,6 +1578,15 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
     'SQLite round-trips the exact populated workspace handoff envelope',
   )
   const stored = await persistence.get(runId)
+  assert.deepEqual(
+    stored?.checkpoint,
+    { outputText: 'Durable Chat activity.', streamEventCount: 6 },
+    'the completed activity output remains readable from SQLite rather than only its in-process projection',
+  )
+  assert.deepEqual(
+    stored?.result,
+    { outputText: 'Durable Chat activity.', streamEventCount: 6 },
+  )
   assert.deepEqual(stored?.workspaceWritebackHandoff, workspaceWritebackHandoff)
   assert.equal(Object.isFrozen(stored?.workspaceWritebackHandoff), true, 'decoded workspace handoff evidence is immutable')
 
