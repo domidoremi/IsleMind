@@ -1011,6 +1011,8 @@
     "saveFailed": "The document was not saved. Your edit is still here. Check the title and content size, then try again.",
     "recoveryLoadFailed": "Your unsaved document could not be read. Retry before continuing to edit.",
     "recoverySaveFailed": "Your latest changes could not be retained for recovery. They are still here. Retry before closing or refreshing.",
+    "recoveryClearFailed": "The old draft could not be cleared. Retry to prevent undone changes from appearing the next time you open this document.",
+    "leaveAnyway": "Leave anyway",
     "recoveryConflict": "Another editing session changed this document's recovery record. Your changes are still here. Save them as a copy.",
     "conflict": "This document changed or was deleted elsewhere. Your edit has not overwritten it. Reload the saved version or save your edit as a new copy.",
     "saveCopy": "Save a copy",
