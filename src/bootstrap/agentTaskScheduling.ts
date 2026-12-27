@@ -177,10 +177,17 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       unsubscribe = undefined
     },
     async withSuspended<Value>(work: () => Promise<Value>): Promise<Value> {
-      const value = await lifecycle.withSuspended(work)
-      // Publish after the destructive scope has released its read barrier.
-      publish()
-      return value
+      let entered = false
+      try {
+        return await lifecycle.withSuspended(() => {
+          entered = true
+          return work()
+        })
+      } finally {
+        // Other participants can fail after plans are gone. Refresh only when
+        // this scope actually ran and released its read barrier.
+        if (entered) publish()
+      }
     },
     /** Only call inside withSuspended covering every destructive participant.
      * This clears scheduling records, not admitted Harness invocations. */

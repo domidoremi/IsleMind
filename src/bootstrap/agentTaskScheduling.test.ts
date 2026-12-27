@@ -940,8 +940,8 @@ test('the first UI plan list initializes within the reset barrier, without start
   } finally { release.resolve(); await f.close() }
 })
 
-test('successful reset publishes after the read barrier releases so an open UI observes cleared plans', async () => {
-  const f = fixture()
+test.each(['successful', 'partial'])('%s reset publishes after the read barrier releases so an open UI observes cleared plans', async outcome => {
+  const f = fixture(), failure = new Error('Another reset participant failed')
   try {
     await f.runtime.plans.save(plan, undefined, { now: f.time.now })
     await flush()
@@ -949,9 +949,18 @@ test('successful reset publishes after the read barrier releases so an open UI o
     const unsubscribe = f.runtime.subscribe(async () => {
       pages.push((await f.runtime.list({ conversationId: plan.conversationId })).map(row => row.id))
     })
-    const value = await f.runtime.withSuspended(async () => { await f.runtime.clearData(); return 'reset-result' })
-    expect(value).toBe('reset-result')
+    const reset = f.runtime.withSuspended(async () => {
+      await f.runtime.clearData()
+      await expect(f.runtime.withSuspended(async () => {})).rejects.toThrow('suspension_in_progress')
+      await flush()
+      expect(pages).toEqual([])
+      if (outcome === 'partial') throw failure
+      return 'reset-result'
+    })
+    if (outcome === 'partial') await expect(reset).rejects.toBe(failure)
+    else await expect(reset).resolves.toBe('reset-result')
     await flush()
+    expect(f.runtime.hasFailedReset()).toBe(outcome === 'partial')
     expect(pages).toEqual([[]])
     expect(f.onError).not.toHaveBeenCalled(); expect(f.start).not.toHaveBeenCalled()
     unsubscribe()
