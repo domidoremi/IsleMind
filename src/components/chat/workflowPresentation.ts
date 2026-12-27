@@ -8,7 +8,6 @@ import {
 } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
 import { buildWorkflowSkillSavePreview } from '@/bootstrap/workflowSkills'
-import type { WorkflowSkillSavePreview } from '@/modules/tasks'
 import { boundedAndroidUndoResult, safeChatPromptText } from '@/services/chatAndroidUndoPrompt'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message } from '@/types/chatContracts'
@@ -83,15 +82,16 @@ export function buildWorkflowSkillSaveConfirmOptions(message: Message, t: TFunct
     return {
       message: t('messageBubble.saveAgentWorkflowMessage'),
       chips: undefined,
-      metrics: undefined,
+      sections: [],
     }
   }
 
   const preview = buildWorkflowSkillSavePreview(suggestion)
-  const visibleTools = formatWorkflowSaveTools(preview, t)
   const chips: Array<{ label: string; tone?: WorkflowSaveDialogTone }> = [
     {
-      label: t('messageBubble.saveAgentWorkflowPermission', { permission: preview.permissionCeiling }),
+      label: t('messageBubble.saveAgentWorkflowPermission', {
+        permission: t(`capabilityExperience.workflowPermissions.${preview.permissionCeiling}`),
+      }),
       tone: preview.permissionCeiling === 'destructive' ? 'danger' : preview.permissionCeiling === 'read-write' ? 'amber' : 'mint',
     },
     {
@@ -114,47 +114,19 @@ export function buildWorkflowSkillSaveConfirmOptions(message: Message, t: TFunct
   return {
     message: t('messageBubble.saveAgentWorkflowMessage'),
     chips,
-    metrics: [
-      { label: t('messageBubble.saveAgentWorkflowMetricName'), before: preview.name },
-      { label: t('messageBubble.saveAgentWorkflowMetricOutput'), before: preview.expectedOutput },
-      { label: t('messageBubble.saveAgentWorkflowMetricTools'), before: visibleTools },
-      ...(preview.ragProfileRequirements.length ? [{
-        label: t('messageBubble.saveAgentWorkflowMetricRagProfile'),
-        before: formatWorkflowSaveRagProfiles(preview, t),
-      }] : []),
-      ...(preview.acceptanceChecks.length ? [{
-        label: t('messageBubble.saveAgentWorkflowMetricAcceptance'),
-        before: formatWorkflowSaveAcceptance(preview, t),
-      }] : []),
-    ],
+    sections: [
+      { label: t('messageBubble.saveAgentWorkflowMetricName'), items: [preview.name] },
+      { label: t('messageBubble.saveAgentWorkflowMetricOutput'), items: [t(`capabilityExperience.workflowOutputs.${preview.expectedOutput}`)] },
+      {
+        label: t('messageBubble.saveAgentWorkflowMetricTools'),
+        items: preview.requiredTools.length ? preview.requiredTools : [t('messageBubble.saveAgentWorkflowNoTools')],
+      },
+      { label: t('messageBubble.saveAgentWorkflowMetricRagProfile'), items: preview.ragProfileRequirements },
+      { label: t('messageBubble.saveAgentWorkflowMetricAcceptance'), items: preview.acceptanceChecks },
+    ].filter(section => section.items.length > 0),
   }
 }
 
 function safePromptText(value: unknown, limit: number): string {
   return safeChatPromptText(value, limit)
-}
-
-function formatWorkflowSaveTools(preview: WorkflowSkillSavePreview, t: TFunction): string {
-  if (!preview.requiredTools.length) return t('messageBubble.saveAgentWorkflowNoTools')
-  const visible = preview.requiredTools.slice(0, 3).join(', ')
-  const remaining = preview.requiredTools.length - 3
-  return remaining > 0
-    ? `${visible}, ${t('messageBubble.saveAgentWorkflowMoreTools', { count: remaining })}`
-    : visible
-}
-
-function formatWorkflowSaveRagProfiles(preview: WorkflowSkillSavePreview, t: TFunction): string {
-  const visible = preview.ragProfileRequirements.slice(0, 3).join(', ')
-  const remaining = preview.ragProfileRequirements.length - 3
-  return remaining > 0
-    ? `${visible}, ${t('messageBubble.saveAgentWorkflowMoreTools', { count: remaining })}`
-    : visible
-}
-
-function formatWorkflowSaveAcceptance(preview: WorkflowSkillSavePreview, t: TFunction): string {
-  const visible = preview.acceptanceChecks.slice(0, 3).join(', ')
-  const remaining = preview.acceptanceChecks.length - 3
-  return remaining > 0
-    ? `${visible}, ${t('messageBubble.saveAgentWorkflowMoreTools', { count: remaining })}`
-    : visible
 }

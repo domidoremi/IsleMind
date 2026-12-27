@@ -1186,6 +1186,65 @@ it.each(['saved', 'rolled back'] as const)('keeps regeneration tied to the selec
   }
 }, 15000)
 
+it.each([
+  ['zh-CN', '权限：只读', '资料与证据', '所需工具'],
+  ['en', 'Permission: Read only', 'Sources and evidence', 'Required tools'],
+  ['ja', '権限: 読み取り専用', '資料と証拠', '必要なツール'],
+])('shows every skill requirement before saving and leaves cancellation side-effect free (%s)', async (lng, permission, output, tools) => {
+  mockTranslationInstance = createInstance()
+  await mockTranslationInstance.init({ lng, fallbackLng: false, resources: {
+    en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zhCN },
+  } })
+  const { source, runtime, saveRecord, release } = singleMessageConfirmationFixture('save skill')
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const manifests = ['rag:context_pack', 'builtin:collect', 'builtin:compare', 'builtin:review'].map((id, index) => ({
+      id, name: id.replace(':', '.'), source: index ? 'builtin' as const : 'rag' as const,
+      description: 'Synthetic review', permission: 'read-only' as const, enabled: true,
+    }))
+    const acceptanceChecks = ['Check sources', 'Check dates', 'Check conclusions', 'Check ' + 'each citation and its supporting source. '.repeat(3).trim()]
+    const workflow = workflowDefinitionPolicy.create({
+      id: 'review', name: 'Review all sources and their publication dates before writing the final report',
+      enabled: true, permissionCeiling: 'read-only', expectedOutput: 'rag-evidence', acceptanceChecks, now: 1,
+      steps: [...manifests, manifests[0]].map(({ id, name, source }, index) => ({
+        id: 'step-' + index, title: name, toolRequest: { toolId: id, name, source, arguments: {
+          query: 'Internal query not part of the preview',
+          ...(source === 'rag' ? { profile: index ? 'offline' : 'fast', profileReason: index ? 'Reuse local sources' : 'Initial scan' } : {}),
+        } },
+      })),
+    })
+    const suggestion = createWorkflowSkillSuggestion({ workflow, manifests, now: 1 })
+    expect(suggestion.ok).toBe(true)
+    source.messages[1].reasoning = [{ id: 'suggestion', type: 'system', title: 'Agent workflow skill', content: '',
+      status: 'done', startedAt: 2, metadata: { workflowSkillSuggestion: suggestion } }]
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'Save skill message source-answer' }))
+    expect(view.getByText('builtin:review')).toBeVisible()
+    expect(view.getAllByText(/^(rag:|builtin:)/).map(item => item.props.children)).toEqual(manifests.map(tool => tool.id))
+    expect(view.getByRole('header', { name: tools })).toBeVisible()
+    expect(view.getByText(permission)).toBeVisible()
+    expect(view.getByText(output)).toBeVisible()
+    for (const value of [workflow.name, 'RAG profile: fast', 'RAG profile reason: Initial scan',
+      'RAG profile: offline', 'RAG profile reason: Reuse local sources', ...acceptanceChecks]) {
+      const line = view.getByText(value)
+      expect(line).toBeVisible()
+      expect(line.props.numberOfLines).toBeUndefined()
+      expect(line.props.selectable).toBe(true)
+    }
+    expect(view.queryByText(/Internal query/)).toBeNull()
+    expect(runtime.saveApprovedWorkflowSkillSuggestion).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: mockTranslationInstance.t('common.cancel') }))
+    expect(view.queryByText('builtin:review')).toBeNull()
+    expect(runtime.saveApprovedWorkflowSkillSuggestion).not.toHaveBeenCalled()
+    expect(saveRecord).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    release()
+    mockTranslationInstance = undefined
+  }
+}, 15000)
+
 it.each(['delete', 'save skill'] as const)('requires fresh %s confirmation after restoring the same message on the active route', async action => {
   const { source, next, records, saveRecord, runtime, release } = singleMessageConfirmationFixture(action)
   const trigger = action === 'delete' ? 'Delete message source-answer' : 'Save skill message source-answer'
@@ -1196,6 +1255,11 @@ it.each(['delete', 'save skill'] as const)('requires fresh %s confirmation after
     await act(() => router.push('/chat/source'))
     await fireEvent.press(view.getByRole('button', { name: trigger }))
     const acceptOld = view.getByRole('button', { name: label }).props.onClick
+    if (action === 'save skill') {
+      expect(view.getByText('messageBubble.saveAgentWorkflowNoTools')).toBeVisible()
+      expect(view.queryByText('messageBubble.saveAgentWorkflowMetricRagProfile')).toBeNull()
+      expect(view.queryByText('messageBubble.saveAgentWorkflowMetricAcceptance')).toBeNull()
+    }
     const user = { ...source.messages[0], content: 'Restored question' }
     const answer = { ...source.messages[1], content: 'Restored synthetic answer' }
     if (action === 'save skill') setWorkflowSuggestion(answer, 'restored-save', 'Restored review')

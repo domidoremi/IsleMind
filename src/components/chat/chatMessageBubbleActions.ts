@@ -24,6 +24,7 @@ import {
   buildWorkflowEvidenceRepairPrompt,
   buildWorkflowSkillSaveConfirmOptions,
 } from './workflowPresentation'
+import { WorkflowSkillSaveReview } from './WorkflowSkillSaveReview'
 import { collectVisibleProcessTraces, formatProcessTraceForCopy } from './tracePresentation'
 
 type ChatMessageActionDialog = {
@@ -35,7 +36,6 @@ type ChatMessageActionDialog = {
     cancelLabel: string
     tone: 'mint' | 'danger'
     chips?: Array<{ label: string; tone?: 'default' | 'mint' | 'amber' | 'danger' }>
-    metrics?: Array<{ label: string; before?: string; after?: string; tone?: 'default' | 'mint' | 'amber' | 'danger' }>
     signal?: AbortSignal
     renderBody?: () => ReactNode
   }) => Promise<boolean>
@@ -245,15 +245,15 @@ export function saveWorkflowSkillFromMessage({
 }) {
   const isCurrent = captureConversationFeedbackGuard(conversationId, signal)
   if (!isCurrent()) return
-  const confirmOptions = buildWorkflowSkillSaveConfirmOptions(message, t)
+  const { message: description, chips, sections } = buildWorkflowSkillSaveConfirmOptions(message, t)
   void dialog.confirm({
     title: t('messageBubble.saveAgentWorkflowTitle'),
-    message: confirmOptions.message,
+    message: description,
     confirmLabel: t('messageBubble.saveAgentWorkflow'),
     cancelLabel: t('common.cancel'),
     tone: 'mint',
-    chips: confirmOptions.chips,
-    metrics: confirmOptions.metrics,
+    chips,
+    renderBody: sections.length ? () => createElement(WorkflowSkillSaveReview, { sections }) : undefined,
     signal,
   }).then(async (confirmed) => {
     if (!confirmed || !isCurrent()) return
