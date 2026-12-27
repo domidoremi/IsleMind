@@ -3,6 +3,7 @@ import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor
 import * as v from 'valibot'
 import { MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
 import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
+import { isTerminalScheduleClaim } from '../application/agentTaskScheduler'
 import type {
   AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort,
   AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
@@ -52,7 +53,6 @@ export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPo
 const maximumLeaseMs = 60_000
 const states = ['claimed', 'dispatching', 'accepted', 'needs-review', 'running', 'paused',
   'awaiting-confirmation', 'succeeded', 'failed', 'cancelled'] as const
-const terminalStates = new Set<AgentTaskSchedulerClaim['state']>(['succeeded', 'failed', 'cancelled'])
 const identifier = v.pipe(v.string(), v.minLength(1), v.maxLength(512))
 const latestPlanIds = v.pipe(
   v.array(v.pipe(identifier, v.check(value => !!value.trim()))),
@@ -178,7 +178,7 @@ export function createSqliteAgentTaskScheduleStore(
     const row = parseRow(raw)
     if (row.revision !== expected.revision || row.state !== expected.state || row.planId !== expected.planId
       || row.occurrenceId !== expected.occurrenceId || row.runId !== expected.runId
-      || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || terminalStates.has(row.state)) return undefined
+      || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || isTerminalScheduleClaim(row.state)) return undefined
     return { row, expiresAt: row.leaseExpiresAt }
   }
   async function reclaimExpired(expected: AgentTaskSchedulerClaim, request: AgentTaskSchedulerOperationOptions) {
@@ -456,9 +456,9 @@ export function createSqliteAgentTaskScheduleStore(
         if (!current) {
           const row = parseRow(raw), result = snapshot(row)
           // Expiry permits another owner to reconcile; it is not itself a result.
-          latest.set(row.planId, row.leaseOwner !== null && !terminalStates.has(row.state)
+          latest.set(row.planId, row.leaseOwner !== null && !isTerminalScheduleClaim(row.state)
             ? { ...result, observationPending: true } : result)
-        } else if (!terminalStates.has(current.claim.state) && raw.planRevision === current.occurrence.planRevision) {
+        } else if (!isTerminalScheduleClaim(current.claim.state) && raw.planRevision === current.occurrence.planRevision) {
           latest.set(raw.planId, { ...current, previousResult: snapshot(parseRow(raw)) })
         }
       }

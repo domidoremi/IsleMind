@@ -4,7 +4,7 @@ import type { AssistantRunProjectionEvent, RunJournalEventType } from '@/modules
 import {
   createAgentTaskScheduleDriver, createAgentTaskScheduler,
   createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleDataReset,
-  createSqliteAgentTaskScheduleStore,
+  createSqliteAgentTaskScheduleStore, isTerminalScheduleClaim,
   type AgentTaskExecutionPlanInput, type AgentTaskExecutionPlansPort,
   type AgentTaskScheduleReadPort, type SqliteAgentTaskScheduleStore,
 } from '@/modules/tasks'
@@ -137,9 +137,14 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       // A first read may initialize the schema; reset must wait for that physical
       // work too. Inspection never starts the driver or acquires a dispatch lease.
       const rows = await (await claims()).listLatestOccurrences(input)
-      return rows.map(row => (row.claim.state === 'running' || row.claim.state === 'accepted')
-        && dependencies.executionHost?.hasUnconfirmedExecution(row.claim.runId)
-        ? { ...row, executionUnconfirmed: true as const } : row)
+      return rows.map(row => {
+        const { id, state, runId } = row.claim
+        if (isTerminalScheduleClaim(state)) return row
+        const observed = !row.observationPending && lifecycle.isRecoveryPending(id)
+          ? { ...row, observationPending: true as const } : row
+        return (state === 'running' || state === 'accepted') && dependencies.executionHost?.hasUnconfirmedExecution(runId)
+          ? { ...observed, executionUnconfirmed: true as const } : observed
+      })
     })) satisfies AgentTaskScheduleReadPort['listLatestOccurrences'],
     subscribe(listener: () => void | Promise<void>) {
       listeners.add(listener)

@@ -47,6 +47,8 @@ export interface AgentTaskScheduleDriver {
    * owned scheduling data. Callers serialize a replacement start with reset;
    * this does not cancel any admitted Harness run. */
   stopAndWait(): Promise<void>
+  /** Read-only hint for unsettled claims, including those beyond this tick's batch. */
+  isRecoveryPending(claimId: string): boolean
   getSnapshot(): AgentTaskScheduleDriverSnapshot
 }
 
@@ -66,6 +68,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
   let generation = 0
   let requested = false
   let recoveryRequested = false
+  let readingRecovery = false
   let recoveryClaims = new Set<string>()
   let pending: DriverWorker | undefined
   let inFlight: AbortController | undefined
@@ -138,6 +141,9 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
       try {
         if (recoveryRequested) {
           recoveryRequested = false
+          // A change during the read must still queue a fresh cohort. Until
+          // this one arrives, no unsettled result is known to be current.
+          readingRecovery = true
           const ids = await dependencies.wakeups.readRecoveryClaimIds({ now: now(), signal: controller.signal })
           if (!current(epoch, controller)) continue
           if (!Array.isArray(ids) || ids.length > MAX_AGENT_TASK_EXECUTION_PLANS
@@ -145,6 +151,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
             throw new TypeError('Invalid scheduled task recovery cohort.')
           }
           recoveryClaims = new Set(ids)
+          readingRecovery = false
         }
         const result = await dependencies.scheduler.tick({ signal: controller.signal })
         if (!current(epoch, controller)) continue
@@ -166,6 +173,7 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
         failure = { error, generation: epoch }
         throw error
       } finally {
+        readingRecovery = false
         if (inFlight === controller) inFlight = undefined
       }
     }
@@ -256,6 +264,9 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
       const worker = pending
       stop()
       return worker?.promise ?? Promise.resolve()
+    },
+    isRecoveryPending(claimId) {
+      return started && foreground && (recoveryRequested || readingRecovery || recoveryClaims.has(claimId))
     },
     getSnapshot() {
       return { phase: !started ? 'inactive' : !foreground ? 'background'

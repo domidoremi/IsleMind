@@ -18,6 +18,7 @@ function fixture() {
     notifyChange: jest.fn(),
     stop: jest.fn(),
     stopAndWait: jest.fn(async () => {}),
+    isRecoveryPending: jest.fn((_claimId: string) => false),
     getSnapshot: jest.fn(() => ({ phase: 'inactive', nextWakeAt: null })),
   }
   const createDriver = jest.fn<Promise<AgentTaskScheduleDriver>, [AgentTaskScheduleLifecycleState]>(async () => driver)

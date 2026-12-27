@@ -517,6 +517,68 @@ test('a missed foreground observation notifies the mounted page and cannot be re
   } finally { await f.close() }
 })
 
+test('a foreground retry keeps the unobserved tail of a recovery batch stale without replaying it', async () => {
+  const f = fixture(), failure = new Error('Synthetic recovery read failed')
+  const planIds = Array.from({ length: 9 }, (_, index) => 'plan-' + index)
+  const latest = () => f.runtime.listLatestOccurrences({ planIds, order: 'plan-revision' })
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.wake()
+    await f.runtime.refresh()
+    await f.wake()
+    expect((await latest()).filter(row => row.claim.state === 'running' && !row.observationPending)).toHaveLength(9)
+
+    await f.runtime.setForeground(false)
+    for (const id of f.runs.keys()) f.runs.set(id, run(id, 'succeeded'))
+    f.provider.get.mockRejectedValueOnce(failure)
+    await expect(f.runtime.setForeground(true)).rejects.toBe(failure)
+    expect(f.runtime.observationRecovery.needed()).toBe(true)
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    const firstBatch = await latest()
+    expect(firstBatch.filter(row => row.claim.state === 'succeeded' && !row.observationPending)).toHaveLength(8)
+    expect(firstBatch.filter(row => row.claim.state === 'running')).toMatchObject([{ observationPending: true }])
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([0])
+
+    await f.wake()
+    expect((await latest()).filter(row => row.claim.state === 'succeeded' && !row.observationPending)).toHaveLength(9)
+    expect(f.start).toHaveBeenCalledTimes(9)
+    expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
+  } finally { await f.close() }
+})
+
+test('a foreground return marks only unsettled results stale while reading the recovery cohort', async () => {
+  const f = fixture(), entered = deferred(), release = deferred()
+  const planIds = [plan.id, 'plan-b']
+  const latest = () => f.runtime.listLatestOccurrences({ planIds })
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [first, second] = await latest()
+    await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
+    await f.runtime.setForeground(false)
+    f.runs.set(second.claim.runId, run(second.claim.runId, 'failed'))
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const returning = f.runtime.setForeground(true)
+    await entered.promise
+    const [settled, pending] = await latest()
+    expect(settled.claim.state).toBe('succeeded')
+    expect(settled.observationPending).toBeUndefined()
+    expect(pending).toMatchObject({ claim: { state: 'running' }, observationPending: true })
+    expect(f.runtime.observationRecovery.needed()).toBe(false)
+    release.resolve()
+    await returning
+    const [, recovered] = await latest()
+    expect(recovered.claim.state).toBe('failed')
+    expect(recovered.observationPending).toBeUndefined()
+    expect(f.start).toHaveBeenCalledTimes(2)
+  } finally { release.resolve(); await f.close() }
+})
+
 test('a durable plan edit returns its committed result even if the scheduling refresh fails', async () => {
   const f = fixture()
   try {

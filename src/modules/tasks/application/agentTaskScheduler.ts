@@ -8,6 +8,10 @@ export type AgentTaskSchedulerClaimState =
   | 'claimed' | 'dispatching' | 'accepted' | 'needs-review'
   | Exclude<AgentTaskSchedulerRunStatus, 'queued'>
 
+export function isTerminalScheduleClaim(state: AgentTaskSchedulerClaimState): boolean {
+  return state === 'succeeded' || state === 'failed' || state === 'cancelled'
+}
+
 export interface AgentTaskSchedulerClaim {
   readonly id: string
   readonly planId: string
@@ -36,7 +40,7 @@ export interface AgentTaskScheduleOccurrenceSnapshot {
 }
 
 export interface AgentTaskScheduleLatestOccurrence extends AgentTaskScheduleOccurrenceSnapshot {
-  /** The last observation is still reserved for dispatch or reconciliation.
+  /** The last observation is reserved or still awaiting foreground reconciliation.
    * A successful list read does not confirm the current Harness state. */
   readonly observationPending?: true
   /** The local Agent no longer holds execution authority but its last record
