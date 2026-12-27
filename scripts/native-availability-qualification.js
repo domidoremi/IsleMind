@@ -239,6 +239,7 @@ function assertQualificationLifecycleRead(startup, value, cancelledAdmission) {
 }
 
 const lifecycleConversationId = 'local-qualification-conversation'
+const lifecycleProviderId = 'local-qualification-provider', lifecycleModel = 'qualification/model'
 const lifecycleText = runId => runId + '\n' + 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8)
 
 function assertQualificationLifecycleSeed(runId, seed) {
@@ -270,7 +271,7 @@ function assertQualificationLifecycleData(seed, value) {
   assert.equal(rows.length, 1, 'Expected exactly one active continuation for this launch')
   const [row] = rows
   assert(row.status === 'active' && row.conversationId === seed.conversation.id && row.sessionId === seed.conversation.id
-    && row.providerId === 'local-qualification-provider' && row.model === 'qualification/model'
+    && row.providerId === lifecycleProviderId && row.model === lifecycleModel
     && row.sourceMessageStartIndex === 0 && row.sourceMessageEndIndex === seed.conversation.messages.length - 1,
     'Stored continuation does not belong to the acknowledged conversation and message range')
   assert.deepEqual(JSON.parse(row.contextFragmentIdentitiesJson), seed.compact.previousFragments, 'Stored continuation fragments changed')
@@ -406,13 +407,26 @@ function assertAdmittedSchedule(launchId, snapshot) {
   assert.equal(run.checkpoint.streamEventCount, 1)
   assert.deepEqual(journal.map(entry => entry.type), ['run.created', 'run.started', 'run.checkpointed', 'stream.event'])
   assert(run.journalSequence === journal.length && journal.every((entry, i) => entry.runId === runId && entry.sequence === i + 1))
-  assert.equal(journal.at(-1).data?.text, run.checkpoint.outputText)
+  const checkpoint = run.lifecycleCheckpoint, binding = run.agentDefinition.modelBinding
+  assert(run.providerId === lifecycleProviderId && run.model === lifecycleModel
+    && binding?.providerId === run.providerId && binding.modelId === run.model
+    && checkpoint.request?.conversationId === plan.conversationId && checkpoint.request.providerId === run.providerId
+    && checkpoint.request.model === run.model, 'Scheduled request does not match the admitted Agent')
+  assert.deepEqual(checkpoint.request.messages, [{ id: 'fixture', role: 'user', text: plan.text }])
+  assert.deepEqual(journal[0].data, { conversationId: plan.conversationId, contextSnapshotId: run.contextSnapshotId, providerId: run.providerId })
+  assert(checkpoint.stepIndex === 0 && checkpoint.requestHash && checkpoint.capabilityRevision, 'Missing initial request checkpoint')
+  assert.deepEqual(journal[2].data, { phase: checkpoint.phase, stepIndex: checkpoint.stepIndex })
+  assert.equal(journal[3].data?.eventType, 'text-delta')
+  assert.equal(journal[3].data.text, run.checkpoint.outputText)
+  assert.deepEqual(snapshot.requestIdentity, { runId, capturedAt: journal[0].occurredAt,
+    requestHash: checkpoint.requestHash, capabilityRevision: checkpoint.capabilityRevision }, 'Missing or changed scheduled request')
 }
 
 function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
   assert.notEqual(value.lifecycle[0].runId, launchId)
   assertRestartReconciliation(value)
   assert.equal(value.admittedSchedule?.startAttempts, 0, 'Expected no scheduled Agent start during recovery')
+  assert.deepEqual(value.admittedSchedule.requestIdentity, before.requestIdentity, 'Restart changed the scheduled request')
   const { plan, latest, claimCount, run, journal } = value.admittedSchedule
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, before.plan)
@@ -431,6 +445,7 @@ function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
 function assertAdmittedScheduleCancellation(paused, saved) {
   assert(saved?.run && saved.latest?.claim && Array.isArray(saved.journal), 'Missing scheduled cancellation receipt')
   assert.equal(saved.startAttempts, 0, 'Expected no scheduled Agent start during cancellation')
+  assert.deepEqual(saved.requestIdentity, paused.requestIdentity, 'Cancellation changed the scheduled request')
   const { plan, latest, claimCount, run, journal } = saved
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, paused.plan)

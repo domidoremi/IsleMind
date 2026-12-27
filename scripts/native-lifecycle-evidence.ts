@@ -184,7 +184,12 @@ async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown, r
   if (run?.agentDefinition?.id !== agentId || run.conversationId !== conversationId || run.parentRunId) {
     throw new Error('Missing scheduled qualification Agent')
   }
+  // The request lives in a separate table. Read it through the production
+  // decoder, but do not duplicate its prompt in the qualification evidence.
+  const request = await runs.getRequestSnapshot(runId)
   return { plan: await owner.plans.get(id), latest, claimCount: await claimCount(id), run, journal: await runs.list(runId),
+    requestIdentity: request && { runId: request.runId, capturedAt: request.capturedAt,
+      requestHash: request.requestHash, capabilityRevision: request.capabilityRevision },
     startAttempts: readStarts() }
 }
 
