@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.403",
-  "sourceAndroidVersionCode": 528,
-  "includedThroughCommit": "dbb05ef6de25bb190b6849924e2b84eca69ead48",
+  "sourceVersion": "1.1.404",
+  "sourceAndroidVersionCode": 529,
+  "includedThroughCommit": "fb321c48ab8dd68716704b595e9ceef80482afc3",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.402",
-    "previousVersionCommit": "f6c5350f8811a575951262776d1f3a19c1ce0c60",
-    "previousIncludedThroughCommit": "4941ae31f03fefc1b06c7847e9a2be0534d2ef0b",
+    "previousVersion": "1.1.403",
+    "previousVersionCommit": "356d1f4ff27a620c6d630094743aa015ab00b605",
+    "previousIncludedThroughCommit": "dbb05ef6de25bb190b6849924e2b84eca69ead48",
     "verifiedLatestPushes": [
-      "0c69118f6ea9c008c00f8ab962d297d7c7f61e85",
-      "a6e4ee16451b9056e89164f9b820dc30d2c7fab1",
-      "904de2e51ea7ccf929ec533084d030d039e42b03",
-      "dbb05ef6de25bb190b6849924e2b84eca69ead48"
+      "f738f255c1ce69ac21fbd2d632392ee877aeafd3",
+      "fb321c48ab8dd68716704b595e9ceef80482afc3"
     ],
-    "checkpointReason": "知识库文档单删、按确认范围清空和全清使用同一事务更新正文与检索索引，保留取消及冲突保护；同步主线启动、定时任务恢复和性能验证。"
+    "checkpointReason": "修复追加转写或摘录与发送、复制、格式化和历史操作重叠时沿用旧稿或漏发的问题；验证同批操作、重开、拒绝发送和主线原生性能采样测试。"
   },
   "lastPublication": {
     "date": "2026-12-27",
