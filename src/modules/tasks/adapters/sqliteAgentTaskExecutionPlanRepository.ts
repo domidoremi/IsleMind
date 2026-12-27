@@ -101,6 +101,7 @@ export interface SqliteAgentTaskExecutionPlanRepository extends AgentTaskExecuti
 
 export function createSqliteAgentTaskExecutionPlanRepository(
   provider: SqliteDatabaseProvider,
+  onPlanInvalidated?: () => void,
 ): SqliteAgentTaskExecutionPlanRepository {
   let initialized: Promise<void> | undefined
   async function database() {
@@ -123,6 +124,26 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value
+  }
+
+  async function planTransaction(options: AgentTaskExecutionPlanWriteOptions,
+    work: (transaction: SqliteExecutor) => Promise<AgentTaskExecutionPlan>) {
+    const value = await database()
+    throwIfAborted(options.signal)
+    let readyToCommit = false
+    try {
+      return await value.transaction(async transaction => {
+        checkOperation(options)
+        const result = await work(transaction)
+        throwIfAborted(options.signal)
+        readyToCommit = true
+        return result
+      })
+    } finally {
+      // A lost COMMIT reply is indistinguishable from a rollback here. Invalidate
+      // only after the transaction settles; the owner rereads, never retries the edit.
+      if (readyToCommit) onPlanInvalidated?.()
+    }
   }
 
   async function read(transaction: SqliteExecutor, id: string): Promise<AgentTaskExecutionPlan | null> {
@@ -236,10 +257,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
     async createOnce(input, options) {
       checkOperation(options)
       const parsed = v.parse(inputSchema, input)
-      const value = await database()
-      throwIfAborted(options.signal)
-      return value.transaction(async transaction => {
-        checkOperation(options)
+      return planTransaction(options, async transaction => {
         const current = await read(transaction, parsed.id)
         throwIfAborted(options.signal)
         if (current) {
@@ -250,9 +268,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         if (parsed.firstDueAt <= options.now) throw new RangeError('A scheduled task must start in the future.')
         await requireCapacity(transaction)
         throwIfAborted(options.signal)
-        const saved = await write(transaction, parsed, 1, parsed.firstDueAt)
-        throwIfAborted(options.signal)
-        return saved
+        return write(transaction, parsed, 1, parsed.firstDueAt)
       })
     },
     async get(id, signal) {
@@ -281,10 +297,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       const parsed = v.parse(inputSchema, input)
       if (parsed.firstDueAt <= options.now) throw new RangeError('A scheduled task must start in the future.')
       if (expectedRevision !== undefined) v.parse(revision, expectedRevision)
-      const value = await database()
-      throwIfAborted(options.signal)
-      return value.transaction(async transaction => {
-        checkOperation(options)
+      return planTransaction(options, async transaction => {
         const current = await read(transaction, parsed.id)
         throwIfAborted(options.signal)
         if (expectedRevision === undefined ? current !== null : !current || current.revision !== expectedRevision) {
@@ -292,9 +305,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         }
         if (!current) await requireCapacity(transaction)
         throwIfAborted(options.signal)
-        const saved = await write(transaction, parsed, current ? current.revision + 1 : 1, parsed.firstDueAt)
-        throwIfAborted(options.signal)
-        return saved
+        return write(transaction, parsed, current ? current.revision + 1 : 1, parsed.firstDueAt)
       })
     },
     async setEnabled(id, expectedRevision, enabled, options) {
@@ -302,10 +313,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       v.parse(identifier, id)
       v.parse(revision, expectedRevision)
       v.parse(v.boolean(), enabled)
-      const value = await database()
-      throwIfAborted(options.signal)
-      return value.transaction(async transaction => {
-        checkOperation(options)
+      return planTransaction(options, async transaction => {
         const current = await read(transaction, id)
         throwIfAborted(options.signal)
         if (!current || current.revision !== expectedRevision || (options.requireNextDueAt && current.nextDueAt === null)) {
@@ -326,9 +334,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
             cursor = correctedCursor(current, pending.dueAt, options.now)
           }
         }
-        const saved = await write(transaction, { ...input, enabled }, current.revision + 1, cursor)
-        throwIfAborted(options.signal)
-        return saved
+        return write(transaction, { ...input, enabled }, current.revision + 1, cursor)
       })
     },
     async schedulePlans() { await database(); return schedulePlans },

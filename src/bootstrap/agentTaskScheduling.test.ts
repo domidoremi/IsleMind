@@ -658,6 +658,45 @@ test('a foreground return marks only unsettled results stale while reading the r
   } finally { release.resolve(); await f.close() }
 })
 
+test.each([
+  { command: 'create', committed: true },
+  { command: 'save', committed: true },
+  { command: 'enable', committed: true },
+  { command: 'enable', committed: false },
+])('a $command receipt error schedules only the durable plan (committed: $committed)', async ({ command, committed }) => {
+  const f = fixture(), failure = new Error('Plan transaction unconfirmed')
+  try {
+    const options = { now: f.time.now }
+    if (command !== 'create') await f.runtime.plans.save({ ...plan, enabled: false }, undefined, options)
+    await f.runtime.start(true)
+    expect(f.timers).toHaveLength(0)
+    const transaction = f.database.transaction
+    f.database.transaction = async work => {
+      f.database.transaction = transaction
+      await transaction(async executor => {
+        const result = await work(executor)
+        if (!committed) throw failure
+        return result
+      })
+      throw failure
+    }
+    const { enabled: _enabled, ...input } = plan
+    const change = command === 'create' ? f.runtime.create(input)
+      : command === 'save' ? f.runtime.plans.save(plan, 1, options) : f.runtime.setEnabled(plan.id, 1, true)
+    await expect(change).rejects.toBe(failure)
+    await flush()
+    expect(await f.runtime.plans.get(plan.id)).toMatchObject({ enabled: committed, nextDueAt: firstDueAt })
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual(committed ? [60_000] : [])
+    expect(f.start).not.toHaveBeenCalled()
+    if (committed) {
+      await f.wake()
+      expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+      expect(f.start).toHaveBeenCalledTimes(1)
+    }
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
 test('a durable plan edit returns its committed result even if the scheduling refresh fails', async () => {
   const f = fixture()
   try {

@@ -38,7 +38,7 @@ const lifecycleEvents = new Set<RunJournalEventType>([
 /** One application owner connects explicit plans to the public task launcher.
  * It creates neither another Harness nor native/background execution authority. */
 export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDependencies) {
-  const repository = createSqliteAgentTaskExecutionPlanRepository(dependencies.provider)
+  const repository = createSqliteAgentTaskExecutionPlanRepository(dependencies.provider, refreshPlans)
   const reset = createSqliteAgentTaskScheduleDataReset(dependencies.provider)
   const listeners = new Set<() => void | Promise<void>>()
   let claimsPromise: Promise<SqliteAgentTaskScheduleStore> | undefined
@@ -70,9 +70,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   let unsubscribe: (() => void) | undefined
   let retryStart: (() => Promise<void>) | undefined
 
-  function refreshAfterCommit() {
-    // A committed edit must not appear to fail merely because its subsequent
-    // scheduling observation failed. Report that separate failure locally.
+  function refreshPlans() {
+    // The driver checks durable state independently of the command's receipt.
     publish()
     lifecycle.notifyChange()
   }
@@ -81,16 +80,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     // The first UI read can initialize the schema. Reset must drain that
     // physical work before clearing records, just like a plan command.
     list: input => lifecycle.trackMutation(() => repository.list(input)),
-    save: (...args) => lifecycle.trackMutation(async () => {
-      const saved = await repository.save(...args)
-      refreshAfterCommit()
-      return saved
-    }),
-    setEnabled: (...args) => lifecycle.trackMutation(async () => {
-      const saved = await repository.setEnabled(...args)
-      refreshAfterCommit()
-      return saved
-    }),
+    save: (...args) => lifecycle.trackMutation(() => repository.save(...args)),
+    setEnabled: (...args) => lifecycle.trackMutation(() => repository.setEnabled(...args)),
   }
 
   function observeRun({ run, journalEntry }: AssistantRunProjectionEvent) {
@@ -127,11 +118,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       })
     },
     create(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>) {
-      return lifecycle.trackMutation(async () => {
-        const saved = await repository.createOnce({ ...input, enabled: true }, { now: dependencies.clock.now() })
-        refreshAfterCommit()
-        return saved
-      })
+      return lifecycle.trackMutation(() => repository.createOnce({ ...input, enabled: true }, { now: dependencies.clock.now() }))
     },
     setEnabled(id: string, revision: number, enabled: boolean) {
       return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now(), requireNextDueAt: true })
