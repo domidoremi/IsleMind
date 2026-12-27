@@ -38,7 +38,7 @@ jest.mock('@/store/settingsStore', () => ({
 }))
 jest.mock('@/store/chatStore', () => ({
   useChatStore: (selector: (state: unknown) => unknown) => selector({
-    draftConversationIds: new Set(),
+    draftConversationIds: new Set(['transient-chat']),
   }),
 }))
 jest.mock('@/components/ui/AppIcon', () => ({
@@ -64,8 +64,9 @@ jest.mock('./ComposerReasoningBar', () => ({
 jest.mock('./FloatingComposerControls', () => ({ ComposerToolButton: () => null }))
 jest.mock('./RuntimeRepairIntentCard', () => ({ RuntimeRepairIntentCard: () => null }))
 jest.mock('./Composer', () => ({
-  Composer: ({ leadingAccessory, middleAccessory }: { leadingAccessory: unknown; middleAccessory: unknown }) =>
-    require('react').createElement(require('react-native').View, null, leadingAccessory, middleAccessory),
+  Composer: ({ leadingAccessory, middleAccessory, draftPersistenceKey }: {
+    leadingAccessory: unknown; middleAccessory: unknown; draftPersistenceKey?: string
+  }) => require('react').createElement(require('react-native').View, { testID: 'composer', draftPersistenceKey }, leadingAccessory, middleAccessory),
 }))
 jest.mock('./FloatingComposerSurfaces', () => ({
   ComposerOverlay: ({ children }: { children: unknown }) =>
@@ -126,6 +127,19 @@ const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!
 afterEach(() => {
   Object.defineProperty(Platform, 'OS', originalPlatform)
   mockReasoningOptions = []
+})
+
+it('keeps the first-turn draft for setup and transient chats but never gives it to an imported namesake', async () => {
+  const { input, screen } = await mount('android', { conversation: { ...props().conversation, id: '__setup__' }, setup: true })
+  const setup = screen.getByTestId('composer')
+  expect(setup.props.draftPersistenceKey).toBe('__setup__')
+  await screen.rerender(<FloatingComposer {...input} setup={false} />)
+  const imported = screen.getByTestId('composer')
+  expect(imported).not.toBe(setup)
+  expect(imported.props.draftPersistenceKey).toBeTruthy()
+  expect(imported.props.draftPersistenceKey).not.toBe('__setup__')
+  await screen.rerender(<FloatingComposer {...input} setup={false} conversation={{ ...input.conversation, id: 'transient-chat' }} />)
+  expect(screen.getByTestId('composer').props.draftPersistenceKey).toBe('__setup__')
 })
 
 it('keeps the native prompt input while typing and replaces it when switching conversations', async () => {

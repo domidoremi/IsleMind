@@ -317,10 +317,12 @@ it('retires an idle editor before it can queue an old turn in a restored chat wi
 it('converts a waiting local queue to a draft once and preserves unrelated workspaces', async () => {
   const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
   const other = await renderHook(useChatWorkspaceDraftSession, { initialProps: 'other' })
-  const setup = await renderHook(useChatWorkspaceDraftSession, { initialProps: '__setup__' })
+  const setup = await renderHook(() => useChatWorkspaceDraftSession(null))
+  const imported = await renderHook(useChatWorkspaceDraftSession, { initialProps: '__setup__' })
   const otherStart = other.result.current.applyQuickStartDraft
   const setupStart = setup.result.current.applyQuickStartDraft
   await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), attachments: [photo] }))
+  await act(() => imported.result.current.setPendingStreamingMessage({ ...queued(), conversationId: '__setup__' }))
   const pending = owner.result.current.pendingStreamingMessage
   const invalidate = () => notifyConversationEditorInvalidation(new Set([conversation.id, '__setup__']))
   await act(() => { invalidate(); invalidate(); otherStart('Other'); setupStart('Setup') })
@@ -329,6 +331,11 @@ it('converts a waiting local queue to a draft once and preserves unrelated works
   expect(owner.result.current.drafts).toMatchObject([{ content: queued().content, attachments: [photo], restoreIfEmpty: true }])
   expect(other.result.current.quickStartDraft).toMatchObject({ content: 'Other', restoreIfEmpty: false })
   expect(setup.result.current.quickStartDraft).toMatchObject({ content: 'Setup', restoreIfEmpty: false })
+  expect(imported.result.current.pendingStreamingMessage).toBeNull()
+  expect(imported.result.current.drafts).toMatchObject([{ content: queued().content, attachments: [attachment], restoreIfEmpty: true }])
+  await act(() => discardChatWorkspaceDraftSession('__setup__'))
+  expect(imported.result.current.quickStartDraft).toBeNull()
+  expect(setup.result.current.quickStartDraft?.content).toBe('Setup')
 })
 
 it('allows a direct send displaced by new typing to return only as a waiting draft until its claim settles', async () => {

@@ -80,7 +80,7 @@ interface ChatWorkspaceProps {
 
 export function ChatWorkspace(props: ChatWorkspaceProps) {
   const route = useRoute()
-  const draftSession = useChatWorkspaceDraftSession(props.conversation?.id ?? '__setup__')
+  const draftSession = useChatWorkspaceDraftSession(props.conversation?.id ?? null)
   const foregroundConversationKey = useNavigationState(state => {
     const current = state.routes[state.index]
     return current?.name === 'index' || current?.name === 'chat/[id]' ? current.key : undefined
@@ -93,7 +93,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   // Execution observers stay in their existing workspace while it is covered.
   return <ChatComposerRetentionContext.Provider value={retainComposer}>
     <PageFeedbackBoundary scopeKey={props.conversation?.id}>
-    <ChatContextDraftProvider scopeKey={props.conversation?.id ?? '__setup__'}>
+    <ChatContextDraftProvider scopeKey={props.conversation?.id}>
       <ChatWorkspaceDraftContext.Provider value={draftSession}>
         <ChatWorkspaceBody {...props} />
       </ChatWorkspaceDraftContext.Provider>

@@ -215,6 +215,7 @@ export function ChatSetupWorkspace({
 
   const setupComposer = (
       <FloatingComposer
+          setup
           insets={insets}
           streaming={false}
           initialDraft={effectiveInitialDraft}

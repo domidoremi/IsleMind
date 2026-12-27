@@ -27,7 +27,7 @@ import {
 import { subscribeConversationEditorInvalidation, subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
   appendConversationDraftText, joinConversationDraftText, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX, ConversationComposerDraftConflictError,
-  ConversationComposerDraftWriteGuard, matchesConversationComposerDraftBase, normalizeConversationComposerDraftKey,
+  composerDraftConversationId, ConversationComposerDraftWriteGuard, matchesConversationComposerDraftBase, normalizeConversationComposerDraftKey,
 } from '@/modules/conversations'
 import type { Attachment } from '@/types/chatContracts'
 import {
@@ -771,11 +771,12 @@ export function useComposerDraftPersistence({
       invalidateOwner()
       clearPersistTimer()
     }
+    const id = composerDraftConversationId(key)
     const unsubscribeRemoval = subscribeConversationRecordRemoval(event => {
-      if (event.kind === 'deleted' ? event.conversationId === key : key !== '__setup__' && !event.conversationIds.includes(key)) retire()
+      if (id !== undefined && (event.kind === 'deleted' ? event.conversationId === id : !event.conversationIds.includes(id))) retire()
     })
     const unsubscribeInvalidation = subscribeConversationEditorInvalidation(ids => {
-      if (key !== '__setup__' && ids.has(key)) retire()
+      if (id !== undefined && ids.has(id)) retire()
     })
     void restore(key)
 

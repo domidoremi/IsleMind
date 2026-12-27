@@ -83,7 +83,7 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
   const skillsRefreshRevisionRef = useRef(0)
   const creatingDefaultSkillRef = useRef(false)
   const skillsEnabled = settings.skillsEnabled ?? true
-  const lifetime = useChatMessageLifetime(pageActive && skillsEnabled, runtimeConversation?.id ?? '__setup__')
+  const lifetime = useChatMessageLifetime(pageActive && skillsEnabled, runtimeConversation?.id)
   const sourceRevision = pageActive ? lifetime.revision : null
   const active = sourceRevision !== null
   const [displayedRevision, setDisplayedRevision] = useState(sourceRevision)

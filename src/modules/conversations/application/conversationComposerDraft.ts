@@ -2,12 +2,27 @@ import { isSavedDocumentIdentity } from '@/core'
 import { CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT, isSavedDocumentAttachmentId } from '../domain/conversationTextAttachments'
 
 export const CONVERSATION_COMPOSER_DRAFT_SCHEMA = 'islemind.composer-drafts.v1' as const
+const SCOPED_DRAFT_SCHEMA = 'islemind.composer-drafts.scoped.v1'
 export const CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH = 50_000
 export const CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH = 128
 export const CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS = 24
 export const CONVERSATION_COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1_000
 export const CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX = 'composer-'
 const MAX_DEFERRED_DRAFTS = 24
+
+// Setup has no conversation ID. Preserve its historical key and escape actual IDs
+// in the same namespace, including IDs which already look like escaped keys.
+export const SETUP_COMPOSER_DRAFT_KEY = '__setup__'
+const CONVERSATION_PREFIX = '__chat__:'
+
+export function composerDraftKeyForConversation(id: string): string {
+  return id === SETUP_COMPOSER_DRAFT_KEY || id.startsWith(CONVERSATION_PREFIX) ? CONVERSATION_PREFIX + id : id
+}
+
+export function composerDraftConversationId(key: string): string | undefined {
+  if (key === SETUP_COMPOSER_DRAFT_KEY) return undefined
+  return key.startsWith(CONVERSATION_PREFIX) ? key.slice(CONVERSATION_PREFIX.length) : key
+}
 
 export interface ConversationComposerDraftRecord {
   key: string
@@ -71,7 +86,7 @@ export class ConversationComposerDraftConflictError extends Error {
 }
 
 export interface ConversationComposerDraftEnvelope {
-  schema: typeof CONVERSATION_COMPOSER_DRAFT_SCHEMA
+  schema: typeof CONVERSATION_COMPOSER_DRAFT_SCHEMA | typeof SCOPED_DRAFT_SCHEMA
   drafts: readonly ConversationComposerDraftRecord[]
   deferredDrafts?: readonly ConversationComposerDraftRecord[]
 }
@@ -168,7 +183,10 @@ export function createConversationComposerDraftPersistence(dependencies: {
     // Reserve a slot for the acknowledged edit, even when timestamps tie.
     if (edited && !drafts.includes(edited)) drafts[drafts.length - 1] = edited
     const deferredDrafts = activeDeferred(next)
-    if (drafts.length || deferredDrafts.length) await dependencies.storage.write({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts,
+    // Older tabs must reject an escaped key rather than take it for another chat's ID.
+    const scoped = drafts.some(hasEscapedKey) || deferredDrafts.some(hasEscapedKey)
+    if (drafts.length || deferredDrafts.length) await dependencies.storage.write({
+      schema: scoped ? SCOPED_DRAFT_SCHEMA : CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts,
       ...(deferredDrafts.length ? { deferredDrafts } : {}) })
     else await dependencies.storage.remove()
     if (!dependencies.storage.runExclusive) records = { drafts: new Map(drafts.map(record => [record.key, record])), deferredDrafts }
@@ -501,14 +519,16 @@ export function normalizeConversationComposerDraftEnvelope(
 function normalizeDraftEnvelope(raw: unknown, now: number) {
   if (raw === null) return { drafts: [], deferredDrafts: [] }
   const candidate = typeof raw === 'object' ? raw as { schema?: unknown; drafts?: unknown; deferredDrafts?: unknown } : undefined
-  if (candidate?.schema !== CONVERSATION_COMPOSER_DRAFT_SCHEMA || !Array.isArray(candidate.drafts)
+  if (!candidate || (candidate.schema !== CONVERSATION_COMPOSER_DRAFT_SCHEMA && candidate.schema !== SCOPED_DRAFT_SCHEMA)
+    || !Array.isArray(candidate.drafts)
     || (candidate.deferredDrafts !== undefined && !Array.isArray(candidate.deferredDrafts))) {
     throw new TypeError('invalid_draft_envelope')
   }
 
+  const scoped = candidate.schema === SCOPED_DRAFT_SCHEMA
   const unique = new Map<string, ConversationComposerDraftRecord>()
   for (const item of candidate.drafts) {
-    const record = normalizeDraft(item, now)
+    const record = normalizeDraft(item, now, scoped)
     if (!record) continue
     const previous = unique.get(record.key)
     if (!previous || record.updatedAt >= previous.updatedAt) unique.set(record.key, record)
@@ -521,7 +541,7 @@ function normalizeDraftEnvelope(raw: unknown, now: number) {
   const deferredDrafts: DeferredDraft[] = []
   const seen = new Set<string>()
   for (const item of candidate.deferredDrafts ?? []) {
-    const record = normalizeDraft(item, now)
+    const record = normalizeDraft(item, now, scoped)
     if (!record?.submissionId) continue
     const identity = JSON.stringify([record.key, record.submissionId])
     if (seen.has(identity)) continue
@@ -532,10 +552,16 @@ function normalizeDraftEnvelope(raw: unknown, now: number) {
   return { drafts, deferredDrafts }
 }
 
-function normalizeDraft(item: unknown, now: number): ConversationComposerDraftRecord | undefined {
+function hasEscapedKey(record: ConversationComposerDraftRecord): boolean {
+  return record.key.startsWith(CONVERSATION_PREFIX)
+}
+
+function normalizeDraft(item: unknown, now: number, scoped: boolean): ConversationComposerDraftRecord | undefined {
   if (!item || typeof item !== 'object') return undefined
   const value = item as Partial<ConversationComposerDraftRecord>
-  const key = normalizeConversationComposerDraftKey(value.key)
+  // Unscoped v1 stored raw IDs. Its shared setup key must not migrate into an imported chat.
+  const key = scoped || value.key === SETUP_COMPOSER_DRAFT_KEY ? normalizeConversationComposerDraftKey(value.key)
+    : isDraftId(value.key) ? composerDraftKeyForConversation(value.key) : null
   const content = normalizeConversationComposerDraftContent(value.content)
   const documents = normalizeConversationComposerDraftDocuments(value.documents)
   if (!key || (!content.trim() && !documents.length) || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)) return undefined
@@ -573,10 +599,15 @@ function normalizeConversationComposerDraftDocuments(value: unknown): Conversati
   return documents
 }
 
-export function normalizeConversationComposerDraftKey(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length > CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH) return null
+function isDraftId(value: unknown): value is string {
   // Imported conversation IDs are exact storage keys, including any surrounding whitespace.
-  return value.trim() ? value : null
+  return typeof value === 'string' && value.length <= CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH && !!value.trim()
+}
+
+export function normalizeConversationComposerDraftKey(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const id = composerDraftConversationId(value)
+  return id === undefined || (isDraftId(id) && composerDraftKeyForConversation(id) === value) ? value : null
 }
 
 export function normalizeConversationComposerDraftContent(value: unknown): string {

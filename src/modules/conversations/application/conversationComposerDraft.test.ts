@@ -5,6 +5,7 @@ import {
   CONVERSATION_COMPOSER_DRAFT_SCHEMA,
   CONVERSATION_COMPOSER_DRAFT_TTL_MS,
   ConversationComposerDraftWriteGuard,
+  composerDraftKeyForConversation,
   createConversationComposerDraftPersistence,
   normalizeConversationComposerDraftEnvelope,
   type ConversationComposerDraftEnvelope,
@@ -120,6 +121,44 @@ describe('conversation composer draft persistence', () => {
     }, now)
 
     expect(drafts).toEqual([{ key: 'keep', content: 'latest', updatedAt: now }])
+  })
+
+  it('reopens legacy setup and prefixed drafts separately from a real conversation named __setup__', async () => {
+    const setup = '__setup__'
+    const named = composerDraftKeyForConversation(setup)
+    const prefixed = composerDraftKeyForConversation(named)
+    const documents = [{ id: 'saved-document:note', documentId: 'note', name: 'Notes' }]
+    const { create, storage } = sharedDraftStorage({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts: [
+      { key: setup, content: '', documents, updatedAt: 90 },
+      { key: named, content: 'Legacy prefixed ID', updatedAt: 91 },
+    ] })
+    const writer = create()
+    await expect(writer.load(named)).resolves.toBeNull()
+    await writer.save(named, 'Imported conversation')
+    expect(await storage.read()).not.toMatchObject({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA })
+    await writer.defer!(named, 'queued', 'Waiting', documents)
+    const fresh = create()
+    await expect(fresh.load(setup)).resolves.toMatchObject({ content: '', documents })
+    await expect(fresh.load(named)).resolves.toEqual({ key: named, content: 'Imported conversation', updatedAt: 100 })
+    await expect(fresh.load(prefixed)).resolves.toMatchObject({ content: 'Legacy prefixed ID' })
+    await expect(fresh.loadDeferred!(setup)).resolves.toBeNull()
+    await expect(fresh.loadDeferred!(named)).resolves.toMatchObject({ content: 'Waiting', documents })
+    await fresh.remove(named)
+    await expect(create().load(setup)).resolves.toMatchObject({ documents })
+    await expect(create().load(prefixed)).resolves.toMatchObject({ content: 'Legacy prefixed ID' })
+    await fresh.remove(prefixed)
+    await expect(create().loadDeferred!(named)).resolves.toMatchObject({ content: 'Waiting', documents })
+    await fresh.removeDeferred!(named)
+    expect(await storage.read()).toMatchObject({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts: [{ key: setup, documents }] })
+  })
+
+  it('applies the length limit to the ID rather than the internal editor key', async () => {
+    const id = composerDraftKeyForConversation('__setup__').padEnd(CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH, 'x')
+    const { create } = sharedDraftStorage()
+    const key = composerDraftKeyForConversation(id)
+    await create().save(key, 'At the limit')
+    await expect(create().load(key)).resolves.toMatchObject({ content: 'At the limit' })
+    await expect(create().append!(composerDraftKeyForConversation(id + ' '), 'Too long')).rejects.toThrow('invalid_draft_key')
   })
 
   it('applies the key length limit to the exact ID and rejects whitespace-only IDs', () => {

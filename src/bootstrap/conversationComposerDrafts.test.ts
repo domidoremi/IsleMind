@@ -1,7 +1,9 @@
-import { CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS } from '@/modules/conversations'
+import { composerDraftKeyForConversation, CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS } from '@/modules/conversations'
 
 const mockStoredRecords = new Map<string, string>()
 const mockRemoveItem = jest.fn(async (key: string) => { mockStoredRecords.delete(key) })
+const mockHasReceipt = jest.fn(async (_submission: string, id?: string) => id === undefined)
+const mockReadDraftOwner = jest.fn(async (_id: string) => ({ generation: '0', acceptsUnversionedPrimary: true }))
 const mockReadDraftOwners = jest.fn(async (keys: readonly string[]) => new Map(keys.map(key => [key,
   key === 'retired' ? null : { generation: '0', acceptsUnversionedPrimary: true },
 ])))
@@ -14,7 +16,8 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 }))
 jest.mock('@/services/runtimeHealthLog', () => ({ logStorageOperationFailure: jest.fn() }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
-  readComposerDraftOwner: async () => ({ generation: '0', acceptsUnversionedPrimary: true }),
+  hasAcceptedComposerSubmission: mockHasReceipt,
+  readComposerDraftOwner: mockReadDraftOwner,
   readComposerDraftOwners: mockReadDraftOwners,
 } }))
 
@@ -49,6 +52,8 @@ describe('conversationComposerDrafts reset orchestration', () => {
   beforeEach(() => {
     mockStoredRecords.clear()
     mockRemoveItem.mockClear()
+    mockHasReceipt.mockClear()
+    mockReadDraftOwner.mockClear()
     mockReadDraftOwners.mockClear()
   })
 
@@ -136,6 +141,39 @@ describe('conversationComposerDrafts reset orchestration', () => {
       await expect(freshReader.load('first-chat')).resolves.toMatchObject({ content: 'First draft\n\nAdded passage' })
       await expect(freshReader.load('second-chat')).resolves.toMatchObject({ content: 'Second draft' })
     })
+  })
+
+  it('scopes receipts and deletion generations to the real ID, even for a setup namesake', async () => {
+    const setup = '__setup__', imported = composerDraftKeyForConversation(setup)
+    const first = loadBootstrap().conversationComposerDraftPersistence
+    await first.save(setup, 'First turn', undefined, [], 'composer-first')
+    expect(mockReadDraftOwner).not.toHaveBeenCalled()
+    await first.save(imported, 'Existing chat', undefined, [], 'composer-existing')
+    expect(mockReadDraftOwner).toHaveBeenCalledWith(setup)
+    const reader = loadBootstrap().conversationComposerDraftPersistence
+    await expect(reader.load(setup)).resolves.toBeNull()
+    await expect(reader.load(imported)).resolves.toMatchObject({ content: 'Existing chat' })
+    expect(mockHasReceipt.mock.calls).toEqual([['composer-first', undefined], ['composer-existing', setup]])
+    mockReadDraftOwner.mockResolvedValueOnce({ generation: '1', acceptsUnversionedPrimary: false })
+    await expect(reader.load(imported)).resolves.toBeNull()
+  })
+
+  it('discards a deleted namesake during a batch check without evicting the older first turn', async () => {
+    const writer = loadBootstrap().conversationComposerDraftPersistence
+    const imported = composerDraftKeyForConversation('__setup__')
+    await writer.save('__setup__', 'First turn', Date.now() - 10_000)
+    await writer.save(imported, 'Deleted chat')
+    for (let index = 2; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+      await writer.save('chat-' + index, 'Draft')
+    }
+    mockReadDraftOwners.mockImplementationOnce(async ids => new Map(ids.map(id => [id,
+      id === '__setup__' ? null : { generation: '0', acceptsUnversionedPrimary: true },
+    ])))
+    await writer.save('new', 'Another draft')
+    expect(mockReadDraftOwners.mock.calls[0][0]).toContain('__setup__')
+    const reader = loadBootstrap().conversationComposerDraftPersistence
+    await expect(reader.load('__setup__')).resolves.toMatchObject({ content: 'First turn' })
+    await expect(reader.load(imported)).resolves.toBeNull()
   })
 
   it('checks saved chats in one batch without losing the unsent setup draft in another tab', async () => {

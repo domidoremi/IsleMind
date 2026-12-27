@@ -1,4 +1,4 @@
-import { createConversationComposerDraftPersistence, type ConversationComposerDraftPersistence,
+import { composerDraftKeyForConversation, createConversationComposerDraftPersistence, type ConversationComposerDraftPersistence,
   type ConversationStorePersistencePort } from '@/modules/conversations'
 import type { Conversation } from '@/types/chatContracts'
 import { Platform } from 'react-native'
@@ -53,6 +53,20 @@ describe('composer draft append ownership', () => {
     await applying
     expect(mounted).toHaveBeenCalledWith('> Source')
     expect(append).not.toHaveBeenCalled()
+  })
+
+  it('keeps excerpts and queued messages for an imported setup namesake out of the new-chat editor', async () => {
+    const setup = jest.fn()
+    releases.push(registerConversationDraftAppender('__setup__', setup))
+    await owner.save('__setup__', 'First question')
+    await appendToConversationComposerDraft('__setup__', '> Imported source')
+    expect(setup).not.toHaveBeenCalled()
+    await expect(deferConversationComposerDraft('__setup__', 'queued', 'Pending question', [], () => true)).resolves.toBe(true)
+    await expect(loadDeferredConversationComposerDraft('__setup__')).resolves.toBeNull()
+    const imported = composerDraftKeyForConversation('__setup__')
+    await expect(loadDeferredConversationComposerDraft(imported)).resolves.toMatchObject({ content: 'Pending question' })
+    await expect(createOwner().load(imported)).resolves.toMatchObject({ content: '> Imported source' })
+    await expect(createOwner().load('__setup__')).resolves.toMatchObject({ content: 'First question' })
   })
 
   it('rejects ambiguous mounted owners instead of choosing one', async () => {

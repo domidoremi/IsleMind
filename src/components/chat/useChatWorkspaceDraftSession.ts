@@ -22,14 +22,15 @@ interface WorkspaceDraftSession {
 const empty: WorkspaceDraftSession = { intentDraft: null, pendingStreamingMessage: null, drafts: [] }
 // These are unsent UI drafts, shared only for the handoff between Home and chat
 // detail. Execution, persistence and dispatch remain with their existing owners.
-const sessions = new Map<string, WorkspaceDraftSession>()
+type WorkspaceId = string | null // Only the new-chat workspace has no conversation.
+const sessions = new Map<WorkspaceId, WorkspaceDraftSession>()
 const listeners = new Set<() => void>()
-const retired = new Map<string, number>()
+const retired = new Map<WorkspaceId, number>()
 let sequence = 0
 let resetEpoch = 0
 // A local file or a message displaced by newer typing can outlive the route
 // without a durable copy until its user turn commits.
-const awaitingCommit = new Set<{ conversationId: string; epoch: string; queued?: PendingStreamingMessage }>()
+const awaitingCommit = new Set<{ conversationId: WorkspaceId; epoch: string; queued?: PendingStreamingMessage }>()
 let releaseUpdateBlocker: (() => void) | undefined
 let warningWindow: Window | undefined
 function preventUnload(event: BeforeUnloadEvent) {
@@ -51,14 +52,14 @@ function syncDraftProtection() {
     warningWindow.addEventListener('beforeunload', preventUnload)
   }
 }
-function holdForCommit(conversationId: string, epoch: string, queued?: PendingStreamingMessage) {
+function holdForCommit(conversationId: WorkspaceId, epoch: string, queued?: PendingStreamingMessage) {
   if (epoch !== epochFor(conversationId)) return () => {}
   const claim = { conversationId, epoch, queued }
   awaitingCommit.add(claim)
   syncDraftProtection()
   return () => { if (awaitingCommit.delete(claim)) syncDraftProtection() }
 }
-function hasClaim(conversationId: string, epoch: string, matches: (queued?: PendingStreamingMessage) => boolean) {
+function hasClaim(conversationId: WorkspaceId, epoch: string, matches: (queued?: PendingStreamingMessage) => boolean) {
   for (const claim of awaitingCommit) {
     if (claim.conversationId === conversationId && claim.epoch === epoch && matches(claim.queued)) return true
   }
@@ -69,8 +70,8 @@ function notify() {
   for (const listener of listeners) listener()
 }
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } }
-function read(key: string) { return sessions.get(key) ?? empty }
-function epochFor(key: string) {
+function read(key: WorkspaceId) { return sessions.get(key) ?? empty }
+function epochFor(key: WorkspaceId) {
   if (!retired.has(key)) retired.set(key, 0)
   return `${resetEpoch}:${retired.get(key)}`
 }
@@ -83,11 +84,11 @@ export function discardChatWorkspaceDraftSession(conversationId: string) {
   pendingStreamingMessage?.releaseDraft?.()
   notify()
 }
-function storeSession(key: string, value: WorkspaceDraftSession) {
+function storeSession(key: WorkspaceId, value: WorkspaceDraftSession) {
   if (!value.intentDraft && !value.pendingStreamingMessage && !value.drafts.length) sessions.delete(key)
   else sessions.set(key, value)
 }
-function write(key: string, value: WorkspaceDraftSession) {
+function write(key: WorkspaceId, value: WorkspaceDraftSession) {
   storeSession(key, value)
   notify()
 }
@@ -106,12 +107,12 @@ subscribeConversationComposerDraftReset(() => {
 subscribeConversationRecordRemoval(event => {
   if (event.kind === 'deleted') { discardChatWorkspaceDraftSession(event.conversationId); return }
   const retainedIds = new Set(event.conversationIds)
-  for (const key of retired.keys()) if (key !== '__setup__' && !retainedIds.has(key)) discardChatWorkspaceDraftSession(key)
+  for (const key of retired.keys()) if (key !== null && !retainedIds.has(key)) discardChatWorkspaceDraftSession(key)
 })
 subscribeConversationEditorInvalidation(ids => {
   let changed = false
   for (const id of ids) {
-    if (id === '__setup__' || !retired.has(id)) continue
+    if (!retired.has(id)) continue
     const { intentDraft, pendingStreamingMessage: pending, drafts } = read(id)
     // Idle editors can still own callbacks, including one that would enqueue a new automatic send.
     retired.set(id, (retired.get(id) ?? 0) + 1)
@@ -128,7 +129,7 @@ subscribeConversationEditorInvalidation(ids => {
 
 export const ChatWorkspaceDraftContext = createContext<ReturnType<typeof useChatWorkspaceDraftSession> | null>(null)
 
-export function useChatWorkspaceDraftSession(conversationId: string) {
+export function useChatWorkspaceDraftSession(conversationId: WorkspaceId) {
   const snapshot = useSyncExternalStore(subscribe, useCallback(() => read(conversationId), [conversationId]))
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
 

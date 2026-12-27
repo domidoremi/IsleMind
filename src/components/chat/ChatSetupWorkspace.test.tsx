@@ -127,6 +127,7 @@ it('conceals an unusably short entry viewport while keeping the original workspa
   const screen = await render(tree())
   const entry = screen.getByTestId('entry-task-delegate')
   const composer = screen.getByTestId('setup-composer-delegate')
+  expect(composer.props.setup).toBe(true)
   await screen.rerender(tree(true))
   const hidden = screen.getByTestId('chat-entry-scroll', { includeHiddenElements: true })
   expect(hidden.props.importantForAccessibility).toBe('no-hide-descendants')

@@ -20,6 +20,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
 import type { MotionIntensity } from '@/theme/themeMotion'
+import { composerDraftKeyForConversation, SETUP_COMPOSER_DRAFT_KEY } from '@/modules/conversations'
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
 import type { Attachment, Conversation, CommandReference } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -60,6 +61,7 @@ export function FloatingComposer({
   reasoningEffort,
   provider,
   conversation,
+  setup = false,
   requestedOutput,
   showReasoning,
   showReasoningControl = true,
@@ -118,6 +120,7 @@ export function FloatingComposer({
   reasoningEffort: Conversation['reasoningEffort']
   provider: AIProvider | undefined
   conversation: Conversation
+  setup?: boolean
   requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
   showReasoning: boolean
   showReasoningControl?: boolean
@@ -186,9 +189,9 @@ export function FloatingComposer({
     width: composerWindowWidth,
     height: composerWindowHeight,
   } = useWorkspaceViewport()
-  const draftPersistenceKey = conversation.id === '__setup__' || transientConversation
-    ? '__setup__'
-    : conversation.id
+  const draftPersistenceKey = setup || transientConversation
+    ? SETUP_COMPOSER_DRAFT_KEY
+    : composerDraftKeyForConversation(conversation.id)
   const composerLayout = resolveProductMobileComposerLayout(composerWindowWidth, {
     safeAreaBottom: insets.bottom,
     keyboardLift,

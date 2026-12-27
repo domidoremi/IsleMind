@@ -1,4 +1,4 @@
-import { createConversationComposerDraftPersistence } from '@/modules/conversations'
+import { composerDraftConversationId, composerDraftKeyForConversation, createConversationComposerDraftPersistence } from '@/modules/conversations'
 import {
   bindConversationComposerDraftPersistence,
   releaseConversationComposerDraftPersistence,
@@ -15,10 +15,17 @@ const webLocks = globalThis.navigator?.locks
 
 export const conversationComposerDraftPersistence = createConversationComposerDraftPersistence({
   // A setup draft can become the first turn of a newly created conversation.
-  hasAcceptedSubmission: (key, id) => conversationPersistence.hasAcceptedComposerSubmission(id, key === '__setup__' ? undefined : key),
-  readDraftOwner: (key) => key === '__setup__' ? Promise.resolve({ generation: '0', acceptsUnversionedPrimary: true })
-    : conversationPersistence.readComposerDraftOwner(key),
-  readDraftOwners: keys => conversationPersistence.readComposerDraftOwners(keys.filter(key => key !== '__setup__')),
+  hasAcceptedSubmission: (key, id) => conversationPersistence.hasAcceptedComposerSubmission(id, composerDraftConversationId(key)),
+  readDraftOwner: key => {
+    const id = composerDraftConversationId(key)
+    return id === undefined ? Promise.resolve({ generation: '0', acceptsUnversionedPrimary: true })
+      : conversationPersistence.readComposerDraftOwner(id)
+  },
+  readDraftOwners: async keys => {
+    const ids = keys.map(composerDraftConversationId).filter(id => id !== undefined)
+    const owners = await conversationPersistence.readComposerDraftOwners(ids)
+    return new Map([...owners].map(([id, owner]) => [composerDraftKeyForConversation(id), owner]))
+  },
   storage: {
     read: () => readApplicationDataRecord('COMPOSER_DRAFTS', (value) => {
       // Only an absent storage key, not JSON null, represents an empty store.

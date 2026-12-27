@@ -15,7 +15,7 @@ export function useAvailableConversationRevision() {
   return useSyncExternalStore(subscribeConversationStoreRestore, availableRevision, availableRevision)
 }
 
-export function useChatMessageLifetime(active: boolean, conversationId: string) {
+export function useChatMessageLifetime(active: boolean, conversationId: string | undefined) {
   const revision = useAvailableConversationRevision()
   const lifetime = useMemo(() => ({ controller: new AbortController(), revision }), [active, conversationId, revision])
   useLayoutEffect(() => {
