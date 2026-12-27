@@ -737,6 +737,60 @@ test.each(['usage', 'providers'] as const)('a failed %s reset preflight leaves a
   } finally { await f.close() }
 })
 
+test('a partial clear marks readable run results stale until a successful reset, even after manual refresh', async () => {
+  const f = fixture(), recovery = f.runtime.observationRecovery, failure = new Error('Synthetic partial clear')
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.runtime.refresh()
+    const [row] = await f.rows()
+    expect(row.state).toBe('running')
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(() => { changes.push(recovery.needed()) })
+    await expect(f.runtime.withSuspended(async () => { throw failure })).rejects.toBe(failure)
+    await f.emit(run(row.runId, 'succeeded'), 'run.succeeded')
+    const [last] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    expect(last.claim).toMatchObject({ runId: row.runId, state: 'running' })
+    expect(last.observationPending).toBeUndefined()
+    expect(changes).toEqual([true])
+    await recovery.retry()
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(recovery.needed()).toBe(true)
+    expect(await f.rows()).toEqual([row])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.timers.every(timer => timer.cancelled)).toBe(true)
+
+    await f.runtime.withSuspended(() => f.runtime.clearData())
+    await flush()
+    expect(changes.at(-1)).toBe(false)
+    expect(await f.rows()).toEqual([])
+    unsubscribe()
+  } finally { await f.close() }
+})
+
+test('a failed initialization drain publishes stale status after releasing reads without running reset work', async () => {
+  const f = fixture(), failure = new Error('Synthetic scheduling initialization failure')
+  const clear = jest.fn(async () => {})
+  try {
+    const changes: boolean[] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      await f.runtime.list({ conversationId: plan.conversationId })
+      changes.push(f.runtime.observationRecovery.needed())
+    })
+    f.provider.get.mockRejectedValueOnce(failure)
+    const starting = f.runtime.start(true)
+    const clearing = f.runtime.withSuspended(clear)
+    await Promise.all([expect(starting).rejects.toBe(failure), expect(clearing).rejects.toBe(failure)])
+    await flush()
+    expect(clear).not.toHaveBeenCalled()
+    expect(f.onError).not.toHaveBeenCalled()
+    expect(changes).toEqual([true])
+    unsubscribe()
+  } finally { await f.close() }
+})
+
 test('a failed reset preflight cannot lift an earlier partial-clear fence', async () => {
   const f = fixture(), failure = new PortableUsagePreservationError()
   const reset = createPortableDataResetRuntime({ runGuarded: f.runtime.withSuspended,

@@ -121,9 +121,9 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     },
     list: plans.list,
     observationRecovery: {
-      // A successful page read cannot prove that the initial run reconciliation
-      // succeeded. Only the mounted root may restart a failed owner.
-      needed: () => lifecycle.shouldRetryStart() || lifecycle.hasFailedObservation(),
+      // Rows remain readable after a partial reset, but the fenced driver
+      // cannot reconcile them. A page refresh must not lift that fence.
+      needed: () => lifecycle.hasFailedReset() || lifecycle.shouldRetryStart() || lifecycle.hasFailedObservation(),
       async retry() {
         // Only an explicit refresh asks the root to retry. Reads, edits and
         // owners without a mounted root cannot arm the driver.
@@ -177,6 +177,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       unsubscribe = undefined
     },
     async withSuspended<Value>(work: () => Promise<Value>): Promise<Value> {
+      const alreadyFenced = lifecycle.hasFailedReset()
       let entered = false
       try {
         return await lifecycle.withSuspended(() => {
@@ -184,9 +185,9 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
           return work()
         })
       } finally {
-        // Other participants can fail after plans are gone. Refresh only when
-        // this scope actually ran and released its read barrier.
-        if (entered) publish()
+        // A failed drain can fence observations before work starts. A rejected
+        // nested scope must not publish while the outer scope still blocks reads.
+        if (entered || (!alreadyFenced && lifecycle.hasFailedReset())) publish()
       }
     },
     /** Only call inside withSuspended covering every destructive participant.
