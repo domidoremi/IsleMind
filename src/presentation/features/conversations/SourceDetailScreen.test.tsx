@@ -15,6 +15,7 @@ import { bindConversationComposerDraftPersistence, registerConversationDraftAppe
 
 let mockSourceFocused = true
 const mockSourceExcerptPress: { current?: () => void } = {}
+const mockNextExcerptPage: { current?: () => void } = {}
 const mockSourceCopyPress: { current?: () => void } = {}
 let mockSourceTitle: { focus(): void } | undefined
 let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
@@ -41,6 +42,7 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = jest.requireActual('react-native')
   const Button = ({ label, onPress, ...props }: { label: string; onPress: () => void; testID?: string }) => {
     if (props.testID === 'source-excerpt-add') mockSourceExcerptPress.current = onPress
+    if (label === 'agentTasks.nextPage') mockNextExcerptPage.current = onPress
     if (label === 'common.copy' || label === 'common.copied') mockSourceCopyPress.current = onPress
     require('react').useLayoutEffect(() => () => {
       const focus = mockRetryFocus
@@ -147,6 +149,88 @@ describe('CanonicalSourceReader', () => {
       expect(read).toHaveBeenCalledTimes(1)
       expect(view.getByText('source.excerpt.added')).toBeTruthy()
     } finally { unregister() }
+  })
+
+  it('only appends the previewed passage, never a hidden choice while paging through alternatives', async () => {
+    const source = documentSource()
+    source.chunks[1].content = Array.from({ length: 9 }, (_, i) => 'Paragraph ' + (i + 1)).join('\n\n')
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
+    const append = jest.fn()
+    const unregister = registerConversationDraftAppender('conversation-a', append)
+    try {
+      const view = await render(<CanonicalSourceReader {...readerProps(read)} />)
+      await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+      await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+      const previous = mockSourceExcerptPress.current!
+      await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.chooseAnother' }))
+      await act(() => {
+        const next = mockNextExcerptPage.current!
+        next(); next()
+      })
+      expect(view.getByRole('button', { name: 'agentTasks.nextPage' })).toBeDisabled()
+      expect(view.queryByTestId('source-excerpt-selection')).toBeNull()
+      expect(view.getByTestId('source-excerpt-add')).toBeDisabled()
+      await act(() => previous())
+      expect(append).not.toHaveBeenCalled()
+      const ninth = view.getByTestId('source-excerpt-passage-0')
+      expect(ninth.props.accessibilityLabel).toContain('Paragraph 9')
+      await fireEvent.press(ninth)
+      expect(view.getByTestId('source-excerpt-selection').props.value).toBe('Paragraph 9')
+      await fireEvent.press(view.getByTestId('source-excerpt-add'))
+      expect(append).toHaveBeenCalledTimes(1)
+      expect(append.mock.calls[0][0]).toMatch(/> Paragraph 9$/)
+      expect(append.mock.calls[0][0]).not.toContain('Paragraph 1')
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally { unregister() }
+  })
+
+  it('retires old add actions on shortening, closing, reopening and successful insertion', async () => {
+    const source = documentSource()
+    source.chunks[1].content = 'Keep only this paragraph'
+    const append = jest.fn()
+    const unregister = registerConversationDraftAppender('conversation-a', append)
+    try {
+      const view = await render(<CanonicalSourceReader {...readerProps(async () => source)} />)
+      const select = async () => {
+        await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+        await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+      }
+      await select()
+      const original = mockSourceExcerptPress.current!
+      await fireEvent.changeText(view.getByTestId('source-excerpt-selection'), 'only this')
+      await act(() => original())
+      expect(append).not.toHaveBeenCalled()
+      const shortened = mockSourceExcerptPress.current!
+      await fireEvent.press(view.getByRole('button', { name: 'common.close' }))
+      await act(() => shortened())
+      expect(append).not.toHaveBeenCalled()
+      await select()
+      await act(() => original())
+      expect(append).not.toHaveBeenCalled()
+      const current = mockSourceExcerptPress.current!
+      await act(async () => {
+        current()
+        await Promise.resolve()
+        current()
+      })
+      await act(() => current())
+      expect(append).toHaveBeenCalledTimes(1)
+      expect(append.mock.calls[0][0]).toMatch(/> Keep only this paragraph$/)
+    } finally { unregister() }
+  })
+
+  it('marks only the chosen occurrence of a repeated passage even after shortening it', async () => {
+    const source = documentSource()
+    source.chunks[1].content = 'Repeated text\n\nRepeated text'
+    const view = await render(<CanonicalSourceReader {...readerProps(async () => source)} />)
+    await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+    for (const shortened of [false, true]) {
+      await fireEvent.press(view.getByTestId('source-excerpt-passage-1'))
+      if (shortened) await fireEvent.changeText(view.getByTestId('source-excerpt-selection'), 'text')
+      await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.chooseAnother' }))
+      expect(view.getByTestId('source-excerpt-passage-0').props.accessibilityState.selected).toBe(false)
+      expect(view.getByTestId('source-excerpt-passage-1').props.accessibilityState.selected).toBe(true)
+    }
   })
 
   it('keeps the selected passage visible when draft admission fails', async () => {
