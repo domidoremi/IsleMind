@@ -216,7 +216,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     persistence: () => mockPersistence,
     waitForTerminal: (runId: string) => terminals.get(runId)!.promise,
     waitForExecution: (index: number) => executions[index],
-    async reopen(from?: 'running-checkpoint') {
+    async reopen(from?: 'running-checkpoint', nextGovernance?: AssistantRunGovernance) {
       if (from === 'running-checkpoint') {
         // Capture only committed state while the synthetic provider is blocked.
         // Drain the old invocation on its own database; its terminal writes must
@@ -231,7 +231,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
       await tail
       native.close()
       open()
-      newRuntime()
+      newRuntime(nextGovernance)
       plans = createSqliteAgentTaskExecutionPlanRepository(provider)
     },
     async dispose() {
@@ -1161,6 +1161,83 @@ test('a lost reply after real durable admission becomes needs-review, then obser
     expect(f.stream).toHaveBeenCalledTimes(1)
   } finally { await f.dispose() }
 }, 10_000)
+
+test.each([
+  { repeat: 'daily', first: '2027-03-11', following: '2027-03-15', outcome: 'failed' },
+  { repeat: 'weekly', first: '2027-02-28', following: '2027-03-21', outcome: 'succeeded' },
+] as const)('restart settles a missed $repeat result and arms the next local deadline through the execution host',
+  async ({ repeat, first, following, outcome }) => {
+    const f = await fixture(outcome, false, repeat)
+    const executionHost = createAssistantExecutionHost({ resources: createExecutionResources(), pause: jest.fn(async () => {}),
+      port: createExpoAndroidAgentExecutionPort({ platform: { os: 'test', version: 0 } }) })
+    const timers = new Map<() => void, number>(), onError = jest.fn()
+    let sequence = 0
+    const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
+      tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+      clock: { now: f.now }, ids: { next: prefix => prefix + '-restarted-' + ++sequence }, onError,
+      setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
+    const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+    const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+    try {
+      const firstDueAt = Date.parse(first + 'T07:30:00Z')
+      await f.plans().save({ ...plan, repeat, firstDueAt, timeZone: 'America/New_York' }, 1, { now: firstDueAt - 1 })
+      f.setNow(firstDueAt)
+      const initial = await f.coordinator()
+      expect(await initial.scheduler.tick()).toMatchObject({ accepted: 1 })
+      f.release.resolve(undefined)
+      await f.waitForExecution(0)
+      const [prior] = await f.claims()
+      expect(prior.state).toBe('accepted')
+      expect((await agentTaskRuntime.get(prior.runId))?.status).toBe(outcome)
+
+      // The old process never observed settlement. From reopening onward, only
+      // foreground activation, persisted host events and the real driver can wake it.
+      await f.reopen(undefined, { created: async () => {}, beforeAttempt: async () => {},
+        executionStarted: executionHost.executionStarted, lifecycle: run => executionHost.persisted(projectRunSnapshot(run)) })
+      f.setNow(Date.parse('2027-03-13T08:00:00Z'))
+      expect(await mockRuntime.recoverInterruptedRuns()).toEqual({ ok: true, value: [] })
+      await application.start(false)
+      expect(await f.claims()).toEqual([prior])
+      expect(timers.size).toBe(0)
+      await application.setForeground(true)
+      await f.waitForExecution(1)
+      await flush()
+      const catchUp = await latest()
+      expect(catchUp.occurrence.dueAt).toBe(firstDueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000)
+      expect(catchUp.claim.state).toBe(outcome)
+      expect(await f.claims()).toEqual([{ ...prior, state: outcome }, expect.objectContaining({ runId: catchUp.claim.runId })])
+      expect(application.getSettledForegroundPhase()).toBe('scheduled')
+      expect([...timers.values()]).toEqual([60_000])
+
+      // New York skips 02:30 on March 14. Fire the clock check just before
+      // the shifted 03:30, then the deadline. Subsequent dates return to 02:30.
+      const gap = Date.parse('2027-03-14T07:30:00Z')
+      expect((await f.plans().get(plan.id))?.nextDueAt).toBe(gap)
+      f.setNow(gap - 1)
+      const [check] = timers.keys()
+      check()
+      await flush()
+      expect([...timers.values()]).toEqual([1])
+      expect(f.start).toHaveBeenCalledTimes(2)
+      f.setNow(gap)
+      const [wake] = timers.keys()
+      wake()
+      await flush()
+      const current = await latest()
+      expect(current.occurrence.dueAt).toBe(gap)
+      expect(current.claim.state).toBe(outcome)
+      expect((await f.plans().get(plan.id))?.nextDueAt).toBe(Date.parse(following + 'T06:30:00Z'))
+      expect([...timers.values()]).toEqual([60_000])
+      const ids = [prior.runId, catchUp.claim.runId, current.claim.runId]
+      expect(new Set(ids).size).toBe(3)
+      expect(f.start.mock.calls.map(([, scheduled]) => scheduled?.runId)).toEqual(ids)
+      expect(f.stream).toHaveBeenCalledTimes(3)
+      expect(onError).not.toHaveBeenCalled()
+      expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+      expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+    } finally { application.stop(); await f.dispose() }
+  }, 10_000,
+)
 
 test.each((['daily', 'weekly'] as const).flatMap(repeat =>
   (['succeeded', 'failed'] as const).map(outcome => ({ repeat, outcome }))))(
