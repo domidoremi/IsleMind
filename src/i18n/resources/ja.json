@@ -4158,6 +4158,8 @@
     "confirmingPendingMemories": "確認中...",
     "confirmPendingMemoriesTitle": "{{count}} 件の確認待ち記憶を確認しますか？",
     "confirmPendingMemoriesMessage": "確認後、これらの記憶は長期コンテキスト検索に参加できます。",
+    "competingMemoriesTitle": "記憶を個別に確認してください",
+    "competingMemoriesMessage": "次の記憶は同じ項目についてのもので、有効にできるのは 1 件だけです。今回はどの記憶も確定していません。一覧に戻り、使いたい記憶を個別に確認してください。",
     "pendingMemoriesConfirmed": "{{count}} 件の記憶を確認しました",
     "rejectFilteredPendingMemories": "絞り込んだ確認待ち記憶を拒否（{{count}}）",
     "rejectFilteredPendingMemoriesTitle": "絞り込んだ {{count}} 件の確認待ち記憶を拒否しますか？",

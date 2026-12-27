@@ -112,17 +112,30 @@ export function assertKnowledgeChunkSourcesUnchanged(
   }
 }
 
+function memoryFactIdentity({ scope, subject, key }: KnowledgeMemoryRecord) {
+  if (!subject || !key) return undefined
+  return JSON.stringify([scope.kind, scope.id, knowledgeMemoryLogicalKey(subject), knowledgeMemoryLogicalKey(key)])
+}
+
+/** Only one record can be active for a given fact, even when the values agree. */
+export function findCompetingMemoryFacts(selected: readonly KnowledgeMemoryRecord[]) {
+  const firstByFact = new Map<string, KnowledgeMemoryRecord>()
+  for (const memory of selected) {
+    const identity = memoryFactIdentity(memory)
+    if (!identity) continue
+    const first = firstByFact.get(identity)
+    if (first) return [first, memory] as const
+    firstByFact.set(identity, memory)
+  }
+}
+
 export function knowledgeMemoryReviewMutationOptions(
   memory: KnowledgeMemoryRecord,
   catalog: readonly KnowledgeMemoryRecord[],
 ): KnowledgeMemoryMutationOptions {
-  const { subject, key } = memory
-  const active = subject && key
-    ? catalog.find(item => item.id !== memory.id && item.status === 'active'
-      && item.scope.kind === memory.scope.kind && item.scope.id === memory.scope.id
-      && item.subject && item.key
-      && knowledgeMemoryLogicalKey(item.subject) === knowledgeMemoryLogicalKey(subject)
-      && knowledgeMemoryLogicalKey(item.key) === knowledgeMemoryLogicalKey(key))
+  const identity = memoryFactIdentity(memory)
+  const active = identity
+    ? catalog.find(item => item.id !== memory.id && item.status === 'active' && memoryFactIdentity(item) === identity)
     : undefined
   return {
     expectedMemory: snapshotKnowledgeMemory(memory),

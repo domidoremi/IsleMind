@@ -8,6 +8,7 @@ import {
 import {
   assertKnowledgeDocumentUnchanged,
   assertKnowledgeMemoryUnchanged,
+  findCompetingMemoryFacts,
   knowledgeMemoryReviewMutationOptions,
 } from './knowledgeMutationGuard'
 
@@ -53,6 +54,21 @@ it.each<Partial<KnowledgeDocumentRecord>>([
 it('rejects disappeared records instead of acknowledging a nonexistent write', () => {
   expect(() => assertKnowledgeMemoryUnchanged(undefined, memory())).toThrow(KnowledgeRepositoryConflictError)
   expect(() => assertKnowledgeDocumentUnchanged(undefined, document())).toThrow(KnowledgeRepositoryConflictError)
+})
+
+it('matches competing approvals by normalized subject and key within one exact scope, not by value or free text', () => {
+  const first = memory({ subject: 'User Name', key: 'Favorite-color', value: 'Blue' })
+  const independent = [
+    first,
+    memory({ id: 'note-1' }), memory({ id: 'note-2' }),
+    { ...first, id: 'other-kind', scope: { kind: 'conversation' as const, id: first.scope.id } },
+    { ...first, id: 'other-id', scope: { ...first.scope, id: 'LOCAL-USER' } },
+    { ...first, id: 'other-key', key: 'Favorite food' },
+    { ...first, id: 'other-subject', subject: 'Other user' },
+  ]
+  expect(findCompetingMemoryFacts(independent)).toBeUndefined()
+  const sameFact = memory({ id: 'duplicate', subject: 'ＵＳＥＲ-ＮＡＭＥ', key: 'favorite_color', value: 'Blue' })
+  expect(findCompetingMemoryFacts([...independent, sameFact])).toEqual([first, sameFact])
 })
 
 it('binds activation to the shown active fact using the repository logical-key normalization and exact scope', () => {

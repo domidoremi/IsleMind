@@ -38,6 +38,7 @@ import {
   KnowledgeRepositoryConflictError,
   LocalModelStateDataError,
   LocalModelStateRecoveryConflictError,
+  findCompetingMemoryFacts,
   isDownloadableLocalModel,
   knowledgeMemoryReviewMutationOptions,
   snapshotKnowledgeMemory,
@@ -830,6 +831,16 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
 
   async function confirmPendingMemories(signal: AbortSignal, targetMemories: ContextMemoryRecord[] = pendingMemories, filtered = false) {
     if (signal.aborted || !targetMemories.length || confirmingMemories) return
+    const competing = findCompetingMemoryFacts(targetMemories)
+    if (competing) {
+      dialog.notice({
+        title: t('contextPanel.competingMemoriesTitle'),
+        message: [t('contextPanel.competingMemoriesMessage'), ...competing.map(memory => memory.content)].join('\n\n'),
+        tone: 'amber',
+        signal,
+      })
+      return
+    }
     const targets = targetMemories.map(memory => ({
       id: memory.id,
       options: { ...knowledgeMemoryReviewMutationOptions(memory, memories), signal },

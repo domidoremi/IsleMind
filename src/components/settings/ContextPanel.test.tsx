@@ -3366,7 +3366,7 @@ it.each(['file', 'text'] as const)('waits for successful %s readback before succ
 })
 
 it('does not classify a partly failed batch as a completed write even when error readback also fails', async () => {
-  mockMemories = [reviewedMemory(), { ...reviewedMemory(), id: 'second' }]
+  mockMemories = [reviewedMemory(), { ...reviewedMemory(), id: 'second', key: 'name', value: 'Alex', content: 'Second fact' }]
   const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="memory" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockMemoryProps).toBeTruthy())
   mockMemoryUpdate.mockRejectedValueOnce(new Error('first write failed'))

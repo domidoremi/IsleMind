@@ -4175,6 +4175,8 @@
     "confirmingPendingMemories": "确认中...",
     "confirmPendingMemoriesTitle": "确认 {{count}} 条待确认记忆？",
     "confirmPendingMemoriesMessage": "确认后这些记忆会参与长期上下文检索。",
+    "competingMemoriesTitle": "请逐条确认这些记忆",
+    "competingMemoriesMessage": "以下记忆描述的是同一项信息，只能有一条生效。本次未确认任何记忆。请回到列表，单独确认要使用的那一条。",
     "pendingMemoriesConfirmed": "已确认 {{count}} 条记忆",
     "rejectFilteredPendingMemories": "拒绝当前筛选待确认记忆（{{count}}）",
     "rejectFilteredPendingMemoriesTitle": "拒绝当前筛选出的 {{count}} 条待确认记忆？",

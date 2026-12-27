@@ -378,9 +378,10 @@ function indexedChunks(documentId: string) {
     'SELECT e.chunkId,e.source,e.status FROM chunk_embeddings e JOIN knowledge_chunks c ON e.chunkId = c.id WHERE c.documentId = ? ORDER BY e.chunkId',
   ).all(documentId)
 }
-async function seedPendingQueue() {
-  const imported = await knowledgeRepository.saveMemory(memory('imported-pending', { sourceKind: 'imported', confidence: 0.45 }))
-  const modeled = await knowledgeRepository.saveMemory(memory('model-pending', { sourceKind: 'model', confidence: 0.9 }))
+async function seedPendingQueue({ competingFacts = false } = {}) {
+  const fact = (value: string) => competingFacts ? { subject: 'User', key: 'color', value } : {}
+  const imported = await knowledgeRepository.saveMemory(memory('imported-pending', { sourceKind: 'imported', confidence: 0.45, ...fact('Blue') }))
+  const modeled = await knowledgeRepository.saveMemory(memory('model-pending', { sourceKind: 'model', confidence: 0.9, ...fact('Amber') }))
   const active = await knowledgeRepository.saveMemory(memory('queue-active', { status: 'active' }))
   return { imported, modeled, active }
 }
@@ -676,6 +677,34 @@ it('cancels then confirms the actual nonempty pending-memory batch and reloads b
   expect(await persistedMemory(saved.active.id)).toEqual(saved.active)
 })
 
+it('does not pick a winning fact or write unrelated memories when a batch contains competing facts', async () => {
+  const blue = await knowledgeRepository.saveMemory(memory('batch-blue', { subject: 'User', key: 'favorite color', value: 'Blue' }))
+  const amber = await knowledgeRepository.saveMemory(memory('batch-amber', { subject: 'ＵＳＥＲ', key: 'Favorite_Color', value: 'Amber' }))
+  const unrelated = await knowledgeRepository.saveMemory(memory('batch-independent'))
+  const screen = await managementScreen()
+  await ready(screen, blue.content)
+  await reviewQueue(screen)
+  const baseline = writes('INSERT INTO memories').length
+  await fireEvent.press(screen.getByLabelText('contextPanel.confirmPendingMemoriesTitle:3'))
+  const notice = dialogPanel(screen)
+  expect(notice.getByText('contextPanel.competingMemoriesTitle')).toBeTruthy()
+  expect(notice.getByText(blue.content, { exact: false })).toBeTruthy()
+  expect(notice.getByText(amber.content, { exact: false })).toBeTruthy()
+  expect(notice.queryByText(unrelated.content, { exact: false })).toBeNull()
+  expect(notice.queryByRole('button', { name: 'contextPanel.confirmPendingMemories:3' })).toBeNull()
+  await fireEvent.press(notice.getByRole('button', { name: 'dialog.ok' }))
+  expect(writes('INSERT INTO memories')).toHaveLength(baseline)
+  expect(await persistedMemory(blue.id)).toEqual(blue)
+  expect(await persistedMemory(amber.id)).toEqual(amber)
+  expect(await persistedMemory(unrelated.id)).toEqual(unrelated)
+
+  await fireEvent.press(itemRow(screen, amber.content).getByLabelText('contextPanel.confirmMemory'))
+  await waitFor(() => expect(itemRow(screen, amber.content).getByLabelText('contextPanel.disableMemory')).toBeTruthy())
+  expect(await persistedMemory(amber.id)).toMatchObject({ status: 'active' })
+  expect(await persistedMemory(blue.id)).toEqual(blue)
+  expect(await persistedMemory(unrelated.id)).toEqual(unrelated)
+})
+
 it('previews only the affected memory replacement in a mixed batch and writes nothing if cancelled', async () => {
   const active = await knowledgeRepository.saveMemory(memory('batch-fact-active', { status: 'active', subject: 'User', key: 'color', value: 'Blue' }))
   const pending = await knowledgeRepository.saveMemory(memory('batch-fact-pending', { subject: 'User', key: 'color', value: 'Amber' }))
@@ -770,7 +799,7 @@ it('keeps the entire rejected batch when one pending memory changes after review
 })
 
 it('confirms only the actual filtered imported memory and leaves the other pending queue unapproved', async () => {
-  const saved = await seedPendingQueue()
+  const saved = await seedPendingQueue({ competingFacts: true })
   const screen = await managementScreen('memory', 'review')
   await ready(screen, saved.imported.content)
   await fireEvent.press(screen.getByLabelText('contextPanel.confirmFilteredPendingMemoriesTitle:1'))

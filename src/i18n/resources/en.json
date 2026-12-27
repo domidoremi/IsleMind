@@ -4188,6 +4188,8 @@
     "confirmingPendingMemories": "Confirming...",
     "confirmPendingMemoriesTitle": "Confirm {{count}} pending memories?",
     "confirmPendingMemoriesMessage": "After confirmation, these memories can participate in long-term context retrieval.",
+    "competingMemoriesTitle": "Review these memories individually",
+    "competingMemoriesMessage": "Only one of the following memories can be active for the same fact. Nothing was confirmed. Go back to the list and confirm the one you want to use.",
     "pendingMemoriesConfirmed": "{{count}} memories confirmed",
     "rejectFilteredPendingMemories": "Reject filtered pending memories ({{count}})",
     "rejectFilteredPendingMemoriesTitle": "Reject {{count}} filtered pending memories?",
