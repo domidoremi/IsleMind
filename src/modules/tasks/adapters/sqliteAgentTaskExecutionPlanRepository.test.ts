@@ -297,20 +297,24 @@ test('clock correction on a preparation failure retains the local time through a
   } finally { f.dispose() }
 })
 
-test('a failed clock correction rolls back the lease release and a retry cannot rewrite an edited plan', async () => {
+test.each(['CAS', 'unstarted dispatch'] as const)('a failed clock correction rolls back %s release and retry preserves edits', async mode => {
   const f = fixture(), day = 86_400_000, now = firstDueAt - 1
   try {
     await f.save({ ...input, repeat: 'daily' })
     const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt + day, limit: 1 })
     const dispatch = await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt + day })
     if (!dispatch) throw new Error('Expected a reserved dispatch')
+    const release = async () => mode === 'CAS'
+      ? (await store.compareAndSet(dispatch, { state: 'claimed' }, { now }))?.state === 'claimed'
+      : store.releaseUnstartedDispatch(dispatch, { now })
     f.failRun(sql => sql.includes('UPDATE agent_task_execution_plans') ? new Error('cursor unavailable') : undefined)
-    await expect(store.compareAndSet(dispatch, { state: 'claimed' }, { now })).rejects.toThrow('cursor unavailable')
+    await expect(release()).rejects.toThrow('cursor unavailable')
     f.failRun()
     expect((await store.readOccurrence(claim.id))?.claim).toEqual(dispatch)
     expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * day)
     const edit = await f.plans.save({ ...input, repeat: 'daily', firstDueAt: firstDueAt + 3 * day }, 1, { now })
-    expect((await store.compareAndSet(dispatch, { state: 'claimed' }, { now }))?.state).toBe('claimed')
+    expect(await release()).toBe(true)
+    expect((await store.readOccurrence(claim.id))?.claim.state).toBe('claimed')
     expect(await f.plans.get(input.id)).toEqual(edit)
   } finally { f.dispose() }
 })

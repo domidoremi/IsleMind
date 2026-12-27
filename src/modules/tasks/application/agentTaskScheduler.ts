@@ -95,6 +95,11 @@ export interface AgentTaskSchedulerClaimsPort {
   reclaimObservation?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<AgentTaskSchedulerClaim | undefined>
+  /** Only the invocation that committed this barrier and knows it never
+   * started Harness may yield it, even after expiry. Never renew or launch. */
+  releaseUnstartedDispatch?(
+    expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
+  ): Promise<boolean>
   compareAndSet(
     expected: AgentTaskSchedulerClaim,
     update: AgentTaskSchedulerClaimUpdate,
@@ -213,11 +218,12 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
         }
 
         async function releaseUnstarted(claim: AgentTaskSchedulerClaim, conflictAlreadyCounted = false) {
-          // Do not inherit cancellation. The original lease and revision still
-          // fence this cleanup, even when preparation outlived the lease.
-          const restored = await dependencies.claims.compareAndSet(
-            claim, { state: 'claimed' }, { now: dependencies.clock.now() },
-          )
+          // Cleanup must survive cancellation. Only our own successful dispatch
+          // barrier can reach this path, never a dispatch found on recovery.
+          const options = { now: dependencies.clock.now() }
+          const restored = claim.state === 'dispatching' && dependencies.claims.releaseUnstartedDispatch
+            ? await dependencies.claims.releaseUnstartedDispatch(claim, options)
+            : await dependencies.claims.compareAndSet(claim, { state: 'claimed' }, options)
           if (!restored && !conflictAlreadyCounted) counts.conflicts += 1
         }
 

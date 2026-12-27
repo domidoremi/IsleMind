@@ -691,25 +691,56 @@ test('an uncertain dispatch survives reopen as needs-review and never replays a 
   } finally { f.dispose() }
 })
 
-test('cancellation after a committed dispatch barrier rolls back known unstarted work using cleanup CAS', async () => {
+test.each([false, true])('cancellation after a committed barrier releases known unstarted work (expiry during cleanup: %s)', async expires => {
   const f = fixture()
   try {
     await f.seed()
-    const store = f.store(), controller = new AbortController()
+    let now = 1_000
+    const store = f.store('owner', 100, { now: () => now }), controller = new AbortController()
     let cancelled = false
     const claims: AgentTaskSchedulerClaimsPort = { ...store, async compareAndSet(expected, update, input) {
       const result = await store.compareAndSet(expected, update, input)
-      if (result && update.state === 'dispatching' && !cancelled) { cancelled = true; controller.abort() }
+      if (result && update.state === 'dispatching' && !cancelled) {
+        cancelled = true
+        controller.abort()
+        if (expires) f.failRead(() => { now = 1_100; return undefined })
+      }
       return result
     } }
-    const coordinator = f.scheduler(claims)
-    expect(await coordinator.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', dispatched: 0 })
+    const coordinator = f.scheduler(claims, () => now)
+    expect(await coordinator.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', dispatched: 0, conflicts: 0 })
+    f.failRead()
+    expect(now).toBe(expires ? 1_100 : 1_000)
     const [row] = await f.rows()
-    expect(row.state).toBe('claimed')
+    expect(row).toMatchObject({ state: 'claimed', revision: 3, leaseOwner: null, leaseExpiresAt: null })
+    expect(f.launch).not.toHaveBeenCalled()
+    f.read.mockRejectedValueOnce(new Error('Synthetic lookup unavailable'))
+    await expect(coordinator.tick()).rejects.toThrow('Synthetic lookup unavailable')
     expect(f.launch).not.toHaveBeenCalled()
     expect(await coordinator.tick()).toMatchObject({ dispatched: 1, accepted: 1 })
     expect(f.launch).toHaveBeenCalledTimes(1)
     expect((await f.rows())[0].runId).toBe(row.runId)
+  } finally { f.dispose() }
+})
+
+test('unstarted dispatch cleanup is fenced by the original owner, identity and barrier revision even after expiry', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer'), expired = { now: 1_100 }
+    const [claimed] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await store.releaseUnstartedDispatch(claimed, { now: 1_000 })).toBe(false)
+    const barrier = await store.compareAndSet(claimed, { state: 'dispatching' }, { now: 1_000 })
+    if (!barrier) throw new Error('Expected a committed dispatch barrier')
+    expect(await store.compareAndSet(barrier, { state: 'claimed' }, expired)).toBeUndefined()
+    expect(await peer.releaseUnstartedDispatch(barrier, expired)).toBe(false)
+    for (const field of ['id', 'runId', 'occurrenceId', 'planId'] as const) {
+      expect(await store.releaseUnstartedDispatch({ ...barrier, [field]: 'different' }, expired)).toBe(false)
+    }
+    const [observing] = await store.claimUnsettled({ ...expired, limit: 1 })
+    expect(observing).toEqual({ ...barrier, revision: barrier.revision + 1 })
+    expect(await store.releaseUnstartedDispatch(barrier, expired)).toBe(false)
+    expect((await store.readOccurrence(claimed.id))?.claim).toEqual(observing)
   } finally { f.dispose() }
 })
 

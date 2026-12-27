@@ -258,23 +258,33 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   }
 }
 
-test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [{ repeat, expired: false }, { repeat, expired: true }]))(
-  'backgrounded $repeat preparation preserves one foreground launch (lease expired: $expired)', async ({ repeat, expired }) => {
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['preparing', 'expired preparation', 'expired dispatch barrier'] as const).map(stage => ({ repeat, stage }))))(
+  'backgrounded $repeat preparation preserves one foreground launch ($stage)', async ({ repeat, stage }) => {
     const f = await fixture('succeeded', false, repeat)
     const preparing = deferred<void>(), prepare = deferred<void>()
-    mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
     const state = { active: true, foreground: true }, controller = new AbortController()
     const first = await f.coordinator('integration-before-background', state)
+    const barrier = stage === 'expired dispatch barrier', expired = stage !== 'preparing'
+    if (barrier) {
+      const compare = first.claims.compareAndSet
+      jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(async (...args) => {
+        const committed = await compare(...args)
+        preparing.resolve(undefined)
+        await prepare.promise
+        return committed
+      })
+    } else mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
     const tick = first.scheduler.tick({ signal: controller.signal })
     try {
       await preparing.promise
       const [original] = await f.claims()
-      expect(original.state).toBe('claimed')
+      expect(original.state).toBe(barrier ? 'dispatching' : 'claimed')
       state.foreground = false
       controller.abort()
       if (expired) f.setNow(dueAt + 101)
       prepare.resolve(undefined)
-      expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
+      expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0, conflicts: stage === 'expired preparation' ? 1 : 0 })
       expect(await f.persistence().get(asAssistantRunId(original.runId))).toBeUndefined()
       expect(f.stream).not.toHaveBeenCalled()
       expect((await f.claims())[0]).toMatchObject({ id: original.id, runId: original.runId, state: 'claimed' })
