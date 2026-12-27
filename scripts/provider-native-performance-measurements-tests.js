@@ -308,6 +308,9 @@ for (const [name, mutate] of [
   ['condition mismatch', receipt => { receipt.conditions.fontScale = 2 }],
   ['latency mismatch', receipt => { receipt.scenarios[0].latencySamplesMs[0] = 99 }],
   ['memory maximum mismatch', receipt => { receipt.scenarios[0].peakMemoryBytes = 1 }],
+  ['unsupported Hermes heap endpoints', receipt => {
+    receipt.scenarios.find(s => s.id === 'stream-refresh').hermesHeapEndpoints = { validPairs: 30, missingPairs: 0 }
+  }],
   ['sampling gap mismatch', receipt => { receipt.scenarios[0].memoryObservation.maxUnobservedGapMs = 0 }],
   ['window percentile mismatch', receipt => { receipt.scenarios[0].memoryObservation.windowMaxima.p95Bytes++ }],
   ['single-reading count mismatch', receipt => { receipt.scenarios[0].memoryObservation.singleReadingWindows++ }],

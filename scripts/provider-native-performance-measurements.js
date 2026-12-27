@@ -240,6 +240,8 @@ function validateNativeMeasurements(receipt, directory) {
     }
     for (const scenario of expected.scenarios) {
       const supplied = receipt.scenarios.find(value => value.id === scenario.id)
+      // Only the paired launch protocol verifies Hermes heap readings at UI endpoints.
+      assert(!Object.hasOwn(supplied, 'hermesHeapEndpoints'), `${scenario.id}: raw samples do not establish Hermes heap endpoints`)
       for (const field of ['latencySamplesMs', 'peakMemoryBytes', 'memoryObservation', 'sampleReferences']) {
         assert(isDeepStrictEqual(supplied[field], scenario[field]), `${scenario.id}: ${field} does not match raw telemetry`)
       }
