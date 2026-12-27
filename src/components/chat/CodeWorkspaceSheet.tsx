@@ -12,6 +12,8 @@ import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 
+type WorkspaceListing = BuiltInWorkspaceFilePage & { cursors: string[] }
+
 /** This sheet only lists local app-owned paths. Selection neither reads file content nor grants tools. */
 export function CodeWorkspaceSheet({ onClose, onInsertPath }: { onClose: () => void; onInsertPath: (path: string) => void }) {
   const { t } = useTranslation()
@@ -19,20 +21,24 @@ export function CodeWorkspaceSheet({ onClose, onInsertPath }: { onClose: () => v
   const motion = useMotionPreference(true)
   const insets = useSafeAreaInsets()
   const { height } = useWindowDimensions()
-  const [page, setPage] = useState<BuiltInWorkspaceFilePage>({ files: [] })
+  const [{ files, nextAfterPath, cursors }, setPage] = useState<WorkspaceListing>({ files: [], cursors: [] })
   const [busy, setBusy] = useState(Boolean(builtInWritableWorkspaceFilePort))
   const [failed, setFailed] = useState(false)
   const request = useRef<AbortController | null>(null)
 
-  async function load(afterPath?: string) {
+  async function load(trail: string[] = []) {
     if (!builtInWritableWorkspaceFilePort || request.current) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
     setFailed(false)
     try {
+      const afterPath = trail[trail.length - 1]
       const next = await builtInWritableWorkspaceFilePort.queryFiles({ directory: 'workspace', limit: 20, afterPath }, { signal: controller.signal })
-      if (!controller.signal.aborted) setPage(next)
+      if (controller.signal.aborted) return
+      // This is a live listing. An empty tail does not mean the entire workspace is empty.
+      if (afterPath && !next.files.length) setPage(current => ({ ...current, nextAfterPath: undefined }))
+      else setPage({ ...next, cursors: trail })
     } catch {
       if (!controller.signal.aborted) setFailed(true)
     } finally {
@@ -50,20 +56,22 @@ export function CodeWorkspaceSheet({ onClose, onInsertPath }: { onClose: () => v
       <View accessibilityViewIsModal style={{ maxHeight: height - insets.top - 24, padding: 18,
         paddingBottom: Math.max(18, insets.bottom), gap: 12, backgroundColor: colors.ui.semantic.surface.base }}>
         <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 18, fontWeight: '700' }}>{t('chat.codeWorkspace')}</Text>
-        <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 12 }}>
+        <ScrollView key={cursors.length} style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 12 }}>
           <Text style={body}>{t('chat.unifiedToolsHint')}</Text>
           <Text style={body}>{t('chat.workspacePrivacyHint')}</Text>
           {!builtInWritableWorkspaceFilePort ? <Text style={body}>{t('chat.workspaceUnavailable')}</Text>
-            : failed ? <Text accessibilityRole="alert" style={body}>{t('chat.workspaceReadFailed')}</Text>
-              : busy ? <Text style={body}>{t('common.loading')}</Text>
-                : !page.files.length ? <Text style={body}>{t('chat.workspaceEmpty')}</Text>
-                  : page.files.map(file => <IsleButton key={file.relativePath} label={file.relativePath}
-                    onPress={() => onInsertPath(file.relativePath)} />)}
+            : !busy && !failed && !files.length ? <Text style={body}>{t('chat.workspaceEmpty')}</Text>
+              : files.map(file => <IsleButton key={file.relativePath} label={file.relativePath} multiline disabled={busy}
+                onPress={() => onInsertPath(file.relativePath)} />)}
         </ScrollView>
+        {busy ? <Text accessibilityLiveRegion="polite" style={body}>{t('common.loading')}</Text> : null}
+        {failed ? <Text accessibilityRole="alert" style={body}>{t('chat.workspaceReadFailed')}</Text> : null}
         {builtInWritableWorkspaceFilePort ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           <IsleButton label={t('common.refresh')} disabled={busy} onPress={() => void load()} />
-          {page.nextAfterPath ? <IsleButton label={t('agentTasks.nextPage')} disabled={busy}
-            onPress={() => void load(page.nextAfterPath)} /> : null}
+          {cursors.length ? <IsleButton label={t('agentTasks.previousPage')} disabled={busy}
+            onPress={() => void load(cursors.slice(0, -1))} /> : null}
+          {nextAfterPath ? <IsleButton label={t('agentTasks.nextPage')} disabled={busy}
+            onPress={() => void load([...cursors, nextAfterPath])} /> : null}
         </View> : null}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           <IsleButton label={t('chat.toolPermissions')} onPress={() => { onClose(); router.push('/settings/category/tools') }} />
