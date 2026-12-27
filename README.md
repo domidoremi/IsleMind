@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.421.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.422.md)
 
 ### What’s new in the source
 
+- You can go back a page when browsing workspace files in chat. If a page fails to load, you can still select paths on the current page or retry.
+- On the Knowledge page, a failure to read retrieval evaluation history no longer hides the document list or makes a completed deletion look unverified.
+- When you return to the app, scheduled tasks indicate which results still await a check so older statuses don’t appear current.
 - Before accepting an AI document revision, you can expand each source in the order it was sent to check the original text and update time.
 - If you rename a scene without saving it, the deletion prompt shows the saved name and warns that unsaved changes will be lost. Cancel to keep the draft.
-- An earlier Save or Delete action can no longer overwrite your latest scene edits. Requesting a new scene capture also invalidates any pending deletion confirmation.
-- If you cancel a knowledge file import after the file is saved and indexed, you’ll see that there’s no need to import it again, even when a filter hides it. If verification fails, Retry checks the saved data without repeating the import.
-- After an interrupted import, the index is no longer reported as ready when the document list and the saved document disagree.
 
 ## Documentation
 
