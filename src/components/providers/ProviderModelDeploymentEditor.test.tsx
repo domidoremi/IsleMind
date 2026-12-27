@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { act, fireEvent, render } from '@testing-library/react-native'
 import type { AIProvider } from '@/types/providerContracts'
 import { ProviderModelParameterEditor } from './ProviderModelParameterEditor'
-import { parseModelDeploymentDrafts, type ProviderModelDeploymentDrafts } from './ProviderModelDeploymentEditor'
+import { modelDeploymentDrafts, parseModelDeploymentDrafts, type ProviderModelDeploymentDrafts } from './ProviderModelDeploymentEditor'
 import { parseModelsDevCatalog, publishModelsDevCatalog } from '@/types/modelsDevCatalog'
 
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal'), canonicalThemeId: 'minimal' }) }))
@@ -18,6 +18,16 @@ function Editor() {
   return <ProviderModelParameterEditor provider={provider} models={['Writing', 'other']} initialModel="Writing"
     drafts={{ Writing: { maxTokens: '9999' } }} onChange={() => undefined} deploymentDrafts={drafts} onDeploymentChange={setDrafts} />
 }
+
+it('reopens tiny deployment limits without losing precision or changing other fields', () => {
+  const decimals = '0.' + '0'.repeat(323) + '5'
+  const draft = { actual: { maxTemperature: decimals, contextWindow: '12000', supportsTools: 'false', supportedParameters: '[]' } }
+  const saved = parseModelDeploymentDrafts(draft)
+  expect(saved?.models.actual.maxTemperature).toBe(Number.MIN_VALUE)
+  expect(modelDeploymentDrafts(saved)).toEqual(draft)
+  expect(parseModelDeploymentDrafts(modelDeploymentDrafts(saved))).toEqual(saved)
+  expect(() => parseModelDeploymentDrafts({ actual: { maxTemperature: '1e-7' } })).toThrow('Invalid deployment limit.')
+})
 
 it.each(['__proto__', 'constructor', 'prototype'])('rejects a reserved model identity in deployment drafts: %s', model => {
   const drafts = { [model]: { contextWindow: '12000' }, ordinary: { maxOutputTokens: '1024' } }

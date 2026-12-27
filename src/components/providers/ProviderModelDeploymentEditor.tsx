@@ -9,6 +9,7 @@ import { IsleButton, IsleField } from '@/components/ui/isle'
 import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useModelsDevCatalog } from '@/hooks/useModelsDevCatalog'
+import { formatModelOverrideDraft } from './modelOverrideDraft'
 
 export type ProviderModelDeploymentDrafts = Record<string, Partial<Record<ModelDeploymentField, string>>>
 const booleanFields = ['supportsTools', 'supportsVision', 'supportsFiles', 'supportsStreaming'] as const
@@ -16,7 +17,7 @@ const booleanFields = ['supportsTools', 'supportsVision', 'supportsFiles', 'supp
 export function modelDeploymentDrafts(configuration: AIProvider['modelDeploymentOverrides']): ProviderModelDeploymentDrafts {
   return Object.fromEntries(Object.entries(parseProviderModelDeploymentConfiguration(configuration)?.models ?? {}).map(([id, fields]) =>
     [id, Object.fromEntries(Object.entries(fields).map(([field, value]) => [field,
-      Array.isArray(value) ? value.length ? value.join(', ') : '[]' : String(value)]))]))
+      Array.isArray(value) ? value.length ? value.join(', ') : '[]' : formatModelOverrideDraft(value)]))]))
 }
 
 export function parseModelDeploymentDrafts(drafts: ProviderModelDeploymentDrafts): AIProvider['modelDeploymentOverrides'] {
