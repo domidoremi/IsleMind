@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.412",
-  "sourceAndroidVersionCode": 537,
-  "includedThroughCommit": "c4828918ff19d7af3a6dc35167394bbf39d30429",
+  "sourceVersion": "1.1.413",
+  "sourceAndroidVersionCode": 538,
+  "includedThroughCommit": "98592fe75923aeccd5009a6af9d3d0df3cb17fbc",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.411",
-    "previousVersionCommit": "b6c0c37c0a9c9012820040f38e7ff2b7bdb35efe",
-    "previousIncludedThroughCommit": "26d504903b8ffe74e52744be2dda5a7f13042055",
+    "previousVersion": "1.1.412",
+    "previousVersionCommit": "fe5140a4b0e4848787087b86dcbcc74617408c9f",
+    "previousIncludedThroughCommit": "c4828918ff19d7af3a6dc35167394bbf39d30429",
     "verifiedLatestPushes": [
-      "b8d0c7ecaf76db602dac814826aa705453cc64c3",
-      "d48563f91ed712b6b38b326c825821127bc7ef7e",
-      "c4828918ff19d7af3a6dc35167394bbf39d30429"
+      "19dff9b0f741b35c43132287927410f9b78b8a95",
+      "0b703a07155ed88023f01f54a3a6269117a715af",
+      "98592fe75923aeccd5009a6af9d3d0df3cb17fbc"
     ],
-    "checkpointReason": "文档库新建遇到无法读取的共用草稿时，允许另建空白文档并保留旧记录。文档界面、导航与 SQLite 回归合计 611 项通过；三语、移动布局、体验兼容、类型和架构门禁通过。同期主线校时后的周期计划恢复与前台启动快照变更已通过任务 SQLite 174 项和启动脚本验证。真机、浏览器及读屏还没验证。"
+    "checkpointReason": "历史搜索提交后仅在重新聚焦时撤回等待中的跳转和无结果提示；保留查询、结果与正常键盘提交。新增 Android 和 iOS 三项模拟回归先失败，修复后搜索与会话行 7 套 153 项、类型、移动布局、体验兼容和架构检查通过。同期主线复用周期计划校时准入检查，任务 SQLite 175 项通过；长历史串流采样的完整列表和顺序检查已通过宿主脚本验证。真机键盘与浏览器还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
