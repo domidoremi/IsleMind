@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.430.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.431.md)
 
 ### What’s new in the source
 
+- Lorebook edits now recognize entry IDs before or after the text. Editing multiple entries in one turn updates the specified entries without creating duplicates or overwriting similar IDs.
+- Edits with a blank ID, conflicting targets or a deleted entry stay pending and can still be dismissed.
+- Changing a routing strategy for the same model keeps the conversation’s preferred connection and preserves confirmation before switching connections.
+- If a schedule save receipt is lost, the app rereads saved plans to update the next foreground wake-up.
 - Scene IDs now work before or after the title. Editing several scenes in one chat turn updates the intended scenes without changing the active one by mistake.
-- Edits with an empty or conflicting scene ID or a deleted target stay pending. You can dismiss them without changing a scene with a similar ID or name.
-- Provider import previews now reflect the latest edit, even if you tap Review immediately. Clearing the input no longer brings back the previous configuration.
-- Editing, reopening the preview or changing how to handle duplicates invalidates earlier confirmations. Each new preview skips existing connections by default.
-- Source excerpts now add only the passage you are previewing. Repeated passages are distinguished by position.
 
 ## Documentation
 
