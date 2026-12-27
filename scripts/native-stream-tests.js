@@ -291,7 +291,40 @@ test('the app streams into one visible row without rewriting history or rerender
   assert.equal(reply.startupReference.uptimeMs, 95)
   assert.deepEqual(reply.usage, h.usage)
   assert.deepEqual(reply.androidObservation.workload, { streamEvents: 1000, usageRecords: 1000, historyMessages: 1000 })
+  assert.doesNotMatch(JSON.stringify(reply), /Offline sample/)
   assert.equal(JSON.stringify(h.conversation), original)
+  h.restored()
+})
+
+test('a matching history count and tail cannot qualify stale or reordered list rows', async t => {
+  const h = await historyHost(t)
+  await h.begin()
+  await h.commit()
+  await h.play()
+  await h.finish()
+  h.restored()
+
+  const rows = h.conversation.messages
+  const stale = rows.slice(), reordered = rows.slice()
+  stale[990] = { ...stale[990], content: '' }
+  reordered[0] = rows[2]
+  reordered[2] = rows[0]
+  for (const messages of [stale, reordered]) {
+    h.display.messages = messages
+    await h.begin(/visible streaming tail/)
+    await act(async () => {
+      await h.commit()
+      assert.equal(h.starts.length, 1)
+      await h.result
+    })
+    h.restored()
+  }
+
+  h.display.messages = rows.slice()
+  await h.begin()
+  await h.commit()
+  await h.play()
+  assert.equal((await h.finish()).displayedMessages, 1000)
   h.restored()
 })
 

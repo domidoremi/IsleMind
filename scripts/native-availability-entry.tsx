@@ -467,7 +467,8 @@ async function inspectStreamFixtures(input: Input, signal: AbortSignal) {
   const { history, conversation } = activeHistory(input.history, 'History streaming')
   const { requireStreamHistoryTail } = require('./native-history-fixture') as typeof import('./native-history-fixture')
   const messageId = requireStreamHistoryTail(conversation)
-  return { history, messageId, usage: { fixtureId: receipt.fixtureId, expectedRecords: receipt.usageRecords, seededAt: receipt.seededAt } }
+  return { history, messageId, messages: conversation.messages,
+    usage: { fixtureId: receipt.fixtureId, expectedRecords: receipt.usageRecords, seededAt: receipt.seededAt } }
 }
 
 async function collectStreamUi(input: Input, historyMode = false) {
@@ -507,7 +508,7 @@ async function collectStreamUi(input: Input, historyMode = false) {
     global.__stage9StreamTextLayout = fixture.onTextLayout
     if (before) {
       const { mountHistoryStream } = require('./native-history-stream') as typeof import('./native-history-stream')
-      list = mountHistoryStream(surface, before.history, before.messageId)
+      list = mountHistoryStream(surface, before.history, before.messageId, before.messages)
     } else show?.({ stream: surface })
     const render = await observe(mounted)
     list?.inspect()
