@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.407.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.408.md)
 
 ### What’s new in the source
 
+- Scheduled tasks that lose ownership while waiting for a database write can no longer renew their lease or update the task status.
+- Retry or regenerate immediately after stopping a reply, without waiting for the previous save. A late save error no longer appears as a failure of the new reply.
 - If local usage records or manual prices change after you preview a backup, the app keeps the latest data and asks you to review the restore again.
 - Closing the share sheet no longer reports a completed export when sharing is the only way to save a backup. You’re prompted to check that the file was saved.
 - Fixed a long delay in resuming scheduled tasks after the device clock moved back and the app restarted.
-- Finishing an input method conversion no longer overwrites a transcript or excerpt just added to your draft.
-- Fixed an issue where daily or weekly tasks could skip their next run if the device clock moved backward before a task started.
 
 ## Documentation
 
