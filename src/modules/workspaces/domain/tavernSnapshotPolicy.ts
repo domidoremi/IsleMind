@@ -266,6 +266,7 @@ function normalizeRelationshipMemoryCandidate(value: Partial<TavernRelationshipM
     id: normalizeId(value?.id) ?? generateTavernId('memory-candidate', `${characterId ?? unresolvedCharacterRef ?? 'unknown'}:${content}`, now),
     characterId,
     unresolvedCharacterRef,
+    unresolvedCharacterRefIsId: unresolvedCharacterRef && value?.unresolvedCharacterRefIsId === true ? true : undefined,
     kind,
     content,
     suggestedUserVisible: value?.suggestedUserVisible !== false,

@@ -1,5 +1,5 @@
 import { extractTavernCharacterVoiceSampleLines } from './tavernInterchangePolicy'
-import { resolveRelationshipMemoryCandidateReview } from './tavernRelationshipMemoryReview'
+import { resolveRelationshipMemoryCandidateReview, resolveRelationshipMemoryCharacter } from './tavernRelationshipMemoryReview'
 import {
   deleteTavernItem,
   normalizeTavernSnapshot,
@@ -583,6 +583,7 @@ export function replaceTavernPendingRelationshipMemory(
     }, now)
   }
 
+  if (relatedMemory.characterId !== resolvedCandidate.characterId) return normalized
   let next = upsertTavernRelationshipMemory(normalized, {
     id: relatedMemory.id,
     characterId: resolvedCandidate.characterId,
@@ -605,17 +606,8 @@ export function resolveTavernRelationshipMemoryCandidateForApproval(
   snapshot: TavernSnapshot,
   candidate: TavernRelationshipMemoryCandidate,
 ): TavernRelationshipMemoryCandidate {
-  const characterResolution = resolveTavernSceneCharacterRefResolution(
-    [candidate.unresolvedCharacterRef, candidate.characterId]
-      .filter(isTavernSceneReviewString)
-      .join(', '),
-    snapshot.characters,
-  )
-  const characterId = characterResolution.resolved[0]
-  const unresolvedCharacterRef = characterId
-    ? undefined
-    : characterResolution.unresolved[0] ?? candidate.unresolvedCharacterRef
-  const resolved = { ...candidate, characterId, unresolvedCharacterRef }
+  const resolved = { ...candidate, ...resolveRelationshipMemoryCharacter(snapshot.characters, candidate) }
+  const { characterId } = resolved
   if (!characterId || (candidate.reviewStatus ?? 'new') !== 'new') return resolved
 
   // Earlier approvals (including siblings in this batch) can supersede a queued proposal.

@@ -1,3 +1,4 @@
+import { buildTavernContextPack } from '../domain/tavernContextPolicy'
 import { normalizeTavernSnapshot } from '../domain/tavernSnapshotPolicy'
 import { applyTavernTurnWritebackProposal, buildTavernTurnWritebackProposal } from '../domain/tavernWritebackPolicy'
 import type { TavernSnapshot } from '../domain/tavernContracts'
@@ -11,6 +12,10 @@ async function approve(draft: object) {
     narrativeSummaries: Array.from({ length: 48 }, (_, i) => ({ id: 't' + i, summary: 'Turn ' + i, updatedAt: i + 1 })),
     pendingWritebacks: [{ id: 'pending', summaryDraft: { id: 'new-turn', summary: 'New' }, ...draft }],
   }, 100)
+  return approveSnapshot(snapshot, 'pending')
+}
+
+async function approveSnapshot(snapshot: TavernSnapshot, pendingWritebackId: string) {
   const before = JSON.stringify(snapshot)
   const compareAndSwap = jest.fn(async (input: ChatWorkspaceReviewScopeCompareAndSwapInput) => ({
     status: 'applied' as const, conversationId: input.conversationId, workspaceId: input.workspaceId,
@@ -21,7 +26,7 @@ async function approve(draft: object) {
     loadLinkedScope: jest.fn(), compareAndSwap,
   } })
   const result = await runtime.approvePendingWriteback({
-    conversationId: 'chat', expected: { workspaceId: 'workspace', revision: 1 }, pendingWritebackId: 'pending',
+    conversationId: 'chat', expected: { workspaceId: 'workspace', revision: 1 }, pendingWritebackId,
   }, { signal: new AbortController().signal })
   expect(JSON.stringify(snapshot)).toBe(before)
   return { result, compareAndSwap }
@@ -53,6 +58,39 @@ it('still updates existing targets and rolls the narrative history at capacity',
   expect(next.narrativeSummaries).toHaveLength(48)
   expect(next.narrativeSummaries[0]?.id).toBe('new-turn')
   expect(next.narrativeSummaries.some(item => item.id === 't0')).toBe(false)
+})
+
+it.each([
+  { target: 'lin.b', other: 'lin_b', reversed: false },
+  { target: 'lin.b', other: 'lin_b', reversed: true },
+  { target: 'Lin', other: 'lin', reversed: false },
+  { target: 'Lin', other: 'lin', reversed: true },
+  { target: 'lin', other: 'mei', reversed: false },
+])('keeps queued memory with $target, not $other (reversed: $reversed)', async ({ target, other, reversed }) => {
+  const characters = [{ id: target, name: 'Speaker' }, { id: other, name: 'Listener' }]
+  const snapshot = normalizeTavernSnapshot({
+    characters: reversed ? characters.reverse() : characters,
+    scenes: [
+      { id: 'room', title: 'Room', activeCharacterIds: [target] },
+      { id: 'garden', title: 'Garden', activeCharacterIds: [other] },
+    ],
+  }, 100)
+  const context = buildTavernContextPack(snapshot, { sceneId: 'room' })
+  const proposal = buildTavernTurnWritebackProposal(snapshot, {
+    sceneId: context.scene?.id, characterIds: context.characters.map(character => character.id),
+    userInput: 'I prefer tea.', assistantOutput: 'Okay.', assistantMessageId: 'reply',
+  }, 101)
+  const queued = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 101).snapshot
+  const pending = queued.pendingWritebacks[0]!
+  expect(pending.relationshipMemoryCandidates).toMatchObject([{ characterId: target, reviewStatus: 'new' }])
+
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.pendingWritebacks).toHaveLength(0)
+  expect(saved.relationshipMemories).toMatchObject([{ id: pending.relationshipMemoryCandidates[0]!.id, characterId: target }])
+  expect(buildTavernContextPack(saved, { sceneId: 'room' }).relationshipMemories).toEqual(saved.relationshipMemories)
+  expect(buildTavernContextPack(saved, { sceneId: 'garden' }).relationshipMemories).toHaveLength(0)
 })
 
 it.each([

@@ -142,6 +142,8 @@ export interface TavernRelationshipMemoryCandidate {
   id: string
   characterId?: string
   unresolvedCharacterRef?: string
+  /** A missing ID must not be reinterpreted as a display name on the next review. */
+  unresolvedCharacterRefIsId?: true
   kind: TavernRelationshipMemoryKind
   content: string
   suggestedUserVisible: boolean

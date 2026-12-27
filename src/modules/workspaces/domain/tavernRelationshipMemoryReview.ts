@@ -1,8 +1,46 @@
 import type {
+  TavernCharacterCard,
   TavernRelationshipMemory,
+  TavernRelationshipMemoryCandidate,
   TavernRelationshipMemoryKind,
   TavernRelationshipMemoryReviewStatus,
 } from './tavernContracts'
+
+type MemoryTarget = Pick<TavernRelationshipMemoryCandidate, 'characterId' | 'unresolvedCharacterRef' | 'unresolvedCharacterRefIsId'>
+
+export function resolveRelationshipMemoryCharacter(
+  characters: readonly TavernCharacterCard[],
+  target: MemoryTarget,
+): MemoryTarget {
+  // A memory belongs to one character. IDs can contain punctuation used by cast lists.
+  const { characterId: boundId, unresolvedCharacterRef: reference } = target
+  const idOnly = !reference || reference === boundId || target.unresolvedCharacterRefIsId
+  let characterId = boundId && characters.find(character => character.id === boundId)?.id
+  if (!characterId && reference && reference !== boundId) {
+    characterId = characters.find(character => character.id === reference)?.id
+      ?? (idOnly ? undefined : resolveCharacterName(characters, reference))
+  }
+  const unresolvedCharacterRef = characterId ? undefined : reference ?? boundId
+  return {
+    characterId,
+    unresolvedCharacterRef,
+    unresolvedCharacterRefIsId: unresolvedCharacterRef && idOnly ? true : undefined,
+  }
+}
+
+function resolveCharacterName(characters: readonly TavernCharacterCard[], reference: string): string | undefined {
+  const annotated = /^([^,，、|/；;>→＞()]+)\(([^()]+)\)$/.exec(reference)
+  if (annotated) {
+    const id = annotated[2]!.trim()
+    if (characters.some(character => character.id === id)) return id
+  }
+  // Loose comparison can rule out ambiguous names, but must not turn a list into one name.
+  const key = normalizeComparableText(reference)
+  const matches = characters.filter(character => normalizeComparableText(character.name) === key)
+  if (matches.length !== 1) return undefined
+  const match = matches[0]!
+  return match.name.toLowerCase() === reference.toLowerCase() ? match.id : undefined
+}
 
 export function resolveRelationshipMemoryCandidateReview(input: {
   characterId: string

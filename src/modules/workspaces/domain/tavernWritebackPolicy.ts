@@ -1,5 +1,9 @@
 import { TAVERN_CHARACTER_VOICE_SAMPLE_LABELS } from './tavernInterchangePolicy'
-import { normalizeComparableText, resolveRelationshipMemoryCandidateReview } from './tavernRelationshipMemoryReview'
+import {
+  normalizeComparableText,
+  resolveRelationshipMemoryCandidateReview,
+  resolveRelationshipMemoryCharacter,
+} from './tavernRelationshipMemoryReview'
 import {
   applyTavernCharacterDraftProposal,
   applyTavernLorebookDraftProposal,
@@ -54,7 +58,6 @@ export function buildTavernTurnWritebackProposal(
     ...(options.characterIds ?? []),
   ].filter(Boolean))
   const characters = normalized.characters.filter((character) => !characterIds.size || characterIds.has(character.id))
-  const primaryCharacter = characters[0] ?? normalized.characters[0]
   const userInput = normalizeText(options.userInput, TEXT_LIMIT)
   const assistantOutput = normalizeText(options.assistantOutput, TEXT_LIMIT)
   const summary = normalizeText([
@@ -85,7 +88,7 @@ export function buildTavernTurnWritebackProposal(
   const relationshipMemoryCandidates = buildRelationshipMemoryCandidates({
     userInput: options.userInput,
     assistantOutput: options.assistantOutput,
-    characterId: primaryCharacter?.id,
+    characterId: characters[0]?.id,
     characters: normalized.characters,
     existingMemories: normalized.relationshipMemories,
     now,
@@ -673,15 +676,17 @@ function buildLabeledRelationshipMemoryCandidates(input: {
   const candidates: TavernRelationshipMemoryCandidate[] = []
   const seen = new Set<string>()
   for (const block of blocks.slice(0, LIST_LIMIT)) {
-    const targetCharacterText = extractTavernLabeledField(block, ['target character', 'target person', 'target role', 'character id', 'character ID', 'target id', 'target ID', '目标角色', '目標角色', '目标人物', '目標人物', '角色ID', '角色 ID', '対象キャラクター', '対象人物', '対象ID', 'キャラクターID'])
-    const characterText = targetCharacterText
-      ?? extractTavernLabeledField(block, ['character', 'person', '角色', '人物', '角色名', '人物名', 'キャラクター', 'キャラ', '人物名'])
-    const characterResolution = resolveTavernCharacterRefResolution(characterText, input.characters)
-    const characterId = characterResolution.resolved[0]
-    const unresolvedCharacterRef = characterId ? undefined : characterResolution.unresolved[0]
+    const explicitId = extractTavernLabeledField(block, ['character id', 'target id', '角色ID', '角色 ID', '対象ID', 'キャラクターID'])
+    const characterText = explicitId ?? extractTavernLabeledField(block, ['target character', 'target person', 'target role', '目标角色', '目標角色', '目标人物', '目標人物', '対象キャラクター', '対象人物'])
+      ?? extractTavernLabeledField(block, ['character', 'person', '角色', '人物', '角色名', '人物名', 'キャラクター', 'キャラ'])
+    if (!characterText) continue
+    const target = resolveRelationshipMemoryCharacter(input.characters, explicitId
+      ? { characterId: explicitId }
+      : { unresolvedCharacterRef: characterText })
+    const { characterId, unresolvedCharacterRef } = target
     const content = extractTavernLabeledField(block, ['content', 'note', '内容', '內容', 'メモ'])
       ?? extractTavernInlineBlockHeaderValue(block, ['memory', 'relationship memory', 'relationship note', 'relationship signal', 'relationship role', 'relationship dynamic', 'relationship style', '记忆', '記憶', '关系记忆', '關係記憶', '关系信号', '關係信號', '关系定位', '關係定位', '关系角色', '關係角色', 'メモ', '関係の手がかり', '関係性の役割'])
-    if ((!characterId && !unresolvedCharacterRef) || !content) continue
+    if (!content) continue
     const kindText = extractTavernLabeledField(block, ['kind', 'type', 'memory kind', '类型', '類型', '类别', '類別', '種別', '種類'])
     const kind = normalizeRelationshipMemoryKindText(kindText) ?? inferRelationshipMemoryKind(`${kindText ?? ''} ${content}`)
     const visibilityText = extractTavernLabeledField(block, ['visibility', 'visible', 'privacy', 'share', '可见性', '可見性', '可见', '可見', '私密', '隐私', '隱私', '公開範囲', '共有範囲'])
@@ -696,13 +701,12 @@ function buildLabeledRelationshipMemoryCandidates(input: {
       })
       : { status: 'new' as TavernRelationshipMemoryReviewStatus, relatedMemoryId: undefined }
     const characterRefForId = characterId ?? unresolvedCharacterRef
-    const dedupeKey = normalizeComparableText(`${characterRefForId}:${kind}:${content}`)
-    if (!dedupeKey || seen.has(dedupeKey)) continue
+    const dedupeKey = JSON.stringify([characterRefForId, kind, normalizeComparableText(content)])
+    if (seen.has(dedupeKey)) continue
     seen.add(dedupeKey)
     candidates.push({
       id: generateTavernId('memory-candidate', `${characterRefForId}:${kind}:${content}`, input.now),
-      characterId,
-      unresolvedCharacterRef,
+      ...target,
       kind,
       content,
       suggestedUserVisible: inferLabeledRelationshipMemoryVisibility(visibilityText, content, kind),
