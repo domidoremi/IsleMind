@@ -15,6 +15,7 @@ interface AgentTaskScheduleRunPortDependencies {
 type LaunchIdentity = Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenceId' | 'runId'>
 
 class ScheduledOccurrenceNotDueError extends Error {}
+class ScheduledPlanUnavailableError extends Error {}
 
 /** Connects durable claims to the application's existing task preparation and
  * Harness. It owns no run state, cancellation, resume or approval authority. */
@@ -36,7 +37,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
     const plan = await dependencies.plans.get(input.planId, signal)
     assertForeground(signal)
     if (!plan || !plan.enabled || plan.revision !== recorded.occurrence.planRevision) {
-      throw new Error('The scheduled execution plan is no longer enabled or current')
+      throw new ScheduledPlanUnavailableError('The scheduled execution plan is no longer enabled or current')
     }
     // Both binding reads finish after asynchronous work. The plan cursor has
     // already advanced, so use the original occurrence for the final time fence.
@@ -83,7 +84,10 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
       } catch (error) {
         // Only this invocation's observed boundary can prove preparation was
         // interrupted before Harness. A lost reply after it remains uncertain.
+        // Yield a revoked, still-claimed occurrence for the store to retire
+        // against the current plan. A failed binding read proves no revocation.
         if (!admissionStarted && (error instanceof ScheduledOccurrenceNotDueError
+          || (beginDispatch && error instanceof ScheduledPlanUnavailableError)
           || signal?.aborted || !dependencies.isActive() || !dependencies.isForeground())) {
           return { runId: input.runId, kind: 'not-started' }
         }

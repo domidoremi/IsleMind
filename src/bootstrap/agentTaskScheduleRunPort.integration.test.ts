@@ -489,6 +489,50 @@ test.each(['replaced', 'mismatched', 'unknown'] as const)('a rejected dispatch c
   } finally { await f.dispose() }
 })
 
+test.each([
+  { repeat: 'daily', reenableBeforeSettlement: false },
+  { repeat: 'weekly', reenableBeforeSettlement: true },
+] as const)('pausing a $repeat plan during preparation cancels only the revoked occurrence', async ({ repeat, reenableBeforeSettlement }) => {
+  const f = await fixture('succeeded', false, repeat)
+  const nextDueAt = dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: f.now }, ids: { next: prefix => prefix + '-before-pause' }, leaseMs: 100,
+    onError: jest.fn(), setTimer: () => ({ cancel() {} }) })
+  try {
+    mockDefinitionRead = async () => {
+      // Pause after the claim but before the public launcher's final binding check.
+      await application.setEnabled(plan.id, 1, false)
+      if (reenableBeforeSettlement) {
+        f.setNow(dueAt + 101)
+        await application.setEnabled(plan.id, 2, true)
+      }
+      return mockDefinition
+    }
+    await application.start(true)
+    const [latest] = await application.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' })
+    expect(latest).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable', occurrence: { dueAt, planRevision: 1 } })
+    expect(await f.persistence().get(asAssistantRunId(latest.claim.runId))).toBeUndefined()
+    expect(f.stream).not.toHaveBeenCalled()
+    if (!reenableBeforeSettlement) await application.setEnabled(plan.id, 2, true)
+    await application.refresh()
+    application.stop()
+    await f.reopen()
+    expect(await f.plans().get(plan.id)).toMatchObject({ revision: 3, enabled: true, nextDueAt })
+    const restarted = await f.coordinator('after-pause')
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0 })
+    mockDefinitionRead = async () => mockDefinition
+    f.setNow(nextDueAt)
+    expect(await restarted.scheduler.tick()).toMatchObject({ accepted: 1 })
+    const [previous, current] = await f.claims()
+    expect(previous).toMatchObject({ state: 'cancelled', runId: latest.claim.runId })
+    expect(current.runId).not.toBe(previous.runId)
+    f.release.resolve(undefined)
+    await f.waitForTerminal(current.runId)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
+
 test('a second owner taking the expired lease during preparation fences the late starter before Harness', async () => {
   const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
   mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
