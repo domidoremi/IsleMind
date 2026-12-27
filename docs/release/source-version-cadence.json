@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.428",
-  "sourceAndroidVersionCode": 553,
-  "includedThroughCommit": "7b408714c6f393ea2fd6d320f54f9f02f2a0b178",
+  "sourceVersion": "1.1.429",
+  "sourceAndroidVersionCode": 554,
+  "includedThroughCommit": "819a51124a5f35da019c801578bf0537266308d4",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.427",
-    "previousVersionCommit": "66ebf8d072850edb877b38559d2307d0702e1f69",
-    "previousIncludedThroughCommit": "2b65d5b72cf20b8bc0e55d2f4ec36e452aeccbad",
+    "previousVersion": "1.1.428",
+    "previousVersionCommit": "82be32151d24120afee34d905832178eba182684",
+    "previousIncludedThroughCommit": "7b408714c6f393ea2fd6d320f54f9f02f2a0b178",
     "verifiedLatestPushes": [
-      "9c70f130ea4350a8be2a4d654e2816d757be3d56",
-      "662cf1526aa2e9937db1a89ce7a103d01fce912b",
-      "7b408714c6f393ea2fd6d320f54f9f02f2a0b178"
+      "93dd44e1900611e2b9a582ab3fcdf9c701d45107",
+      "e710617eb4f9f7cae23ece30003f6c78487da05d",
+      "819a51124a5f35da019c801578bf0537266308d4"
     ],
-    "checkpointReason": "角色卡草稿按显式 ID 精确区分标点、大小写和名称，缺失、冲突或审核前删除的目标不再改写同名角色或新增卡片；保留历史草稿按唯一名称恢复的路径。复现 9 个旧失败，角色、审核界面和并行周期调度等 6 套 106 项、酒馆核心/运行上下文/UI、性能证据合成夹具、类型和六项门禁通过。真机、真实模型和系统调度还没验证。"
+    "checkpointReason": "批量导入预览使用最新输入，确认仅对当前预览和重复连接策略生效；重新预览默认跳过已有连接，保留保存失败后只重试持久化的流程。旧实现复现 4 项失败，供应商 5 套 147 项、性能守卫、并行调度 72 项和来源摘录 114 项、类型和六项门禁通过。真机、真实连接导入与系统调度还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

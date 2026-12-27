@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.428.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.429.md)
 
 ### What’s new in the source
 
+- Provider import previews now reflect the latest edit, even if you tap Review immediately. Clearing the input no longer brings back the previous configuration.
+- Editing, reopening the preview or changing how to handle duplicates invalidates earlier confirmations. Each new preview skips existing connections by default.
+- Source excerpts now add only the passage you are previewing. Repeated passages are distinguished by position.
+- Startup no longer loads the task scheduler early through the data reset module, so a failed scheduler load can be retried.
 - Character edits in chat now match IDs exactly, including case and punctuation. Missing, deleted or conflicting targets stay pending instead of overwriting a namesake or creating another card.
-- When only unresolved character edits remain, review shows Blocked and still allows dismissal. You can approve other changes separately.
-- Recurring tasks also show that the next run is on hold while the current run is paused or waiting for your confirmation.
-- Schedule checks now read completed one-time plans in smaller batches to limit how much text is loaded at once.
-- Recurring schedules show when they are paused pending verification. Refresh the list to recheck unconfirmed results without running tasks again.
 
 ## Documentation
 
