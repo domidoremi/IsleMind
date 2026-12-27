@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.408",
-  "sourceAndroidVersionCode": 533,
-  "includedThroughCommit": "fcd8f68c7793546248fd495af15019134260c016",
+  "sourceVersion": "1.1.409",
+  "sourceAndroidVersionCode": 534,
+  "includedThroughCommit": "7b412f258b219928aafa0129509eedf6a5c49e13",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.407",
-    "previousVersionCommit": "d58cb94e8306397c05aa6c6227f1a819f0ab5b34",
-    "previousIncludedThroughCommit": "5cd8e2e95b059bdb4ab5ece036ce9619b615c61f",
+    "previousVersion": "1.1.408",
+    "previousVersionCommit": "b581992f8c096985beafa3ed17de251e4b988127",
+    "previousIncludedThroughCommit": "fcd8f68c7793546248fd495af15019134260c016",
     "verifiedLatestPushes": [
-      "ac72436b50ad4a1600051a4089f8d2a687d5f813",
-      "fcd8f68c7793546248fd495af15019134260c016"
+      "996f33b3740d90c5fd29eebf4747a39cf0a24092",
+      "7b412f258b219928aafa0129509eedf6a5c49e13"
     ],
-    "checkpointReason": "停止后的旧保存原会吞掉下一次重试或重新生成。按同组新增回答的取消状态区分重复点击和新请求。控制器与消息操作四项先失败后通过，真实回复启动链路配合内存保存验证切换会话和迟到结果；定时任务 SQLite、会话命令、移动布局、产品兼容、类型与架构检查通过。真机慢存储、后台切换和真实模型发送还没验证。"
+    "checkpointReason": "取消或失败的导入曾被四种检索引用。候选筛选与命中回读核对就绪状态，状态变化使在途结果和旧缓存失效，保留可重建的原文与索引。导入取消重试、SQLite 迁移与回滚、检索评测、知识库确认、类型、架构及 Android 观测窗口防重复计入的合成测试通过。真机升级和真实模型引用还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
