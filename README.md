@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.413.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.414.md)
 
 ### What’s new in the source
 
+- When reviewing Tavern memories, character IDs that differ only by case or punctuation now stay distinct. Unclear targets remain pending, and replacing a memory cannot overwrite another character’s entry.
+- Completed results from a batch of scheduled tasks now appear without waiting for the remaining tasks to finish preparing.
 - On mobile, tapping back into the history search field before results arrive lets you keep editing without automatically opening a conversation.
 - If a draft cannot be read when you start a document, you can create and save a blank document without overwriting the draft.
 - Pausing and resuming a daily or weekly task after correcting the device clock no longer skips its next run.
-- When a reply exceeds the remote speech limit, the system voice now reads it in full in sections without cutting off the text or splitting emoji.
-- Stop reading aloud from the message shortcuts or menu. Choosing another message also cancels speech synthesis still in progress for the previous one.
 
 ## Documentation
 

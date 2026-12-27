@@ -17,20 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.413",
-  "sourceAndroidVersionCode": 538,
-  "includedThroughCommit": "98592fe75923aeccd5009a6af9d3d0df3cb17fbc",
+  "sourceVersion": "1.1.414",
+  "sourceAndroidVersionCode": 539,
+  "includedThroughCommit": "fb21f0d7d79471a94b9969175566822043ab6d17",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.412",
-    "previousVersionCommit": "fe5140a4b0e4848787087b86dcbcc74617408c9f",
-    "previousIncludedThroughCommit": "c4828918ff19d7af3a6dc35167394bbf39d30429",
+    "previousVersion": "1.1.413",
+    "previousVersionCommit": "72ad99fdb732c69582ad9be5df9f0ae510f27a37",
+    "previousIncludedThroughCommit": "98592fe75923aeccd5009a6af9d3d0df3cb17fbc",
     "verifiedLatestPushes": [
-      "19dff9b0f741b35c43132287927410f9b78b8a95",
-      "0b703a07155ed88023f01f54a3a6269117a715af",
-      "98592fe75923aeccd5009a6af9d3d0df3cb17fbc"
+      "4a5e2782b39ebf396cefe12bd6ecfe1e6c2bec05",
+      "950e0509a12c6165eb3bf9246dbf6e91edd61a4a",
+      "a4a9fb2af23355723c7c8c8192b55a833a29fb8c",
+      "4faa3b38ae341eba51423c0802691b739058874e",
+      "7573f16984aca41668ea8f8d8721ebc4e0305d29",
+      "fb21f0d7d79471a94b9969175566822043ab6d17"
     ],
-    "checkpointReason": "历史搜索提交后仅在重新聚焦时撤回等待中的跳转和无结果提示；保留查询、结果与正常键盘提交。新增 Android 和 iOS 三项模拟回归先失败，修复后搜索与会话行 7 套 153 项、类型、移动布局、体验兼容和架构检查通过。同期主线复用周期计划校时准入检查，任务 SQLite 175 项通过；长历史串流采样的完整列表和顺序检查已通过宿主脚本验证。真机键盘与浏览器还没验证。"
+    "checkpointReason": "酒馆关系记忆曾在审核后写给标点或大小写相近的另一角色。现按完整标识写入，无法确认的目标留待审核，禁止跨角色替换。写回、重试、冲突、场景上下文、导入和审核界面的 6 套 55 项测试通过（审核界面单独复跑通过）；内存 SQLite 重建仓库对象回读、酒馆核心与上下文脚本、类型和架构检查通过。同步收录定时任务结果刷新及原生验收修正，调度相关 4 套 226 项与串流、启动和 Android 性能采样离线检查通过。真机、进程重启和真实模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
