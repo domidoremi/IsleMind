@@ -48,6 +48,7 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => 
 jest.mock('@/i18n/service', () => ({}))
 jest.mock('@/modules/providers', () => ({
   DEFAULT_PROVIDER_CAPABILITIES: jest.requireActual('@/modules/providers/providerRegistry').DEFAULT_PROVIDER_CAPABILITIES,
+  MAX_PROVIDER_SPEECH_INPUT_LENGTH: jest.requireActual('@/modules/providers/providerMediaAdapter').MAX_PROVIDER_SPEECH_INPUT_LENGTH,
   providerCompatibilityCapabilityCanBeSentForProvider: () => true,
 }))
 
@@ -538,13 +539,27 @@ it.each(['en', 'ja', 'zh-CN'] as const)('uses the effective %s app language for 
 })
 
 describe('long local speech', () => {
-  it('reads the whole answer in sequence without splitting a Unicode character or releasing its owner early', async () => {
+  it('keeps remote speech for the full supported input length', async () => {
+    const text = 'a'.repeat(3998) + '😀'
+    mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
+    await speakText(text, provider)
+    expect(mockSynthesizeSpeech).toHaveBeenCalledWith(expect.objectContaining({ text }))
+    expect(mockCreatePlayer).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).not.toHaveBeenCalled()
+  })
+
+  it.each(['configured', 'default'])('reads the entire answer locally instead of sending a prefix to the %s provider', async source => {
     const controller = new AbortController()
     const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    const finish = jest.fn()
     const text = 'a'.repeat(3999) + '😀' + '文'.repeat(4001)
-    mockSynthesizeSpeech.mockResolvedValueOnce('')
+    mockGetPrimaryConfiguredProvider.mockResolvedValue(provider)
+    mockSynthesizeSpeech.mockResolvedValue('SUQz')
 
-    await speakText(text, provider, controller.signal)
+    await speakText(text, source === 'configured' ? provider : undefined, controller.signal, undefined, finish)
+    expect(mockGetPrimaryConfiguredProvider).not.toHaveBeenCalled()
+    expect(mockSynthesizeSpeech).not.toHaveBeenCalled()
+    expect(mockCreatePlayer).not.toHaveBeenCalled()
     expect(mockSpeak).toHaveBeenCalledTimes(1)
     expect(removeListener).not.toHaveBeenCalled()
     const first = mockSpeak.mock.calls[0][1]
@@ -562,8 +577,10 @@ describe('long local speech', () => {
     expect(segments[0]).toBe('a'.repeat(3999))
     expect(segments[1].startsWith('😀')).toBe(true)
     expect(removeListener).not.toHaveBeenCalled()
+    expect(finish).not.toHaveBeenCalled()
     mockSpeak.mock.calls[2][1].onDone()
     expect(removeListener).toHaveBeenCalledTimes(1)
+    expect(finish).toHaveBeenCalledTimes(1)
   })
 
   it('reads every segment through the public local speech entry', async () => {
@@ -621,7 +638,6 @@ describe('long local speech', () => {
     const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
     const onPlaybackError = jest.fn()
     const failure = new Error('Local segment failed')
-    mockSynthesizeSpeech.mockResolvedValueOnce('')
     await speakText('文'.repeat(4001), provider, controller.signal, onPlaybackError)
     const first = mockSpeak.mock.calls[0][1]
     first[event](failure)

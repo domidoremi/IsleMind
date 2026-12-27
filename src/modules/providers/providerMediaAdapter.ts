@@ -18,6 +18,9 @@ export interface ProviderAudioTranscriptionInput {
   signal?: AbortSignal
 }
 
+// One remote request must cover the entire input, measured in UTF-16 code units.
+export const MAX_PROVIDER_SPEECH_INPUT_LENGTH = 4000
+
 export interface ProviderSpeechInput {
   provider: AIProvider
   text: string
@@ -120,6 +123,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
     },
     async synthesize(input) {
       throwIfAborted(input.signal)
+      if (input.text.length > MAX_PROVIDER_SPEECH_INPUT_LENGTH) throw new Error('speech_input_too_long')
       const model = input.model ?? 'gpt-4o-mini-tts'
       const provider = dependencies.selectProvider(input.provider, model)
       assertConfigured(provider, dependencies)
@@ -132,7 +136,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
           body: JSON.stringify({
             model,
             voice: input.voice ?? 'alloy',
-            input: input.text.slice(0, 4000),
+            input: input.text,
             response_format: 'mp3',
           }),
           signal,

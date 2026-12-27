@@ -18,7 +18,7 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { st } from '@/i18n/service'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import { assertImportFileSize, assertImportFileSizeByUri, MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
-import { providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
+import { MAX_PROVIDER_SPEECH_INPUT_LENGTH, providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
 
 type LocalAudioRecorder = AudioRecorder
 
@@ -242,6 +242,11 @@ export async function speakText(
     owner.addEventListener('abort', cancel, { once: true })
   }
   try {
+    // Use the device's segmented reader rather than sending a prefix or making extra paid requests.
+    if (text.length > MAX_PROVIDER_SPEECH_INPUT_LENGTH) {
+      await startLocalSpeech(text, request)
+      return
+    }
     const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider({ signal }).catch(() => null)
     if (!isSpeechRequestCurrent(request)) return
     const providerSpeechSupported = !!sourceProvider &&

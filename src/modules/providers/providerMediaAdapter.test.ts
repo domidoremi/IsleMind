@@ -21,14 +21,18 @@ const originalAbortSignal = globalThis.AbortSignal
 type MediaKind = 'speech' | 'transcription'
 type Request = ProviderMediaAdapterDependencies['request']
 
-function run(kind: MediaKind, request: Request, signal?: AbortSignal) {
-  const adapter = createProviderMediaAdapter({
+function mediaAdapter(request: Request) {
+  return createProviderMediaAdapter({
     request, timeoutMs: 1000,
     selectProvider: value => value,
     validateConfiguration: () => undefined, supportsAudio: () => true,
     resolveBaseUrl: () => 'https://media.invalid/v1',
     resolveHeaders: () => ({ Authorization: 'Bearer synthetic-key', 'Content-Type': 'application/json' }),
   })
+}
+
+function run(kind: MediaKind, request: Request, signal?: AbortSignal) {
+  const adapter = mediaAdapter(request)
   return kind === 'speech' ? adapter.synthesize({ provider, text: 'Synthetic speech', signal })
     : adapter.transcribe({ provider, audioBase64: 'AQID', mimeType: 'audio/wav', signal })
 }
@@ -66,6 +70,23 @@ it.each(['speech', 'transcription'] as const)('returns a valid %s result', async
   expect(init?.headers).toEqual(kind === 'speech'
     ? { Authorization: 'Bearer synthetic-key', 'Content-Type': 'application/json' }
     : { Authorization: 'Bearer synthetic-key' })
+})
+
+it('sends an entire speech input at the limit and never dispatches a truncated prefix', async () => {
+  const request = jest.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => ({
+    ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+  }) as Response)
+  const adapter = mediaAdapter(request)
+  const text = '文'.repeat(3998) + '😀'
+  await expect(adapter.synthesize({ provider, text })).resolves.toBe('AQID')
+  expect(JSON.parse(request.mock.calls[0][1]?.body as string).input).toBe(text)
+
+  const tooLong = '文' + text
+  await expect(adapter.synthesize({ provider, text: tooLong })).rejects.toThrow('speech_input_too_long')
+  const owner = new AbortController()
+  owner.abort()
+  await expect(adapter.synthesize({ provider, text: tooLong, signal: owner.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(request).toHaveBeenCalledTimes(1)
 })
 
 it('rejects an oversized speech response before binary conversion', async () => {
