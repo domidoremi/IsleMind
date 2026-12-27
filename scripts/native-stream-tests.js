@@ -200,8 +200,9 @@ async function historyHost(t) {
   const writes = []
   h.imports['expo-file-system'].File.prototype.write = value => writes.push(JSON.parse(value))
   h.native.presented = () => ({ clock, pid: 42, startupInterrupted: false, uptimeMs: 95, activityElapsedMs: 15, processElapsedMs: 45 })
-  h.context.__stage9BootstrapReady({ initialErrors: 0 }, chat)
-  const unmountRoot = h.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
+  const stage9Bootstrap = { initialErrors: 0 }
+  h.context.__stage9BootstrapReady(stage9Bootstrap, chat)
+  const unmountRoot = h.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true, stage9Bootstrap })
   await flush()
   const root = createRoot()
   const render = active => root.render(React.createElement(home.HomeScreenContent, { active }))

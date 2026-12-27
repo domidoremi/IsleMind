@@ -67,11 +67,13 @@ AppState.addEventListener('change', state => {
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 type StartupHistory = ReturnType<typeof captureStartupHistory>
-type BootstrapDetail = { initialErrors: number; history?: StartupHistory }
-let startupBootstrapDetail: BootstrapDetail | undefined
+type BootstrapDetail = { initialErrors: number; history?: StartupHistory; reference?: StartupReference }
+const startupBootstraps = new WeakMap<object, BootstrapDetail>()
 let startupRoot: { detail: Input; pending: boolean; history?: StartupHistory } | undefined
 type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number; fontsLoaded: true }
-let startupReference: StartupReference | undefined
+function rootBootstrap() {
+  return startupRoot && startupBootstraps.get(startupRoot.detail.stage9Bootstrap)
+}
 function checkPresentationTiming(rendered: Input, processStartUptimeMs: number, phase: string) {
   const { uptimeMs, activityElapsedMs, processElapsedMs } = rendered
   assert([uptimeMs, activityElapsedMs, processElapsedMs].every(Number.isSafeInteger)
@@ -79,7 +81,7 @@ function checkPresentationTiming(rendered: Input, processStartUptimeMs: number, 
     && uptimeMs - processElapsedMs === processStartUptimeMs, `Invalid native ${phase} presentation timing`)
 }
 function presentStartupIfReady() {
-  const bootstrap = startupBootstrapDetail, root = startupRoot
+  const bootstrap = rootBootstrap(), root = startupRoot
   if (!bootstrap || !root || root.pending || startupReceiptWritten) return
   root.pending = true
   void completeStartup(bootstrap, root)
@@ -107,7 +109,7 @@ async function completeStartup(bootstrap: BootstrapDetail, root: NonNullable<typ
       jsElapsedMs, memory: memory(), availabilityHistoryReads: startupReads, hermes, dev: __DEV__,
       fixtureSettings: { autoUpdateCheckEnabled: settings.autoUpdateCheckEnabled, lastPreferredModel: settings.lastPreferredModel } } })
     if (bootstrap.initialErrors === 0 && hermes && !__DEV__ && Number.isFinite(jsElapsedMs) && jsElapsedMs >= 0) {
-      startupReference = { runId, clock, pid, uptimeMs, processStartUptimeMs, fontsLoaded: root.detail.fontsLoaded }
+      bootstrap.reference = { runId, clock, pid, uptimeMs, processStartUptimeMs, fontsLoaded: root.detail.fontsLoaded }
       root.history = bootstrap.history
     }
     startupReceiptWritten = true
@@ -117,13 +119,14 @@ async function completeStartup(bootstrap: BootstrapDetail, root: NonNullable<typ
   }
   if (native.startupPssRequested) native.stopStartupSampling()
 }
-global.__stage9BootstrapReady = ({ initialErrors }: BootstrapDetail, chat?: Parameters<typeof captureStartupHistory>[0]) => {
-  if (startupReceiptWritten || startupBootstrapDetail) return
-  startupBootstrapDetail = { initialErrors }
+global.__stage9BootstrapReady = (attempt: { initialErrors: number }, chat?: Parameters<typeof captureStartupHistory>[0]) => {
+  if (startupReceiptWritten || startupBootstraps.has(attempt)) return
+  const bootstrap: BootstrapDetail = { initialErrors: attempt.initialErrors }
   if (native.packageName === 'com.islemind.stage9' && native.mode === 'app' && chat?.currentId?.startsWith('stage9-history-v1-')) {
     const fixture = require('./native-history-fixture') as typeof import('./native-history-fixture')
-    startupBootstrapDetail.history = fixture.captureStartupHistory(chat)
+    bootstrap.history = fixture.captureStartupHistory(chat)
   }
+  startupBootstraps.set(attempt, bootstrap)
   presentStartupIfReady()
 }
 global.__stage9AppReady = (detail: Input) => {
@@ -131,7 +134,7 @@ global.__stage9AppReady = (detail: Input) => {
   if (warmStart) finishWarmStart(warmStart, { error: 'Warm start lost its navigation root' })
   if (detail.fontsLoaded !== true) {
     startupRoot = undefined
-    startupReference = undefined
+    startupBootstraps.delete(detail.stage9Bootstrap)
     failStartup('Startup fonts failed to load')
     return
   }
@@ -152,7 +155,8 @@ global.__stage9AppReady = (detail: Input) => {
 let usageCommandActive = false, usageSequence = 0
 type SamplingStart = { commandId: string; clock: 'android-uptime'; uptimeMs: number; pid: number; memorySampleIntervalMs: number }
 function requireForegroundStartup(operation = 'Usage') {
-  assert(startupReference && startupRoot && AppState.currentState === 'active'
+  const startupReference = rootBootstrap()?.reference
+  assert(startupReference && AppState.currentState === 'active'
     && startupReference.runId === native.runId && startupReference.processStartUptimeMs === native.processStartUptimeMs,
   operation + ' requires a ready foreground app from this launch')
   return startupReference
@@ -894,7 +898,7 @@ async function runHistoryFixture(action: 'seed' | 'inspect' | 'remove', input: I
   function assertForeground() {
     assert(native.packageName === 'com.islemind.stage9' && native.mode === mode && !__DEV__ && global.HermesInternal
       && runId === native.runId && processStartUptimeMs === native.processStartUptimeMs && AppState.currentState === 'active'
-      && generation === foregroundGeneration && (startup ? root === startupRoot && startup === startupReference : bench && bench === ui),
+      && generation === foregroundGeneration && (startup ? root === startupRoot && startup === rootBootstrap()?.reference : bench && bench === ui),
     'History requires the same foreground offline ' + mode)
   }
   assertForeground()

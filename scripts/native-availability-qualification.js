@@ -129,10 +129,20 @@ function instrumentQualificationAdmittedStarts(source) {
 
 function instrumentQualificationStartupBootstrap(source) {
   const anchor = "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"
+  const initial = '  const [state, setState] = useState(() => ({'
+  const recovered = '        await recoverStartupRuntimeState()'
+  const ready = '          ready: true,'
   assert.equal(source.split(anchor).length, 2, 'Qualification bootstrap anchor changed')
   assert(!source.includes('__stage9BootstrapReady'), 'Qualification bootstrap must start from uninstrumented source')
-  const callback = '        ;(globalThis as any).__stage9BootstrapReady?.({ initialErrors }, useChatStore.getState())'
-  return source.replace(anchor, [callback, anchor].join(source.includes('\r\n') ? '\r\n' : '\n'))
+  for (const part of [initial, recovered, ready]) assert.equal(source.split(part).length, 2, 'Qualification bootstrap state changed')
+  // The layout effect can run before or after the diagnostic callback. Pass
+  // both the same per-attempt identity, never a timestamp or process-global ID.
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const callback = '        ;(globalThis as any).__stage9BootstrapReady?.(stage9Bootstrap, useChatStore.getState())'
+  return source.replace(initial, initial + newline + '    stage9Bootstrap: undefined as { initialErrors: number } | undefined,')
+    .replace(recovered, recovered + newline + '        const stage9Bootstrap = { initialErrors }')
+    .replace(ready, ready + newline + '          stage9Bootstrap,')
+    .replace(anchor, [callback, anchor].join(newline))
 }
 
 // The production hook deliberately unblocks navigation on a font error. Expose
@@ -156,8 +166,8 @@ function instrumentQualificationStartupRoot(source) {
   return source.replace(fonts, '  const { fontsReady, fontsLoaded } = useAppFontsReady()').replace(anchor, [anchor,
     '  useLayoutEffect(() => {',
     '    if (!appReady) return',
-    '    return (globalThis as any).__stage9AppReady?.({ bootstrapReady: boot.ready, fontsReady, fontsLoaded })',
-    '  }, [appReady, boot.ready, fontsReady, fontsLoaded])',
+    '    return (globalThis as any).__stage9AppReady?.({ bootstrapReady: boot.ready, fontsReady, fontsLoaded, stage9Bootstrap: boot.stage9Bootstrap })',
+    '  }, [appReady, boot.ready, fontsReady, fontsLoaded, boot.stage9Bootstrap])',
   ].join(newline))
 }
 

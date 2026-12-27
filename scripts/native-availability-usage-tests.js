@@ -99,8 +99,10 @@ function fixture({ records = [{ id: 'stage9-usage-0' }], preflight, mode = 'app'
   return {
     context, native, presentations, routes, reads, writes, timers, starts, stops,
     async ready(initialErrors = 0, overrides = {}) {
-      context.__stage9BootstrapReady({ initialErrors }, chat)
-      const dispose = context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
+      const stage9Bootstrap = { initialErrors }
+      context.__stage9BootstrapReady(stage9Bootstrap, chat)
+      this.commitRoot = () => context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true, stage9Bootstrap })
+      const dispose = this.commitRoot()
       presentations.shift().resolve({ clock: 'android-uptime', pid: 42, startupInterrupted: false,
         uptimeMs: 80, activityElapsedMs: 5, processElapsedMs: 10, ...overrides })
       await flush()
@@ -721,7 +723,7 @@ for (const reason of ['timeout', 'background', 'unmount']) {
     assert.deepEqual(f.stops, f.starts)
     assert.equal(f.timers.size, 0)
     assert.equal(f.routes.length, 0)
-    if (reason === 'unmount') f.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true })
+    if (reason === 'unmount') f.commitRoot()
     f.transition('active')
     const next = f.start()
     gate.resolve()
