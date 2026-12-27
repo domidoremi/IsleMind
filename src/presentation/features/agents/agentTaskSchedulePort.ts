@@ -1,5 +1,5 @@
 import type { AgentTaskExecutionPlan, AgentTaskExecutionPlanInput, AgentTaskExecutionPlansPort,
-  AgentTaskScheduleReadPort, AgentTaskScheduleRepeat } from '@/modules/tasks'
+  AgentTaskScheduleReadPort, AgentTaskScheduleRepeat, AgentTaskSchedulerClaim } from '@/modules/tasks'
 
 export interface AgentTaskScheduleTiming {
   readonly firstDueAt: number
@@ -16,7 +16,11 @@ export interface AgentTaskSchedulePort {
   list: AgentTaskExecutionPlansPort['list']
   setEnabled(id: string, revision: number, enabled: boolean): Promise<AgentTaskExecutionPlan>
   listLatestOccurrences: AgentTaskScheduleReadPort['listLatestOccurrences']
-  /** Only a live application owner offers recovery of a failed observation. */
-  readonly observationRecovery?: { needed(): boolean; retry(): Promise<void> }
+  /** Explicit refresh only. The application owner revalidates visible uncertain
+   * claims before requesting a new observation from its foreground driver. */
+  readonly observationRecovery?: {
+    needed(): boolean
+    retry(review?: readonly AgentTaskSchedulerClaim[], signal?: AbortSignal): Promise<void>
+  }
   subscribe(listener: () => void | Promise<void>): () => void
 }

@@ -254,6 +254,30 @@ it.each(['daily', 'weekly'] as const)('marks the next %s date on hold across tog
   expect(open).not.toHaveBeenCalled()
 })
 
+it('asks the owner to review only visible uncertain runs on an explicit refresh, never on reads or events', async () => {
+  const plans = [plan(), plan({ id: 'confirmed' }), plan({ id: 'pending' }), plan({ id: 'edited', revision: 2 })]
+  const uncertain = snapshot(plans[0], { state: 'needs-review', reason: 'missing-run' })
+  const fx = fixture(plans, [uncertain, snapshot(plans[1]), { ...snapshot(plans[2], { state: 'needs-review' }), observationPending: true },
+    snapshot({ ...plans[3], revision: 1 }, { state: 'needs-review' })])
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={() => {}} />)
+  await view.findByText('agentSchedules.reason.missing-run')
+  const recovery = fx.mocks.observationRecovery
+  await act(async () => fx.emit())
+  expect(recovery.retry).not.toHaveBeenCalled()
+  recovery.retry.mockImplementationOnce(async () => {
+    fx.replace(plans, [snapshot(plans[0], { state: 'succeeded' })])
+    fx.emit()
+  })
+  const press = view.getByTestId('agent-task-schedules-refresh').props.onPress
+  await act(async () => { press(); press() })
+  expect(recovery.retry).toHaveBeenCalledTimes(1)
+  expect(recovery.retry).toHaveBeenCalledWith([uncertain.claim], fx.mocks.list.mock.calls[0][0].signal)
+  await view.findByText('agentTasks.status.succeeded')
+  expect(view.queryByText('agentSchedules.reason.missing-run')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(recovery.retry).toHaveBeenCalledTimes(1)
+})
+
 it('shows an unconfirmed execution instead of claiming it is still running, without losing its history link', async () => {
   const row = snapshot(plan(), { state: 'running' }), open = jest.fn()
   const fx = fixture([plan()], [row])
@@ -265,6 +289,8 @@ it('shows an unconfirmed execution instead of claiming it is still running, with
   expect(view.getByText('agentSchedules.nextDue: ' + localTime() + ' · agentTasks.status.paused')).toBeTruthy()
   expect(view.queryByText('agentTasks.status.running')).toBeNull()
   expect(view.queryByText('agentTasks.status.failed')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(fx.mocks.observationRecovery.retry).toHaveBeenCalledWith([row.claim], fx.mocks.list.mock.calls[0][0].signal)
   await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
   expect(open).toHaveBeenCalledWith(row.claim.runId)
   fx.replace([plan()], [snapshot(plan(), { state: 'paused' })])

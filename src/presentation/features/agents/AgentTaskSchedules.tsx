@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
-import type { AgentTaskExecutionPlan, AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot } from '@/modules/tasks'
+import type { AgentTaskExecutionPlan, AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot,
+  AgentTaskSchedulerClaim } from '@/modules/tasks'
 import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
 
 const PAGE_SIZE = 20
@@ -23,7 +24,8 @@ type Page = {
   observationFailed: boolean
   changeFailed: boolean
 }
-type Owner = { scope: Scope; active: boolean; current(): boolean; refresh(): void; retry(): void; invalidate(): void }
+type Owner = { scope: Scope; active: boolean; current(): boolean; refresh(): void
+  retry(review: readonly AgentTaskSchedulerClaim[]): void; invalidate(): void }
 type Pending = { owner: Owner; id: string }
 function pageFor(page: Page | undefined, scope: Scope): Page {
   return page?.scope === scope ? page : { scope, plans: [], latest: new Map(), hasNext: false,
@@ -33,6 +35,10 @@ function pageFor(page: Page | undefined, scope: Scope): Page {
 // Claims reserve a run ID before dispatch, even if preparation never succeeds.
 function canOpen(row: AgentTaskScheduleOccurrenceSnapshot) {
   return row.reason === null && OPENABLE_STATES.has(row.claim.state)
+}
+
+function needsReview(row: AgentTaskScheduleLatestOccurrence) {
+  return row.claim.state === 'needs-review' || row.executionUnconfirmed === true
 }
 
 function latestForPlan(plan: AgentTaskExecutionPlan, row?: AgentTaskScheduleLatestOccurrence) {
@@ -69,7 +75,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
   useFocusEffect(useCallback(() => {
     if (disabled) return
     const controller = new AbortController()
-    let generation = 0, reading = false, again = false, queued = false, retryRequested = false
+    let generation = 0, reading = false, again = false, queued = false
+    let retryRequested: readonly AgentTaskSchedulerClaim[] | undefined
     const current = () => owner.active && ownerRef.current === owner
       && committed.current?.scope === scope && !committed.current.disabled
     const update = (patch: Partial<Omit<Page, 'scope'>>) => {
@@ -85,8 +92,9 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         const version = generation
         try {
           if (retryRequested) {
-            retryRequested = false
-            await scope.port.observationRecovery?.retry()
+            const review = retryRequested
+            retryRequested = undefined
+            await scope.port.observationRecovery?.retry(review, controller.signal)
             if (!current() || version !== generation) continue
           }
           const rows = await scope.port.list({ conversationId: scope.conversationId, afterId: scope.afterId,
@@ -115,9 +123,9 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         void load()
       })
     }
-    const retry = () => {
+    const retry = (review: readonly AgentTaskSchedulerClaim[]) => {
       if (!current() || reading) return
-      retryRequested = scope.port.observationRecovery?.needed() ?? false
+      if (review.length || scope.port.observationRecovery?.needed()) retryRequested = review
       refresh()
     }
     const owner: Owner = { scope, active: true, current, refresh, retry, invalidate: () => { generation++ } }
@@ -180,11 +188,15 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
   const caption = [colors.design!.semantic.typography.caption, { color: colors.textSecondary }]
   const commandDisabled = disabled || pendingId !== undefined || read.loading || read.loadFailed || read.changeFailed
   const nextAfterId = read.hasNext ? read.plans.at(-1)?.id : undefined
+  const refreshPage = () => ownerRef.current?.retry(read.plans.flatMap(plan => {
+    const latest = latestForPlan(plan, read.latest.get(plan.id))
+    return latest && needsReview(latest) && !latest.observationPending ? [latest.claim] : []
+  }))
 
   return <View testID="agent-task-schedules-list" style={{ gap: 12, minWidth: 0 }}>
     <View style={styles.commands}>
       <IsleButton compact testID="agent-task-schedules-refresh" label={t('agentTasks.refresh')}
-        onPress={() => withOwner(() => ownerRef.current?.retry())} busy={!disabled && read.loading} disabled={disabled || pendingId !== undefined} />
+        onPress={() => withOwner(refreshPage)} busy={!disabled && read.loading} disabled={disabled || pendingId !== undefined} />
       {afterId ? <IsleButton compact testID="agent-task-schedules-first" label={t('agentTasks.firstPage')}
         onPress={() => withOwner(() => setCursor({ port, conversationId }))} disabled={disabled || pendingId !== undefined || read.loading} /> : null}
       {nextAfterId ? <IsleButton compact testID="agent-task-schedules-next" label={t('agentTasks.nextPage')}
@@ -202,7 +214,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
       const consumedOnce = plan.repeat === 'once' && plan.nextDueAt === null
       // The calendar advances on claim, not settlement. A missing or uncertain
       // run holds the next occurrence even when the plan itself is still on.
-      const onHold = plan.repeat !== 'once' && (latest?.claim.state === 'needs-review' || latest?.executionUnconfirmed)
+      const onHold = plan.repeat !== 'once' && latest && needsReview(latest)
       const previous = latest?.previousResult
       const history = previous && [t('agentTasks.history'), date(previous.occurrence.dueAt, plan.timeZone),
         t(`agentTasks.status.${previous.claim.state}`), previous.reason && reasonText(previous.reason)].filter(Boolean).join(' · ')

@@ -302,6 +302,81 @@ test.each(['daily', 'weekly'] as const)('%s skips missed occurrences, waits for 
   } finally { await f.close() }
 })
 
+test.each(['once', 'daily', 'weekly'] as const)('explicit review finds a late %s result without replaying the missing run', async repeat => {
+  const f = fixture()
+  try {
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [original] = await f.rows()
+    f.runtime.stop()
+    f.runs.delete(original.runId)
+    const next = f.owner(), recovery = next.observationRecovery
+    await next.start(true)
+    const latest = async () => (await next.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' }))[0]
+    const { claim } = await latest()
+    expect(claim).toMatchObject({ id: original.id, runId: original.runId, state: 'needs-review' })
+    expect(recovery.needed()).toBe(false)
+    f.get.mockClear()
+    await recovery.retry([claim])
+    expect((await latest()).reason).toBe('missing-run')
+    expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
+    expect(f.get).toHaveBeenCalledTimes(1)
+
+    // The record becomes visible without a projection event. Inspection alone
+    // must neither poll the Harness nor unconditionally run the scheduler.
+    f.runs.set(original.runId, run(original.runId, 'failed'))
+    const pending = await latest()
+    await recovery.retry()
+    await recovery.retry([{ ...pending.claim, runId: 'other-run' }])
+    expect((await latest()).reason).toBe('missing-run')
+    expect(f.get).toHaveBeenCalledTimes(1)
+    await recovery.retry([pending.claim])
+    expect(f.get.mock.calls).toEqual([[original.runId], [original.runId]])
+    expect(await latest()).toMatchObject({ reason: null, claim: { id: original.id, runId: original.runId, state: 'failed' } })
+    expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(repeat === 'once' ? 0 : 1)
+    await recovery.retry([pending.claim])
+    expect(f.get).toHaveBeenCalledTimes(2)
+    expect(await f.rows()).toHaveLength(1)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
+test.each(['background', 'stopped', 'aborted', 'reset'] as const)('a %s page review cannot request a tick after its identity read', async interruption => {
+  const f = fixture(), entered = deferred(), release = deferred(), controller = new AbortController()
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    const [original] = await f.rows()
+    f.runs.delete(original.runId)
+    await f.runtime.refresh()
+    const [{ claim }] = await f.runtime.listLatestOccurrences({ planIds: [plan.id] })
+    expect(claim.state).toBe('needs-review')
+    f.runs.set(original.runId, run(original.runId, 'succeeded'))
+    f.get.mockClear()
+    f.holdLatestRead({ entered: entered.resolve, promise: release.promise })
+    const review = f.runtime.observationRecovery.retry([claim], controller.signal)
+    await entered.promise
+    let reset: Promise<void> | undefined
+    const aborted = new Error('Page no longer focused')
+    if (interruption === 'background') await f.runtime.setForeground(false)
+    if (interruption === 'stopped') f.runtime.stop()
+    if (interruption === 'aborted') controller.abort(aborted)
+    if (interruption === 'reset') reset = f.runtime.withSuspended(f.runtime.clearData)
+    release.resolve()
+    if (interruption === 'aborted') await expect(review).rejects.toBe(aborted)
+    else await review
+    await reset
+    expect(f.get).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.onError).not.toHaveBeenCalled()
+    if (interruption === 'reset') expect(await f.rows()).toEqual([])
+    else expect(await f.rows()).toMatchObject([{ state: 'needs-review', runId: original.runId }])
+  } finally { release.resolve(); await f.close() }
+})
+
 test('filters stream fragments, provider events, ordinary Chat and child runs but observes Agent root terminal events', async () => {
   const f = fixture()
   try {

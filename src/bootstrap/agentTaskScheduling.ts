@@ -6,7 +6,7 @@ import {
   createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleDataReset,
   createSqliteAgentTaskScheduleStore, isTerminalScheduleClaim,
   type AgentTaskExecutionPlanInput, type AgentTaskExecutionPlansPort,
-  type AgentTaskScheduleReadPort, type SqliteAgentTaskScheduleStore,
+  type AgentTaskScheduleReadPort, type AgentTaskSchedulerClaim, type SqliteAgentTaskScheduleStore,
 } from '@/modules/tasks'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabaseProvider } from '@/platform/storage'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
@@ -98,6 +98,21 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     lifecycle.notifyChange()
   }
 
+  const listLatestOccurrences: AgentTaskScheduleReadPort['listLatestOccurrences'] = input =>
+    input.planIds.length === 0 ? Promise.resolve([]) : lifecycle.trackMutation(async () => {
+      // A first read may initialize the schema; reset must wait for that physical
+      // work too. Inspection never starts the driver or acquires a dispatch lease.
+      const rows = await (await claims()).listLatestOccurrences(input)
+      return rows.map(row => {
+        const { id, state, runId } = row.claim
+        if (isTerminalScheduleClaim(state)) return row
+        const observed = !row.observationPending && lifecycle.isRecoveryPending(id)
+          ? { ...row, observationPending: true as const } : row
+        return (state === 'running' || state === 'accepted') && dependencies.executionHost?.hasUnconfirmedExecution(runId)
+          ? { ...observed, executionUnconfirmed: true as const } : observed
+      })
+    })
+
   return {
     plans,
     newPlanId: () => dependencies.ids.next('plan'),
@@ -127,30 +142,32 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       // cannot reconcile them. A page refresh must not lift that fence.
       needed: () => lifecycle.hasFailedReset() || lifecycle.shouldRetryStart() || lifecycle.hasFailedObservation()
         || !!dependencies.getImportRetry?.(),
-      async retry() {
+      async retry(review: readonly AgentTaskSchedulerClaim[] = [], signal?: AbortSignal) {
         // Only an explicit refresh asks the root to retry. Reads, edits and
         // owners without a mounted root cannot arm the driver.
+        if (signal?.aborted) return
         const retryImport = dependencies.getImportRetry?.()
         if (retryImport) return retryImport()
         if (lifecycle.shouldRetryStart()) return retryStart?.()
-        if (!lifecycle.hasFailedObservation()) return
+        if (!lifecycle.hasFailedObservation()) {
+          // Missing runs have no polling deadline. Recheck only a still-uncertain
+          // visible occurrence; a stale page must not wake an unrelated driver.
+          if (!review.length || !lifecycle.getSettledForegroundPhase()) return
+          const visible = new Map(review.map(claim => [claim.planId, claim]))
+          const rows = await listLatestOccurrences({ planIds: [...visible.keys()], order: 'plan-revision', signal })
+          if (signal?.aborted || !lifecycle.getSettledForegroundPhase()) return
+          const stillUncertain = rows.some(({ claim, observationPending, executionUnconfirmed }) => {
+            const expected = visible.get(claim.planId)
+            return expected?.id === claim.id && expected.runId === claim.runId && !observationPending
+              && (claim.state === 'needs-review' || executionUnconfirmed)
+          })
+          if (!stillUncertain) return
+        }
         try { await lifecycle.refresh() }
         catch (error) { report(error); throw error }
       },
     },
-    listLatestOccurrences: ((input) => input.planIds.length === 0 ? Promise.resolve([]) : lifecycle.trackMutation(async () => {
-      // A first read may initialize the schema; reset must wait for that physical
-      // work too. Inspection never starts the driver or acquires a dispatch lease.
-      const rows = await (await claims()).listLatestOccurrences(input)
-      return rows.map(row => {
-        const { id, state, runId } = row.claim
-        if (isTerminalScheduleClaim(state)) return row
-        const observed = !row.observationPending && lifecycle.isRecoveryPending(id)
-          ? { ...row, observationPending: true as const } : row
-        return (state === 'running' || state === 'accepted') && dependencies.executionHost?.hasUnconfirmedExecution(runId)
-          ? { ...observed, executionUnconfirmed: true as const } : observed
-      })
-    })) satisfies AgentTaskScheduleReadPort['listLatestOccurrences'],
+    listLatestOccurrences,
     subscribe(listener: () => void | Promise<void>) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
