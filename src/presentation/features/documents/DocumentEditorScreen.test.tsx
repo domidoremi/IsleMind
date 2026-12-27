@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { AccessibilityInfo, AppState, Dimensions, Platform, type AppStateStatus } from 'react-native'
-import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
+import { act, fireEvent, render, renderHook, within } from '@testing-library/react-native'
 import { DocumentConflictError, DocumentRecoveryConflictError, DocumentRecoveryCursor, SAVED_DOCUMENT_SCHEMA, documentRecoveryKey, encodeDocumentRecoveryContent, parseDocumentRecoveryContent, parseSavedDocument, type DocumentDraft, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
 import DocumentEditorScreen from './DocumentEditorScreen'
 import { DocumentEditorToolbar } from './DocumentEditorTools'
@@ -3148,6 +3148,7 @@ it('reads only on demand and sends a source only after an explicit include selec
   expect(view.getByTestId('document-revision-source-cite').props.children).toBe(f.source.text)
   await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
   expect((f.port.propose as jest.Mock).mock.calls[0][0].sources).toEqual([])
+  expect(within(view.getByTestId('document-revision-proposal')).queryByRole('button', { name: /^\[S\d+\]/ })).toBeNull()
   await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
   expect(view.queryByTestId('document-revision-proposal')).toBeNull()
   await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
@@ -3178,6 +3179,56 @@ it.each(['🙂', '𠮷'])('keeps %s complete at the revision source preview boun
     await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
     expect(jest.mocked(f.port.propose).mock.calls[0][0].sources).toEqual([f.source])
     expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('checks same-title proposal snapshots in send order without rereading, accepting or carrying them into the next review', async () => {
+  const f = fixture()
+  const memory: DocumentRevisionSource = { citationId: 'note', type: 'memory', title: f.source.title, updatedAt: 1_700_000_000_000, text: '  A note.\r\nSecond line.\n' }
+  f.durable().origin!.citations.push({ id: memory.citationId, type: memory.type, title: memory.title })
+  jest.mocked(f.port.readSource).mockImplementation(async (_origin, id) => id === memory.citationId ? memory : f.source)
+  mockDocumentLanguage = 'ja'
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getAllByRole('button', { name: 'documents.revision.readSource' })[1])
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const sent = { ...memory }
+    expect(jest.mocked(f.port.propose).mock.calls[0][0].sources).toEqual([sent, f.source])
+    memory.text = 'Changed after the request.'
+    memory.updatedAt += 60_000
+    const review = within(view.getByTestId('document-revision-proposal'))
+    const first = '[S1] Local source · source.memory'
+    const second = '[S2] Local source · source.knowledge'
+    expect(review.getByRole('button', { name: first }).props.accessibilityState.expanded).toBe(false)
+    expect(review.queryByText(/A note/)).toBeNull()
+    await fireEvent.press(review.getByRole('button', { name: first }))
+    expect(review.getByRole('button', { name: first }).props.accessibilityState.expanded).toBe(true)
+    const text = review.getByText(/A note/)
+    expect(text.props.children).toBe(sent.text)
+    expect(text).toHaveProp('selectable', true)
+    expect(review.getByText('documents.updated: ' + new Date(sent.updatedAt).toLocaleString('ja'))).toBeVisible()
+    expect(review.queryByText(f.source.text)).toBeNull()
+    await fireEvent.press(review.getByRole('button', { name: first }))
+    expect(review.queryByText(/A note/)).toBeNull()
+    await fireEvent.press(review.getByRole('button', { name: second }))
+    expect(review.getByText(f.source.text)).toBeVisible()
+    expect(f.port.readSource).toHaveBeenCalledTimes(2)
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Before body')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+    expect(f.save).not.toHaveBeenCalled()
+
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    const next = within(view.getByTestId('document-revision-proposal'))
+    expect(next.getByRole('button', { name: second }).props.accessibilityState.expanded).toBe(false)
+    expect(next.queryByText(f.source.text)).toBeNull()
+    await fireEvent.press(next.getByRole('button', { name: first }))
+    expect(next.queryByText(/A note/)).toBeNull()
+    expect(next.getByText(memory.text)).toBeVisible()
   } finally { await view.unmount() }
 })
 
