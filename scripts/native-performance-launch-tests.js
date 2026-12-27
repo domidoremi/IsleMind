@@ -21,6 +21,8 @@ const usage = { fixtureId: 'b'.repeat(32), expectedRecords: 10000, seededAt: 179
 const projection = { conversationId: 'stage9-history-v1-' + history.fixtureId + '-1000', activeMessages: 1000, historyRows: 1 }
 const display = { refreshRateHz: 60, fontScale: 1, widthPx: 1080, heightPx: 2340, densityDpi: 440 }
 const clock = 'android-uptime'
+const heapScope = 'Hermes heap at operation endpoints; does not observe in-operation peaks'
+const mib = 1024 * 1024
 
 test('disposable input fingerprint covers copied paths and content but not its own build marker', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage9-inputs-'))
@@ -57,6 +59,9 @@ function host(index = 1) {
   function operation(sampleId, scenario, start, end, workload) {
     const [from, to] = boundaries[scenario]
     return { sampleId, runId, nativeQualified: false, startupReference, history: projection,
+      hermes: true, dev: false, memoryScope: heapScope,
+      memoryBefore: { usedJSHeapSize: 32 * mib, totalJSHeapSize: 64 * mib },
+      memoryAfter: { usedJSHeapSize: 32 * mib, totalJSHeapSize: 64 * mib },
       presented: { commandId: sampleId + '-1', ...present(end) },
       androidObservation: { scenario, pidBefore: pid, pidAfter: pid, ...androidPss, workload,
         start: { clock, atMs: base + start, phase: from }, end: { clock, atMs: base + end, phase: to }, memorySamples: memory(start + 10) } }
@@ -238,6 +243,8 @@ test('replay rejects mismatched launches, UI, fixture provenance, sampling, and 
     raw => { delete raw.stream.firstIntermediateVisibleIndex }, raw => { raw.stream.firstIntermediateVisibleIndex-- },
     raw => { raw.stream.androidObservation.start.atMs -= 401 }, raw => { raw.stream.startupReference.pid++ },
     raw => { raw.stream.commandId = raw.stream.presented.commandId = raw.stream.sampleId + '-2' },
+    raw => { raw.stream.memoryBefore.usedJSHeapSize = '1024' }, raw => { raw.stream.memoryScope = 'sampled peak' },
+    raw => { raw.overview.memoryAfter.usedJSHeapSize = -1 }, raw => { raw.overview.memoryBefore.totalJSHeapSize = 0 },
     raw => { raw.overview.androidObservation.start.atMs -= 101 }, raw => { raw.overview.androidObservation.workload.streamEvents = 1000 },
     raw => { raw.overview.queryKey = JSON.stringify([{ endAt: raw.usage.seededAt, includeEstimated: false }, 100]) },
     raw => { raw.overview.presented.display.widthPx++ }, raw => { raw.overview.activeTab = 'details' },
@@ -314,6 +321,38 @@ test('offline CLI pairs all 120 observations by actual launch, retaining the exa
   fs.appendFileSync(files[3], '\n')
   assert.equal(execute('--validate=' + receiptFile).status, 1)
   assert.match(validatePairedNativeReceipt(receipt, directory).issues.join(';'), /evidence/)
+})
+
+test('paired Hermes endpoint deltas preserve one outlier and a missing pair independently of PSS', async t => {
+  const { directory, files } = await series(t)
+  function edit(index, change) {
+    const raw = JSON.parse(fs.readFileSync(files[index], 'utf8'))
+    change(raw)
+    fs.writeFileSync(files[index], JSON.stringify(raw))
+  }
+  edit(6, raw => { raw.overview.memoryAfter = { usedJSHeapSize: 288 * mib, totalJSHeapSize: 300 * mib } })
+  edit(9, raw => { raw.overview.memoryBefore.usedJSHeapSize = null })
+  edit(17, raw => { raw.stream.memoryAfter.usedJSHeapSize = 35 * mib })
+  const receipt = buildPairedNativeReceipt(directory)
+  const [cold, warm, usage, stream] = receipt.scenarios
+  assert.equal(cold.hermesHeapEndpoints, undefined)
+  assert.equal(warm.hermesHeapEndpoints, undefined)
+  assert.deepEqual(usage.hermesHeapEndpoints, { scope: heapScope, validPairs: 29, missingPairs: 1,
+    maxDelta: { sampleId: usage.sampleReferences[6].sampleId, beforeUsedBytes: 32 * mib, afterUsedBytes: 288 * mib,
+      deltaBytes: 256 * mib } })
+  assert.equal(stream.hermesHeapEndpoints.validPairs, 30)
+  assert.equal(stream.hermesHeapEndpoints.maxDelta.sampleId, stream.sampleReferences[17].sampleId)
+  assert.equal(stream.hermesHeapEndpoints.maxDelta.deltaBytes, 3 * mib)
+  assert.equal(usage.peakMemoryBytes, 30720)
+  const checked = validatePairedNativeReceipt(receipt, directory)
+  assert(checked.measurementAssociationVerified && !checked.nativeQualified)
+  assert.deepEqual(checked.metrics[2].hermesHeapEndpoints, usage.hermesHeapEndpoints)
+  for (const mutate of [value => { value.missingPairs = 0 }, value => { value.maxDelta.deltaBytes = 0 },
+    value => { value.maxDelta.sampleId = usage.sampleReferences[0].sampleId }]) {
+    const edited = structuredClone(receipt)
+    mutate(edited.scenarios[2].hermesHeapEndpoints)
+    assert.equal(validatePairedNativeReceipt(edited, directory).measurementAssociationVerified, false)
+  }
 })
 
 test('all launches must share a source, device, display and fixtures, without reused samples or overlapping uptime', async t => {

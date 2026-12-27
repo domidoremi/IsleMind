@@ -3,8 +3,7 @@ const assert = require('node:assert/strict')
 const { randomBytes } = require('node:crypto')
 const { assertQualificationStartupReady, qualificationProfile } = require('./native-availability-qualification')
 const { expectedHistory, verifyHistory, expectedUsage, verifyUsage } = require('./native-startup-measurement')
-const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
-const { summarize } = require('./provider-performance-baseline')
+const { androidPss, measureUiOperation, summarizeUiBatch } = require('./provider-native-performance-measurements')
 
 const historyScope = 'isolated-streaming-history-tail', benchScope = 'isolated-streaming-message-bubble'
 const streamProfile = { scenario: 'stream-refresh', fixture: 'island-text-v1', batches: 25, eventsPerBatch: 40,
@@ -80,8 +79,7 @@ function checkStreamObservation(receipt, { sampleId, startupReference, activityS
   const presentedActivityStart = presented.uptimeMs - presented.activityElapsedMs
   assert((activityStart === undefined || activityStart === presentedActivityStart) && presentedActivityStart <= observation.start.atMs
     && presented.uptimeMs - observation.start.atMs < 30000, 'Stream activity changed or sampler expired')
-  const sample = { ...observation, runId, sampleId }
-  return { sample, metrics: measureNativeInterval(sample), attempt }
+  return { ...measureUiOperation(receipt), attempt }
 }
 
 async function runStreamBatch(options, mode) {
@@ -102,7 +100,7 @@ async function runStreamBatch(options, mode) {
   const workload = streamWorkload(scope.history, scope.usage)
   const launch = app?.startupReference ?? { runId, processStartUptimeMs, pid }
   record({ stage: 'begin', ...scope, ...(app && { workload }) })
-  const metrics = []
+  const observations = []
   let previousEnd = app?.startupReference.uptimeMs ?? processStartUptimeMs, sequence = 0, activityStart = app?.activityStart
   let visibleIndex, displayedMessages
   for (let index = 0; index < scope.samples; index++) {
@@ -117,7 +115,7 @@ async function runStreamBatch(options, mode) {
         displayedMessages = receipt.displayedMessages
       }
       activityStart ??= receipt.presented.uptimeMs - receipt.presented.activityElapsedMs
-      metrics.push(result.metrics)
+      observations.push(result)
       previousEnd = result.sample.end.atMs
       sequence = result.attempt
     } catch (error) {
@@ -126,9 +124,7 @@ async function runStreamBatch(options, mode) {
     }
   }
   if (app) await app.inspect('after')
-  return { ...scope, ...(app && { workload, visibleIndex, displayedMessages }), latency: summarize(metrics.map(item => item.latencyMs)),
-    maxObservedMemoryBytes: Math.max(...metrics.map(item => item.maxObservedMemoryBytes)),
-    maxUnobservedGapMs: Math.max(...metrics.map(item => item.maxUnobservedGapMs)) }
+  return { ...scope, ...(app && { workload, visibleIndex, displayedMessages }), ...summarizeUiBatch(observations) }
 }
 
 function collectStreamBatch(options) { return runStreamBatch(options, 'bench') }

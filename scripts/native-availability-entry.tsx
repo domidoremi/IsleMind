@@ -33,6 +33,7 @@ let restartScheduleBoundary: { launch: ReturnType<typeof appStateEvent>; row: un
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message) }
 function save(file: File, value: unknown) { file.write(JSON.stringify(value)) }
+const operationHeapScope = 'Hermes heap at operation endpoints; does not observe in-operation peaks'
 function memory() {
   const info = (performance as any).memory
   return { usedJSHeapSize: info?.usedJSHeapSize ?? null, totalJSHeapSize: info?.totalJSHeapSize ?? null }
@@ -331,7 +332,7 @@ global.__stage9UsageCommitted = (detail: Input) => {
             : { fixtureVerification: 'all-record-ids-have-stage9-usage-prefix' }),
           lifecycleScope: 'uninterrupted-active-app',
           memoryBefore: sample.memoryBefore, memoryAfter: memory(),
-          memoryScope: 'Hermes heap at operation endpoints; does not observe in-operation peaks',
+          memoryScope: operationHeapScope,
           pricingState: detail.pricingState, hermes: Boolean(global.HermesInternal), dev: __DEV__ })
       } catch (error) { if (current()) sample.reject(error instanceof Error ? error : new Error(String(error))) }
     })()
@@ -503,15 +504,18 @@ async function collectStreamUi(input: Input, historyMode = false) {
     sampling = true
     const start = await observe<Input>(native.startUsageSampling(commandId))
     checkSamplingStart(start, commandId, 'stream', startup?.uptimeMs ?? processStartUptimeMs, startup?.pid)
+    const memoryBefore = memory()
     const { streamEvents, ...work } = await observe(fixture.play(render))
     list?.inspect()
     const { memorySamples, ...presented } = await observe<Input>(native.usagePresented(commandId))
+    const memoryAfter = memory()
     // A native snapshot does not stop the sampler. Do not keep reading PSS
     // during the subsequent, untimed SQLite and hydrated history checks.
     native.stopUsageSampling(commandId)
     sampling = false
     checkPresentationTiming(presented, processStartUptimeMs, 'stream')
     const receipt = { schema: 'islemind.native-stream-ui-observation.v1', nativeQualified: false,
+      memoryBefore, memoryAfter, memoryScope: operationHeapScope, hermes: Boolean(global.HermesInternal), dev: __DEV__,
       runId, processStartUptimeMs, sampleId, commandId, ...work, presented }
     if (!historyMode) return { ...receipt, scope: 'isolated-streaming-message-bubble',
       androidObservation: processObservation(start, presented, memorySamples, { streamEvents }) }

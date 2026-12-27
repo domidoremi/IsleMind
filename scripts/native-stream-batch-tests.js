@@ -80,7 +80,7 @@ test('a single stream observation is bound to the app history and the preceding 
   const context = { sampleId, startupReference, activityStart: 950, history: projection, usage, previousEnd: 1550, sequence: 0 }
   const original = structuredClone({ receipt, context })
   assert.deepEqual(validateStreamObservation(receipt, context), {
-    sample: { ...receipt.androidObservation, runId: status.runId, sampleId },
+    sample: { ...receipt.androidObservation, runId: status.runId, sampleId, hermesHeapEndpoints: null },
     metrics: { latencyMs: 500, maxObservedMemoryBytes: 2048, maxUnobservedGapMs: 500 }, attempt: 2,
   })
   assert.deepEqual({ receipt, context }, original)
@@ -100,6 +100,9 @@ test('collects a serial app-mode history and Usage stream batch', async () => {
   assert.equal(result.nativeQualified, false)
   assert.equal(result.scope, 'isolated-streaming-history-tail')
   assert.equal(result.visibleIndex, 19)
+  assert.equal(result.hermesHeapEndpoints.validPairs, 0)
+  assert.equal(result.hermesHeapEndpoints.missingPairs, 30)
+  assert.equal(result.hermesHeapEndpoints.maxDelta, null)
   assert.equal(result.displayedMessages, 20)
   assert.deepEqual(result.history, projection)
   assert.deepEqual(result.usage, usage)

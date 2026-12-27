@@ -75,6 +75,49 @@ function measureNativeInterval(sample, sampler = sample) {
     maxObservedMemoryBytes, maxUnobservedGapMs: Math.max(maxUnobservedGapMs, sample.end.atMs - lastAtMs) }
 }
 
+const heapScope = 'Hermes heap at operation endpoints; does not observe in-operation peaks'
+
+// Old stream receipts have no heap readings. Hermes can also return null;
+// neither absence nor an incomplete pair is a zero-byte observation.
+function readHeapEndpoints({ memoryBefore, memoryAfter, memoryScope, hermes, dev, sampleId }) {
+  if (memoryBefore == null && memoryAfter == null) return null
+  assert(memoryScope === heapScope && hermes === true && dev === false, sampleId + ': unexpected Hermes heap scope')
+  function used(point) {
+    if (point == null) return null
+    const { usedJSHeapSize, totalJSHeapSize } = point
+    assert([usedJSHeapSize, totalJSHeapSize].every(value => value === null || (Number.isSafeInteger(value) && value > 0)),
+      sampleId + ': invalid Hermes heap endpoint')
+    return usedJSHeapSize
+  }
+  const beforeUsedBytes = used(memoryBefore), afterUsedBytes = used(memoryAfter)
+  return beforeUsedBytes === null || afterUsedBytes === null ? null : { beforeUsedBytes, afterUsedBytes }
+}
+
+function measureUiOperation(receipt) {
+  const { androidObservation, sampleId, runId } = receipt
+  const sample = { ...androidObservation, runId, sampleId, hermesHeapEndpoints: readHeapEndpoints(receipt) }
+  return { sample, metrics: measureNativeInterval(sample) }
+}
+
+function summarizeHeapEndpoints(samples) {
+  let validPairs = 0, maxDelta = null
+  for (const { sampleId, hermesHeapEndpoints: pair } of samples) {
+    if (!pair) continue
+    validPairs++
+    const deltaBytes = pair.afterUsedBytes - pair.beforeUsedBytes
+    if (!maxDelta || deltaBytes > maxDelta.deltaBytes) maxDelta = { sampleId, ...pair, deltaBytes }
+  }
+  return { scope: heapScope, validPairs, missingPairs: samples.length - validPairs, maxDelta }
+}
+
+function summarizeUiBatch(observations) {
+  const metrics = observations.map(value => value.metrics)
+  return { latency: summarize(metrics.map(value => value.latencyMs)),
+    maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
+    maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)),
+    hermesHeapEndpoints: summarizeHeapEndpoints(observations.map(value => value.sample)) }
+}
+
 function validateSample(sample, conditions) {
   const metrics = measureNativeInterval(sample, conditions)
   for (const field of workloadFields) {
@@ -198,4 +241,5 @@ if (require.main === module) {
 }
 
 module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, androidPss, boundaries, measureNativeInterval, summarizeNativeMeasurements,
+  measureUiOperation, summarizeUiBatch, summarizeHeapEndpoints,
   buildNativeMeasurementReceipt, validateNativeMeasurements, main }

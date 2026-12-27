@@ -354,7 +354,8 @@ test('one retained Usage observation can be checked offline against the precedin
     activityStart: 75, previousEnd: 81, sequence: 0 }
   const original = structuredClone({ receipt, context })
   assert.deepEqual(validateUsageObservation(receipt, context), {
-    sample: { ...receipt.androidObservation, runId: options.status.runId, sampleId },
+    sample: { ...receipt.androidObservation, runId: options.status.runId, sampleId,
+      hermesHeapEndpoints: { beforeUsedBytes: 1024, afterUsedBytes: 1024 } },
     metrics: { latencyMs: 6, maxObservedMemoryBytes: 1024, maxUnobservedGapMs: 4 }, attempt: 1,
   })
   assert.deepEqual({ receipt, context }, original)
@@ -431,6 +432,21 @@ test('Usage batch drives the isolated entry 30 times, retains raw samples and re
   assert.deepEqual(structuredClone(store.current), original)
 })
 
+test('Usage reports a signed endpoint change and never turns unavailable heap data into zero', async () => {
+  const { options, events } = await batchFixture()
+  let count = 0
+  const result = await collectUsageBatch({ ...options, async command(name, args) {
+    const receipt = await options.command(name, args)
+    if (name === 'usage-ui-observe') {
+      count++
+      receipt.memoryAfter.usedJSHeapSize = count === 2 ? 900 : count === 3 ? null : 800
+    }
+    return receipt
+  } })
+  assert.deepEqual(result.hermesHeapEndpoints, { scope: events[2].receipt.memoryScope, validPairs: 29, missingPairs: 1,
+    maxDelta: { sampleId: events[3].receipt.sampleId, beforeUsedBytes: 1024, afterUsedBytes: 900, deltaBytes: -124 } })
+})
+
 test('Usage batch rejects a stale launch, non-offline package or invalid workload before sending any command', async () => {
   const { options, commands, events } = await batchFixture()
   for (const overrides of [{ startup: { ...options.startup, id: 'retired' } },
@@ -475,6 +491,7 @@ for (const [reason, mutate] of [
   }],
   ['overlapping intervals', result => { result.androidObservation.start.atMs = 81 }],
   ['missing memory', result => { result.androidObservation.memorySamples = [] }],
+  ['invalid Hermes heap', result => { result.memoryAfter.usedJSHeapSize = '1024' }],
   ['changed sampler', result => { result.androidObservation.memorySampleIntervalMs++ }],
 ]) {
   test('Usage batch retains prior observations, rejects ' + reason + ' and cleans up without replacement samples', async () => {

@@ -241,8 +241,10 @@ test('the host consumes 30 consecutive app receipts from the same mounted histor
     async command(name, args) {
       if (name !== 'stream-history-observe') return JSON.parse(JSON.stringify(await h.context.command(name, args)))
       await h.begin(undefined, args)
+      h.context.performance.memory = { usedJSHeapSize: 1024, totalJSHeapSize: 4096 }
       await h.commit()
       await h.play()
+      h.context.performance.memory.usedJSHeapSize += h.starts.length
       const receipt = await h.finish()
       h.restored()
       return receipt
@@ -250,6 +252,9 @@ test('the host consumes 30 consecutive app receipts from the same mounted histor
   })
   assert.equal(summary.latency.count, 30)
   assert.equal(summary.visibleIndex, 999)
+  assert.equal(summary.hermesHeapEndpoints.validPairs, 30)
+  assert.deepEqual(summary.hermesHeapEndpoints.maxDelta, { sampleId: events.at(-3).receipt.sampleId,
+    beforeUsedBytes: 1024, afterUsedBytes: 1054, deltaBytes: 30 })
   assert.equal(summary.nativeQualified, false)
   assert.equal(h.reads.length, 62)
   assert.equal(events.length, 35)
@@ -536,6 +541,8 @@ test('30 serial host samples retain raw receipts and summarize the single-bubble
   assert.equal(result.nativeQualified, false)
   assert.equal(result.latency.count, 30)
   assert.equal(result.latency.p95Ms, 600)
+  assert.equal(result.hermesHeapEndpoints.missingPairs, 30)
+  assert.equal(result.hermesHeapEndpoints.maxDelta, null)
   assert.equal(result.maxObservedMemoryBytes, 2048)
   assert.equal(result.maxUnobservedGapMs, 500)
 })

@@ -3,8 +3,7 @@ const assert = require('node:assert/strict')
 const { randomBytes } = require('node:crypto')
 const { assertQualificationStartupReady, qualificationProfile } = require('./native-availability-qualification')
 const { expectedHistory, verifyHistory, expectedUsage, verifyUsage } = require('./native-startup-measurement')
-const { androidPss, measureNativeInterval } = require('./provider-native-performance-measurements')
-const { summarize } = require('./provider-performance-baseline')
+const { androidPss, measureUiOperation, summarizeUiBatch } = require('./provider-native-performance-measurements')
 
 function checkFixture(receipt, fixture, state) {
   assert(receipt?.schema === 'islemind.native-usage-fixture.v1' && receipt.nativeQualified === false
@@ -58,8 +57,7 @@ function checkUsageObservation(receipt, { sampleId, startupReference, activitySt
     && presented.uptimeMs - observation.start.atMs < 30000, 'Usage Activity changed or sampler expired')
   const { memorySampler, memorySampleIntervalMs } = observation
   assert.deepEqual({ memorySampler, memorySampleIntervalMs }, androidPss, 'Unexpected Usage PSS sampler')
-  const sample = { ...observation, runId, sampleId }
-  return { sample, metrics: measureNativeInterval(sample), attempt }
+  return { ...measureUiOperation(receipt), attempt }
 }
 
 async function collectUsageBatch({ status, startup, expectedRecords, command, record, shell, history, usage }) {
@@ -85,7 +83,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   const activityStart = uptimeMs - activityElapsedMs
   const batchId = randomBytes(16).toString('hex')
   const fixture = retained?.input ?? { fixtureId: batchId, expectedRecords }
-  const samples = 30, metrics = [], errors = []
+  const samples = 30, observations = [], errors = []
   const scope = { schema: 'islemind.native-usage-batch.v1', nativeQualified: false, scenario: 'usage-load',
     samples, fixture, startupReference, ...(expected && { history: expected.input }),
     ...(retained && { retainedSeededAt: retained.seededAt }) }
@@ -108,7 +106,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
       record({ stage, receipt })
       const result = checkUsageObservation(receipt, { sampleId, startupReference, activityStart, history: expected?.projection,
         usage: snapshot, previousEnd, sequence })
-      metrics.push(result.metrics)
+      observations.push(result)
       previousEnd = result.sample.end.atMs
       sequence = result.attempt
     }
@@ -135,9 +133,7 @@ async function collectUsageBatch({ status, startup, expectedRecords, command, re
   }
   if (errors.length === 1) throw errors[0]
   if (errors.length) throw new AggregateError(errors, 'Usage collection or cleanup failed: ' + errors.map(String).join('; '))
-  return { ...scope, ...androidPss, latency: summarize(metrics.map(value => value.latencyMs)),
-    maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
-    maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)) }
+  return { ...scope, ...androidPss, ...summarizeUiBatch(observations) }
 }
 
 module.exports = { collectUsageBatch, validateUsageObservation }
