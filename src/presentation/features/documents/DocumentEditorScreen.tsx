@@ -30,6 +30,7 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const { draft, saved, loading, error, recoveryError, recoveryPreview, savedPreview, viewSaved, createBlank, busy, operation, preview } = editor
   const readOnly = recoveryPreview ?? savedPreview
   const visibleError = recoveryError === 'recoverySaveFailed' && !editor.dirty ? 'recoveryClearFailed' : recoveryError ?? error
+  const showActionError = !!viewSaved || (!!draft && recoveryError === 'recoveryConflict' && error === 'saveFailed')
   const saving = operation === 'save' || operation === 'saveCopy'
   const saveCopyDisabled = busy || !draft?.title.trim()
   const contextWide = layout.wide && editor.view.panel !== null
@@ -79,7 +80,7 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
         {loading ? <Text style={{ color: colors.textSecondary }}>{t('common.loading')}</Text> : null}
         {visibleError ? <WorkspaceSurface role="support" testID="document-editor-error" style={{ gap: 12 }}>
           <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${visibleError}`)}</Text>
-          {viewSaved && error ? <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${error}`)}</Text> : null}
+          {showActionError && error ? <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${error}`)}</Text> : null}
           {createBlank ? <Text selectable accessibilityRole={error ? 'alert' : undefined} style={[typography.body, { color: colors.text }]}>
             {t(error ? 'documents.createBlankFailed' : 'documents.createBlankHint')}
           </Text> : null}
