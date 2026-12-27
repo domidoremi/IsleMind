@@ -135,6 +135,21 @@ test('PID reuse cannot mask a second cold start in the original launch', () => {
   assert.throws(() => prepare(raw), /cold start/i)
 })
 
+for (const scenario of ['warm-start', 'usage-load', 'stream-refresh']) {
+  test('a ' + scenario + ' window cannot return to the previous launch after Android PID reuse', () => {
+    const raw = fixture(), [first, replacement] = raw.samples
+    const later = raw.samples.filter(sample => sample.scenario === scenario)[2]
+    replacement.pidAfter = later.pidBefore = later.pidAfter = first.pidAfter
+    later.start.clock = later.end.clock = 'android-uptime'
+    for (const point of later.memorySamples) point.clock = later.start.clock
+    raw.samples.reverse()
+    later.runId = replacement.runId
+    assert.equal(prepare(raw).receipt.scenarios.find(value => value.id === scenario).count, 30)
+    later.runId = first.runId
+    assert.throws(() => prepare(raw), /PID reuse/i)
+  })
+}
+
 test('different PIDs, later windows of a reused PID and independent Hermes clocks remain distinct', () => {
   const raw = fixture(), [cold, second, third] = raw.samples
   raw.samples[1] = { ...structuredClone(cold), pidAfter: second.pidAfter, sampleId: second.sampleId, runId: second.runId }

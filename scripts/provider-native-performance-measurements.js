@@ -168,6 +168,8 @@ function checkLaunchWindows(samples) {
       launches.add(previous.runId)
       assert(current.scenario !== 'cold-start' || !launches.has(current.runId),
         'Only the first observation of a launch can be a cold start')
+      assert(current.runId === previous.runId || !launches.has(current.runId),
+        current.sampleId + ': a previous launch cannot resume after Android PID reuse')
       assert(current.start.atMs >= previous.end.atMs && current.end.atMs > previous.start.atMs,
         current.sampleId + ': overlapping or repeated ' + kind + ' window')
     }
