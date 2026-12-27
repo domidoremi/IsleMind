@@ -212,6 +212,7 @@ function assertQualificationLifecycleRead(startup, value) {
 }
 
 const lifecycleConversationId = 'local-qualification-conversation'
+const lifecycleText = runId => runId + '\n' + 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8)
 
 function assertQualificationLifecycleSeed(runId, seed) {
   assert(typeof runId === 'string' && runId.trim() && runId !== 'manual', 'Missing qualification launch ID')
@@ -220,7 +221,7 @@ function assertQualificationLifecycleSeed(runId, seed) {
     previousFragments: [{ id: 'fragment', sourceId: 'source', sourceHash: 'qualification-hash-' + runId }],
   }, 'Missing or stale continuation for this launch')
   // Compute the expected payload here, independently of the device's write acknowledgement.
-  const text = runId + '\n' + 'Durable output 繁體 日本語 😀 e\u0301\n'.repeat(8)
+  const text = lifecycleText(runId)
   const { conversation, document } = seed
   assert(conversation?.id === lifecycleConversationId && Array.isArray(conversation.messages)
     && conversation.messages.length === 1, 'Missing qualification conversation')
@@ -316,18 +317,96 @@ function assertQualificationBackgroundSchedule(startup, armed, hidden, value) {
   assertScheduleResult(armed.plan, value.backgroundSchedule)
 }
 
-function assertQualificationRestartSchedule(runId, armed, value, previousResult) {
-  const dueAt = assertSchedulePlan(runId, armed, 'restart')
-  const launch = value.lifecycle?.[0]
-  assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
-    'Restart did not begin after the schedule was due')
+function assertRestartReconciliation(value) {
   // AppState can be unset at launch. A later foreground return could retry a
   // failed startup or wake the scheduler, masking a missed restart catch-up.
   const firstActive = value.lifecycle.findIndex(event => event.state === 'active')
   assert(firstActive >= 0 && value.lifecycle.slice(firstActive).every(event => event.state === 'active'),
     'Restart reconciliation requires an uninterrupted foreground after first activation')
-  assert.deepEqual(value.restartScheduleObservation, { runId: launch.runId, phase: 'idle' },
+  assert.deepEqual(value.restartScheduleObservation, { runId: value.lifecycle[0].runId, phase: 'idle' },
     'Expected this launch to finish root scheduler reconciliation without another deadline')
+}
+
+function assertAdmittedSchedule(launchId, snapshot) {
+  assert(snapshot?.run && snapshot.latest?.claim && Array.isArray(snapshot.journal), 'Missing scheduled admission receipt')
+  const { requestedAt, plan, latest, claimCount, run, journal } = snapshot
+  const prefix = 'local-qualification-admitted-', id = prefix + 'plan-' + launchId
+  const dueAt = requestedAt + 1000, occurrenceId = `schedule:v1:${id}:1:${dueAt}`, runId = 'scheduled-run-' + launchId
+  assert(Number.isSafeInteger(requestedAt) && requestedAt > 0 && Number.isSafeInteger(run.createdAt) && run.createdAt >= dueAt,
+    'Expected a due Agent schedule')
+  assert.deepEqual(plan, { id, agentId: prefix + 'agent-' + launchId, conversationId: prefix + 'absent-chat-' + launchId,
+    agentRevision: 1, text: 'Offline schedule qualification', firstDueAt: dueAt, nextDueAt: null, enabled: true,
+    revision: 1, repeat: 'once', timeZone: 'UTC', analysisOnly: true })
+  assert.equal(claimCount, 1)
+  const { state, revision } = latest.claim
+  assert(['accepted', 'running'].includes(state) && Number.isSafeInteger(revision) && revision > 0)
+  assert.deepEqual(latest, { claim: { id: 'schedule-claim-' + launchId, planId: id, occurrenceId, runId, revision, state },
+    occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: null })
+  assert(run.id === runId && run.rootRunId === runId && !run.parentRunId && run.status === 'running'
+    && run.agentDefinition?.id === plan.agentId && run.agentDefinition.revision === plan.agentRevision
+    && run.conversationId === plan.conversationId && run.contextSnapshotId === 'context-' + launchId
+    && run.lifecycleCheckpoint?.phase === 'provider' && run.lifecycleCheckpoint.recovery === 'resumable'
+    && run.cancellationRequestedAt === undefined, 'Missing the admitted Agent checkpoint')
+  assert.equal(run.checkpoint?.outputText, lifecycleText(launchId))
+  assert.equal(run.checkpoint.streamEventCount, 1)
+  assert.deepEqual(journal.map(entry => entry.type), ['run.created', 'run.started', 'run.checkpointed', 'stream.event'])
+  assert(run.journalSequence === journal.length && journal.every((entry, i) => entry.runId === runId && entry.sequence === i + 1))
+  assert.equal(journal.at(-1).data?.text, run.checkpoint.outputText)
+}
+
+function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
+  assert.notEqual(value.lifecycle[0].runId, launchId)
+  assertRestartReconciliation(value)
+  const { plan, latest, claimCount, run, journal } = value.admittedSchedule
+  assert.equal(claimCount, 1)
+  assert.deepEqual(plan, before.plan)
+  const revision = latest.claim.revision
+  assert(Number.isSafeInteger(revision) && revision > (previous ?? before).latest.claim.revision)
+  assert.deepEqual(latest, { ...before.latest, claim: { ...before.latest.claim, revision, state: 'paused' } })
+  const pause = journal.at(-1)
+  assert.deepEqual(journal.slice(0, -1), before.journal, 'Restart changed the scheduled Agent journal')
+  assert(pause.type === 'run.paused' && pause.data?.reason === 'process_restart'
+    && pause.runId === before.run.id && pause.sequence === journal.length, 'Expected a single process restart pause')
+  assert.deepEqual(run, { ...before.run, status: 'paused', journalSequence: pause.sequence,
+    lifecycleCheckpoint: { ...before.run.lifecycleCheckpoint, waitingReason: 'process_restart' } })
+  if (previous) assert.deepEqual(journal, previous.journal, 'Restart rewrote a paused run')
+}
+
+async function collectAdmittedScheduleRecovery(bench, { readPids, record, command, launchApp }) {
+  const pids = readPids()
+  assert(pids.length === 1 && bench.package === 'com.islemind.stage9' && bench.mode === 'bench'
+    && Number.isSafeInteger(bench.processStartUptimeMs) && bench.processStartUptimeMs >= 0, 'Missing offline bench process')
+  const input = { admittedScheduleLaunchId: bench.runId }
+  record('admission-process', { ...input, pid: pids[0], processStartUptimeMs: bench.processStartUptimeMs })
+  const admitted = record('admitted-schedule', await command('lifecycle-admit-schedule'))
+  assertAdmittedSchedule(bench.runId, admitted)
+  assert.deepEqual(readPids(), pids, 'Bench process changed during admission')
+  const inspect = async (name, launch, previous) => {
+    const snapshot = await command('lifecycle-inspect', input)
+    const value = record(name, { ...snapshot, observedPids: readPids() })
+    assertQualificationLifecycleRead(launch, value)
+    assertAdmittedScheduleRecovery(bench.runId, admitted, value, previous)
+    return value.admittedSchedule
+  }
+  // No edits or foreground returns between reads: only bootstrap can reconcile
+  // the claim. Close this probe before starting unrelated lifecycle fixtures.
+  const first = await launchApp('admitted-schedule-launch')
+  assert(String(first.pid) !== pids[0] && first.uptimeMs - first.processElapsedMs > bench.processStartUptimeMs,
+    'Expected a new process after bench admission')
+  const paused = await inspect('recovered-admission', first)
+  const startup = await launchApp('full-app-launch', first)
+  await inspect('repeat-admission', startup, paused)
+  assert.deepEqual(record('cancel-admitted-schedule', await command('lifecycle-cancel-admitted-schedule', input)),
+    { runId: admitted.run.id, state: 'cancelled' })
+  return startup
+}
+
+function assertQualificationRestartSchedule(runId, armed, value, previousResult) {
+  const dueAt = assertSchedulePlan(runId, armed, 'restart')
+  const launch = value.lifecycle?.[0]
+  assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
+    'Restart did not begin after the schedule was due')
+  assertRestartReconciliation(value)
   if (previousResult) {
     assert.deepEqual(value.restartSchedule, previousResult, 'Restart replaced the overdue schedule result')
   } else {
@@ -564,6 +643,7 @@ module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qual
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
+  assertAdmittedSchedule, assertAdmittedScheduleRecovery, collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,

@@ -1,7 +1,7 @@
 /** Qualification-only commands. Never imported by the application entry. */
 import { AppState, NativeModules } from 'react-native'
-import { asAssistantRunId, asContextSnapshotId, systemClock } from '../src/core'
-import { createAssistantRuntime, createSqliteAssistantRunPersistence } from '../src/modules/assistant-runtime'
+import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, systemClock } from '../src/core'
+import { createAgentDefinition, createAssistantRuntime, createSqliteAssistantRunPersistence } from '../src/modules/assistant-runtime'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabase } from '../src/platform/storage'
 import { conversationPersistence } from '../src/bootstrap/conversationPersistence'
 import { documentLibrary } from '../src/bootstrap/documentLibrary'
@@ -29,13 +29,14 @@ function assertIsolated() {
     throw new Error('Lifecycle evidence requires the isolated qualification identity')
   }
 }
-type ScheduleScenario = 'foreground' | 'background' | 'restart'
+type ScheduleScenario = 'foreground' | 'background' | 'restart' | 'admitted'
 function scheduleIdentity(runId: unknown, scenario: ScheduleScenario) {
   if (typeof runId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(runId)) {
     throw new Error('A unique schedule qualification launch ID is required')
   }
   const scope = scenario === 'foreground' ? prefix : prefix + scenario + '-'
-  return { id: scope + 'plan-' + runId, agentId: scope + 'missing-' + runId, conversationId: scope + 'absent-chat-' + runId }
+  return { id: scope + 'plan-' + runId, agentId: scope + (scenario === 'admitted' ? 'agent-' : 'missing-') + runId,
+    conversationId: scope + 'absent-chat-' + runId }
 }
 function scheduleScope(mode: 'bench' | 'app', scenario: ScheduleScenario = 'foreground') {
   const stage = NativeModules.Stage9
@@ -133,21 +134,23 @@ function waitForSchedule(owner: AgentTaskScheduling, id: string) {
     void inspect()
   })
 }
+async function waitForScheduler(owner: AgentTaskScheduling, ready = () => true) {
+  const deadline = performance.now() + 15000
+  do {
+    if (owner.hasFailedReset() || owner.observationRecovery.needed()) throw new Error('Root scheduler failed')
+    const phase = owner.getSettledForegroundPhase()
+    if (ready() && phase) return phase
+    await new Promise<void>(resolve => setTimeout(resolve, 50))
+  } while (performance.now() < deadline)
+  throw new Error('Root scheduler did not settle')
+}
 async function waitForRestartObservation(launchId: unknown) {
   scheduleScope('app')
   const runId = NativeModules.Stage9.runId
   if (launchId === runId) throw new Error('A new application launch is required')
-  const owner = scheduleOwner()
   // Old terminal rows remain readable before (or without) a successful startup.
   // Observe the current root in memory only; never start, refresh or retry it.
-  const deadline = performance.now() + 15000
-  do {
-    if (owner.hasFailedReset() || owner.observationRecovery.needed()) throw new Error('Root scheduler failed after restart')
-    const phase = owner.getSettledForegroundPhase()
-    if (phase) return { runId, phase }
-    await new Promise<void>(resolve => setTimeout(resolve, 50))
-  } while (performance.now() < deadline)
-  throw new Error('Root scheduler did not settle after restart')
+  return { runId, phase: await waitForScheduler(scheduleOwner()) }
 }
 async function inspectSchedule(launchId: unknown, scenario: ScheduleScenario) {
   scheduleScope('app')
@@ -165,9 +168,93 @@ function runtime() {
   return createAssistantRuntime({ clock: systemClock, ids: { next: kind => `${prefix}${kind}-${Date.now()}` }, persistence: runs,
     providerGateway: { describe: () => undefined, async *stream() { throw new Error('Qualification must never call a provider') } } })
 }
+
+async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown) {
+  const { id, agentId, conversationId } = scheduleIdentity(launchId, 'admitted')
+  const [latest] = await owner.listLatestOccurrences({ planIds: [id] })
+  const runId = asAssistantRunId(`scheduled-run-${launchId}`)
+  if (latest?.claim.runId !== runId || latest.observationPending) throw new Error('Missing settled qualification claim')
+  const run = await runs.get(runId)
+  if (run?.agentDefinition?.id !== agentId || run.conversationId !== conversationId || run.parentRunId) {
+    throw new Error('Missing scheduled qualification Agent')
+  }
+  return { plan: await owner.plans.get(id), latest, claimCount: await claimCount(id), run, journal: await runs.list(runId) }
+}
+
+// Only the offline bench has no mounted application scheduler. Exercise its
+// real timer, claim store and Harness with synthetic preparation and one delta.
+// The next app process must recover these rows without any help from the bench.
+async function admitSchedule() {
+  const identity = scheduleScope('bench', 'admitted'), { runId: launchId, text } = launchPayload()
+  await schedulePreflight()
+  const { createAgentTaskScheduling } = require('../src/bootstrap/agentTaskScheduling') as typeof import('../src/bootstrap/agentTaskScheduling')
+  const ids = { next: (kind: string) => `${kind}-${launchId}` }
+  const agentDefinition = createAgentDefinition({ id: identity.agentId, name: 'Offline recovery',
+    providerId: compact.providerId, modelId: compact.model })
+  const instance = createAssistantRuntime({ persistence: runs, clock: systemClock, ids,
+    providerGateway: { describe: () => undefined, async *stream() {
+      yield { type: 'text-delta', text }
+      await new Promise<never>(() => { /* the host stops this isolated process */ })
+    } } })
+  let checkpointed = false, failure: unknown
+  const owner = createAgentTaskScheduling({ provider: database, clock: systemClock, ids, onError: error => { failure = error },
+    tasks: { subscribe: instance.subscribe, get: id => instance.getRun(asAssistantRunId(id)),
+      async start(input, scheduled) {
+        if (!scheduled?.analysisOnly || scheduled.agentRevision !== agentDefinition.revision || input.background
+          || input.conversationId !== identity.conversationId || input.agentId !== identity.agentId
+          || scheduled.runId !== ids.next('scheduled-run')) throw new Error('Unexpected scheduled work')
+        await scheduled.assertCurrent()
+        scheduleScope('bench', 'admitted')
+        scheduled.onAdmissionStarted?.()
+        const result = await instance.start({ runId: scheduled.runId, agentDefinition,
+          request: { schema: CHAT_REQUEST_SCHEMA, providerId: compact.providerId, model: compact.model,
+            conversationId: identity.conversationId, messages: [{ id: 'fixture', role: 'user', text: input.text }], generationParameterSources: {} },
+          context: { schema: 'islemind.context-snapshot.v1', id: asContextSnapshotId(ids.next('context')), createdAt: Date.now(),
+            conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+          onPersisted: ({ journalEntry }) => { if (journalEntry.type === 'stream.event') checkpointed = true },
+        })
+        if (!result.ok) throw new Error(result.error.message)
+        return result.value
+      } },
+  })
+  const subscription = AppState.addEventListener('change', state => {
+    if (state !== 'active') { failure = new Error('Interrupted schedule preparation'); owner.stop() }
+  })
+  try {
+    scheduleScope('bench')
+    const requestedAt = Date.now()
+    await owner.create({ ...identity, agentRevision: 1, text: 'Offline schedule qualification', firstDueAt: requestedAt + 1000,
+      repeat: 'once', timeZone: 'UTC', analysisOnly: true })
+    if (failure) throw failure
+    await owner.start(true)
+    await waitForScheduler(owner, () => { if (failure) throw failure; return checkpointed })
+    const snapshot = await admittedSnapshot(owner, launchId)
+    if (failure) throw failure
+    // Retain the synthetic stream until process death, not for manual cancellation.
+    pending.set(snapshot.run.id, instance)
+    return { requestedAt, ...snapshot }
+  } finally { subscription.remove(); owner.stop() }
+}
+
+async function cancelAdmittedSchedule(launchId: unknown) {
+  await waitForRestartObservation(launchId)
+  const owner = scheduleOwner(), { run, latest, claimCount } = await admittedSnapshot(owner, launchId)
+  if (claimCount !== 1 || latest.claim.state !== 'paused' || run.status !== 'paused'
+    || run.lifecycleCheckpoint?.waitingReason !== 'process_restart') throw new Error('Expected the paused qualification run')
+  const { agentTaskRuntime } = require('../src/bootstrap/agentTaskRuntime') as typeof import('../src/bootstrap/agentTaskRuntime')
+  scheduleScope('app')
+  const result = await agentTaskRuntime.cancel(run.id)
+  if (!result.ok) throw new Error(result.error.message)
+  await waitForScheduler(owner)
+  const saved = await admittedSnapshot(owner, launchId)
+  if (saved.run.status !== 'cancelled' || saved.latest.claim.state !== 'cancelled') throw new Error('Schedule cancellation not acknowledged')
+  return { runId: saved.run.id, state: saved.latest.claim.state }
+}
 export async function nativeLifecycleEvidence(name: string, input: Record<string, any>) {
   assertIsolated()
   if (name === 'lifecycle-schedule-preflight') return schedulePreflight()
+  if (name === 'lifecycle-admit-schedule') return admitSchedule()
+  if (name === 'lifecycle-cancel-admitted-schedule') return cancelAdmittedSchedule(input.admittedScheduleLaunchId)
   if (name === 'lifecycle-schedule') return createSchedule('foreground')
   if (name === 'lifecycle-schedule-before-stop') return createSchedule('restart')
   if (name === 'lifecycle-seed') {
@@ -211,6 +298,7 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
     return runs.get(asAssistantRunId(input.id))
   }
   if (name === 'lifecycle-cancel-run') {
+    if (typeof input.id !== 'string' || !input.id.startsWith(prefix)) throw new Error('A qualification run ID is required')
     const instance = pending.get(input.id)
     if (!instance) throw new Error('No owned qualification run')
     const id = asAssistantRunId(input.id)
@@ -224,7 +312,9 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   }
   if (name === 'lifecycle-inspect') {
     const db = await database.get()
-    return { restartScheduleObservation: input.restartScheduleLaunchId === undefined ? undefined : await waitForRestartObservation(input.restartScheduleLaunchId),
+    const previousLaunch = input.restartScheduleLaunchId ?? input.admittedScheduleLaunchId
+    return { restartScheduleObservation: previousLaunch === undefined ? undefined : await waitForRestartObservation(previousLaunch),
+      admittedSchedule: input.admittedScheduleLaunchId === undefined ? undefined : await admittedSnapshot(scheduleOwner(), input.admittedScheduleLaunchId),
       schedule: input.scheduleLaunchId === undefined ? undefined : await inspectSchedule(input.scheduleLaunchId, 'foreground'),
       backgroundSchedule: input.backgroundScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.backgroundScheduleLaunchId, 'background'),
       restartSchedule: input.restartScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.restartScheduleLaunchId, 'restart'),

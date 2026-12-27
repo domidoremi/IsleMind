@@ -10,6 +10,7 @@ const { createProviderRemoteCompactLifecycle } = require('../src/modules/provide
 const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
 const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
   assertQualificationLifecycleSchedule, waitForStoppedSchedule, assertQualificationRestartSchedule,
+  assertAdmittedSchedule, assertAdmittedScheduleRecovery, collectAdmittedScheduleRecovery,
   waitForBackgroundSchedule, assertQualificationBackgroundSchedule } = require('./native-availability-qualification')
 
 // Reopen a disposable SQLite file for the run, chat and document stores.
@@ -462,6 +463,99 @@ describe('isolated once schedule across lifecycle reads', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 })
+
+test('a scheduled synthetic Agent survives process loss at a real Harness checkpoint without replay', async () => {
+  const stage = NativeModules.Stage9, original = { ...stage }, state = AppState.currentState
+  const originalOwner = scheduling.agentTaskScheduling
+  const tasks = require('../src/bootstrap/agentTaskRuntime').agentTaskRuntime
+  const start = jest.fn(async () => { throw new Error('Unexpected automatic replay') })
+  const admittedScheduleLaunchId = randomUUID()
+  let owner
+  try {
+    Object.assign(stage, { mode: 'bench', runId: admittedScheduleLaunchId })
+    AppState.currentState = 'background'
+    await expect(command('lifecycle-admit-schedule', {})).rejects.toThrow(/foreground/)
+    AppState.currentState = 'active'
+    stage.packageName = 'com.islemind.stage9.network'
+    await expect(command('lifecycle-admit-schedule', {})).rejects.toThrow(/offline/)
+    stage.packageName = original.packageName
+    const bench = { ...stage, package: stage.packageName, processStartUptimeMs: 100 }
+    const events = {}
+    let pid = 42
+    const startup = await collectAdmittedScheduleRecovery(bench, {
+      readPids: () => [String(pid)],
+      record(name, value) { events[name] = value; return value },
+      command: async (name, args = {}) => {
+        const snapshot = copy(await command(name, args))
+        if (name === 'lifecycle-admit-schedule') {
+          await expect(command('lifecycle-cancel-run', { id: snapshot.run.id })).rejects.toThrow(/qualification run ID/)
+          await expect(command('lifecycle-admit-schedule', {})).rejects.toThrow(/pending/)
+        }
+        if (name === 'lifecycle-inspect') {
+          snapshot.lifecycle = [{ runId: stage.runId, at: Date.now(), processStartUptimeMs: pid * 100, state: 'active' }]
+          await expect(command('lifecycle-cancel-admitted-schedule', { admittedScheduleLaunchId: randomUUID() })).rejects.toThrow()
+          expect(tasks.cancel).not.toHaveBeenCalled()
+        }
+        return snapshot
+      },
+      async launchApp(name, previous) {
+        expect(previous?.pid).toBe(pid === 42 ? undefined : pid)
+        owner?.stop()
+        native.close()
+        native.open()
+        Object.assign(stage, { runId: randomUUID(), mode: 'app' })
+        const ids = { next: kind => kind + '-' + randomUUID() }
+        const instance = createAssistantRuntime({ persistence: createSqliteAssistantRunPersistence(provider), clock: { now: Date.now },
+          ids, providerGateway: { describe: () => undefined, async *stream() { throw new Error('Unexpected provider') } } })
+        tasks.cancel = jest.fn(instance.cancel)
+        owner = scheduling.agentTaskScheduling = scheduling.createAgentTaskScheduling({ provider,
+          tasks: { start, get: instance.getRun, subscribe: instance.subscribe }, clock: { now: Date.now },
+          ids, onError: error => { throw error } })
+        await expect(instance.recoverInterruptedRuns()).resolves.toMatchObject({ ok: true,
+          value: previous ? [] : [{ id: events['admitted-schedule'].run.id, status: 'paused' }] })
+        await owner.start(true)
+        pid++
+        return { runId: stage.runId, pid, uptimeMs: pid * 100 + 50, processElapsedMs: 50 }
+      },
+    })
+    expect(startup.pid).toBe(44)
+    const before = events['admitted-schedule']
+    expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, undefined)).toThrow(/receipt/)
+    for (const change of [v => { v.claimCount++ }, v => { v.latest.observationPending = true },
+      v => { v.run.agentDefinition.id = 'other' }, v => { v.plan.nextDueAt = v.plan.firstDueAt },
+      v => { v.run.checkpoint.outputText = 'lost' }, v => { v.journal.pop() }]) {
+      const invalid = copy(before)
+      change(invalid)
+      expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, invalid)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+    }
+    let paused
+    for (const value of [events['recovered-admission'], events['repeat-admission']]) {
+      expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, {
+        ...value, admittedSchedule: paused ?? before,
+      }, paused)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+      for (const change of [v => { v.latest.claim.runId = randomUUID() }, v => { v.latest.claim.state = 'running' },
+        v => { v.journal.at(-1).data.reason = 'application_background' }, v => { v.journal[0].occurredAt++ },
+        v => { v.run.lifecycleCheckpoint.waitingReason = 'other' }, v => { v.journal.push(v.journal.at(-1)) }]) {
+        const invalid = copy(value)
+        change(invalid.admittedSchedule)
+        expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, invalid, paused))
+          .toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+      }
+      paused = value.admittedSchedule
+    }
+    await expect(command('lifecycle-cancel-admitted-schedule', { admittedScheduleLaunchId })).rejects.toThrow(/paused/)
+    expect(tasks.cancel).toHaveBeenCalledTimes(1)
+    expect(start).not.toHaveBeenCalled()
+    stage.mode = 'bench'
+    await expect(command('lifecycle-schedule-preflight', {})).resolves.toEqual({ idle: true })
+  } finally {
+    owner?.stop()
+    delete tasks.cancel
+    scheduling.agentTaskScheduling = originalOwner
+    Object.assign(stage, original)
+    AppState.currentState = state
+  }
+}, 15000)
 
 test.each([
   ['existing claim', v => { v.armed.claimCount++ }, /unclaimed/],

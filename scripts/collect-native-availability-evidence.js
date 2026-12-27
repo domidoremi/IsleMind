@@ -8,6 +8,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
+  collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
   assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
@@ -440,7 +441,7 @@ async function lifecycleQualification() {
     assert.equal(value.foreignKeys.foreign_keys, 1)
   }
   try {
-    await launch()
+    const { ready: bench } = await launch()
     if (!profile.internet) {
       assert.deepEqual(record('schedule-preflight', await command('lifecycle-schedule-preflight')), { idle: true })
     }
@@ -451,7 +452,8 @@ async function lifecycleQualification() {
       assert.deepEqual(readAndroidPids(shell, pkg), [String(value.pid)], 'App PID changed after startup')
       return value
     }
-    const startup = await launchApp('full-app-launch')
+    const startup = profile.internet ? await launchApp('full-app-launch') : await collectAdmittedScheduleRecovery(bench,
+      { readPids: () => readAndroidPids(shell, pkg), record, command, launchApp })
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assertQualificationLifecycleSeed(startup.runId, seed)
     const created = profile.internet ? undefined : record('once-schedule', await command('lifecycle-schedule'))
@@ -518,6 +520,7 @@ async function lifecycleQualification() {
     save('lifecycle.json', { schema: 'islemind.full-app-lifecycle-qualification.v1', passed: true,
       scope: 'full-application-bootstrap-on-isolated-qualification-identity', identity, environment: env,
       scheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-preparation-failed-overdue-on-return-and-restart',
+      admittedScheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-synthetic-preparation-and-stream-harness-paused-on-restart',
       productionBefore, productionAfter, productionPrivatePreservation: 'not-inspected', events,
       limitations: ['one physical Android/OEM device', 'qualification identity, not production-signed APK', 'no device power-loss or storage-hardware failure'],
       completedAt: new Date().toISOString() })
