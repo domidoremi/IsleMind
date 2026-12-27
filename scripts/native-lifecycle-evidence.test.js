@@ -391,6 +391,13 @@ describe('isolated once schedule across lifecycle reads', () => {
     const combined = { ...value, schedule: receipt, missingAgentStarts: [control, ...value.missingAgentStarts] }
     assertQualificationScheduleStarts(combined, [created.plan, armed.plan])
     assertQualificationBackgroundSchedule(startup, armed, hidden, combined)
+    for (const field of ['id', 'runId']) {
+      const duplicate = copy(combined)
+      duplicate.backgroundSchedule.latest.claim[field] = receipt.latest.claim[field]
+      duplicate.missingAgentStarts[1].runId = duplicate.backgroundSchedule.latest.claim.runId
+      assertQualificationBackgroundSchedule(startup, armed, hidden, duplicate)
+      expect(() => assertQualificationScheduleStarts(duplicate, [created.plan, armed.plan])).toThrow(/duplicate/i)
+    }
     const early = copy(combined)
     early.missingAgentStarts[1].at = active.at - 1
     expect(early.missingAgentStarts[1].at).toBeGreaterThanOrEqual(window.dueAt)
@@ -471,6 +478,9 @@ describe('isolated once schedule across lifecycle reads', () => {
       expect(snapshot.schedule).toEqual(receipt)
       const value = { ...snapshot, lifecycle: [event], restartScheduleBoundary }
       assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value, previousResult)
+      const duplicate = copy(value)
+      duplicate.schedule.latest.claim.id = duplicate.restartSchedule.latest.claim.id
+      expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed, duplicate, previousResult)).toThrow(/duplicate/i)
       // A repeated preparation failure leaves both the claim and journal unchanged.
       const attempts = value.missingAgentStarts
       const replay = { agentId: armed.plan.agentId, at: time, runId: value.restartSchedule.latest.claim.runId, appState: 'active', background: false,

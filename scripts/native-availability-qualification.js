@@ -332,6 +332,12 @@ function assertQualificationScheduleStarts(value, plans) {
   const attempts = value.missingAgentStarts, message = 'Unexpected missing Agent start attempts'
   assert(Array.isArray(attempts) && attempts.length === plans.length, message)
   const results = [value.schedule, value.backgroundSchedule, value.restartSchedule]
+  // All four plans share one SQLite claim table, even when this process
+  // starts none of them. Re-reading the same identities on restart is valid.
+  const claims = [...results, value.admittedSchedule].filter(Boolean).map(result => result.latest?.claim)
+  for (const key of ['id', 'runId']) {
+    assert.equal(new Set(claims.map(claim => claim?.[key])).size, claims.length, 'Duplicate schedule claim ' + key)
+  }
   for (const [index, plan] of plans.entries()) {
     const runId = results.find(result => result?.plan?.id === plan.id)?.latest?.claim?.runId
     assert(typeof runId === 'string' && runId.length > 0, message)

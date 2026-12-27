@@ -97,6 +97,10 @@ function host(mode = 'bench') {
     async mount() { screen.ready(text => texts.push(text)); await flush() },
     change(value) { appState.currentState = value; listener(value) },
     layout(text) { context.__stage9StreamTextLayout(layout(text)) },
+    frame() {
+      // Advance both producer and bubble once. Their newly queued work belongs to the next frame.
+      for (const [id, timer] of [...timers]) if (timer.ms === 16 && timers.delete(id)) timer.work()
+    },
     drain() { for (let i = 1; i < 25; i++) tick(16) },
     clean() {
       assert.equal(screen, undefined)
@@ -306,6 +310,58 @@ test('the app streams into one visible row without rewriting history or rerender
   assert.deepEqual(reply.androidObservation.workload, { streamEvents: 1000, usageRecords: 1000, historyMessages: 1000 })
   assert.doesNotMatch(JSON.stringify(reply), /Offline sample/)
   assert.equal(JSON.stringify(h.conversation), original)
+  h.restored()
+})
+
+test('the history receipt waits for the throttled bubble and staged Text to catch up after the last batch', async t => {
+  const h = await historyHost(t), layouts = []
+  const mocks = {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'), 'react-native': { View: 'View' },
+    'react-i18next': { useTranslation: () => ({}) },
+    '@/hooks/useAppTheme': { useAppTheme: () => ({ colors: { ui: { message: {}, code: {}, semantic: { chrome: {} } } } }) },
+    './theme-surfaces/ChatThemeSurfaces': { MessageContentThemeSurface: 'Surface' },
+    '@/components/ui/isle/ThemeExpressionSurface': { ThemeExpressionSurface: 'Theme' },
+    '@/components/ui/AppText': { Text({ children, onTextLayout }) {
+      React.useLayoutEffect(() => {
+        layouts.push(children)
+        onTextLayout(layout(children))
+      }, [children, onTextLayout])
+      return null
+    } },
+  }
+  const imports = name => mocks[name] ?? {}
+  const bubble = vm.createContext({ exports: {}, require: imports,
+    setTimeout: h.context.setTimeout, clearTimeout: h.context.clearTimeout })
+  compile('../src/components/chat/MessageBubble.tsx').runInContext(bubble)
+  const content = {}
+  await h.begin()
+  compile('../src/components/chat/MessageContent.tsx', instrumentQualificationStreamText).runInNewContext({
+    exports: content, require: imports, __stage9StreamTextLayout: h.context.__stage9StreamTextLayout,
+  })
+  // Use the projected row's live store key. Only report text committed by React,
+  // never the producer's (potentially much longer) latest buffer directly.
+  function Tail({ conversationId, message }) {
+    const text = React.useSyncExternalStore(h.store.subscribe,
+      () => h.store.getState().streamingText.get(conversationId + ':' + message.id) ?? '')
+    const frame = bubble.useThrottledStreamingText(text, message.status === 'streaming')
+    return frame ? React.createElement(content.MessageContent, { content: frame, isStreaming: true }) : null
+  }
+  const root = createRoot(), list = h.commits.at(-1)
+  t.after(async () => { await act(async () => root.unmount()) })
+  const row = list.renderItem({ item: list.data.at(-1), index: list.data.length - 1 }).props.children
+  await act(async () => root.render(React.createElement(Tail, row.props)))
+  await act(async () => h.commit())
+  for (let i = 1; i < 25; i++) await act(async () => h.frame())
+  assert.equal(h.texts.at(-1).length, 1000)
+  assert.ok(layouts.length > 0 && layouts.at(-1).length < 1000)
+  assert.equal(h.frames.length, 0)
+  for (let i = 0; i < 10 && !h.frames.length; i++) await act(async () => h.frame())
+  assert.equal(layouts.at(-1), h.texts.at(-1))
+  assert.equal(h.frames.length, 1)
+  const reply = await h.finish()
+  assert.ok(reply.firstIntermediateLayoutBatch < reply.batches)
+  assert.equal(reply.renderedCodeUnits, 1000)
+  assert.equal(reply.nativeQualified, false)
   h.restored()
 })
 
