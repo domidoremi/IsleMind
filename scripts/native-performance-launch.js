@@ -7,7 +7,7 @@ const { collectColdStartup, collectWarmStartup, historyFixture, usageFixture, ve
 const { validateStreamObservation } = require('./native-stream-batch')
 const { validateUsageObservation } = require('./native-usage-batch')
 
-const SCHEMA = 'islemind.native-performance-launch.v1'
+const SCHEMA = 'islemind.native-performance-launch.v2'
 const LAUNCH_FILE = 'native-performance-launch.json'
 const profile = qualificationProfile(false)
 
@@ -38,8 +38,14 @@ function launchContext({ source, device, history, usage }, runId) {
   return { expected, retained, streamId: 'stream-' + suffix, usageId: 'usage-' + suffix }
 }
 
+function checkInspectionOrder({ history, usage }, first) {
+  assert(history.inspectionSequence === first && usage.inspectionSequence === first + 1,
+    'Unexpected fixture inspection order: expected history #' + first + ' and Usage #' + (first + 1))
+}
+
 function checkCold(raw) {
   const cold = validateColdObservation(raw.cold, raw)
+  checkInspectionOrder(raw.cold, 1)
   const { display, fixtureSettings } = raw.cold.receipt.value
   assert(fixtureSettings?.autoUpdateCheckEnabled === false, 'Run prepare-startup on an earlier isolated offline bench launch to disable update checks')
   assert([display?.refreshRateHz, display?.fontScale].every(value => Number.isFinite(value) && value > 0)
@@ -60,6 +66,7 @@ function checkWarm(raw, cold) {
   const { sample } = validateWarmObservation(raw.warm, { history: raw.history, usage: raw.usage,
     startupReference: cold.startupReference, activityStart: cold.activityStart })
   checkFirstWarmArm(raw.warm)
+  checkInspectionOrder(raw.warm, 3)
   assert.deepEqual(raw.warm.receipt.presented.display, cold.display, 'Warm start display changed')
   return sample
 }
@@ -76,6 +83,7 @@ function checkOperation(raw, key, cold, previous, context) {
 }
 
 function checkAfter(raw, { runId, processStartUptimeMs }) {
+  checkInspectionOrder(raw.after, 5)
   // The two operation guards cover only their own measurements. A return in
   // either gap can refresh the UI without changing the process or Activity.
   const previous = raw.warm.receipt.lifecycle, current = raw.after.lifecycle

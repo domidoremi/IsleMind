@@ -574,6 +574,7 @@ async function pairedObservations() {
 
 test('paired observations reproduce both live samples from the final raw records without device commands', async () => {
   const { fixtures, first, second, cold, warm } = await pairedObservations()
+  assert.deepEqual([cold.history, cold.usage, warm.history, warm.usage].map(value => value.inspectionSequence), [1, 2, 3, 4])
   const original = structuredClone({ cold, warm })
   const root = validateColdObservation(cold, fixtures)
   assert.deepEqual(root, { sample: first.sample, startupReference: cold.history.startupReference, activityStart: 80 })

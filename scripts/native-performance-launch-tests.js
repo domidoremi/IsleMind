@@ -55,7 +55,7 @@ function host(index = 1) {
   const present = end => ({ clock, pid, uptimeMs: base + end, processElapsedMs: end, activityElapsedMs: end - 20, display })
   const memory = at => [{ clock, atMs: base + at, bytes: 1024 * index }]
   const commands = [], calls = [], records = []
-  let armed
+  let armed, inspectionSequence = 0
   function operation(sampleId, scenario, start, end, workload) {
     const [from, to] = boundaries[scenario]
     return { sampleId, runId, nativeQualified: false, startupReference, history: projection,
@@ -86,11 +86,11 @@ function host(index = 1) {
         case 'history-fixture-inspect':
           assert.deepEqual(args, history)
           return { schema: 'islemind.native-history-fixture.v1', nativeQualified: false, runId, processStartUptimeMs: base,
-            startupReference, state: 'verified', ...projection, ...history, historyMessages: 1000 }
+            inspectionSequence: ++inspectionSequence, startupReference, state: 'verified', ...projection, ...history, historyMessages: 1000 }
         case 'usage-fixture-inspect':
           assert.deepEqual(args, { fixtureId: usage.fixtureId, expectedRecords: 10000 })
           return { schema: 'islemind.native-usage-fixture.v1', nativeQualified: false, ...usage,
-            startupReference, state: 'verified', usageRecords: 10000 }
+            inspectionSequence: ++inspectionSequence, startupReference, state: 'verified', usageRecords: 10000 }
         case 'warm-start-arm':
           assert.deepEqual(args.history, projection)
           armed = { runId, sampleId, commandId: 'warm-' + commandId, startupReference, lifecycle: [event('active')], armedAtMs: base + 150 }
@@ -221,6 +221,33 @@ test('a stopped or stale startup never arms; failed stream never opens Usage', a
   assert.throws(() => validatePerformanceLaunch(next.records.at(-1)))
 })
 
+test('paired collection stops before streaming when warm verification reuses the cold Usage receipt', async () => {
+  const h = host()
+  let firstUsage
+  await assert.rejects(h.collect({ command(name, args) {
+    const reply = h.options.command(name, args)
+    if (name !== 'usage-fixture-inspect') return reply
+    firstUsage ??= reply
+    return structuredClone(firstUsage)
+  } }), /inspection order/)
+  assert.equal(h.commands.at(-1), 'usage-fixture-inspect')
+  assert(!h.commands.includes('stream-history-observe'))
+})
+
+test('replay requires six distinct ordered fixture inspections across the same launch', async () => {
+  const original = await host().collect()
+  for (const mutate of [
+    raw => { raw.warm.usage = structuredClone(raw.cold.usage) },
+    raw => { raw.after.history = structuredClone(raw.cold.history) },
+    raw => { delete raw.cold.history.inspectionSequence },
+    raw => { raw.after.history.inspectionSequence = 6; raw.after.usage.inspectionSequence = 5 },
+  ]) {
+    const raw = structuredClone(original)
+    mutate(raw)
+    assert.throws(() => validatePerformanceLaunch(raw), /inspection order/, String(mutate))
+  }
+})
+
 test('the exclusive Usage upper bound must include the newest seeded request on page one', async () => {
   const raw = await host().collect()
   const newest = raw.usage.seededAt - 10
@@ -254,7 +281,7 @@ test('replay rejects mismatched launches, UI, fixture provenance, sampling, and 
     mutate(raw)
     assert.throws(() => validatePerformanceLaunch(raw), assert.AssertionError, String(mutate))
   }
-  await assert.rejects(h.collect({ installedHash: () => 'changed' }), /Installed qualification APK changed/)
+  await assert.rejects(host().collect({ installedHash: () => 'changed' }), /Installed qualification APK changed/)
 })
 
 async function series(t, count = 30) {

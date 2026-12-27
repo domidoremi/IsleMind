@@ -921,18 +921,24 @@ async function runHistoryFixture(action: 'seed' | 'inspect' | 'remove', input: I
   } finally { historyCommandActive = false }
 }
 
+// Count completed inspection commands in this launch, not fixture writes or UI preflights.
+let inspectionSequence = 0
 async function command(name: string, input: Input) {
   assert(!warmStart, 'A warm start measurement is already active')
   assert(!historyCommandActive, 'A history command is already active')
   assert(!interruptStream, 'A stream measurement is already active')
   if (name === 'history-fixture-seed') return runHistoryFixture('seed', input)
-  if (name === 'history-fixture-inspect') return runHistoryFixture('inspect', input)
+  if (name === 'history-fixture-inspect') {
+    return { ...await runHistoryFixture('inspect', input), inspectionSequence: ++inspectionSequence }
+  }
   if (name === 'history-fixture-remove') return runHistoryFixture('remove', input)
   if (name === 'stream-ui-observe') return collectStreamUi(input)
   if (name === 'stream-history-observe') return collectStreamUi(input, true)
   if (name === 'warm-start-arm') return armWarmStart(input)
   if (name === 'usage-fixture-seed') return runUsageFixture('seed', input)
-  if (name === 'usage-fixture-inspect') return runUsageFixture('inspect', input)
+  if (name === 'usage-fixture-inspect') {
+    return { ...await runUsageFixture('inspect', input), inspectionSequence: ++inspectionSequence }
+  }
   if (name === 'usage-fixture-remove') return runUsageFixture('remove', input)
   if (name === 'usage-ui-observe') return collectUsageUi(input)
   if (name.startsWith('references-')) return require('./native-connection-references-evidence').nativeConnectionReferencesEvidence(name, input)
