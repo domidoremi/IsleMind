@@ -93,6 +93,21 @@ test('a single stream observation is bound to the app history and the preceding 
   assert.throws(() => validateStreamObservation(bench, { ...context, history: undefined, usage: undefined }))
 })
 
+test('PSS weights each stream window once even if one has many more readings', async () => {
+  const h = harness((receipt, name, index) => {
+    if (name !== 'stream-history-observe' || index !== 5) return
+    const observation = receipt.androidObservation
+    observation.memorySamples = [0, 110, 220, 330, 440].map(offset => ({
+      clock: 'android-uptime', atMs: observation.start.atMs + offset, bytes: 8192 }))
+  })
+  const result = await h.run()
+  assert.equal(result.maxObservedMemoryBytes, 8192)
+  assert.equal(result.memoryObservation.sampleCount, 34)
+  assert.equal(result.memoryObservation.singleReadingWindows, 29)
+  assert.deepEqual(result.memoryObservation.windowMaxima, { p50Bytes: 2048, p95Bytes: 2048,
+    percentileMethod: 'nearest-rank', maxSampleId: h.calls[6].args.sampleId })
+})
+
 test('collects a serial app-mode history and Usage stream batch', async () => {
   const h = harness()
   const result = await h.run()

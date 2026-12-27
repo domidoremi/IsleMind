@@ -110,9 +110,21 @@ function summarizeHeapEndpoints(samples) {
   return { scope: heapScope, validPairs, missingPairs: samples.length - validPairs, maxDelta }
 }
 
+// One observed maximum per window, not one vote per read. Longer intervals
+// should not dominate the percentiles. These are not continuous peak samples.
+function summarizeMemoryWindows(windows) {
+  const maxima = windows.map(value => value.maxObservedMemoryBytes)
+  const { p50Ms: p50Bytes, p95Ms: p95Bytes, maxMs: maxBytes, percentileMethod } = summarize(maxima)
+  const maxSampleId = windows[maxima.indexOf(maxBytes)].sample.sampleId
+  return { sampleCount: windows.reduce((total, value) => total + value.sample.memorySamples.length, 0),
+    singleReadingWindows: windows.filter(value => value.sample.memorySamples.length === 1).length,
+    windowMaxima: { p50Bytes, p95Bytes, percentileMethod, maxSampleId } }
+}
+
 function summarizeUiBatch(observations) {
-  const metrics = observations.map(value => value.metrics)
+  const metrics = observations.map(({ sample, metrics }) => ({ sample, ...metrics }))
   return { latency: summarize(metrics.map(value => value.latencyMs)),
+    memoryObservation: summarizeMemoryWindows(metrics),
     maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
     maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)),
     hermesHeapEndpoints: summarizeHeapEndpoints(observations.map(value => value.sample)) }
@@ -168,7 +180,7 @@ function summarizeNativeMeasurements(observations) {
     const samples = measured.get(id), latencySamplesMs = samples.map(value => value.latencyMs)
     return { id, latencySamplesMs, ...summarize(latencySamplesMs),
       peakMemoryBytes: samples.reduce((max, value) => Math.max(max, value.maxObservedMemoryBytes), 0),
-      memoryObservation: { sampleCount: samples.reduce((count, value) => count + value.sample.memorySamples.length, 0),
+      memoryObservation: { ...summarizeMemoryWindows(samples),
         maxUnobservedGapMs: samples.reduce((max, value) => Math.max(max, value.maxUnobservedGapMs), 0) },
       sampleReferences: samples.map(value => value.reference) }
   })

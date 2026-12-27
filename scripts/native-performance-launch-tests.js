@@ -299,8 +299,11 @@ test('offline CLI pairs all 120 observations by actual launch, retaining the exa
   const [cold, warm, overview, stream] = receipt.scenarios
   assert.deepEqual(receipt.scenarios.map(sample => [sample.id, sample.count, sample.p50Ms, sample.p95Ms]),
     [['cold-start', 30, 115, 129], ['warm-start', 30, 100, 100], ['usage-load', 30, 200, 200], ['stream-refresh', 30, 500, 500]])
-  assert.deepEqual(stream.memoryObservation, { sampleCount: 30, maxUnobservedGapMs: 490 })
-  assert.deepEqual(cold.memoryObservation, { sampleCount: 30, maxUnobservedGapMs: 90 })
+  for (const [scenario, gap] of [[stream, 490], [cold, 90]]) {
+    assert.deepEqual(scenario.memoryObservation, { sampleCount: 30, singleReadingWindows: 30, maxUnobservedGapMs: gap,
+      windowMaxima: { p50Bytes: 15 * 1024, p95Bytes: 29 * 1024, percentileMethod: 'nearest-rank',
+        maxSampleId: scenario.sampleReferences[29].sampleId } })
+  }
   for (const scenario of receipt.scenarios) assert.equal(scenario.peakMemoryBytes, 30720)
   for (const [i, file] of files.entries()) {
     const bytes = fs.readFileSync(file), raw = JSON.parse(bytes)
@@ -321,6 +324,32 @@ test('offline CLI pairs all 120 observations by actual launch, retaining the exa
   fs.appendFileSync(files[3], '\n')
   assert.equal(execute('--validate=' + receiptFile).status, 1)
   assert.match(validatePairedNativeReceipt(receipt, directory).issues.join(';'), /evidence/)
+})
+
+test('paired PSS distinguishes isolated and repeat high windows with identical peaks and sample counts', async t => {
+  const { directory, files } = await series(t)
+  function seriesWithHighReadings(everyLaunch) {
+    for (const [index, file] of files.entries()) {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')), stream = raw.stream.androidObservation
+      stream.memorySamples = [10, 120, 230, 340, 450].map(offset => ({ clock, atMs: stream.start.atMs + offset,
+        bytes: (offset === 230 && (everyLaunch || index === 4) ? 256 : 96) * mib }))
+      fs.writeFileSync(file, JSON.stringify(raw))
+    }
+    const receipt = buildPairedNativeReceipt(directory)
+    const checked = validatePairedNativeReceipt(receipt, directory)
+    assert(checked.measurementAssociationVerified && !checked.nativeQualified)
+    const summary = checked.metrics[3]
+    assert.equal(summary.maxObservedMemoryBytes, 256 * mib)
+    assert.equal(summary.memoryObservation.sampleCount, 150)
+    assert.equal(summary.memoryObservation.singleReadingWindows, 0)
+    const expectedBytes = (everyLaunch ? 256 : 96) * mib
+    assert.deepEqual(summary.memoryObservation.windowMaxima, { p50Bytes: expectedBytes, p95Bytes: expectedBytes,
+      percentileMethod: 'nearest-rank', maxSampleId: receipt.scenarios[3].sampleReferences[everyLaunch ? 0 : 4].sampleId })
+    return receipt
+  }
+  const isolated = seriesWithHighReadings(false), sustained = seriesWithHighReadings(true)
+  sustained.scenarios[3].memoryObservation.windowMaxima = isolated.scenarios[3].memoryObservation.windowMaxima
+  assert.equal(validatePairedNativeReceipt(sustained, directory).measurementAssociationVerified, false)
 })
 
 test('paired Hermes endpoint deltas preserve one outlier and a missing pair independently of PSS', async t => {

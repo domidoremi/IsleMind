@@ -49,7 +49,8 @@ test('computes all four latency/memory scenarios from 120 raw records without ce
     assert.equal(scenario.p50Ms, 15)
     assert.equal(scenario.p95Ms, 29)
     assert.equal(scenario.peakMemoryBytes, 2077)
-    assert.deepEqual(scenario.memoryObservation, { sampleCount: 60, maxUnobservedGapMs: 30 })
+    assert.deepEqual(scenario.memoryObservation, { sampleCount: 60, singleReadingWindows: 0, maxUnobservedGapMs: 30,
+      windowMaxima: { p50Bytes: 2062, p95Bytes: 2076, percentileMethod: 'nearest-rank', maxSampleId: scenario.id + '-29' } })
     assert.equal(scenario.sampleReferences.length, 30)
     assert.deepEqual(scenario.sampleReferences[0], { path: 'raw.json', sampleId: `${scenario.id}-0` })
   }
@@ -119,7 +120,8 @@ test('fixed-delay PSS validates adjacent completed reads, not leading or trailin
   sample.memorySamples.push(second)
   const stream = prepare(raw).receipt.scenarios.find(value => value.id === 'stream-refresh')
   assert.equal(stream.peakMemoryBytes, 4096)
-  assert.deepEqual(stream.memoryObservation, { sampleCount: 31, maxUnobservedGapMs: 100 })
+  assert.deepEqual(stream.memoryObservation, { sampleCount: 31, singleReadingWindows: 29, maxUnobservedGapMs: 100,
+    windowMaxima: { p50Bytes: 1024, p95Bytes: 1024, percentileMethod: 'nearest-rank', maxSampleId: sample.sampleId } })
   for (const offset of [0, 99]) {
     second.atMs = start + offset
     assert.throws(() => prepare(raw), /PSS.*delay/)
@@ -190,6 +192,8 @@ for (const [name, mutate] of [
   ['latency mismatch', receipt => { receipt.scenarios[0].latencySamplesMs[0] = 99 }],
   ['memory maximum mismatch', receipt => { receipt.scenarios[0].peakMemoryBytes = 1 }],
   ['sampling gap mismatch', receipt => { receipt.scenarios[0].memoryObservation.maxUnobservedGapMs = 0 }],
+  ['window percentile mismatch', receipt => { receipt.scenarios[0].memoryObservation.windowMaxima.p95Bytes++ }],
+  ['single-reading count mismatch', receipt => { receipt.scenarios[0].memoryObservation.singleReadingWindows++ }],
   ['summary mismatch', receipt => { receipt.scenarios[0].p95Ms = 1 }],
   ['missing references', receipt => { delete receipt.scenarios[0].sampleReferences }],
   ['reordered reference', receipt => { receipt.scenarios[0].sampleReferences.reverse() }],

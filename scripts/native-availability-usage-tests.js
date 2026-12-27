@@ -420,6 +420,9 @@ test('Usage batch drives the isolated entry 30 times, retains raw samples and re
   assert.equal(result.scenario, 'usage-load')
   assert.deepEqual(result.latency, { count: 30, minMs: 6, maxMs: 35, p50Ms: 20, p95Ms: 34, percentileMethod: 'nearest-rank' })
   assert.equal(result.maxObservedMemoryBytes, 30720)
+  assert.equal(result.memoryObservation.singleReadingWindows, 30)
+  assert.deepEqual(result.memoryObservation.windowMaxima, { p50Bytes: 15 * 1024, p95Bytes: 29 * 1024,
+    percentileMethod: 'nearest-rank', maxSampleId: events.at(-2).receipt.sampleId })
   assert.equal(result.maxUnobservedGapMs, 31)
   assert.equal(events.length, 33)
   assert.deepEqual(events[0].fixture, commands[0].args)
