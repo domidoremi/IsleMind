@@ -3221,6 +3221,34 @@ async function run() {
   const approvedMultiSceneWriteback = approveAllTavernPendingSceneChanges(pendingMultiSceneWriteback.snapshot, 1591)
   assert.equal(approvedMultiSceneWriteback.scenes.some((scene) => scene.title === 'Moonlit dock branch'), true, 'bulk Review approval saves the first same-turn scene draft')
   assert.equal(approvedMultiSceneWriteback.scenes.some((scene) => scene.title === 'Archive attic branch'), true, 'bulk Review approval saves the second same-turn scene draft')
+  const sameRoomOutput = 'Scene 1: Bay\nLocation: Bay\n\nScene 2: Dock\nLocation: Dock\n\nScene 3: Attic\nLocation: Attic'
+  const room = normalizeTavernSnapshot({ scenes: [{ id: 'room', title: 'Room' }] }, 1589)
+  const alternatives = buildTavernTurnWritebackProposal(room, {
+    sceneId: 'room', assistantMessageId: 'alternatives', assistantOutput: sameRoomOutput,
+  }, 1590)
+  const earlier = upsertTavernPendingWriteback(room, {
+    id: 'pending-alternatives', sourceAssistantMessageId: 'earlier',
+    summaryDraft: { id: 'earlier', summary: 'Keep this draft' },
+  }, 1589)
+  const suggested = applyTavernTurnWritebackProposal(earlier, alternatives, { commitSummary: true }, 1590)
+  assert.equal(suggested.pendingSceneChangeCount, 3)
+  const cards = suggested.snapshot.pendingWritebacks.filter((item) => item.sceneChangeProposal)
+  assert.deepEqual(cards.map((card) => card.sceneChangeProposal?.title).sort(), ['Attic', 'Bay', 'Dock'], 'all alternatives for the same scene survive as separate review cards')
+  assert.ok(cards.every((card) => card.sceneChangeProposal.sceneId === 'room' && card.sourceAssistantMessageId === 'alternatives'))
+  const dock = cards.find((card) => card.sceneChangeProposal.title === 'Dock')
+  const selected = approveTavernPendingSceneChange(suggested.snapshot, dock.id, 1591)
+  assert.equal(selected.scenes.find((scene) => scene.id === 'room').title, 'Dock')
+  assert.deepEqual(selected.pendingWritebacks, [...cards.filter((card) => card !== dock), ...earlier.pendingWritebacks],
+    'approving one alternative preserves the others and an unrelated draft with the preferred ID')
+
+  const longPrefix = 'a'.repeat(112)
+  const pendingSummaries = ['first', 'second', 'third'].reduce((current, label) => {
+    const turn = buildTavernTurnWritebackProposal(current, { assistantMessageId: longPrefix + label, assistantOutput: label }, 1590)
+    return applyTavernTurnWritebackProposal(current, turn, { commitSummary: false }, 1590).snapshot
+  }, room)
+  assert.deepEqual(pendingSummaries.pendingWritebacks.map((item) => item.sourceAssistantMessageId).sort(),
+    ['first', 'second', 'third'].map((label) => longPrefix + label), 'long message IDs with a common prefix never replace earlier pending drafts')
+
   const multiSceneTargetSnapshot = upsertTavernScene(multiCharacterSceneSnapshot, {
     id: 'scene-dock',
     title: 'Moonlit dock',
@@ -4806,12 +4834,14 @@ async function run() {
     },
   }
   const writebackIntent = createWritebackIntent()
-  for (const [count, finalOutput] of [
+  for (const [count, finalOutput, scenes] of [
     [48, 'Character: Lin\nPersona: Calm.'],
     [47, 'Character 1: Lin\nPersona: Calm.\n\nCharacter 2: Sena\nPersona: Energetic.'],
+    [46, sameRoomOutput, room.scenes],
   ]) {
     const envelope = JSON.parse(writebackStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY))
     envelope.scopes[0].snapshot = normalizeTavernSnapshot({
+      scenes,
       pendingWritebacks: Array.from({ length: count }, (_, index) => ({
         id: 'waiting-' + index, summaryDraft: { id: 'draft-' + index, summary: 'Waiting ' + index },
       })),

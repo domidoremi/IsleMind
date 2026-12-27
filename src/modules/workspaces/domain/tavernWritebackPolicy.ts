@@ -28,6 +28,7 @@ import {
   type TavernCharacterDraftProposal,
   type TavernLorebookDraftProposal,
   type TavernLorebookEntry,
+  type TavernPendingWriteback,
   type TavernRelationshipMemory,
   type TavernRelationshipMemoryCandidate,
   type TavernRelationshipMemoryKind,
@@ -262,9 +263,10 @@ export function applyTavernTurnWritebackProposal(
   const pendingSceneChangeCount = pendingSceneChangeProposals.length
   const pendingSceneChange = pendingSceneChangeCount > 0
   if (options.storePendingProposals !== false && (pendingSummaryDraft || pendingPrimaryCharacterDraft || pendingLorebookDraft || pendingRelationshipMemoryCandidates.length || pendingSceneChange)) {
-    const pendingId = normalizeId(proposal.summaryDraft?.id ? `pending-${proposal.summaryDraft.id}` : undefined)
-      ?? generateTavernId('pending-writeback', [pendingPrimaryCharacterDraft ? pendingPrimaryCharacterDraft.id : '', pendingPrimaryLorebookDraft ? pendingPrimaryLorebookDraft.id : '', ...pendingRelationshipMemoryCandidateIds, pendingPrimarySceneChange ? tavernSceneChangeProposalEvidenceId(pendingPrimarySceneChange) : ''].join(':'), now)
-    next = upsertTavernPendingWriteback(next, {
+    const pendingId = proposal.summaryDraft?.id
+      ? `pending-${proposal.summaryDraft.id}`
+      : generateTavernId('pending-writeback', [pendingPrimaryCharacterDraft ? pendingPrimaryCharacterDraft.id : '', pendingPrimaryLorebookDraft ? pendingPrimaryLorebookDraft.id : '', ...pendingRelationshipMemoryCandidateIds, pendingPrimarySceneChange ? tavernSceneChangeProposalEvidenceId(pendingPrimarySceneChange) : ''].join(':'), now)
+    next = storePendingWriteback(next, 'primary', {
       id: pendingId,
       sourceAssistantMessageId: proposal.summaryDraft?.id,
       summaryDraft: pendingSummaryDraft ? proposal.summaryDraft : undefined,
@@ -283,8 +285,8 @@ export function applyTavernTurnWritebackProposal(
   }
   if (options.storePendingProposals !== false) {
     for (const characterDraftProposal of pendingAdditionalCharacterDrafts) {
-      next = upsertTavernPendingWriteback(next, {
-        id: normalizeId(`pending-${characterDraftProposal.id}`) ?? generateTavernId('pending-writeback', characterDraftProposal.id, now),
+      next = storePendingWriteback(next, 'additional', {
+        id: `pending-${characterDraftProposal.id}`,
         sourceAssistantMessageId: proposal.summaryDraft?.id,
         characterDraftProposal,
         relationshipMemoryCandidates: [],
@@ -293,8 +295,8 @@ export function applyTavernTurnWritebackProposal(
       pendingWritebackStored = true
     }
     for (const lorebookDraftProposal of pendingAdditionalLorebookDrafts) {
-      next = upsertTavernPendingWriteback(next, {
-        id: normalizeId(`pending-${lorebookDraftProposal.id}`) ?? generateTavernId('pending-writeback', lorebookDraftProposal.id, now),
+      next = storePendingWriteback(next, 'additional', {
+        id: `pending-${lorebookDraftProposal.id}`,
         sourceAssistantMessageId: proposal.summaryDraft?.id,
         lorebookDraftProposal,
         relationshipMemoryCandidates: [],
@@ -302,9 +304,10 @@ export function applyTavernTurnWritebackProposal(
       }, now)
       pendingWritebackStored = true
     }
-    for (const sceneChangeProposal of pendingAdditionalSceneChanges) {
-      next = upsertTavernPendingWriteback(next, {
-        id: generateTavernId('pending-writeback', tavernSceneChangeProposalEvidenceId(sceneChangeProposal), now),
+    for (const [index, sceneChangeProposal] of pendingAdditionalSceneChanges.entries()) {
+      const source = proposal.summaryDraft?.id ?? tavernSceneChangeProposalEvidenceId(sceneChangeProposal)
+      next = storePendingWriteback(next, 'additional', {
+        id: generateTavernId('pending-writeback', `${source}:scene:${index + 2}`, now),
         sourceAssistantMessageId: proposal.summaryDraft?.id,
         sceneChangeProposal,
         relationshipMemoryCandidates: [],
@@ -334,6 +337,29 @@ export function applyTavernTurnWritebackProposal(
     pendingWritebackStored,
     evidence: proposal.evidence,
   }
+}
+
+function storePendingWriteback(
+  snapshot: TavernSnapshot,
+  kind: 'primary' | 'additional',
+  draft: Omit<TavernPendingWriteback, 'createdAt' | 'updatedAt'>,
+  now: number,
+): TavernSnapshot {
+  let id = normalizeId(draft.id)?.trimEnd()
+  const existing = snapshot.pendingWritebacks.find((item) => item.id === id)
+  // Only the primary card can update the same message. Legacy cards may have just the exact ID.
+  const sameMessage = kind === 'primary' && draft.sourceAssistantMessageId && (
+    existing?.sourceAssistantMessageId
+      ? existing.sourceAssistantMessageId === draft.sourceAssistantMessageId
+      : id === draft.id
+  )
+  if (!id || (existing && !sameMessage)) {
+    const occupied = new Set(snapshot.pendingWritebacks.map((item) => item.id))
+    const base = generateTavernId('pending-writeback', draft.id, now)
+    id = base
+    for (let suffix = 2; occupied.has(id); suffix += 1) id = `${base}-${suffix}`
+  }
+  return upsertTavernPendingWriteback(snapshot, { ...draft, id }, now)
 }
 
 function resolveActiveScene(snapshot: TavernSnapshot, sceneId: string | undefined): TavernScene | undefined {
