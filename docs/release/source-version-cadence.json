@@ -35,11 +35,11 @@
     "checkpointReason": "导入会话与新建页可能共用草稿和附件，直接影响发送内容，单独发版。已复现并回归草稿、队列、来源和编辑器归属；在离线宿主通过备份解析、SQLite 会话及文档重开、消息写入、回执及删除重建验证。并入的清除数据调度、夏令时与串流观测校验通过相关测试，类型、架构及布局检查通过。历史共享键无法判断原始归属，按新建草稿保留；真机、真实多标签页、在线模型及设备性能还没验证。"
   },
   "lastPublication": {
-    "date": "2026-12-27",
-    "tag": "v1.1.417",
-    "sourceCommit": "4f6fc58b3587c605c30b7277cad4d60a2b3fa543",
-    "publishedAt": "2026-12-27T14:23:48Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.417"
+    "date": "2026-12-28",
+    "tag": "v1.1.418",
+    "sourceCommit": "f2ff5a20523d745d9fb2331beba37eb22545948f",
+    "publishedAt": "2026-12-27T15:53:19Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.418"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",
