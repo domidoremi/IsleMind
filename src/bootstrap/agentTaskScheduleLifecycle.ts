@@ -131,8 +131,9 @@ export function createAgentTaskScheduleLifecycle(
   }
 
   function refresh(): Promise<void> {
-    if (!state.isActive() || !driver) return Promise.resolve()
-    return driver.refresh()
+    const ready = driver
+    if (!state.isActive() || !ready) return Promise.resolve()
+    return observeVisibility(generation, () => ready.refresh())
   }
 
   function notifyChange(): void {

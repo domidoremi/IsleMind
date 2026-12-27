@@ -422,17 +422,25 @@ test('run events sharing a worker across background return leave failure feedbac
   } finally { await f.close() }
 })
 
-test.each(['start', 'return'])('a foreground failure during an interrupted %s belongs only to the latest return', async origin => {
+test.each(['start', 'return', 'retry'])('a foreground failure during an interrupted %s belongs only to the latest return', async origin => {
   const f = fixture(), entered = deferred(), release = deferred()
   const failure = new Error('Synthetic latest foreground read failure')
   try {
     await f.runtime.plans.save(plan, undefined, { now: f.time.now })
-    await f.runtime.start(false)
+    await f.runtime.start(origin === 'retry')
+    if (origin === 'retry') {
+      f.provider.get.mockRejectedValueOnce(new Error('Synthetic timer read failed'))
+      await f.wake()
+      expect(f.runtime.observationRecovery.needed()).toBe(true)
+      expect(f.onError).toHaveBeenCalledTimes(1)
+      f.onError.mockClear()
+    }
     f.time.now = firstDueAt
     const changes: boolean[] = []
     const unsubscribe = f.runtime.subscribe(() => { changes.push(f.runtime.observationRecovery.needed()) })
     f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
-    const previous = origin === 'start' ? f.runtime.start(true) : f.runtime.setForeground(true)
+    const previous = origin === 'retry' ? f.runtime.observationRecovery.retry()
+      : origin === 'start' ? f.runtime.start(true) : f.runtime.setForeground(true)
     await entered.promise
     await f.runtime.setForeground(false)
     f.provider.get.mockRejectedValueOnce(failure)
@@ -443,7 +451,8 @@ test.each(['start', 'return'])('a foreground failure during an interrupted %s be
     expect(f.runtime.shouldRetryStart()).toBe(false)
     expect(changes).toEqual([true])
     expect(f.start).not.toHaveBeenCalled()
-    await f.emit(run('another-agent', 'running'), 'run.started')
+    if (origin === 'retry') await f.runtime.observationRecovery.retry()
+    else await f.emit(run('another-agent', 'running'), 'run.started')
     expect(f.runtime.observationRecovery.needed()).toBe(false)
     expect(f.start).toHaveBeenCalledTimes(1)
     expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
