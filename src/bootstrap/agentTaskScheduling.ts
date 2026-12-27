@@ -18,6 +18,7 @@ import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 interface AgentTaskSchedulingDependencies {
   readonly provider: SqliteDatabaseProvider
   readonly tasks: Pick<AgentTaskRuntime, 'get' | 'start' | 'subscribe'>
+  readonly executionHost?: Pick<typeof assistantExecutionHost, 'hasUnconfirmedExecution' | 'subscribeAgentStatus'>
   readonly prepareManualStart?: () => void
   readonly clock: Clock
   readonly ids: IdGenerator
@@ -134,7 +135,10 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     listLatestOccurrences: ((input) => input.planIds.length === 0 ? Promise.resolve([]) : lifecycle.trackMutation(async () => {
       // A first read may initialize the schema; reset must wait for that physical
       // work too. Inspection never starts the driver or acquires a dispatch lease.
-      return (await claims()).listLatestOccurrences(input)
+      const rows = await (await claims()).listLatestOccurrences(input)
+      return rows.map(row => (row.claim.state === 'running' || row.claim.state === 'accepted')
+        && dependencies.executionHost?.hasUnconfirmedExecution(row.claim.runId)
+        ? { ...row, executionUnconfirmed: true as const } : row)
     })) satisfies AgentTaskScheduleReadPort['listLatestOccurrences'],
     subscribe(listener: () => void | Promise<void>) {
       listeners.add(listener)
@@ -142,7 +146,10 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     },
     async start(foreground: boolean, onRetryStart?: () => Promise<void>) {
       retryStart = onRetryStart
-      unsubscribe ??= dependencies.tasks.subscribe(observeRun)
+      // The application host sees both committed statuses and unconfirmed
+      // stops. Use one signal per owner; only a durable read can settle a run.
+      unsubscribe ??= dependencies.executionHost?.subscribeAgentStatus(lifecycle.notifyChange)
+        ?? dependencies.tasks.subscribe(observeRun)
       try { await lifecycle.start(foreground) }
       catch (error) {
         if (lifecycle.shouldRetryStart()) publish()
@@ -183,7 +190,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
 export type AgentTaskScheduling = ReturnType<typeof createAgentTaskScheduling>
 
 export const agentTaskScheduling = createAgentTaskScheduling({
-  provider: createExpoSqliteDatabaseProvider(), tasks: agentTaskRuntime,
+  provider: createExpoSqliteDatabaseProvider(), tasks: agentTaskRuntime, executionHost: assistantExecutionHost,
   prepareManualStart: () => assistantExecutionHost.prepareUserResume(),
   clock: systemClock, ids: { next: prefix => `${prefix}-${Crypto.randomUUID()}` },
   onError: reportAgentTaskScheduleFailure,

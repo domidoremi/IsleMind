@@ -4,14 +4,16 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
-import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRunPersistence,
-  type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunPersistence } from '@/modules/assistant-runtime'
-import { createAgentTaskScheduler, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
+import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRunPersistence, projectRunSnapshot,
+  type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunGovernance, type AssistantRunPersistence } from '@/modules/assistant-runtime'
+import { createAgentTaskScheduler, createExecutionResources, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
   type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ModelOperationDescriptor } from '@/modules/integrations'
 import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { DEFAULT_PROVIDER_CAPABILITIES, type ProviderGateway } from '@/modules/providers'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { createExpoAndroidAgentExecutionPort } from '@/platform/native/androidAgentExecution'
+import { createAssistantExecutionHost } from './assistantExecutionHost'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { createAgentTaskScheduling } from './agentTaskScheduling'
@@ -103,7 +105,8 @@ const plan: AgentTaskExecutionPlanInput = { id: 'integration-plan', agentId: 'in
   repeat: 'once', timeZone: 'UTC', analysisOnly: true, enabled: true }
 
 async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmissionReply = false,
-  repeat: AgentTaskExecutionPlanInput['repeat'] = 'once', { analysisOnly = true } = {}) {
+  repeat: AgentTaskExecutionPlanInput['repeat'] = 'once',
+  { analysisOnly = true, governance }: { analysisOnly?: boolean; governance?: AssistantRunGovernance } = {}) {
   jest.clearAllMocks()
   jest.mocked(createConversationModelOperationSession).mockReset().mockResolvedValue(undefined)
   mockDefinitionRead = async () => mockDefinition
@@ -167,10 +170,10 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   const terminals = new Map<string, ReturnType<typeof deferred<AssistantRun>>>()
   const executions: ReturnType<AssistantRuntime['execute']>[] = []
   let unsubscribe = () => undefined as void
-  function newRuntime() {
+  function newRuntime(governance?: AssistantRunGovernance) {
     unsubscribe()
     mockPersistence = createSqliteAssistantRunPersistence(provider)
-    mockRuntime = createAssistantRuntime({ persistence: mockPersistence, providerGateway: mockGateway,
+    mockRuntime = createAssistantRuntime({ persistence: mockPersistence, providerGateway: mockGateway, governance,
       clock: { now: () => runtimeTime++ }, ids: { next: prefix => `${prefix}-unexpected-fallback` } })
     const execute = mockRuntime.execute
     mockRuntime.execute = input => {
@@ -184,7 +187,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
       if (['succeeded', 'failed', 'cancelled'].includes(run.status)) terminal.resolve(run)
     })
   }
-  newRuntime()
+  newRuntime(governance)
   let plans = createSqliteAgentTaskExecutionPlanRepository(provider)
   await plans.save({ ...plan, repeat, analysisOnly }, undefined, { now: dueAt - 60_000 })
   const start = jest.fn<AgentTaskRuntime['start']>().mockImplementation(async (...args) => {
@@ -585,6 +588,77 @@ test.each(['once', 'daily', 'weekly'] as const)(
     } finally { application.stop(); await f.dispose() }
   }, 10_000,
 )
+
+const terminalFailures = ['none', 'rollback', 'background rollback', 'lost reply', 'budget sync'] as const
+test.each(terminalFailures)('the execution host rechecks the admitted run without replay (terminal failure: %s)', async failure => {
+  const committed = failure !== 'rollback' && failure !== 'background rollback'
+  const executionHost = createAssistantExecutionHost({ resources: createExecutionResources(), pause: jest.fn(async () => {}),
+    port: createExpoAndroidAgentExecutionPort({ platform: { os: 'test', version: 0 } }) })
+  const f = await fixture('failed', false, 'daily', { governance: {
+    created: async () => {}, beforeAttempt: async () => {}, executionStarted: executionHost.executionStarted,
+    async lifecycle(run) {
+      await executionHost.persisted(projectRunSnapshot(run))
+      if (failure === 'budget sync' && run.status === 'failed') throw new Error('Synthetic budget sync failure')
+    },
+  } })
+  const setTimer = jest.fn(() => ({ cancel() {} }))
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: f.now }, ids: { next: prefix => prefix + '-write-gap' }, onError: jest.fn(), setTimer })
+  const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+  try {
+    await application.start(true)
+    await f.entered.promise
+    await application.refresh()
+    const { claim, executionUnconfirmed } = await latest()
+    expect(claim.state).toBe('running')
+    expect(executionUnconfirmed).toBeUndefined()
+    const changed = jest.fn(() => {})
+    const unsubscribe = application.subscribe(changed)
+    if (failure === 'lost reply') {
+      const append = f.persistence().appendAndSave
+      jest.spyOn(f.persistence(), 'appendAndSave').mockImplementation(async (...args) => {
+        await append(...args)
+        if (args[0].type === 'run.failed') throw new Error('Synthetic lost commit reply')
+      })
+    } else if (!committed) {
+      await mockDatabase.exec(`CREATE TEMP TRIGGER reject_terminal BEFORE INSERT ON assistant_run_journal
+        WHEN NEW.type = 'run.failed' BEGIN SELECT RAISE(ABORT, 'Synthetic terminal write failure'); END`)
+    }
+    if (failure === 'background rollback') await application.setForeground(false)
+    f.release.resolve(undefined)
+    expect(await f.waitForExecution(0)).toMatchObject({ ok: false,
+      error: { code: failure === 'none' ? 'provider_failed' : 'persistence_failed' } })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    if (failure === 'background rollback') {
+      expect(changed).not.toHaveBeenCalled()
+      await application.setForeground(true)
+    }
+    expect(changed).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    const row = await latest()
+    expect(row.claim).toMatchObject({ runId: claim.runId, state: committed ? 'failed' : 'running' })
+    expect(row.executionUnconfirmed).toBe(committed ? undefined : true)
+    if (committed) expect(setTimer).toHaveBeenCalledWith(expect.any(Function), 60_000)
+    else {
+      expect(setTimer).not.toHaveBeenCalled()
+      await mockDatabase.exec('DROP TRIGGER reject_terminal')
+      f.setNow(dueAt + 86_400_000)
+      await application.refresh()
+      expect((await latest()).executionUnconfirmed).toBe(true)
+    }
+    application.stop()
+    await f.reopen()
+    expect(await mockRuntime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: committed ? [] : [
+      { id: claim.runId, status: 'paused', lifecycleCheckpoint: { waitingReason: 'process_restart' } },
+    ] })
+    const reopened = await f.coordinator('integration-write-gap-reopened')
+    expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(await f.claims()).toEqual([expect.objectContaining({ runId: claim.runId, state: committed ? 'failed' : 'paused' })])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
 
 test('manual preparation drains before real SQLite reset without waiting for the accepted Harness completion', async () => {
   const f = await fixture()

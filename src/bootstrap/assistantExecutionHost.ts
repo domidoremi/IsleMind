@@ -26,6 +26,19 @@ export function createAssistantExecutionHost(input: {
 }) {
   const entries = new Map<string, Entry>()
   const activityListeners = new Set<(busy: boolean) => void>()
+  const agentStatusListeners = new Set<() => void>()
+  function publishAgentStatus() {
+    for (const listener of [...agentStatusListeners]) {
+      try { listener() } catch { /* Observation cannot interrupt execution or cleanup. */ }
+    }
+  }
+  // A stop can precede its durable checkpoint, or that write can fail. This
+  // mismatch calls for a fresh observation, never a synthetic terminal state.
+  function hasUnconfirmedExecution(runId: string) {
+    const entry = entries.get(runId)
+    return !!entry?.snapshot?.agentId && !entry.executions.size
+      && (entry.snapshot.status === 'running' || entry.snapshot.status === 'queued')
+  }
   let activeExecutions = 0
   const publishActivity = () => {
     for (const listener of [...activityListeners]) {
@@ -146,6 +159,11 @@ export function createAssistantExecutionHost(input: {
       activityListeners.add(listener)
       return () => { activityListeners.delete(listener) }
     },
+    hasUnconfirmedExecution,
+    subscribeAgentStatus(listener: () => void) {
+      agentStatusListeners.add(listener)
+      return () => { agentStatusListeners.delete(listener) }
+    },
     /** A scope spans the whole invocation, including consecutive local dispatch
      * and delegated children. Stored running state alone is never CPU authority. */
     executionStarted({ runId, rootRunId }: { runId: AssistantRunId; rootRunId: AssistantRunId }) {
@@ -160,6 +178,7 @@ export function createAssistantExecutionHost(input: {
         if (entry.executions.size) return
         ++entry.generation
         release(entry, 'completed')
+        if (entries.get(rootRunId) === entry && hasUnconfirmedExecution(rootRunId)) publishAgentStatus()
       }
     },
     start() {
@@ -233,7 +252,12 @@ export function createAssistantExecutionHost(input: {
     },
     async persisted(snapshot: RunSnapshot) {
       const entry = entryFor(snapshot.id)
+      const previousStatus = entry.snapshot?.status
       entry.snapshot = snapshot
+      // The journal has committed. Later budget accounting can still fail
+      // before Harness publishes the general projection. Ignore same-status
+      // checkpoints so streaming output never drives schedule reads.
+      if (snapshot.agentId && !snapshot.parentRunId && snapshot.status !== previousStatus) publishAgentStatus()
       if (!runnable(entry)) {
         ++entry.generation
         release(entry, snapshot.waiting ? 'waiting' : snapshot.status === 'cancelled' ? 'cancelled' : 'completed')

@@ -204,6 +204,24 @@ it.each([
   if (reason) expect(view.getByText(`agentSchedules.reason.${reason}`)).toBeTruthy()
 })
 
+it('shows an unconfirmed execution instead of claiming it is still running, without losing its history link', async () => {
+  const row = snapshot(plan(), { state: 'running' }), open = jest.fn()
+  const fx = fixture([plan()], [row])
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  await view.findByText('agentTasks.status.running')
+  fx.replace([plan()], [{ ...row, executionUnconfirmed: true }])
+  await act(async () => fx.emit())
+  expect(view.getByText('agentSchedules.state.needs-review')).toBeTruthy()
+  expect(view.queryByText('agentTasks.status.running')).toBeNull()
+  expect(view.queryByText('agentTasks.status.failed')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
+  expect(open).toHaveBeenCalledWith(row.claim.runId)
+  fx.replace([plan()], [snapshot(plan(), { state: 'paused' })])
+  await act(async () => fx.emit())
+  await view.findByText('agentTasks.status.paused')
+  expect(view.queryByText('agentSchedules.state.needs-review')).toBeNull()
+})
+
 it('distinguishes readable stale results from a failed list read while startup recovery belongs to the root', async () => {
   const fx = fixture([plan()], [snapshot(plan(), { state: 'running' })])
   const recovery = fx.mocks.observationRecovery

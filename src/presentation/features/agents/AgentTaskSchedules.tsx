@@ -205,8 +205,10 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         {latest ? <View testID={`agent-task-schedule-latest-${plan.id}`} style={{ gap: 4 }}>
           <Text style={caption}>{t('agentSchedules.latestOccurrence')}</Text>
           <Text style={caption}>{t('agentSchedules.occurrenceAt', { time: date(latest.occurrence.dueAt, plan.timeZone) })}</Text>
-          <Text style={[caption, latest.claim.state === 'failed' || latest.reason ? { color: colors.ui.tone.danger.foreground } : undefined]}>
-            {t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
+          <Text accessibilityLiveRegion="polite" style={[caption, latest.executionUnconfirmed || latest.claim.state === 'failed' || latest.reason
+            ? { color: colors.ui.tone.danger.foreground } : undefined]}>
+            {latest.executionUnconfirmed ? t('agentSchedules.state.needs-review')
+              : t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
           </Text>
           {latest.reason ? <Text style={caption}>{reasonText(latest.reason)}</Text> : null}
           {latest.observationPending && !read.loadFailed && !read.observationFailed
