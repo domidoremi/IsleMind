@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { summarize } = require('./provider-performance-baseline')
 
-const SCHEMA = 'islemind.agent-task-schedule-host-performance.v2'
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v3'
 const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
 const repeats = ['once', 'daily', 'weekly']
 const root = path.resolve(__dirname, '..')
@@ -29,7 +29,7 @@ function collectScenarios(output) {
       || scenario.priorRevisionClaims !== 500 || scenario.latestOrder !== 'plan-revision') {
       throw new Error('Unknown schedule host measurement conditions')
     }
-    for (const name of ['admission', 'settlement', 'recoveryObservation']) {
+    for (const name of ['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation']) {
       const metric = scenario.metrics?.[name], measured = summarize(metric?.latencySamplesMs)
       if (measured.count !== scenario.samples || Object.entries(measured).some(([key, value]) => metric[key] !== value)) {
         throw new Error('Schedule host statistics do not match raw samples')
@@ -67,7 +67,9 @@ function runHostBenchmark() {
     './node_modules/jest/bin/jest.js', '--runInBand', '--runTestsByPath',
     'src/bootstrap/agentTaskScheduleRunPort.integration.test.ts', '--testNamePattern', 'host-only durable schedule',
     '--moduleNameMapper', JSON.stringify(mapper), '--colors=false'], {
-    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024,
+    // This watchdog covers cold Jest/Expo startup as well as all six cohorts.
+    // Each repeat still has its own 30 s Jest limit, separate from sample timings.
+    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 300_000, maxBuffer: 2 * 1024 * 1024,
     env: { ...process.env, ISLEMIND_SCHEDULE_HOST_PERFORMANCE: '1', FORCE_COLOR: '0' },
   })
   if (child.error || child.status !== 0) throw child.error ?? new Error(`Schedule host benchmark failed (${child.status}):\n${child.stderr}`)
@@ -84,10 +86,12 @@ function runHostBenchmark() {
       preparation: 'synthetic conversation, settings, context and one immediate provider turn; no user data or network',
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',
-      recoveryObservation: 'terminal occurrence observation after SQLite reopen; reopen/coordinator creation excluded, first claim-store initialization checks included',
+      recoveryObservation: 'read a previously settled occurrence after SQLite reopen',
+      interruptedReconciliation: 'separate fresh fixtures and warmups; Harness succeeded but claim still accepted on close; reconcile and read the result without dispatch',
+      restartTiming: 'first tick and latest-occurrence lookup after SQLite reopen; reopen/coordinator creation excluded, first claim-store initialization checks included',
       recurrence: 'reopened plan revision, UTC repeat, next deadline and wakeup checked after measurement; no second period executed',
       setup: 'module load, initial migrations/history seeding and fixture cleanup excluded from initial admission/settlement; scheduling clock fixed at dueAt',
-      memorySampling: 'Node/Jest process.memoryUsage before admission and after recovery, including intervening reopen/initialization; endpoints, not stage memory or peaks',
+      memorySampling: 'Node/Jest process.memoryUsage before admission and after recoveryObservation on the settled path only; endpoints, not stage memory or peaks',
       sourceIdentity: 'HEAD and listed input digests; not a complete dependency graph or whole-worktree identity',
       hostLoad: 'uncontrolled; no historical comparison, Android/Hermes/frame/thermal or native qualification' }, scenarios }
 }
