@@ -44,8 +44,17 @@ function get(receipt, name) {
   assert(matches.length === 1, `Missing or duplicate required measurement: ${name}`)
   return matches[0].value
 }
-check('final APK identity and authorized hardware', [final, startup, recovery].every(r => r.completedAt && r.apkSha256 === installation.identity.sha256
-  && r.environmentBefore.model === 'M2007J3SC'), installation.identity)
+// Match the device recorded at installation, not just the model. Thermal,
+// battery and display readings can legitimately change between samples.
+const device = load('qualified-install/device-environment.json')
+const identityFields = ['serial', 'model', 'fingerprint', 'android', 'sdk', 'abi']
+const sameDevice = environment => identityFields.every(key => environment?.[key] === device[key])
+const apkSha256 = installation.identity.sha256
+check('final APK identity and authorized hardware', typeof apkSha256 === 'string' && /^[a-f0-9]{64}$/i.test(apkSha256)
+  && identityFields.every(key => typeof device?.[key] === 'string' && device[key].trim())
+  && device.model === 'M2007J3SC' && device.android === '12' && ['31', '32'].includes(device.sdk) && device.abi.split(',').includes('arm64-v8a')
+  && [final, startup, recovery, retention].every(r => r.completedAt && r.apkSha256 === apkSha256
+    && sameDevice(r.environmentBefore) && sameDevice(r.environmentAfter)), installation.identity)
 check('separate UID, no network, no restore', installation.uid !== baseline.identity.userId
   && installation.identity.internet === false && installation.identity.backup === false && installation.identity.sharedUid === false, installation.uid)
 check('original private files and installed code unchanged', assertC4Preservation(baseline, preserved),
@@ -125,8 +134,8 @@ check('bounded age/count cleanup', hasTrials(cleanupObservations, trials('cleanu
   && metrics.cleanup.batches.p95 <= policy.cleanupBatchP95Ms
   && cleanups.every(r => r.after.history.count <= 500 && r.total > 0 && r.integrity.foreignKeyViolations.length === 0), metrics.cleanup)
 const ageOnly = get(retention, 'age-only-cleanup')
-check('seven-day age boundary independent of count ceiling', retention.completedAt && retention.apkSha256 === installation.identity.sha256
-  && ageOnly.before.history.count === 64 && ageOnly.total === 28 && ageOnly.after.history.count === 36,
+check('seven-day age boundary independent of count ceiling', ageOnly.before.history.count === 64
+  && ageOnly.total === 28 && ageOnly.after.history.count === 36,
 { before: 64, removed: ageOnly.total, after: ageOnly.after.history.count, batches: stats(ageOnly.samples) })
 // Hermes returns null when memory is unavailable. Arithmetic would silently count it as zero bytes.
 function assertHeapSample(sample, location) {

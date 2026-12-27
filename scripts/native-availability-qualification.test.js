@@ -214,8 +214,10 @@ function c4EvidenceFixture(elapsedMs = 1) {
     journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 }, foreignKeys: { foreign_keys: 1 },
     autoCheckpoint: { wal_autocheckpoint: 1000 } })
   const observation = (name, value) => ({ name, value })
+  const device = { model: 'M2007J3SC', serial: 'synthetic-device', fingerprint: 'synthetic-firmware',
+    android: '12', sdk: '31', abi: 'arm64-v8a,armeabi-v7a' }
   const receipt = observations => ({ completedAt: '2026-12-24T00:00:00Z', apkSha256: 'd'.repeat(64),
-    environmentBefore: { model: 'M2007J3SC' }, observations })
+    environmentBefore: { ...device, battery: '80%' }, environmentAfter: { ...device, battery: '75%' }, observations })
   const refresh = name => observation(name, { elapsedMs, commits: samples(1), cleanups: samples(1),
     frameIntervalsMs: samples(10), after: storage(), memoryBefore: heap(), memoryAfter: heap(), heapSamples: [heap()] })
   const final = receipt([
@@ -262,6 +264,7 @@ function c4EvidenceFixture(elapsedMs = 1) {
     'final/measurements.json': final,
     'startup-qualified/measurements.json': startup,
     'recovery/measurements.json': recovery,
+    'qualified-install/device-environment.json': { ...device },
     'qualified-install/installation.json': { uid: '10002',
       identity: { sha256: 'd'.repeat(64), internet: false, backup: false, sharedUid: false } },
     // These are synthetic receipt fields, not claims that host/device gates were run.
@@ -328,6 +331,45 @@ test('C4 CLI accepts a complete positive synthetic baseline', () => {
     for (const name of ['scroll-frames', 'refresh-scroll-frames']) {
       expect(verdict.metrics[name]).toMatchObject({ n: 100, min: 1, p95: 1, max: 1, over50MsFraction: 0 })
     }
+  })
+})
+
+function replaceDeviceFields(inputs, fields) {
+  Object.assign(inputs['qualified-install/device-environment.json'], fields)
+  for (const [name, receipt] of Object.entries(inputs)) {
+    if (!name.endsWith('/measurements.json')) continue
+    Object.assign(receipt.environmentBefore, fields)
+    Object.assign(receipt.environmentAfter, fields)
+  }
+}
+
+test.each([
+  ['recovery on a second phone of the same model', inputs => {
+    const recovery = inputs['recovery/measurements.json']
+    recovery.environmentBefore.serial = recovery.environmentAfter.serial = 'other-phone'
+  }],
+  ['device switched during launch trials', inputs => { inputs['startup-qualified/measurements.json'].environmentAfter.serial = 'other-phone' }],
+  ['different installed device', inputs => { inputs['qualified-install/device-environment.json'].serial = 'other-phone' }],
+  ['missing final environment', inputs => { delete inputs['final/measurements.json'].environmentAfter }],
+  ['different retention firmware', inputs => { inputs['retention/measurements.json'].environmentBefore.fingerprint = 'other-firmware' }],
+  ['different ABI', inputs => { inputs['recovery/measurements.json'].environmentAfter.abi = 'armeabi-v7a' }],
+  ['blank identifiers throughout', inputs => replaceDeviceFields(inputs, { serial: ' ' })],
+  ['different Android version throughout', inputs => replaceDeviceFields(inputs, { android: '13', sdk: '33' })],
+  ['missing ARM64 support throughout', inputs => replaceDeviceFields(inputs, { abi: 'armeabi-v7a' })],
+  ['missing APK identity throughout', inputs => {
+    delete inputs['qualified-install/installation.json'].identity.sha256
+    for (const [name, receipt] of Object.entries(inputs)) {
+      if (name.endsWith('/measurements.json')) delete receipt.apkSha256
+    }
+  }],
+  ['incomplete retention run', inputs => { delete inputs['retention/measurements.json'].completedAt }],
+])('C4 CLI rejects inconsistent device evidence: %s', (_, mutate) => {
+  const inputs = c4EvidenceFixture()
+  mutate(inputs)
+  withC4Evidence(inputs, (result, verdict) => {
+    expect(result.status).toBe(1)
+    expect(verdict.checks.filter(check => !check.passed).map(check => check.name)).toEqual(['final APK identity and authorized hardware'])
+    expect(result.stdout).not.toContain('other-phone')
   })
 })
 
