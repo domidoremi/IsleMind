@@ -145,8 +145,8 @@ test('offline history is captured at bootstrap, verified outside presentation, a
   const { app, bench, chat } = await hydratedHistory()
   assert.equal(app.data.reads, 0)
   assert.doesNotMatch(JSON.stringify(app.receipts()), /Offline sample|stage9-history|conversations/)
-  chat.conversations[0].messages.length = 0
-  bootstrapHistory(app, chat)
+  // A late bootstrap notification cannot replace the original projection.
+  bootstrapHistory(app, { ...chat, conversations: [{ ...chat.conversations[0], messages: [] }] })
   const receipt = await app.history('inspect')
   assert.equal(receipt.state, 'verified')
   assert.equal(receipt.nativeQualified, false)
@@ -172,6 +172,19 @@ test('late chat selection or a replacement root cannot supply a missing startup 
   app.context.__stage9AppReady(ready)
   await assert.rejects(app.history('inspect'), /did not hydrate/)
   assert.equal(app.data.reads, 0)
+})
+
+test('cold history inspection rejects lost live content despite an unchanged persisted fixture', async () => {
+  const { app, chat } = await hydratedHistory()
+  const initial = app.receipts()[0], messages = chat.conversations[0].messages
+  const host = coldHost(initial, { history: historyInput, command: measurementCommand(app) })
+  messages[1].content = ''
+  await assert.rejects(host.collect(), /history fixture changed/)
+  assert.equal(host.raw.at(-1).history, undefined)
+  assert(app.data.rows[0].messages[1].content.length > 0)
+  messages.length = 0
+  await assert.rejects(app.history('inspect'), /lost its active history/)
+  assert.deepEqual(app.receipts(), [initial])
 })
 
 test('history requires an idle foreground offline launch with the right mode before storage access', async () => {
@@ -588,11 +601,14 @@ test('a count declaration or an inspection from another launch, process or root 
 })
 
 test('warm measurements require the same hydrated history before arming and after resume', async () => {
-  for (const stage of ['before', 'during', 'receipt']) {
+  for (const stage of ['before', 'during', 'empty before', 'empty during', 'receipt']) {
     const { app, chat } = await hydratedHistory()
-    const change = () => { chat.conversations[0].messages.pop() }
-    if (stage === 'before') change()
-    const host = warmHistoryHost(app, { onHidden: stage === 'during' ? change : undefined,
+    const change = () => {
+      if (stage.startsWith('empty')) chat.conversations[0].messages[0].content = ''
+      else chat.conversations[0].messages.pop()
+    }
+    if (stage.endsWith('before')) change()
+    const host = warmHistoryHost(app, { onHidden: stage.endsWith('during') ? change : undefined,
       reply: stage === 'receipt' ? { history: undefined } : undefined })
     await assert.rejects(host.collect(), /history/)
     assert.equal(app.receipts().length, 1)

@@ -32,14 +32,10 @@ function historyRecord(fixtureId: string, count: number): Conversation {
 
 // Run outside the native interval. A matching ID and row count alone do not
 // prove that the visible messages still belong to the synthetic fixture.
-export function requireStreamHistoryTail(conversation: Conversation): string {
+export function requireHydratedHistory(conversation: Conversation, label = 'Active history'): void {
   const match = historyId.exec(conversation.id)
   const count = Number(match?.[2])
-  const tail = conversation.messages.at(-1)
-  if (!match || count < 2 || count > 10_000 || count % 2 !== 0 || conversation.messages.length !== count
-    || tail?.role !== 'assistant' || tail.status !== 'done') {
-    throw new Error('Stream history requires an even fixture of 2-10000 messages ending in a completed assistant')
-  }
+  if (!match || count > 10_000 || conversation.messages.length !== count) throw new Error(label + ' fixture changed')
   const { sameConversationReplacementSnapshot, normalizeConversationGenerationPreferences, normalizeResponseLifecycle } =
     require('../src/modules/conversations') as typeof import('../src/modules/conversations')
   const expected = historyRecord(match[1], count)
@@ -51,7 +47,15 @@ export function requireStreamHistoryTail(conversation: Conversation): string {
       if (message.role === 'assistant') message.responseLifecycle = normalizeResponseLifecycle(undefined, message.timestamp, message.status)
     }
   }
-  if (!sameConversationReplacementSnapshot([conversation], [expected])) throw new Error('Stream history fixture changed')
+  if (!sameConversationReplacementSnapshot([conversation], [expected])) throw new Error(label + ' fixture changed')
+}
+
+export function requireStreamHistoryTail(conversation: Conversation): string {
+  const tail = conversation.messages.at(-1)
+  if (conversation.messages.length % 2 !== 0 || tail?.role !== 'assistant' || tail.status !== 'done') {
+    throw new Error('Stream history requires an even fixture of 2-10000 messages ending in a completed assistant')
+  }
+  requireHydratedHistory(conversation, 'Stream history')
   return tail.id
 }
 

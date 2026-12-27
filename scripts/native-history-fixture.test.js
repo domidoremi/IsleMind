@@ -2,7 +2,7 @@ const { mkdtempSync, rmdirSync, unlinkSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { lifecycleSqliteFixture } = require('./native-lifecycle-sqlite-fixture')
-const { captureStartupHistory, historyFixtureCommand, requireStreamHistoryTail } = require('./native-history-fixture')
+const { captureStartupHistory, historyFixtureCommand, requireHydratedHistory, requireStreamHistoryTail } = require('./native-history-fixture')
 const { createSqliteConversationRepository } = require('../src/modules/conversations')
 const { bindConversationStorePersistence, releaseConversationStorePersistence } =
   require('../src/presentation/features/conversations/conversationStorePersistenceCommand')
@@ -63,6 +63,17 @@ test('file SQLite reopen and real Chat hydration verify 1000 messages without ex
   } finally { f.close(); unlinkSync(file); rmdirSync(directory) }
 })
 
+test.each([1, 3])('startup and Usage accept %i hydrated messages without requiring an assistant tail', async expectedMessages => {
+  const f = fixture()
+  try {
+    await f.command('seed', { ...input, expectedMessages })
+    await useChatStore.getState().load()
+    const chat = useChatStore.getState().conversations[0]
+    expect(() => requireHydratedHistory(chat)).not.toThrow()
+    expect(() => requireStreamHistoryTail(chat)).toThrow(/even fixture/)
+  } finally { f.close() }
+})
+
 test.each([2, 10_000])('stream tail accepts %i messages without modifying the raw or hydrated fixture', async expectedMessages => {
   const f = fixture()
   try {
@@ -102,6 +113,7 @@ test.each([
     const state = useChatStore.getState(), startup = captureStartupHistory(state)
     const chat = JSON.parse(JSON.stringify(state.conversations[0]))
     change(chat)
+    expect(() => requireHydratedHistory(chat)).toThrow(/history fixture changed/)
     expect(() => requireStreamHistoryTail(chat)).toThrow(/Stream history/)
     expect(await f.command('inspect', identity, startup)).toMatchObject({ state: 'verified' })
   } finally { f.close() }

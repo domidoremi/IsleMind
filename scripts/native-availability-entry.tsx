@@ -162,16 +162,22 @@ type WarmStart = {
   history?: StartupHistory
   initialEvents: number; timer: ReturnType<typeof setTimeout>
 }
-function requireActiveHistory(expected: Input, operation: string) {
+function activeHistory(expected: Input, operation: string) {
   const startup = startupRoot?.history
   assert(startup && expected && startup.conversationId === expected.conversationId && startup.activeMessages === expected.activeMessages
     && startup.historyRows === expected.historyRows, operation + ' needs the requested history at startup')
   const { captureStartupHistory } = require('./native-history-fixture') as typeof import('./native-history-fixture')
   const { useChatStore } = require('../src/store/chatStore') as typeof import('../src/store/chatStore')
-  const current = captureStartupHistory(useChatStore.getState())
+  const chat = useChatStore.getState(), current = captureStartupHistory(chat)
   assert(current && current.conversationId === startup.conversationId && current.activeMessages === startup.activeMessages,
     operation + ' lost its active history')
-  return startup
+  return { history: startup, conversation: chat.conversations[0] }
+}
+function requireActiveHistory(expected: Input, operation: string) {
+  const { history, conversation } = activeHistory(expected, operation)
+  const { requireHydratedHistory } = require('./native-history-fixture') as typeof import('./native-history-fixture')
+  requireHydratedHistory(conversation)
+  return history
 }
 let warmStart: WarmStart | undefined, warmSequence = 0
 function finishWarmStart(sample: WarmStart, result: { error: string } | { presented: Input; history?: StartupHistory }) {
@@ -312,6 +318,8 @@ global.__stage9UsageCommitted = (detail: Input) => {
         const reply = await native.usagePresented(sample.commandId)
         if (!current()) return
         const endAtMs = performance.now()
+        // The untimed history comparison builds a second synthetic record.
+        const memoryAfter = memory()
         const { memorySamples, ...presented } = reply ?? {}
         requireForegroundStartup()
         const history = sample.history && requireActiveHistory(sample.history, 'Usage')
@@ -331,7 +339,7 @@ global.__stage9UsageCommitted = (detail: Input) => {
             ? { ...sample.fixture, fixtureVerification: 'seeded-row-and-request-identities' }
             : { fixtureVerification: 'all-record-ids-have-stage9-usage-prefix' }),
           lifecycleScope: 'uninterrupted-active-app',
-          memoryBefore: sample.memoryBefore, memoryAfter: memory(),
+          memoryBefore: sample.memoryBefore, memoryAfter,
           memoryScope: operationHeapScope,
           pricingState: detail.pricingState, hermes: Boolean(global.HermesInternal), dev: __DEV__ })
       } catch (error) { if (current()) sample.reject(error instanceof Error ? error : new Error(String(error))) }
@@ -452,10 +460,9 @@ async function inspectStreamFixtures(input: Input, signal: AbortSignal) {
   assert(!signal.aborted && receipt.state === 'verified' && receipt.seededAt === seededAt
     && 'usageRecords' in receipt && receipt.usageRecords === expectedRecords,
     'History streaming lost its retained Usage fixture')
-  const history = requireActiveHistory(input.history, 'History streaming')
+  const { history, conversation } = activeHistory(input.history, 'History streaming')
   const { requireStreamHistoryTail } = require('./native-history-fixture') as typeof import('./native-history-fixture')
-  const { useChatStore } = require('../src/store/chatStore') as typeof import('../src/store/chatStore')
-  const messageId = requireStreamHistoryTail(useChatStore.getState().conversations[0])
+  const messageId = requireStreamHistoryTail(conversation)
   return { history, messageId, usage: { fixtureId: receipt.fixtureId, expectedRecords: receipt.usageRecords, seededAt: receipt.seededAt } }
 }
 
@@ -899,6 +906,7 @@ async function runHistoryFixture(action: 'seed' | 'inspect' | 'remove', input: I
     const { conversationStorePersistence } = require('../src/bootstrap/conversationStorePersistence') as typeof import('../src/bootstrap/conversationStorePersistence')
     const receipt = await historyFixtureCommand(conversationPersistence, conversationStorePersistence, action, input, root?.history, assertForeground)
     assertForeground()
+    if (startup) requireActiveHistory(receipt, 'History')
     return { ...receipt, runId, processStartUptimeMs, startupReference: startup }
   } finally { historyCommandActive = false }
 }

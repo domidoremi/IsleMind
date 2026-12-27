@@ -318,13 +318,46 @@ test('a chat change while the native Usage presentation is pending invalidates t
   await f.change('remove', workload)
 })
 
-for (const change of ['active history', 'stored history', 'sample history', 'unmeasured events']) {
+test('Usage rejects 1000 empty bodies at presentation even with the original IDs, count and storage', async () => {
+  const { f, options, chat, rows } = await historyBatch()
+  const history = { conversationId: chat.currentId, activeMessages: options.history.expectedMessages, historyRows: 1 }
+  await f.change('seed', workload)
+  const pending = f.start({ sampleId: 'sample-history', ...workload, history })
+  await flush()
+  f.commit()
+  for (const message of chat.conversations[0].messages) message.content = ''
+  f.presentations.shift().resolve(rendered)
+  await assert.rejects(pending, /history fixture changed/)
+  assert.equal(rows[0].messages.filter(m => m.content).length, 1000)
+  assert.deepEqual(f.stops, f.starts)
+  await f.change('remove', workload)
+})
+
+test('Usage takes the final heap reading before rechecking live message content', async () => {
+  const { f, options, chat } = await historyBatch()
+  const history = { conversationId: chat.currentId, activeMessages: options.history.expectedMessages, historyRows: 1 }
+  await f.change('seed', workload)
+  const pending = f.start({ sampleId: 'sample-history', ...workload, history })
+  await flush()
+  f.commit()
+  const message = chat.conversations[0].messages[0], { content } = message
+  Object.defineProperty(message, 'content', { get() { f.context.performance.memory.usedJSHeapSize = 1800; return content } })
+  f.context.performance.memory.usedJSHeapSize = 1200
+  f.presentations.shift().resolve(rendered)
+  const receipt = await pending
+  assert.equal(receipt.memoryAfter.usedJSHeapSize, 1200)
+  assert.equal(f.context.performance.memory.usedJSHeapSize, 1800)
+  await f.change('remove', workload)
+})
+
+for (const change of ['active history', 'message body', 'stored history', 'sample history', 'unmeasured events']) {
   test('Usage rejects changed ' + change + ' but restores only its own seed', async () => {
     const { options, commands, store, original, chat, rows, f } = await historyBatch()
     await assert.rejects(collectUsageBatch({ ...options, async command(name, args) {
       const receipt = await options.command(name, args)
       if (name === 'usage-ui-observe' && f.starts.length === 1) {
         if (change === 'active history') chat.conversations[0].messages.pop()
+        if (change === 'message body') chat.conversations[0].messages[500].content = ''
         if (change === 'stored history') rows[0].messages[0].content = 'Changed fixture'
         if (change === 'sample history') receipt.history = { ...receipt.history, conversationId: 'old' }
         if (change === 'unmeasured events') receipt.androidObservation.workload.streamEvents = 17
