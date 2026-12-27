@@ -630,6 +630,7 @@ it('waits for admitted real index work after cancellation and reads its retained
     expect(screen.getByLabelText('contextPanel.knowledgeTitle').props.value).toBe('Cancelled reviewed notes')
     expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy()
     expect(page(screen).getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy()
+    expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
     expect(screen.queryByRole('button', { name: 'contextPanel.importPastedText' })).toBeNull()
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
     expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
@@ -1497,8 +1498,62 @@ it('cancels actual file reading without releasing admission before the owned nat
     release.resolve()
     await waitFor(() => expect(screen.getByText('contextPanel.knowledgeImportCancelled')).toBeTruthy())
     expect(await freshRepository().listDocuments()).toEqual([saved.document])
+    expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
+  } finally { release.resolve(); await host.idle(); await settledTurn() }
+})
+
+it.each([false, true])('confirms a saved file hidden by the current filter when cancellation reaches cleanup (retry: %s)', async retry => {
+  const saved = await seed()
+  const screen = await managementScreen('knowledge')
+  await ready(screen, saved.document.title)
+  await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeFilter'), saved.document.title)
+  const uri = selectedFile('The file was indexed before cancellation.')
+  const before = writes('INSERT INTO knowledge_documents').length
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  jest.mocked(FileSystem.deleteAsync).mockImplementation(async selected => {
+    expect(selected).toBe(uri)
+    entered.resolve(); await release.promise
+  })
+  const importButton = () => screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })
+  try {
+    await fireEvent.press(importButton())
+    await entered.promise
+    const documents = await freshRepository().listDocuments()
+    const added = documents.find(item => item.id !== saved.document.id)!
+    expect(added).toMatchObject({ title: 'Reviewed notes.md', status: 'ready', chunkCount: 1 })
+    expect(await freshRepository().listChunks(added.id)).toHaveLength(1)
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.cancelKnowledgeImport' }))
+    expect(importButton()).toBeDisabled()
+    expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
+    let failReadback = retry
+    host.hooks.beforeSql = async source => {
+      if (failReadback && isKnowledgeCatalogRead(source)) {
+        failReadback = false
+        throw new Error('Catalog unavailable')
+      }
+    }
+    release.resolve()
+    if (retry) {
+      await waitFor(() => expect(page(screen).getByText('contextPanel.knowledgeImportUnverified')).toBeTruthy())
+      expect(screen.queryByText('contextPanel.knowledgeImportSaved')).toBeNull()
+      expect(importButton()).toBeDisabled()
+      await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+    }
+    await waitFor(() => expect(importButton()).not.toBeDisabled())
+    expect(screen.getByText('contextPanel.knowledgeImportSaved')).toBeTruthy()
+    expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
+    expect(screen.queryByText('contextPanel.knowledgeImportCancelled')).toBeNull()
+    expect(screen.queryByText('contextPanel.knowledgeImportNeedsIndex')).toBeNull()
+    expect(screen.queryByText('contextPanel.knowledgeImportUnverified')).toBeNull()
+    expect(screen.getByLabelText('contextPanel.knowledgeFilter')).toHaveProp('value', saved.document.title)
+    expect(screen.queryByText(added.title)).toBeNull()
+    expect(await freshRepository().listDocuments()).toEqual(documents)
+    expect(writes('INSERT INTO knowledge_documents')).toHaveLength(before + 1)
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledTimes(1)
+    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
   } finally { release.resolve(); await host.idle(); await settledTurn() }
 })
 

@@ -582,16 +582,19 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       return
     }
     if (review.draft === plainDraft.current) savedPaste.current = review.identity
-    const needsIndex = saved.status !== 'ready'
+    const needsIndex = saved.status !== 'ready' || source.document.status !== 'ready'
     if (needsIndex) {
       setIncompleteImport(review.identity)
       setKnowledgeToolsOpen(true)
     }
-    if (review.outcome !== 'cancelled') {
-      assetFeedbackPending.current = false
-      dialog.toast({ title: t(needsIndex ? 'contextPanel.knowledgeImportNeedsIndex' : 'contextPanel.knowledgeImportSaved'),
-        tone: needsIndex ? 'amber' : 'mint', replaceKey: assetFeedbackKey })
+    if (review.outcome === 'cancelled') {
+      // A filtered file has no saved-draft or recovery hint once its index is ready.
+      if (review.draft || needsIndex) return
+      setImportCancelled(false)
     }
+    assetFeedbackPending.current = false
+    dialog.toast({ title: t(needsIndex ? 'contextPanel.knowledgeImportNeedsIndex' : 'contextPanel.knowledgeImportSaved'),
+      tone: needsIndex ? 'amber' : 'mint', replaceKey: assetFeedbackKey })
   }
 
   async function refresh(options?: { clearModelReadback?: boolean; requireModel?: boolean }): Promise<'ready' | 'failed' | 'retired'> {
@@ -1093,12 +1096,12 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
           operation.phase = 'readback'
           setImportCanCancel(false)
           // The adapter has settled; cancelled imports may still have durable records.
+          setImportCancelled(true)
           if (prepared) pendingImportReview.current = { identity: prepared, draft: kind === 'text' ? reviewedPlainDraft : undefined, outcome: 'cancelled' }
           const readback = await refresh()
           if (!lifetimeSignal.aborted) {
             importReadbackRequiredRef.current = readback !== 'ready'
             setImportReadbackRequired(readback !== 'ready')
-            setImportCancelled(true)
           }
         }
         if (importOperationRef.current === operation) importOperationRef.current = null
@@ -1700,7 +1703,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       importing={importing}
       blocked={assetsBlocked}
       cancelling={cancellingImport}
-      cancelled={importCancelled}
+      cancelled={importCancelled && !importing}
       onCancel={importCanCancel ? cancelKnowledgeImport : undefined}
       plainTitle={plainTitle}
       plainText={plainText}

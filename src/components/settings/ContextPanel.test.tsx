@@ -2524,6 +2524,22 @@ describe('interrupted knowledge import readback', () => {
       expect(mockDispatch).not.toHaveBeenCalled()
     })
 
+  it('does not report a ready index when the source snapshot contradicts the catalog', async () => {
+    const screen = await withDraft()
+    const document = { ...reviewedDocument(), ...identity, status: 'ready' as const }
+    mockImportPlainText.mockImplementationOnce(async (_title, _text, _provider, options) => {
+      options.onDocumentPrepared(identity)
+      mockDocuments.mockResolvedValue([document])
+      mockReadKnowledgeSource.mockResolvedValue({ type: 'knowledge', document: { ...document, status: 'error' }, chunks: [{}] })
+      throw new Error('Import interrupted')
+    })
+    await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
+    await waitFor(() => expect(screen.getByText('contextPanel.pasteTextAlreadySaved')).toBeTruthy())
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeImportSaved' }))
+    expect(screen.getByText('contextPanel.knowledgeImportNeedsIndex')).toBeTruthy()
+    expect(screen.queryByLabelText('contextPanel.importPastedText')).toBeNull()
+  })
+
   it.each(['ready', 'extracting'] as const)('prevents a second copy of a verified %s document until the draft changes', async status => {
     const screen = await withDraft()
     const retained = mockImportPresses['contextPanel.importPastedText']
