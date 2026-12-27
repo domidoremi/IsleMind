@@ -52,6 +52,7 @@ type DetachedDraft = ConversationDraftRecovery & { content: string; base: Conver
 const draftRecovery = new Map<string, ConversationDraftRecovery>()
 let stopDetachedDraftUnloadWarning: (() => void) | undefined
 let releaseTemporaryDraftUpdateBlocker: (() => void) | undefined
+let hasTemporaryEditorInput = false
 let detachedDraftsForReset: Map<string, DetachedDraft> | undefined
 const pendingColdAppends = new WeakMap<ConversationDraftRecovery, { count: number; retire: boolean }>()
 const deferredDraftListeners = new Set<(key: string) => void>()
@@ -85,7 +86,15 @@ function canWarnOnWebUnload(): boolean {
   return typeof window !== 'undefined' && typeof window.addEventListener === 'function'
 }
 
+export function setTemporaryEditorInput(hasInput: boolean): void {
+  if (hasTemporaryEditorInput === hasInput) return
+  hasTemporaryEditorInput = hasInput
+  syncTemporaryDraftUpdateBlocker()
+  syncDetachedDraftUnloadWarning()
+}
+
 function hasUnsavedDetachedDraft(): boolean {
+  if (hasTemporaryEditorInput) return true
   // A queued caption is durable, but its local files may wait behind another draft.
   for (const scope of deferredDraftScopes.values()) if (scope.temporary.size) return true
   for (const key of draftRecovery.keys()) if (readConversationDraftRecovery(key)?.warnOnWebUnload) return true
@@ -93,10 +102,10 @@ function hasUnsavedDetachedDraft(): boolean {
 }
 
 function syncTemporaryDraftUpdateBlocker(): void {
-  const hasTemporaryDraft = [...deferredDraftScopes.values()].some(scope => scope.temporary.size > 0)
+  const hasTemporaryDraft = hasTemporaryEditorInput || [...deferredDraftScopes.values()].some(scope => scope.temporary.size > 0)
     || [...draftRecovery.values()].some(recovery => hasTemporaryDraftAttachments(recovery.attachments))
   if (hasTemporaryDraft) {
-    releaseTemporaryDraftUpdateBlocker ??= appUpdateActivity.acquireBlocker('temporary-chat-attachment-recovery')
+    releaseTemporaryDraftUpdateBlocker ??= appUpdateActivity.acquireBlocker('temporary-chat-draft-recovery')
   } else {
     releaseTemporaryDraftUpdateBlocker?.()
     releaseTemporaryDraftUpdateBlocker = undefined
@@ -159,11 +168,16 @@ export function settleConversationDraftRecovery(key: string, recovery: Conversat
   else removeConversationDraftRecovery(key)
 }
 
-subscribeConversationEditorInvalidation(ids => {
+subscribeConversationEditorInvalidation((ids, reason) => {
   // A failed autosave may outlive its mounted editor. Verify its base before replaying it.
   for (const id of ids) {
     const key = composerDraftKeyForConversation(id)
     detachedDraftsForReset?.delete(key)
+    if (reason === 'discard') {
+      deferredDraftScopes.delete(key)
+      removeConversationDraftRecovery(key)
+      continue
+    }
     const pending = draftRecovery.get(key)
     if (pending?.content !== undefined && pending.submissionId === undefined && !pending.requireMatchingBase) {
       retainConversationDraftRecovery(key, { ...pending, requireMatchingBase: true })
@@ -187,9 +201,18 @@ export async function appendToConversationComposerDraft(conversationId: string, 
   const owner = requirePersistence()
   const epoch = resetEpoch
   if (!owner.append) throw new Error('draft_append_unavailable')
-  // load waits for earlier writes. An editor may mount while that barrier is pending.
-  const saved = await loadConversationComposerDraft(key)
-  if (owner !== persistence || epoch !== resetEpoch) throw new Error('draft_owner_changed')
+  // A temporary branch can disappear without a history deletion while this read waits.
+  let discarded = false
+  const unsubscribe = subscribeConversationEditorInvalidation((ids, reason) => {
+    if (reason === 'discard' && ids.has(conversationId)) discarded = true
+  })
+  let saved: ConversationComposerDraftRecord | null
+  try {
+    saved = await loadConversationComposerDraft(key)
+  } finally {
+    unsubscribe()
+  }
+  if (discarded || owner !== persistence || epoch !== resetEpoch) throw new Error('draft_owner_changed')
   if (resetStatus.pending) throw new Error('draft_reset_in_progress')
   const retirement = deferredDraftScopes.get(key)?.retirement
   if (retirement && !retirement.reopened) throw new Error('draft_owner_changed')
@@ -260,6 +283,7 @@ export function releaseConversationComposerDraftPersistence(
 ): void {
   if (persistence === boundPersistence) {
     persistence = undefined
+    hasTemporaryEditorInput = false
     syncDetachedDraftUnloadWarning()
     detachedDraftsForReset?.clear()
     deferredDraftScopes.clear()

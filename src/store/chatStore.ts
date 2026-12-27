@@ -261,6 +261,10 @@ interface ChatState {
   loadMore: (options?: { retry: boolean }) => Promise<boolean>
   ensureLoaded: (id: string, signal?: AbortSignal) => Promise<boolean>
   create: (providerId: string, model: string) => string
+  /** Only the latest first-send handoff can share the new-chat editor while still a draft. */
+  setupDraftId?: string
+  /** First-write failures kept until their editor is reopened. Never part of history. */
+  failedDraftIds: readonly string[]
   createDraft: (providerId: string, model: string) => string
   createBranchDraft: (conversationId: string, throughMessageId: string) => string | null
   createLocalSetupConversation: () => string
@@ -329,6 +333,7 @@ const normalizedGeneratingLifecycles = new WeakSet<MessageResponseLifecycle>()
 export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
   draftConversationIds: new Set<string>(),
+  failedDraftIds: [],
   currentId: null,
   isLoading: false,
   error: null,
@@ -362,7 +367,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ...(afterReplacement ? {
         // Durable restore can reuse the same ID with entirely different messages.
         // Never let an old cached record be used to write over the replacement.
-        conversations: [], draftConversationIds: new Set<string>(), currentId: null,
+        conversations: [], draftConversationIds: new Set<string>(), failedDraftIds: [], currentId: null,
         historyRows: [], hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false,
       } : {}),
     })
@@ -379,7 +384,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return { page, active }
       }, ({ page, active }) => {
         const current = get()
-        const selectionChanged = selectionRevision !== getActiveConversationSelectionRevision() ||
+        const selectionChanged = current.failedDraftIds.length > 0 || selectionRevision !== getActiveConversationSelectionRevision() ||
           turnRevision !== userTurnProjectionRevision ||
           current.currentId !== initialState.currentId || current.draftConversationIds !== initialState.draftConversationIds
         const selectedId = active?.id ?? null
@@ -510,6 +515,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return {
         conversations: updated,
         draftConversationIds: updatedDraftConversationIds,
+        setupDraftId: id,
         currentId: id,
       }
     })
@@ -564,10 +570,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   select: (id: string | null) => {
     if (isConversationStoreRestoreBlocked()) return
     set((state) => {
+      if (id !== null && state.failedDraftIds.includes(id)) {
+        return { currentId: id, failedDraftIds: state.failedDraftIds.filter(key => key !== id) }
+      }
       if (!state.draftConversationIds.size || (id !== null && state.draftConversationIds.has(id))) {
         return { currentId: id }
       }
-      const pendingDrafts = new Set([...state.draftConversationIds].filter(hasPendingConversationUserTurn))
+      const pendingDrafts = new Set([...state.draftConversationIds].filter(key =>
+        state.failedDraftIds.includes(key) || hasPendingConversationUserTurn(key)))
       const conversations = state.conversations.filter(conversation =>
         !state.draftConversationIds.has(conversation.id) || pendingDrafts.has(conversation.id))
       return {
@@ -594,6 +604,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return {
           conversations: updated,
           draftConversationIds,
+          failedDraftIds: state.failedDraftIds.filter(key => key !== id),
           currentId: nextCurrentId,
           historyRows: state.historyRows.some(row => row.id === id)
             ? state.historyRows.filter(row => row.id !== id) : state.historyRows,
@@ -860,7 +871,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           })
           .catch(() => undefined)
       }
-      return { conversations: updated, draftConversationIds: wasDraft ? draftConversationIds : state.draftConversationIds }
+      return { conversations: updated, ...(wasDraft ? {
+        draftConversationIds, failedDraftIds: state.failedDraftIds.filter(key => key !== convId),
+      } : {}) }
     })
     return durability
   },
@@ -868,6 +881,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   commitUserMessage: async (convId, message) => {
     assertConversationRestoreAllowsWrites()
     const source = get().conversations.find(conversation => conversation.id === convId)
+    const setupHandoff = get().setupDraftId === convId
     if (!source || message.role !== 'user' || pendingConversationClear || isConversationLocked(convId)) {
       throw new Error('conversation_user_projection_missing')
     }
@@ -899,6 +913,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             conversation.id === convId ? project(conversation) : conversation) : state.conversations,
           draftConversationIds: draftConversationIds.size === state.draftConversationIds.size
             ? state.draftConversationIds : draftConversationIds,
+          ...(state.failedDraftIds.includes(convId) ? { failedDraftIds: state.failedDraftIds.filter(id => id !== convId) } : {}),
         }
       })
       if (persistSelection && get().currentId === convId) void trackConversationPersistence(writeActiveConversationSelection(convId))
@@ -908,10 +923,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return await writing
     } finally {
       pendingConversationProjectionWrites.delete(writing)
-      // Switching chats normally discards the old local-only shell. Retain it
-      // while its save can succeed, and discard it if no send did.
+      // A hidden home tab can still have this chat selected. Keep a failed
+      // independent editor reachable until it is reopened or saved.
       if (!hasPendingConversationUserTurn(convId)) set(state => {
-        if (state.currentId === convId || !state.draftConversationIds.has(convId)) return state
+        if (!state.draftConversationIds.has(convId)) return state
+        if (!setupHandoff) return state.failedDraftIds.includes(convId)
+          ? state : { failedDraftIds: [...state.failedDraftIds, convId] }
+        if (state.currentId === convId) return state
         const draftConversationIds = new Set(state.draftConversationIds)
         draftConversationIds.delete(convId)
         return { draftConversationIds, conversations: state.conversations.filter(item => item.id !== convId) }
@@ -1160,6 +1178,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       set({
         conversations: empty,
         draftConversationIds: new Set<string>(),
+        failedDraftIds: [],
         currentId: null,
         isLoading: false,
         error: null,
@@ -1178,6 +1197,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...(current.conversations === empty ? {
             conversations: previous.conversations,
             draftConversationIds: previous.draftConversationIds,
+            failedDraftIds: previous.failedDraftIds,
             currentId: previous.currentId,
           } : {}),
           ...(current.historyRows === emptyHistory ? {
@@ -1211,6 +1231,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({
       conversations: cleaned,
       draftConversationIds: new Set<string>(),
+      failedDraftIds: [],
       currentId,
       error: null,
       isLoading: false,

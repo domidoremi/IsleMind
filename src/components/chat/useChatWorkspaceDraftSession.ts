@@ -109,10 +109,11 @@ subscribeConversationRecordRemoval(event => {
   const retainedIds = new Set(event.conversationIds)
   for (const key of retired.keys()) if (key !== null && !retainedIds.has(key)) discardChatWorkspaceDraftSession(key)
 })
-subscribeConversationEditorInvalidation(ids => {
+subscribeConversationEditorInvalidation((ids, reason) => {
   let changed = false
   for (const id of ids) {
     if (!retired.has(id)) continue
+    if (reason === 'discard') { discardChatWorkspaceDraftSession(id); continue }
     const { intentDraft, pendingStreamingMessage: pending, drafts } = read(id)
     // Idle editors can still own callbacks, including one that would enqueue a new automatic send.
     retired.set(id, (retired.get(id) ?? 0) + 1)

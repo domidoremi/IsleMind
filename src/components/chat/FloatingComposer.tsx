@@ -184,12 +184,12 @@ export function FloatingComposer({
   const focusToolsOnOpen = useRef(false)
   const modelDisplayAliases = useSettingsStore((state) => state.settings.modelDisplayAliases)
   const routingPlans = useSettingsStore((state) => state.settings.modelRoutingPlans)
-  const transientConversation = useChatStore((state) => state.draftConversationIds.has(conversation.id))
+  const setupHandoff = useChatStore((state) => state.setupDraftId === conversation.id && state.draftConversationIds.has(conversation.id))
   const {
     width: composerWindowWidth,
     height: composerWindowHeight,
   } = useWorkspaceViewport()
-  const draftPersistenceKey = setup || transientConversation
+  const draftPersistenceKey = setup || setupHandoff
     ? SETUP_COMPOSER_DRAFT_KEY
     : composerDraftKeyForConversation(conversation.id)
   const composerLayout = resolveProductMobileComposerLayout(composerWindowWidth, {

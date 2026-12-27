@@ -43,7 +43,8 @@ type ConversationRecordRemoval =
   | { kind: 'deleted'; conversationId: string }
   | { kind: 'replaced'; conversationIds: readonly string[] }
 const removalListeners = new Set<(event: ConversationRecordRemoval) => void>()
-const editorInvalidationListeners = new Set<(ids: ReadonlySet<string>) => void>()
+type EditorInvalidationListener = (ids: ReadonlySet<string>, reason: 'restore' | 'discard') => void
+const editorInvalidationListeners = new Set<EditorInvalidationListener>()
 const recordMutationListeners = new Map<string, Set<() => void>>()
 
 /** UI drafts retire only after the canonical delete/replace has committed. */
@@ -52,15 +53,15 @@ export function subscribeConversationRecordRemoval(listener: (event: Conversatio
   return () => { removalListeners.delete(listener) }
 }
 
-/** Portable restore replaces editors, but does not remove their saved drafts. */
-export function subscribeConversationEditorInvalidation(listener: (ids: ReadonlySet<string>) => void): () => void {
+/** Replacing an editor or discarding an unsent branch does not delete a history record. */
+export function subscribeConversationEditorInvalidation(listener: EditorInvalidationListener): () => void {
   editorInvalidationListeners.add(listener)
   return () => { editorInvalidationListeners.delete(listener) }
 }
 
-export function notifyConversationEditorInvalidation(ids: ReadonlySet<string>): void {
+export function notifyConversationEditorInvalidation(ids: ReadonlySet<string>, reason: 'restore' | 'discard' = 'restore'): void {
   for (const listener of editorInvalidationListeners) {
-    try { listener(ids) } catch { /* A UI observer cannot turn a durable restore into a failure. */ }
+    try { listener(ids, reason) } catch { /* A UI observer cannot turn an editor change into a failure. */ }
   }
 }
 

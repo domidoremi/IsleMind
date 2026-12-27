@@ -52,6 +52,83 @@ function sharedDraftStorage(initial: unknown = null) {
 }
 
 describe('conversation composer draft persistence', () => {
+  it('keeps an unsent branch out of shared storage even when all saved slots are in use', async () => {
+    const drafts = Array.from({ length: CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS }, (_, index) =>
+      ({ key: `chat-${index}`, content: 'Keep', updatedAt: 90 }))
+    const { create, storage } = sharedDraftStorage({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts })
+    const editor = create()
+    editor.openTemporary('branch')
+    const documents = [{ id: 'saved-document:note', documentId: 'note', name: 'Note' }]
+    await editor.save('branch', 'Only here', 100, documents)
+    await editor.append!('branch', 'Excerpt')
+    await expect(editor.load('branch')).resolves.toMatchObject({ content: 'Only here\n\nExcerpt', documents })
+    await expect(create().load('branch')).resolves.toBeNull()
+    await expect(editor.defer!('branch', 'queued', 'Not in history', [])).rejects.toThrow('draft_owner_changed')
+    await editor.finishTemporary('branch', false)
+    await expect(editor.load('branch')).resolves.toBeNull()
+    expect(storage.write).not.toHaveBeenCalled()
+    expect(storage.remove).not.toHaveBeenCalled()
+    expect(await storage.read()).toMatchObject({ drafts })
+  })
+
+  it('transfers only the last queued edit and retries a failed transfer on the next read', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const documents = [{ id: 'saved-document:note', documentId: 'note', name: 'Note' }]
+    const editor = create(async (_key, id) => id === 'sent')
+    editor.openTemporary('branch')
+    await editor.save('branch', 'Sent', 95, documents, 'sent')
+    const saving = editor.save('branch', 'Next question')
+    storage.write.mockRejectedValueOnce(new Error('storage'))
+    const promotion = editor.finishTemporary('branch', true)
+    await saving
+    await expect(promotion).rejects.toThrow('storage')
+    await expect(create().load('branch')).resolves.toBeNull()
+    const next = { key: 'branch', content: 'Next question', updatedAt: 100 }
+    await expect(editor.load('branch')).resolves.toEqual(next)
+    await expect(create().load('branch')).resolves.toEqual(next)
+    expect(storage.write.mock.calls.map(([envelope]) => envelope.drafts)).toEqual([[next], [next]])
+  })
+
+  it('clears temporary editors without trapping subsequent edits to a committed chat in memory', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const editor = create()
+    for (const key of ['branch', 'scene']) {
+      editor.openTemporary(key)
+      await editor.save(key, 'Before reset')
+    }
+    storage.write.mockRejectedValueOnce(new Error('storage'))
+    await expect(editor.finishTemporary('branch', true)).rejects.toThrow('storage')
+    await editor.clear()
+    for (const key of ['branch', 'scene']) {
+      await expect(editor.load(key)).resolves.toBeNull()
+      await editor.save(key, 'After reset')
+    }
+    await expect(create().load('branch')).resolves.toMatchObject({ content: 'After reset' })
+    await expect(create().load('scene')).resolves.toBeNull()
+    await expect(editor.load('scene')).resolves.toMatchObject({ content: 'After reset' })
+  })
+
+  it('respects a receipt, another tab and a new owner when the first message commits', async () => {
+    const { storage, create } = sharedDraftStorage()
+    let generation = '0'
+    const editor = createConversationComposerDraftPersistence({ storage, now: () => 100,
+      readDraftOwner: async () => ({ generation, acceptsUnversionedPrimary: true }),
+      hasAcceptedSubmission: async (_key, id) => id === 'sent' })
+    for (const key of ['unchanged', 'another-tab', 'deleted']) {
+      editor.openTemporary(key)
+      await editor.save(key, 'Local', 95, [], key === 'unchanged' ? 'sent' : undefined)
+    }
+    await create().save('another-tab', 'New owner')
+    await editor.finishTemporary('unchanged', true)
+    await editor.finishTemporary('another-tab', true)
+    generation = '1'
+    await editor.finishTemporary('deleted', true)
+    expect(storage.write).toHaveBeenCalledTimes(1)
+    await expect(editor.load('unchanged')).resolves.toBeNull()
+    await expect(editor.load('another-tab')).resolves.toMatchObject({ content: 'New owner' })
+    await expect(editor.load('deleted')).resolves.toBeNull()
+  })
+
   it('saves a later edit when its submitted base gains a receipt before the departing editor hears about it', async () => {
     const { create } = sharedDraftStorage()
     const key = 'receipt-during-departure'

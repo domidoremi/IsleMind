@@ -1,11 +1,18 @@
 import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import { clearConversationComposerDraftPersistence, initializeConversationComposerDraftPersistence } from '@/bootstrap/conversationComposerDrafts'
 import { conversationStorePersistence } from '@/bootstrap/conversationStorePersistence'
 import { createSqliteConversationRepository } from '@/modules/conversations'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { sendConversationMessage } from '@/presentation/features/conversations/conversationMessageCommand'
 import { recoverStaleConversationMessages } from '@/presentation/features/conversations/conversationControlCommand'
+import {
+  appendToConversationComposerDraft, loadConversationComposerDraft, readConversationDraftRecovery,
+  retainConversationDraftRecovery, saveConversationComposerDraft,
+} from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import {
   dispatchConversationMessageRuntime,
   getLatestConversationResponseRunRuntime,
@@ -352,6 +359,100 @@ it.each([true, false])('keeps a queued configuration save consistent with the fi
     resume()
     await result
     await loadConversationRecord(chat.id).catch(() => undefined)
+    close()
+  }
+})
+
+const branchOutcomes = ['select', 'delete', 'clear rollback', 'commit', 'sent only', 'failed send', 'failed after leaving'] as const
+it.each(branchOutcomes)('isolates an independent editor until its branch is saved or discarded via %s', async outcome => {
+  const { chat, firstId, started, resume, makeReadOnly, close } = await openSqliteFixture(outcome.startsWith('failed'))
+  const state = useChatStore.getState
+  const stored = jest.mocked(AsyncStorage.setItem)
+  const storage = new Map<string, string>()
+  jest.mocked(AsyncStorage.getItem).mockImplementation(async key => storage.get(key) ?? null)
+  stored.mockImplementation(async (key, value) => { storage.set(key, value) })
+  jest.mocked(AsyncStorage.removeItem).mockImplementation(async key => { storage.delete(key) })
+  const selected = [{ id: 'saved-document:note', documentId: 'note', name: 'Note' }]
+  let sending: Promise<unknown> | undefined
+  try {
+    initializeConversationComposerDraftPersistence(useChatStore)
+    await clearConversationComposerDraftPersistence()
+    await state().addMessage(chat.id, { id: 'q', role: 'user', content: 'Original', status: 'done', timestamp: 1 })
+    await saveConversationComposerDraft('__setup__', 'Unrelated new chat', selected)
+    const setupId = state().createDraft('fixture', 'fixture')
+    expect(state().setupDraftId).toBe(setupId)
+    state().select(chat.id)
+    const branch = state().createBranchDraft(chat.id, 'q')!
+    expect(branch).toBeTruthy()
+    expect(state().setupDraftId).not.toBe(branch)
+    stored.mockClear()
+    await expect(loadConversationComposerDraft(branch)).resolves.toBeNull()
+    await saveConversationComposerDraft(branch, 'Branch only', selected)
+    await appendToConversationComposerDraft(branch, 'Excerpt')
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    await expect(loadConversationComposerDraft(branch)).resolves.toMatchObject({ content: expect.stringContaining('Excerpt'), documents: selected })
+    expect(stored.mock.calls.some(([key]) => key === '@islemind/composer-drafts')).toBe(false)
+    await expect(loadConversationRecord(branch)).resolves.toBeUndefined()
+    if (outcome === 'clear rollback') {
+      makeReadOnly()
+      await expect(state().clearAll()).rejects.toThrow()
+      expect(state().currentId).toBe(branch)
+      await expect(loadConversationComposerDraft(branch)).resolves.toMatchObject({ content: expect.stringContaining('Excerpt'), documents: selected })
+      state().select(chat.id)
+      await expect(loadConversationComposerDraft(branch)).resolves.toBeNull()
+    } else if (outcome === 'select' || outcome === 'delete') {
+      retainConversationDraftRecovery(branch, { attachments: [{ type: 'image', id: 'pic', uri: 'blob:pic', name: 'Photo', mimeType: 'image/png', size: 4 }] })
+      if (outcome === 'select') state().select(chat.id)
+      else await expect(state().delete(branch)).resolves.toBe(true)
+      expect(readConversationDraftRecovery(branch)).toBeUndefined()
+      await expect(loadConversationComposerDraft(branch)).resolves.toBeNull()
+    } else {
+      await saveConversationComposerDraft(branch, 'Send this', selected, firstId)
+      sending = sendConversationMessage({ conversation: state().getCurrent()!, content: 'Send this', draftSubmissionId: firstId })
+        .then(() => undefined, (error: unknown) => error)
+      await Promise.race([started, sending.then(() => { throw new Error('Send did not reach SQLite') })])
+      if (outcome === 'commit' || outcome === 'failed after leaving') await saveConversationComposerDraft(branch, 'Next edit', [])
+      if (outcome !== 'failed send') state().select(chat.id)
+      expect(state().draftConversationIds.has(branch)).toBe(true)
+      resume()
+      if (outcome === 'sent only') {
+        await expect(sending).resolves.toBeUndefined()
+        await expect(loadConversationComposerDraft(branch)).resolves.toBeNull()
+        expect(stored.mock.calls.some(([key]) => key === '@islemind/composer-drafts')).toBe(false)
+      } else if (outcome === 'commit') {
+        await expect(sending).resolves.toBeUndefined()
+        await expect(loadConversationComposerDraft(branch)).resolves.toMatchObject({ content: 'Next edit' })
+        expect(stored.mock.calls.some(([key, data]) => key === '@islemind/composer-drafts' && data.includes('Next edit'))).toBe(true)
+        expect((await loadConversationRecord(branch))?.messages.map(message => message.content)).toEqual(['Original', 'Send this'])
+      } else {
+        await expect(sending).resolves.toMatchObject({ message: expect.stringContaining('first user insert failed') })
+        await expect(loadConversationRecord(branch)).resolves.toBeUndefined()
+        if (outcome === 'failed after leaving') {
+          expect(state().currentId).toBe(chat.id)
+          state().select(null)
+        } else {
+          // Changing tabs can leave the hidden home editor selected until a history row is opened.
+          expect(state().currentId).toBe(branch)
+          state().select(chat.id)
+        }
+        expect(state().failedDraftIds).toContain(branch)
+        expect(await state().ensureLoaded(branch)).toBe(true)
+        state().select(branch)
+        await expect(loadConversationComposerDraft(branch)).resolves.toMatchObject(outcome === 'failed after leaving'
+          ? { content: 'Next edit' } : { content: 'Send this', documents: selected })
+        expect(state().failedDraftIds).not.toContain(branch)
+        state().select(chat.id)
+        await expect(loadConversationComposerDraft(branch)).resolves.toBeNull()
+      }
+    }
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    await expect(loadConversationComposerDraft('__setup__')).resolves.toMatchObject({ content: 'Unrelated new chat', documents: selected })
+  } finally {
+    resume()
+    await sending
+    jest.mocked(AsyncStorage.getItem).mockReset()
+    stored.mockReset()
+    jest.mocked(AsyncStorage.removeItem).mockReset()
     close()
   }
 })

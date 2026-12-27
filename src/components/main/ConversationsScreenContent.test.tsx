@@ -214,7 +214,7 @@ beforeEach(() => {
     replaceRecords: jest.fn(), readActiveSelection: jest.fn(), writeActiveSelection: jest.fn(),
   }
   bindConversationStorePersistence(persistence)
-  useChatStore.setState({ conversations: browsing, draftConversationIds: new Set(), currentId: recent.id, isLoading: false,
+  useChatStore.setState({ conversations: browsing, draftConversationIds: new Set(), failedDraftIds: [], currentId: recent.id, isLoading: false,
     historyRows: [], hasLoadedHistoryPage: true, historyCursor, historyHasMore: true, historyLoadingMore: false, historyPageFailed: false })
 })
 afterEach(() => releaseConversationStorePersistence(persistence))
@@ -287,6 +287,34 @@ it('browses lightweight older pages alongside live rows and opens the exact unlo
   expect(mockLoadHistorySearchPage).not.toHaveBeenCalled()
 })
 
+it('keeps a failed branch recoverable until navigation actually focuses the editor', async () => {
+  const branch = record('failed-branch', 'Unsent branch')
+  useChatStore.setState({ conversations: [...browsing, branch], draftConversationIds: new Set([branch.id]), failedDraftIds: [branch.id] })
+  const screen = await render(<ConversationsScreenContent />)
+  expect(screen.getByText('chat.pendingSendNotSaved')).toBeVisible()
+  expect(screen.queryByTestId('history-row-title-failed-branch')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.edit' }))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: branch.id, returnTo: 'history' } })
+  expect(useChatStore.getState().currentId).toBe(recent.id)
+  expect(useChatStore.getState().failedDraftIds).toEqual([branch.id])
+  expect(screen.getByText('chat.pendingSendNotSaved')).toBeVisible()
+  expect(persistence.saveRecord).not.toHaveBeenCalled()
+  expect(persistence.writeActiveSelection).not.toHaveBeenCalled()
+})
+
+it('opens a failed first turn through the history route without listing or resending its temporary branch', async () => {
+  const branch = record('failed-branch', 'Unsent branch')
+  useChatStore.setState({ conversations: [...browsing, branch], draftConversationIds: new Set([branch.id]), failedDraftIds: [branch.id] })
+  await withHistoryRouter(async view => {
+    await fireEvent.press(await view.findByRole('button', { name: 'common.edit' }))
+    expect(await view.findByTestId('opened-history-conversation')).toHaveTextContent(branch.title)
+    await waitFor(() => expect(useChatStore.getState()).toMatchObject({ currentId: branch.id, failedDraftIds: [] }))
+    expect(persistence.loadRecord).not.toHaveBeenCalled()
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(persistence.writeActiveSelection).not.toHaveBeenCalled()
+  })
+})
+
 it.each(['browse', 'search', 'message'] as const)('opens an escaped legacy ID from history %s without selecting its decoded collision', async entry => {
   const original = record('chat%2Fpart', 'Imported percent-escape notes')
   const retainedId = 'reply%2Fpart + #?&/旧'
@@ -299,16 +327,7 @@ it.each(['browse', 'search', 'message'] as const)('opens an escaped legacy ID fr
     historyRows: [{ id, title, updatedAt, preview: '' }] })
   mockLoadHistorySearchPage.mockResolvedValue(searchPage([original]))
   jest.mocked(persistence.loadRecord).mockImplementation(async address => address === id ? original : undefined)
-  jest.mocked(router.push).mockImplementationOnce(jest.requireActual<typeof import('expo-router')>('expo-router').router.push)
-  const importMode = process.env.EXPO_ROUTER_IMPORT_MODE
-  let view: Awaited<ReturnType<typeof renderRouter>> | undefined
-  try {
-    view = await renderRouter({
-      _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
-      conversations: () => <ConversationsScreenContent />,
-      'chat/[id]': ConversationRoute,
-    }, { initialUrl: '/conversations' })
-
+  await withHistoryRouter(async view => {
     if (entry !== 'browse') {
       await fireEvent.changeText(view.getByLabelText(searchLabel), entry === 'message' ? 'Harbor light' : 'escape')
       await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalled())
@@ -323,6 +342,20 @@ it.each(['browse', 'search', 'message'] as const)('opens an escaped legacy ID fr
     expect(persistence.loadRecord).toHaveBeenCalledTimes(1)
     expect(persistence.loadRecord).toHaveBeenCalledWith(original.id, expect.any(AbortSignal))
     expect(loadHistoryPage).not.toHaveBeenCalled()
+  })
+})
+
+async function withHistoryRouter(check: (view: Awaited<ReturnType<typeof renderRouter>>) => Promise<void>) {
+  jest.mocked(router.push).mockImplementationOnce(jest.requireActual<typeof import('expo-router')>('expo-router').router.push)
+  const importMode = process.env.EXPO_ROUTER_IMPORT_MODE
+  let view: Awaited<ReturnType<typeof renderRouter>> | undefined
+  try {
+    view = await renderRouter({
+      _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+      conversations: () => <ConversationsScreenContent />,
+      'chat/[id]': ConversationRoute,
+    }, { initialUrl: '/conversations' })
+    await check(view)
   } finally {
     // renderRouter enables fake timers, including queueMicrotask used by Web viewability.
     await view?.unmount()
@@ -330,7 +363,7 @@ it.each(['browse', 'search', 'message'] as const)('opens an escaped legacy ID fr
     if (importMode === undefined) delete process.env.EXPO_ROUTER_IMPORT_MODE
     else process.env.EXPO_ROUTER_IMPORT_MODE = importMode
   }
-})
+}
 
 it('shows first-page loading and retry before reporting empty history', async () => {
   useChatStore.setState({ conversations: [], currentId: null, hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false, isLoading: true })

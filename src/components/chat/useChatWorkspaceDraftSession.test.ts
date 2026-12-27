@@ -270,6 +270,18 @@ it('restores a late send failure to the original chat after the workspace switch
     attachments: [attachment], restoreIfEmpty: true }))
 })
 
+it('discards a temporary branch including unsent handoffs and late recovery from its old editor', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const previous = owner.result.current
+  const release = previous.holdDirectSubmission()
+  await act(() => previous.applyQuickStartDraft('For this branch only'))
+  await act(() => notifyConversationEditorInvalidation(new Set([conversation.id]), 'discard'))
+  await act(() => previous.applyQuickStartDraft('Failed send', [photo], true))
+  expect(owner.result.current.drafts).toEqual([])
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  release()
+})
+
 it('keeps an unconsumed handoff behind restored text and ignores the old editor consuming it', async () => {
   const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
   await act(() => owner.result.current.applyQuickStartDraft('Skill prompt'))
