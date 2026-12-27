@@ -2,7 +2,9 @@ import {
   approveTavernPendingWriteback,
   clearTavernPrivateRelationshipMemory,
   dismissTavernPendingWriteback,
+  hasUnresolvedTavernSceneRefs,
   resolveTavernCharacterDraftTargetDecision,
+  resolveTavernSceneChangeProposalForApproval,
 } from '../domain/tavernReviewPolicy'
 import type {
   TavernPendingWriteback,
@@ -590,13 +592,15 @@ function buildPendingCounts(pending: TavernPendingWriteback, snapshot: TavernSna
     && resolveTavernCharacterDraftTargetDecision(pending.characterDraftProposal, snapshot.characters).ambiguous
   const lorebookCount = pending.lorebookDraftProposal ? 1 : 0
   const sceneCount = pending.sceneChangeProposal ? 1 : 0
+  const blockedScene = pending.sceneChangeProposal
+    && hasUnresolvedTavernSceneRefs(resolveTavernSceneChangeProposalForApproval(snapshot, pending.sceneChangeProposal))
   return Object.freeze({
     reviewUnitCount:
       summaryCount + characterCount + lorebookCount + relationshipMemoryCandidateCount + sceneCount,
     summaryCount,
     characterCount,
     lorebookCount,
-    blockedDraftCount: blockedCharacter ? 1 : 0,
+    blockedDraftCount: (blockedCharacter ? 1 : 0) + (blockedScene ? 1 : 0),
     relationshipMemoryCandidateCount,
     duplicateRelationshipMemoryCandidateCount: pending.relationshipMemoryCandidates
       .filter((candidate) => candidate.reviewStatus === 'duplicate').length,

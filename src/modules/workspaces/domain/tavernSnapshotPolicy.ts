@@ -299,6 +299,7 @@ function normalizeSceneChangeProposal(value: Partial<TavernSceneChangeProposal> 
   if (!narrativeGoal && !title && !location && !timeOfDay && !mood && !activeCharacterIds.length && !narratorStyle && !speakingOrder.length && !unresolvedSceneRef && !unresolvedBranchFromSceneRef) return undefined
   return {
     sceneId: createNewScene ? undefined : normalizeId(value.sceneId),
+    requiresExactTarget: !createNewScene && value.requiresExactTarget === true ? true : undefined,
     unresolvedSceneRef,
     createNewScene: createNewScene || undefined,
     branchFromSceneId,

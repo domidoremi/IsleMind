@@ -746,6 +746,8 @@ export function approveTavernPendingSceneChange(
     pendingSceneChangeProposal,
   )
   if (hasUnresolvedTavernSceneRefs(sceneChangeProposal)) {
+    if (pendingSceneChangeProposal.requiresExactTarget && !sceneChangeProposal.sceneId) return normalized
+    if (JSON.stringify(sceneChangeProposal) === JSON.stringify(pendingSceneChangeProposal)) return normalized
     return upsertTavernPendingWriteback(
       normalized,
       { ...pending, sceneChangeProposal, updatedAt: now },
@@ -885,16 +887,25 @@ export function applyTavernSceneChangeProposal(
   )
 }
 
+function resolveSceneUpdateTarget(
+  proposal: TavernSceneChangeProposal,
+  scenes: TavernScene[],
+): { resolved?: string; unresolved?: string } {
+  if (proposal.createNewScene) return {}
+  if (!proposal.requiresExactTarget && proposal.unresolvedSceneRef) {
+    return resolveTavernSceneRefResolution(proposal.unresolvedSceneRef, scenes)
+  }
+  // Stored IDs identify one scene, even if another title or location looks like that ID.
+  return proposal.sceneId && scenes.some((scene) => scene.id === proposal.sceneId)
+    ? { resolved: proposal.sceneId }
+    : { unresolved: proposal.unresolvedSceneRef ?? proposal.sceneId }
+}
+
 export function resolveTavernSceneChangeProposalForApproval(
   snapshot: TavernSnapshot,
   proposal: TavernSceneChangeProposal,
 ): TavernSceneChangeProposal {
-  const sceneResolution = proposal.createNewScene
-    ? { resolved: undefined, unresolved: undefined }
-    : resolveTavernSceneRefResolution(
-        [proposal.unresolvedSceneRef, proposal.sceneId],
-        snapshot.scenes,
-      )
+  const sceneResolution = resolveSceneUpdateTarget(proposal, snapshot.scenes)
   const branchResolution = resolveTavernSceneRefResolution(
     [proposal.unresolvedBranchFromSceneRef, proposal.branchFromSceneId],
     snapshot.scenes,
@@ -911,8 +922,9 @@ export function resolveTavernSceneChangeProposalForApproval(
   )
   return {
     ...proposal,
-    sceneId: proposal.createNewScene ? undefined : sceneResolution.resolved,
-    unresolvedSceneRef: proposal.createNewScene ? undefined : sceneResolution.unresolved,
+    sceneId: sceneResolution.resolved,
+    requiresExactTarget: proposal.requiresExactTarget || (proposal.sceneId && !proposal.unresolvedSceneRef && sceneResolution.unresolved ? true : undefined),
+    unresolvedSceneRef: sceneResolution.unresolved,
     branchFromSceneId: branchResolution.resolved,
     unresolvedBranchFromSceneRef: branchResolution.unresolved,
     activeCharacterIds: activeCharacterResolution.resolved.length
@@ -958,12 +970,7 @@ export function resolveTavernSceneRefResolution(
 export function hasUnresolvedTavernSceneRefs(
   proposal: TavernSceneChangeProposal,
 ): boolean {
-  return Boolean(
-    proposal.unresolvedSceneRef ||
-      proposal.unresolvedBranchFromSceneRef ||
-      proposal.unresolvedCharacterRefs?.length ||
-      proposal.unresolvedSpeakingOrderRefs?.length,
-  )
+  return Boolean(proposal.requiresExactTarget && !proposal.sceneId) || tavernSceneChangeProposalHasUnresolvedRefs(proposal)
 }
 
 export function hasTavernPendingWritebackReviewUnits(

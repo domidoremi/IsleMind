@@ -115,6 +115,20 @@ it.each([['duplicate', 'Duplicate'], ['conflict', 'Conflict']] as const)(
   },
 )
 
+it('disables approval for an unresolved scene and still allows dismissal', async () => {
+  const { view, row, original, read, revision } = await renderReview(normalizeTavernSnapshot({
+    scenes: [{ id: 'one', title: 'Room' }, { id: 'two', title: 'Room' }],
+    pendingWritebacks: [{ id: 'pending', sceneChangeProposal: { unresolvedSceneRef: 'Room', location: 'Inn' } }],
+  }, 100))
+  expect(row.getByText('Blocked')).toBeTruthy()
+  expect(row.getByRole('button', { name: 'Approve' })).toBeDisabled()
+  await fireEvent.press(row.getByRole('button', { name: 'Dismiss' }))
+  await fireEvent.press(view.getByRole('button', { name: 'Confirm' }))
+  expect(read().pendingWritebacks).toHaveLength(0)
+  expect(read().scenes).toEqual(original.scenes)
+  expect(revision()).toBe(2)
+})
+
 it('allows the summary but not an ambiguous character edit, then offers dismissal without changing any cards', async () => {
   const { view, row, original, read, revision } = await renderReview(normalizeTavernSnapshot({
     characters: [{ id: 'first', name: 'Lin' }, { id: 'second', name: 'Lin' }],

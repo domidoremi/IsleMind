@@ -79,6 +79,78 @@ it('does not redirect an explicit card edit to a namesake after the targeted car
   expect(compareAndSwap).not.toHaveBeenCalled()
 })
 
+const sceneTargets = [
+  { id: 'evening', title: 'Evening at the counter', location: 'Inn' },
+  { id: 'moon_dock', title: 'Harbor', location: 'Pier' },
+  { id: 'moon.dock', title: 'Moonlit dock', location: 'Dock' },
+]
+
+function queueSceneEdit(assistantOutput: string) {
+  const snapshot = normalizeTavernSnapshot({ scenes: sceneTargets }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { sceneId: 'evening', assistantOutput }, 101)
+  const applied = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 101)
+  expect(applied.snapshot.scenes).toEqual(snapshot.scenes)
+  const queued = normalizeTavernSnapshot(JSON.parse(JSON.stringify(applied.snapshot)), 102)
+  return { queued, pending: queued.pendingWritebacks[0]! }
+}
+
+it.each([
+  'Scene ID: moon.dock\nScene: After rain',
+  'Scene  ID: moon.dock\n\nScene: After rain',
+  '场景 ID：moon.dock\n场景：After rain',
+  '場景ID：moon.dock\n場景：After rain',
+  'シーンID：moon.dock\nシーン：After rain',
+  'Scene: After rain\nScene ID: moon.dock',
+  'Target scene: Moonlit dock\nScene: After rain',
+])('updates only the specified scene after reopening: %s', async target => {
+  const { queued, pending } = queueSceneEdit(target + '\nLocation: Harbor dock')
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.scenes.find(scene => scene.id === 'moon.dock')).toMatchObject({ title: 'After rain', location: 'Harbor dock' })
+  expect(saved.scenes.filter(scene => scene.id !== 'moon.dock')).toEqual(queued.scenes.filter(scene => scene.id !== 'moon.dock'))
+  expect(saved.pendingWritebacks).toHaveLength(0)
+})
+
+it.each(['Scene ID: Harbor', 'Scene ID: EVENING', 'Scene ID: moon.dock\nScene ID: evening'])(
+  'keeps missing or conflicting scene IDs pending rather than changing the current scene: %s', async target => {
+    const { queued, pending } = queueSceneEdit(target + '\nScene: After rain\nLocation: Harbor dock')
+    expect(queued.pendingWritebacks).toHaveLength(1)
+    expect(pending.sceneChangeProposal?.sceneId).toBeUndefined()
+    expect(pending.sceneChangeProposal?.unresolvedSceneRef).toBeTruthy()
+    const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+    expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+    expect(compareAndSwap).not.toHaveBeenCalled()
+  },
+)
+
+it('does not treat an empty scene ID as permission to edit the active scene', async () => {
+  const { queued, pending } = queueSceneEdit('Scene: After rain\nScene ID:')
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+  expect(compareAndSwap).not.toHaveBeenCalled()
+})
+
+it('keeps adjacent scene targets paired with their own titles for direct approval', () => {
+  const snapshot = normalizeTavernSnapshot({ scenes: sceneTargets }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, {
+    sceneId: 'evening',
+    assistantOutput: 'Scene ID: moon.dock\nScene: Rain\nScene ID: moon_dock\nScene: Mist',
+  }, 101)
+  const saved = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSceneChange: true }, 102).snapshot
+  expect(saved.scenes.find(scene => scene.id === 'evening')).toEqual(snapshot.scenes.find(scene => scene.id === 'evening'))
+  expect(saved.scenes.find(scene => scene.id === 'moon.dock')?.title).toBe('Rain')
+  expect(saved.scenes.find(scene => scene.id === 'moon_dock')?.title).toBe('Mist')
+})
+
+it('never redirects a scene edit to a similar ID when the original scene is deleted before approval', async () => {
+  const { queued, pending } = queueSceneEdit('Scene ID: moon.dock\nScene: After rain')
+  const removed = normalizeTavernSnapshot({ ...queued, scenes: queued.scenes.filter(scene => scene.id !== 'moon.dock') }, 103)
+  const { result, compareAndSwap } = await approveSnapshot(removed, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+  expect(compareAndSwap).not.toHaveBeenCalled()
+})
+
 it.each([
   ['character', { characterDraftProposal: { name: 'Lin', persona: 'Calm' } }],
   ['lorebook', { lorebookDraftProposal: { title: 'New entry', content: 'Lore' } }],

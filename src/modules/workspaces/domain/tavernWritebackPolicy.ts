@@ -633,6 +633,17 @@ function extractTavernLabeledFields(source: string, labels: readonly string[]): 
     .filter(isString))
 }
 
+function extractTavernTargetIds(source: string, ...labels: RegExp[]): string[] {
+  const ids = new Set<string>()
+  for (const field of source.split(/[\n;；]/)) {
+    const text = field.trim()
+    const label = labels.find((pattern) => pattern.test(text))
+    // An empty ID is still a targeting instruction, not permission to use the active item.
+    if (label) ids.add(text.replace(label, '').trim())
+  }
+  return Array.from(ids)
+}
+
 function extractTavernLabeledListField(source: string, labels: string[]): string | undefined {
   const escaped = labels.map(escapeRegExp).join('|')
   const pattern = new RegExp(`(?:^|[\\n])\\s*(?:${escaped})\\s*[:：=]\\s*([^\\n]+)`, 'i')
@@ -833,7 +844,7 @@ function buildSceneChangeProposals(input: {
         source: block,
       }))
       .filter((proposal): proposal is TavernSceneChangeProposal => Boolean(proposal)),
-    (proposal) => `${proposal.sceneId ?? ''}:${proposal.branchFromSceneId ?? ''}:${normalizeComparableText(proposal.title ?? '')}:${normalizeComparableText(proposal.location ?? '')}:${normalizeComparableText(proposal.narrativeGoal ?? '')}`
+    (proposal) => `${proposal.sceneId ?? ''}:${proposal.unresolvedSceneRef ?? ''}:${proposal.branchFromSceneId ?? ''}:${normalizeComparableText(proposal.title ?? '')}:${normalizeComparableText(proposal.location ?? '')}:${normalizeComparableText(proposal.narrativeGoal ?? '')}`
   )
 }
 
@@ -852,11 +863,13 @@ function buildSceneChangeProposalFromSource(input: {
   if (!hasTransition && !hasExplicitSceneSummary && !hasAmbientSceneShaping) return undefined
   const explicitTitle = extractTavernSceneHeaderTitle(source)
     ?? extractTavernLabeledField(source, ['scene', 'scene title', 'title', '场景', '場景', '场景标题', '場景標題', '標題', '場面', 'シーン', '場面名'])
-  const explicitTargetRef = extractTavernLabeledField(source, ['target scene', 'target location', 'update scene', 'update target', 'scene id', 'scene ID', 'target id', 'target ID', 'target', '目标场景', '目標場景', '目标場景', '目標场景', '目标地点', '目標地點', '更新场景', '更新場景', '场景ID', '場景ID', '场景 ID', '場景 ID', '対象シーン', '対象場面', '更新対象', 'シーンID', '場面ID'])
-  const sceneTargetResolution = resolveTavernSceneRefResolution(explicitTargetRef, input.scenes ?? (input.scene ? [input.scene] : []))
-  const targetScene = sceneTargetResolution.resolved
-    ? (input.scenes ?? [input.scene].filter((scene): scene is TavernScene => Boolean(scene))).find((scene) => scene.id === sceneTargetResolution.resolved)
-    : undefined
+  const scenes = input.scenes ?? (input.scene ? [input.scene] : [])
+  const targetIds = extractTavernTargetIds(source, SCENE_ID_PREFIX, /^target\s+id\s*[:：=]/i)
+  const explicitTargetRef = targetIds[0] ?? extractTavernLabeledField(source, ['target scene', 'target location', 'update scene', 'update target', 'target', '目标场景', '目標場景', '目标場景', '目標场景', '目标地点', '目標地點', '更新场景', '更新場景', '対象シーン', '対象場面', '更新対象'])
+  const targetId = targetIds.length
+    ? targetIds.length === 1 ? targetIds[0] : undefined
+    : resolveTavernSceneRefResolution(explicitTargetRef, scenes).resolved
+  const targetScene = scenes.find((scene) => scene.id === targetId)
   const explicitLocation = extractTavernLabeledField(source, ['location', 'place', 'setting', '地点', '地點', '位置', '场所', '場所'])
   const timeOfDay = extractTavernLabeledField(source, ['time', 'time of day', '时段', '時段', '时间', '時間', '時刻'])
   const mood = extractTavernLabeledField(source, ['mood', 'atmosphere', 'vibe', '氛围', '氛圍', '气氛', '氣氛', '情绪', '情緒', '雰囲気'])
@@ -880,8 +893,9 @@ function buildSceneChangeProposalFromSource(input: {
   const title = explicitTitle ?? destination ?? targetScene?.title ?? input.scene?.title
   const location = explicitLocation ?? destination ?? explicitTitle ?? targetScene?.location ?? input.scene?.location
   return {
-    sceneId: sceneBranch.createNewScene ? undefined : targetScene?.id ?? (explicitTargetRef ? undefined : input.scene?.id),
-    unresolvedSceneRef: sceneBranch.createNewScene ? undefined : sceneTargetResolution.unresolved,
+    sceneId: sceneBranch.createNewScene ? undefined : explicitTargetRef === undefined ? input.scene?.id : targetScene?.id,
+    requiresExactTarget: !sceneBranch.createNewScene && (targetIds.length || targetScene) ? true : undefined,
+    unresolvedSceneRef: sceneBranch.createNewScene || targetScene ? undefined : explicitTargetRef,
     createNewScene: sceneBranch.createNewScene || undefined,
     branchFromSceneId: sceneBranch.branchFromSceneId,
     unresolvedBranchFromSceneRef: sceneBranch.unresolvedBranchFromSceneRef,
@@ -957,14 +971,20 @@ function isTavernAffirmativeBranchCue(value?: string): boolean {
   return !/^(?:no|false|0|update|replace|same|current|existing|reuse|否|不|不要|更新|当前|目前|既有|いいえ|既存|現在)$/i.test(value.trim())
 }
 
+const SCENE_ID_PREFIX = /^(?:scene|场景|場景|シーン|場面)\s*id\s*[:：=]/i
+
 function splitTavernSceneChangeBlocks(source: string): string[] {
   const lines = source.split(/\r?\n/)
   const blocks: string[] = []
   let current: string[] = []
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const trimmed = line.trim()
-    if (isTavernSceneDraftBlockStart(trimmed)) {
-      if (current.length && isTavernSceneTitleBlockStart(trimmed) && current.some((item) => isTavernSceneTitleBlockStart(item.trim()))) {
+    const startsWithId = SCENE_ID_PREFIX.test(trimmed)
+    if (startsWithId || isTavernSceneDraftBlockStart(trimmed)) {
+      // A lone ID can follow a title. Split repeated ID/title pairs before the next ID.
+      const nextPair = startsWithId && isTavernSceneTitleBlockStart(lines[index + 1] ?? '')
+        && current.some((item) => SCENE_ID_PREFIX.test(item.trim()))
+      if ((nextPair || isTavernSceneTitleBlockStart(trimmed)) && current.some(isTavernSceneTitleBlockStart)) {
         blocks.push(current.join('\n'))
         current = [line]
       } else {
@@ -974,6 +994,7 @@ function splitTavernSceneChangeBlocks(source: string): string[] {
     }
     if (!current.length) continue
     if (!trimmed) {
+      if (current.every((item) => SCENE_ID_PREFIX.test(item.trim()))) continue
       blocks.push(current.join('\n'))
       current = []
       continue

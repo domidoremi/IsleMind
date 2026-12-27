@@ -157,6 +157,7 @@ export interface TavernRelationshipMemoryCandidate {
 
 export interface TavernSceneChangeProposal {
   sceneId?: string
+  requiresExactTarget?: true
   unresolvedSceneRef?: string
   createNewScene?: boolean
   branchFromSceneId?: string
