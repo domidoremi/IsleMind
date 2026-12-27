@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.411",
-  "sourceAndroidVersionCode": 536,
-  "includedThroughCommit": "26d504903b8ffe74e52744be2dda5a7f13042055",
+  "sourceVersion": "1.1.412",
+  "sourceAndroidVersionCode": 537,
+  "includedThroughCommit": "c4828918ff19d7af3a6dc35167394bbf39d30429",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.410",
-    "previousVersionCommit": "36d598389dae584050d7e68aefc555871e1a1457",
-    "previousIncludedThroughCommit": "0b5b5d4227c571d7caa0dffb8fedd7d752d629ec",
+    "previousVersion": "1.1.411",
+    "previousVersionCommit": "b6c0c37c0a9c9012820040f38e7ff2b7bdb35efe",
+    "previousIncludedThroughCommit": "26d504903b8ffe74e52744be2dda5a7f13042055",
     "verifiedLatestPushes": [
-      "7236bf1bfcdccb650abe003d7895e2bc18bc820b",
-      "26d504903b8ffe74e52744be2dda5a7f13042055"
+      "b8d0c7ecaf76db602dac814826aa705453cc64c3",
+      "d48563f91ed712b6b38b326c825821127bc7ef7e",
+      "c4828918ff19d7af3a6dc35167394bbf39d30429"
     ],
-    "checkpointReason": "长回复超限改走系统分段朗读，服务商适配器不再发送截短文本。朗读服务、媒体适配器和传输回归 150 项、服务商参数矩阵、类型及架构检查通过，同期原生验收脚本的离线回归 202 项通过。扩展媒体凭据及官方接口套件仍有 12 项失败，使用本轮改动前的适配器已复现。真机和实际语音合成服务还没验证。"
+    "checkpointReason": "文档库新建遇到无法读取的共用草稿时，允许另建空白文档并保留旧记录。文档界面、导航与 SQLite 回归合计 611 项通过；三语、移动布局、体验兼容、类型和架构门禁通过。同期主线校时后的周期计划恢复与前台启动快照变更已通过任务 SQLite 174 项和启动脚本验证。真机、浏览器及读屏还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
