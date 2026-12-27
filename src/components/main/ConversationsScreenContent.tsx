@@ -11,7 +11,6 @@ import { FlashList, type FlashListRef } from '@shopify/flash-list'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IslePressable, IsleSearchField, useIsleDialog } from '@/components/ui/isle'
 import { ConversationRow } from '@/components/conversations/ConversationRow'
-import { ConversationRenameDrafts } from '@/components/conversations/ConversationRenameDrafts'
 import { toConversationRowData, type ConversationRowData } from '@/components/conversations/conversationRowData'
 import { useMainPagerGestureLock } from './MainPagerGestureLock'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -111,7 +110,7 @@ function HistorySearchWebCell({ children, onFocusCapture, onLayout, style }: Com
 export function ConversationsScreenContent(props: ConversationsScreenContentProps) {
   return (
     <PageFeedbackBoundary>
-      <ConversationRenameDrafts><ConversationsScreenBody {...props} /></ConversationRenameDrafts>
+      <ConversationsScreenBody {...props} />
     </PageFeedbackBoundary>
   )
 }

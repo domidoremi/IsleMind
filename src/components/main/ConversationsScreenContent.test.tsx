@@ -2,13 +2,17 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { router, Stack } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
 import { createInstance } from 'i18next'
-import { Platform, type FlatListProps, type ViewProps } from 'react-native'
+import { Platform, Text, type FlatListProps, type ViewProps } from 'react-native'
+import { ConversationRenameDrafts } from '@/components/conversations/ConversationRenameDrafts'
 import { ConversationsScreenContent } from './ConversationsScreenContent'
 import en from '@/i18n/resources/en.json'
 import zhCN from '@/i18n/resources/zh-CN.json'
 import type { ConversationHistoryPage, ConversationHistoryPageInput, ConversationSearchPage, ConversationSearchPageInput, ConversationStorePersistencePort } from '@/modules/conversations'
 import { ConversationSearchChangedError } from '@/modules/conversations'
-import { bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import {
+  bindConversationStorePersistence, deleteConversationRecord, notifyConversationEditorInvalidation,
+  releaseConversationStorePersistence, replaceConversationRecords,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
 import type { Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -351,7 +355,8 @@ async function withHistoryRouter(check: (view: Awaited<ReturnType<typeof renderR
   let view: Awaited<ReturnType<typeof renderRouter>> | undefined
   try {
     view = await renderRouter({
-      _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+      _layout: () => <ConversationRenameDrafts><Stack screenOptions={{ animation: 'none' }} /></ConversationRenameDrafts>,
+      index: () => <Text testID="history-home">Home</Text>,
       conversations: () => <ConversationsScreenContent />,
       'chat/[id]': ConversationRoute,
     }, { initialUrl: '/conversations' })
@@ -1540,10 +1545,74 @@ it('cancels unfinished assistant text filtering when the query changes', async (
   }
 })
 
-it('keeps the title draft when deleting another result refreshes the same search', async () => {
+function renderRealHistoryRows() {
   const rows = jest.requireMock<typeof import('@/components/conversations/ConversationRow')>('@/components/conversations/ConversationRow')
   const { ConversationRow } = jest.requireActual<typeof rows>('@/components/conversations/ConversationRow')
-  const realRow = jest.spyOn(rows, 'ConversationRow').mockImplementation(props => <ConversationRow {...props} />)
+  return jest.spyOn(rows, 'ConversationRow').mockImplementation(props => <ConversationRow {...props} />)
+}
+
+it.each(['unsaved', 'failed'] as const)('recovers the %s title after dismissing the standalone history route and returning', async status => {
+  const realRow = renderRealHistoryRows()
+  const draft = '  New project name  '
+  const navigation = jest.requireActual<typeof import('expo-router')>('expo-router').router
+  const rename = jest.fn().mockResolvedValue(true)
+  persistence.renameRecord = rename
+  try {
+    await withHistoryRouter(async view => {
+      await fireEvent.press(await view.findByLabelText(`messageBubble.actions: ${recent.title}`))
+      await fireEvent.press(view.getByLabelText('conversation.rename'))
+      await fireEvent.changeText(view.getByLabelText('conversation.renameAccessibilityLabel'), draft)
+      if (status === 'failed') {
+        rename.mockRejectedValueOnce(new Error('Storage unavailable'))
+        await fireEvent.press(view.getByLabelText('common.save'))
+        await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'conversation.renameFailed' })))
+      }
+      const { onChangeText: oldChange, onSubmitEditing: oldSubmit } = view.getByDisplayValue(draft).props
+      await act(() => navigation.dismissTo('/'))
+      expect(await view.findByTestId('history-home')).toBeVisible()
+      expect(view.queryByDisplayValue(draft, { includeHiddenElements: true })).toBeNull()
+      await act(() => router.push('/conversations'))
+      const input = await view.findByDisplayValue(draft)
+      expect(input).toBeEnabled()
+      expect(input.props.autoFocus).toBe(false)
+      await act(() => oldSubmit())
+      expect(rename).toHaveBeenCalledTimes(status === 'failed' ? 1 : 0)
+      await fireEvent.changeText(input, '  Final name  ')
+      await act(() => oldChange('Late input from dismissed history'))
+      await fireEvent.press(view.getByLabelText('common.save'))
+      expect(rename).toHaveBeenLastCalledWith(recent.id, 'Final name', expect.any(Number))
+      expect(await view.findByLabelText('Final name')).toBeEnabled()
+    })
+  } finally {
+    realRow.mockRestore()
+  }
+})
+
+it.each(['delete', 'clear', 'restore'] as const)('forgets the hidden title draft on %s even if the conversation ID is reused', async action => {
+  const realRow = renderRealHistoryRows()
+  const page = (visible: boolean) => <ConversationRenameDrafts>{visible ? <ConversationsScreenContent /> : null}</ConversationRenameDrafts>
+  try {
+    const view = await render(page(true))
+    await fireEvent.press(await view.findByLabelText(`messageBubble.actions: ${recent.title}`))
+    await fireEvent.press(view.getByLabelText('conversation.rename'))
+    await fireEvent.changeText(view.getByLabelText('conversation.renameAccessibilityLabel'), 'Previous title draft')
+    await view.rerender(page(false))
+    await act(async () => {
+      if (action === 'delete') await deleteConversationRecord(recent.id)
+      else if (action === 'clear') await replaceConversationRecords([])
+      else notifyConversationEditorInvalidation(new Set([recent.id]))
+      useChatStore.setState({ conversations: [{ ...recent, title: 'Replacement' }] })
+    })
+    await view.rerender(page(true))
+    expect(view.getByLabelText('Replacement')).toBeEnabled()
+    expect(view.queryByDisplayValue('Previous title draft')).toBeNull()
+  } finally {
+    realRow.mockRestore()
+  }
+})
+
+it('keeps the title draft when deleting another result refreshes the same search', async () => {
+  const realRow = renderRealHistoryRows()
   const refreshed = deferredPage()
   const draft = '  Archived project plan  '
   mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target, partial])).mockReturnValueOnce(refreshed.promise)
@@ -1551,7 +1620,7 @@ it('keeps the title draft when deleting another result refreshes the same search
   jest.mocked(persistence.deleteRecord).mockResolvedValueOnce(undefined)
   persistence.renameRecord = jest.fn().mockResolvedValue(true)
   try {
-    const screen = await render(<ConversationsScreenContent />)
+    const screen = await render(<ConversationRenameDrafts><ConversationsScreenContent /></ConversationRenameDrafts>)
     await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
     await fireEvent.press(await screen.findByLabelText(`messageBubble.actions: ${target.title}`))
     await fireEvent.press(screen.getByLabelText('conversation.rename'))

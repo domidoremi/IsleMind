@@ -25,6 +25,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useAppFontsReady } from '@/theme/useAppFontsReady'
 import { AppNavigationProvider } from '@/presentation/app-shell/AppNavigationProvider'
+import { ConversationRenameDrafts } from '@/components/conversations/ConversationRenameDrafts'
 import { resolveStackTransitionOptions } from '@/presentation/app-shell/stackTransitionOptions'
 import { IsleScreen } from '@/components/ui/isle'
 import { IsleButton } from '@/components/ui/isle'
@@ -88,6 +89,7 @@ export default function RootLayout() {
       <IsleThemeProvider>
       <IsleDialogProvider updateNotice={boot.ready ? qaUpdateMessage : null}>
         {appReady ? (
+          <ConversationRenameDrafts>
           <AppNavigationProvider><Stack
             initialRouteName="index"
             screenOptions={{
@@ -105,6 +107,7 @@ export default function RootLayout() {
             <Stack.Screen name="settings/mcp" options={stackTransitionOptions} />
             <Stack.Screen name="settings/providers" options={{ ...stackTransitionOptions, ...SETTINGS_PROVIDER_SCREEN_OPTIONS }} />
           </Stack></AppNavigationProvider>
+          </ConversationRenameDrafts>
         ) : (
           <BootFallback status={boot.status} failure={boot.failure} onRetry={boot.retry} />
         )}

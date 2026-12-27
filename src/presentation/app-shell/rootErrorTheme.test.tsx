@@ -96,6 +96,7 @@ const imports: Record<string, unknown> = {
   '@/components/updates/useAppUpdateActivityBridge': { useAppUpdateActivityBridge: () => ({}) },
   '@/presentation/app-shell/stackTransitionOptions': { resolveStackTransitionOptions: () => ({}) },
   '@/presentation/app-shell/AppNavigationProvider': { AppNavigationProvider: Children },
+  '@/components/conversations/ConversationRenameDrafts': require('@/components/conversations/ConversationRenameDrafts'),
   '@/components/ui/isle/IsleThemeProvider': { IsleThemeProvider },
   '@/components/ui/isle': { IsleDialogProvider: Children, IsleButton, IslePanel: Children,
     IsleScreen: ({ children }: PropsWithChildren) => <View><ThemeProbe />{children}</View> },

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createStore, useStore } from 'zustand'
 import { subscribeConversationEditorInvalidation, subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 
@@ -10,7 +10,7 @@ function createDrafts() {
 
 const RenameDrafts = createContext<ReturnType<typeof createDrafts> | null>(null)
 
-/** The history screen outlives recycled rows and temporary gaps between search results. */
+/** Retain unsaved titles in memory across history routes, only for this mounted app session. */
 export function ConversationRenameDrafts({ children }: { children: ReactNode }) {
   const [drafts] = useState(createDrafts)
   useEffect(() => {
@@ -39,6 +39,11 @@ export function useConversationRenameDraft(id: string) {
   const [drafts] = useState(() => shared ?? createDrafts())
   const draft = useStore(drafts, state => state.get(id))
   const rowId = useId()
+  const mountedId = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    mountedId.current = id
+    return () => { mountedId.current = undefined }
+  }, [id])
 
   function replace(expected: RenameDraft | undefined, next: RenameDraft | undefined) {
     const current = drafts.getState()
@@ -50,23 +55,28 @@ export function useConversationRenameDraft(id: string) {
     return true
   }
 
+  // A dismissed row may settle its pending write, but cannot edit the restored draft.
+  function edit(expected: RenameDraft | undefined, next: RenameDraft | undefined) {
+    return mountedId.current === id && replace(expected, next)
+  }
+
   function setTitle(title: string) {
     const latest = drafts.getState().get(id)
     // A burst of input can precede a render, but a reopened editor is a new session.
-    if (latest && !latest.saving && latest.session === draft?.session) replace(latest, { ...latest, title })
+    if (latest && !latest.saving && latest.session === draft?.session) edit(latest, { ...latest, title })
   }
 
   function beginSave() {
     if (!draft || draft.saving) return
     const pending = { ...draft, saving: true }
-    if (!replace(draft, pending)) return
+    if (!edit(draft, pending)) return
     // A late write must not retire or revive an editor opened after replacement.
     return (saved: boolean) => replace(pending, saved ? undefined : draft)
   }
 
   return {
     draft, setTitle, beginSave, autoFocus: draft?.session.startedBy === rowId,
-    start: (title: string) => replace(undefined, { title, session: { startedBy: rowId }, saving: false }),
-    cancel: () => draft && !draft.saving && replace(draft, undefined),
+    start: (title: string) => edit(undefined, { title, session: { startedBy: rowId }, saving: false }),
+    cancel: () => draft && !draft.saving && edit(draft, undefined),
   }
 }
