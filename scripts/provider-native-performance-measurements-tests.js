@@ -115,6 +115,26 @@ for (const scenario of ['usage-load', 'stream-refresh']) {
   })
 }
 
+test('Android windows on a reused PID can touch but not overlap across launch IDs, in either file order', () => {
+  const raw = fixture(), [first, next] = raw.samples.filter(sample => sample.scenario === 'warm-start')
+  first.end.atMs = next.start.atMs + 1
+  assert.throws(() => prepare(raw), /overlapping/i)
+  raw.samples.reverse()
+  first.end.atMs = next.end.atMs + 1
+  assert.throws(() => prepare(raw), /overlapping/i)
+  first.end.atMs = next.start.atMs
+  const warm = prepare(raw).receipt.scenarios.find(result => result.id === 'warm-start')
+  assert.equal(warm.count, 30)
+  assert.equal(warm.sampleReferences.at(-1).sampleId, first.sampleId)
+})
+
+test('PID reuse cannot mask a second cold start in the original launch', () => {
+  const raw = fixture(), [first, middle, last] = raw.samples
+  middle.pidAfter = last.pidAfter = first.pidAfter
+  last.runId = first.runId
+  assert.throws(() => prepare(raw), /cold start/i)
+})
+
 test('different PIDs, later windows of a reused PID and independent Hermes clocks remain distinct', () => {
   const raw = fixture(), [cold, second, third] = raw.samples
   raw.samples[1] = { ...structuredClone(cold), pidAfter: second.pidAfter, sampleId: second.sampleId, runId: second.runId }

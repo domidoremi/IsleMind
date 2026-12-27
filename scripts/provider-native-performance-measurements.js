@@ -153,26 +153,24 @@ function checkLaunchWindows(samples) {
   for (const launch of Map.groupBy(samples, sample => sample.runId).values()) {
     if (launch.length === 1) continue
     assert(launch.every(sample => sample.pidAfter === launch[0].pidAfter), 'One launch cannot span different processes')
-    // Compare only like clocks. Sort the groups, not the supplied telemetry:
-    // sample references and percentile inputs retain their original order.
-    for (const windows of Map.groupBy(launch, sample => sample.start.clock).values()) {
-      windows.sort((a, b) => a.start.atMs - b.start.atMs || a.end.atMs - b.end.atMs)
-      for (let i = 1; i < windows.length; i++) {
-        const previous = windows[i - 1], current = windows[i]
-        assert(current.scenario !== 'cold-start', 'Only the first observation of a launch can be a cold start')
-        assert(current.start.atMs >= previous.end.atMs && current.end.atMs > previous.start.atMs,
-          current.sampleId + ': overlapping or repeated native observations')
-      }
-    }
   }
-  // Android uptime is shared across app launches on the device. Hermes
-  // performance.now is process-local, so only compare it within each launch.
-  const androidWindows = new Set()
-  for (const { sampleId, pidAfter, start, end } of samples) {
-    if (start.clock !== 'android-uptime') continue
-    const key = `${pidAfter}:${start.atMs}:${end.atMs}`
-    assert(!androidWindows.has(key), sampleId + ': repeated Android process window')
-    androidWindows.add(key)
+  // Android uptime spans launches, even when a PID is reused. Hermes clocks
+  // restart per launch. Sort only the groups to preserve input reference order.
+  const timelines = Map.groupBy(samples, sample => sample.start.clock === 'android-uptime'
+    ? 'android:' + sample.pidAfter : 'hermes:' + sample.runId)
+  for (const windows of timelines.values()) {
+    if (windows.length === 1) continue
+    windows.sort((a, b) => a.start.atMs - b.start.atMs || a.end.atMs - b.end.atMs)
+    const launches = new Set()
+    const kind = windows[0].start.clock === 'android-uptime' ? 'Android process' : 'Hermes'
+    for (let i = 1; i < windows.length; i++) {
+      const previous = windows[i - 1], current = windows[i]
+      launches.add(previous.runId)
+      assert(current.scenario !== 'cold-start' || !launches.has(current.runId),
+        'Only the first observation of a launch can be a cold start')
+      assert(current.start.atMs >= previous.end.atMs && current.end.atMs > previous.start.atMs,
+        current.sampleId + ': overlapping or repeated ' + kind + ' window')
+    }
   }
 }
 
