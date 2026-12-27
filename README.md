@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.410.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.411.md)
 
 ### What’s new in the source
 
+- When a reply exceeds the remote speech limit, the system voice now reads it in full in sections without cutting off the text or splitting emoji.
 - Stop reading aloud from the message shortcuts or menu. Choosing another message also cancels speech synthesis still in progress for the previous one.
 - Fixed cases where backgrounding the app could leave unstarted scheduled tasks stuck or cause tasks that failed during preparation to retry after a restart.
 - Knowledge searches now skip imports that are still running, cancelled, or failed. Retrying the same file returns only the ready copy.
 - Scheduled tasks that lose ownership while waiting for a database write can no longer renew their lease or update the task status.
-- Retry or regenerate immediately after stopping a reply, without waiting for the previous save. A late save error no longer appears as a failure of the new reply.
 
 ## Documentation
 

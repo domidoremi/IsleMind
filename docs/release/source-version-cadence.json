@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.410",
-  "sourceAndroidVersionCode": 535,
-  "includedThroughCommit": "0b5b5d4227c571d7caa0dffb8fedd7d752d629ec",
+  "sourceVersion": "1.1.411",
+  "sourceAndroidVersionCode": 536,
+  "includedThroughCommit": "26d504903b8ffe74e52744be2dda5a7f13042055",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.409",
-    "previousVersionCommit": "0389b5aca7a269253a609c2ba5b58b3ade7771b4",
-    "previousIncludedThroughCommit": "7b412f258b219928aafa0129509eedf6a5c49e13",
+    "previousVersion": "1.1.410",
+    "previousVersionCommit": "36d598389dae584050d7e68aefc555871e1a1457",
+    "previousIncludedThroughCommit": "0b5b5d4227c571d7caa0dffb8fedd7d752d629ec",
     "verifiedLatestPushes": [
-      "dc068046a5b6e7bffcc454baf0b8027cd6687cf7",
-      "2b6823e5e189834c372ae0d5f8c59d5df282df36",
-      "a030eba6b48cc4469f35354cee5ea40fbe757c69",
-      "0b5b5d4227c571d7caa0dffb8fedd7d752d629ec"
+      "7236bf1bfcdccb650abe003d7895e2bc18bc820b",
+      "26d504903b8ffe74e52744be2dda5a7f13042055"
     ],
-    "checkpointReason": "朗读可在合成和播放阶段停止，切换消息不会取消会话内的其他操作。消息操作、系统语音回退、两种取消信号环境下的离线传输与统计、定时任务调度、SQLite 恢复、类型及架构检查通过。扩展媒体凭据套件仍有 8 项因响应和取消信号夹具不兼容而失败。真机播放、实际服务商请求及后台重启还没验证。"
+    "checkpointReason": "长回复超限改走系统分段朗读，服务商适配器不再发送截短文本。朗读服务、媒体适配器和传输回归 150 项、服务商参数矩阵、类型及架构检查通过，同期原生验收脚本的离线回归 202 项通过。扩展媒体凭据及官方接口套件仍有 12 项失败，使用本轮改动前的适配器已复现。真机和实际语音合成服务还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
