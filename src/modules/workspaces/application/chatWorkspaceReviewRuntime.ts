@@ -4,6 +4,7 @@ import {
   dismissTavernPendingWriteback,
   hasUnresolvedTavernSceneRefs,
   resolveTavernCharacterDraftTargetDecision,
+  resolveTavernLorebookDraftTargetDecision,
   resolveTavernSceneChangeProposalForApproval,
 } from '../domain/tavernReviewPolicy'
 import type {
@@ -591,6 +592,8 @@ function buildPendingCounts(pending: TavernPendingWriteback, snapshot: TavernSna
   const blockedCharacter = pending.characterDraftProposal
     && resolveTavernCharacterDraftTargetDecision(pending.characterDraftProposal, snapshot.characters).ambiguous
   const lorebookCount = pending.lorebookDraftProposal ? 1 : 0
+  const blockedLorebook = pending.lorebookDraftProposal
+    && resolveTavernLorebookDraftTargetDecision(pending.lorebookDraftProposal, snapshot.lorebook).ambiguous
   const sceneCount = pending.sceneChangeProposal ? 1 : 0
   const blockedScene = pending.sceneChangeProposal
     && hasUnresolvedTavernSceneRefs(resolveTavernSceneChangeProposalForApproval(snapshot, pending.sceneChangeProposal))
@@ -600,7 +603,7 @@ function buildPendingCounts(pending: TavernPendingWriteback, snapshot: TavernSna
     summaryCount,
     characterCount,
     lorebookCount,
-    blockedDraftCount: (blockedCharacter ? 1 : 0) + (blockedScene ? 1 : 0),
+    blockedDraftCount: [blockedCharacter, blockedLorebook, blockedScene].filter(Boolean).length,
     relationshipMemoryCandidateCount,
     duplicateRelationshipMemoryCandidateCount: pending.relationshipMemoryCandidates
       .filter((candidate) => candidate.reviewStatus === 'duplicate').length,

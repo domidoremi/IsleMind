@@ -997,7 +997,8 @@ export function resolveTavernExistingLorebookForDraft(
   ref: string | undefined,
   lorebook: TavernLorebookEntry[],
 ): TavernLorebookEntry | undefined {
-  return resolveTavernExistingLorebookForDraftWithDecision(ref, lorebook).target
+  if (!ref) return undefined
+  return resolveTavernLorebookDraftTargetDecision({ loreId: ref, title: ref }, lorebook).target
 }
 
 export function buildTavernLorebookDraftReviewEvidence(
@@ -1267,37 +1268,20 @@ interface TavernLorebookDraftTargetDecision {
   ambiguous: boolean
 }
 
-function resolveTavernLorebookDraftTargetDecision(
-  proposal: TavernLorebookDraftProposal,
+export function resolveTavernLorebookDraftTargetDecision(
+  proposal: Pick<TavernLorebookDraftProposal, 'loreId' | 'title' | 'requiresExactTarget'>,
   lorebook: TavernLorebookEntry[],
 ): TavernLorebookDraftTargetDecision {
   if (proposal.loreId) {
-    const idKey = normalizeTavernLorebookComparableText(proposal.loreId)
-    const idMatch = lorebook.find(
-      (entry) => normalizeTavernLorebookComparableText(entry.id) === idKey,
-    )
+    const idMatch = lorebook.find((entry) => entry.id === proposal.loreId)
     if (idMatch) return { target: idMatch, ambiguous: false }
   }
+  // A new title must not redirect an explicitly targeted edit after reopening.
+  if (proposal.requiresExactTarget) return { ambiguous: true }
   const titleKey = normalizeTavernLorebookComparableText(proposal.title)
+  if (!titleKey) return { ambiguous: false }
   const titleMatches = lorebook.filter(
     (entry) => normalizeTavernLorebookComparableText(entry.title) === titleKey,
-  )
-  if (titleMatches.length > 1) return { ambiguous: true }
-  return { target: titleMatches[0], ambiguous: false }
-}
-
-function resolveTavernExistingLorebookForDraftWithDecision(
-  ref: string | undefined,
-  lorebook: TavernLorebookEntry[],
-): TavernLorebookDraftTargetDecision {
-  if (!ref) return { ambiguous: false }
-  const key = normalizeTavernLorebookComparableText(ref)
-  const idMatch = lorebook.find(
-    (entry) => normalizeTavernLorebookComparableText(entry.id) === key,
-  )
-  if (idMatch) return { target: idMatch, ambiguous: false }
-  const titleMatches = lorebook.filter(
-    (entry) => normalizeTavernLorebookComparableText(entry.title) === key,
   )
   if (titleMatches.length > 1) return { ambiguous: true }
   return { target: titleMatches[0], ambiguous: false }

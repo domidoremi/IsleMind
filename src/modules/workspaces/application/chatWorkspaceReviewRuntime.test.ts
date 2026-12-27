@@ -79,6 +79,77 @@ it('does not redirect an explicit card edit to a namesake after the targeted car
   expect(compareAndSwap).not.toHaveBeenCalled()
 })
 
+const loreTargets = [
+  { id: 'rule_a', title: 'Pier', priority: 80, content: 'Keep' },
+  { id: 'Rule_A', title: 'Gate', priority: 10, content: 'Replace', keywords: ['key'], enabled: false },
+]
+
+function proposeLore(assistantOutput: string) {
+  const snapshot = normalizeTavernSnapshot({ lorebook: loreTargets }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { assistantOutput }, 101)
+  const applied = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 101)
+  expect(applied.snapshot.lorebook).toEqual(snapshot.lorebook)
+  const queued = normalizeTavernSnapshot(JSON.parse(JSON.stringify(applied.snapshot)), 102)
+  return { snapshot, proposal, queued, pending: queued.pendingWritebacks[0]! }
+}
+
+it.each([
+  'Lore ID: Rule_A\nLore: Updated',
+  'Lore: Updated\nLorebook ID: Rule_A',
+  'World info ID: Rule_A\n\nWorld info: Updated',
+  'Lore: Updated; Lore  ID: Rule_A',
+  '世界书 ID：Rule_A\n世界书：Updated',
+  '世界書ID：Rule_A\n世界書：Updated',
+  'ロアID：Rule_A\nロア：Updated',
+  'Target lore: Gate\nLore: Updated',
+])('applies only the intended lore update after reopening: %s', async input => {
+  const { queued, pending } = proposeLore(input)
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.lorebook).toHaveLength(2)
+  expect(saved.lorebook.find(entry => entry.id === 'Rule_A')).toMatchObject({
+    title: 'Gate', content: 'Updated', priority: 10, keywords: ['key'], enabled: false, createdAt: 100,
+  })
+  expect(saved.lorebook.find(entry => entry.id === 'rule_a')).toEqual(queued.lorebook.find(entry => entry.id === 'rule_a'))
+  expect(saved.pendingWritebacks).toHaveLength(0)
+})
+
+it.each([
+  'Lore ID: Gate', 'Lore ID: RULE_A', 'Lore ID:', 'Lore ID: Rule_A\nLore ID: rule_a',
+  'Target lore: Missing', 'Lore ID: Rule_A\nTarget lore: Pier',
+])(
+  'never redirects unresolved lore edits by the new title or creates a new entry: %s', async target => {
+    const { snapshot, proposal, queued, pending } = proposeLore(target + '\nLore: Updated\nTitle: Pier')
+    const direct = applyTavernTurnWritebackProposal(snapshot, proposal, { commitLorebookDraft: true }, 103)
+    expect(direct.committedLorebookDraft).toBe(false)
+    expect(direct.snapshot.lorebook).toEqual(snapshot.lorebook)
+    const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+    expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+    expect(compareAndSwap).not.toHaveBeenCalled()
+  },
+)
+
+it('keeps deleted lore pending instead of recreating or redirecting the edit', async () => {
+  const { queued, pending } = proposeLore('Lore ID: Rule_A\nLore: Updated')
+  const removed = normalizeTavernSnapshot({ ...queued, lorebook: queued.lorebook.filter(entry => entry.id !== 'Rule_A') }, 103)
+  const { result, compareAndSwap } = await approveSnapshot(removed, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+  expect(compareAndSwap).not.toHaveBeenCalled()
+})
+
+it.each([
+  'Lore ID: Rule_A\nLore: First\nLore ID: rule_a\nLore: Second',
+  'Lore ID: Rule_A\nLore: First\nLore ID: rule_a\n\nTitle: Bridge\nLore: Second',
+  'Lore: First\nLore ID: Rule_A\nLore: Second\nLore ID: rule_a',
+])('keeps adjacent lore IDs with their own content when applying multiple edits: %s', input => {
+  const { snapshot, proposal } = proposeLore(input)
+  const { snapshot: saved } = applyTavernTurnWritebackProposal(snapshot, proposal, { commitLorebookDraft: true }, 103)
+  expect(saved.lorebook).toHaveLength(2)
+  expect(saved.lorebook.find(entry => entry.id === 'Rule_A')?.content).toBe('First')
+  expect(saved.lorebook.find(entry => entry.id === 'rule_a')?.content).toBe('Second')
+})
+
 const sceneTargets = [
   { id: 'evening', title: 'Evening at the counter', location: 'Inn' },
   { id: 'moon_dock', title: 'Harbor', location: 'Pier' },

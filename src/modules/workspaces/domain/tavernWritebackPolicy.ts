@@ -12,6 +12,7 @@ import {
   hasUnresolvedTavernSceneRefs,
   resolveTavernCharacterDraftTargetDecision,
   resolveTavernExistingLorebookForDraft,
+  resolveTavernLorebookDraftTargetDecision,
   resolveTavernRelationshipMemoryCandidateForApproval,
   resolveTavernSceneChangeProposalForApproval,
   resolveTavernSceneRefResolution,
@@ -532,11 +533,15 @@ function buildLorebookDraftProposalFromSource(input: {
   lorebook: TavernLorebookEntry[]
   now: number
 }): TavernLorebookDraftProposal | undefined {
-  const source = input.source.trim().slice(0, TEXT_LIMIT)
-  if (!source || !hasLorebookDraftCue(source)) return undefined
-  const draftSource = selectTavernLorebookDraftSource(source)
-  const targetRef = extractTavernLabeledField(draftSource, ['target lore', 'target lorebook', 'target world info', 'target world rule', 'lore id', 'lore ID', 'lorebook id', 'world info id', '目标世界书', '目標世界書', '目标世界', '目標世界', '世界书ID', '世界書ID', '目标规则', '目標規則', '対象ロア', '対象世界観', 'ロアID', '世界観ID'])
-  const existing = resolveTavernExistingLorebookForDraft(targetRef, input.lorebook)
+  const draftSource = input.source.trim()
+  if (!hasLorebookDraftCue(draftSource)) return undefined
+  const targets = [
+    ...extractTavernTargetIds(draftSource, LOREBOOK_ID_PREFIX).map((loreId) =>
+      resolveTavernLorebookDraftTargetDecision({ loreId, title: '', requiresExactTarget: true }, input.lorebook).target),
+    ...extractTavernTargetIds(draftSource, LOREBOOK_TARGET_PREFIX).map((ref) =>
+      resolveTavernExistingLorebookForDraft(ref, input.lorebook)),
+  ]
+  const existing = targets.every((target) => target === targets[0]) ? targets[0] : undefined
   const title = extractTavernLabeledField(draftSource, ['title', 'lore title', 'lorebook title', 'world title', 'setting title', 'rule title', '标题', '標題', '世界书标题', '世界書標題', '世界观标题', '世界觀標題', '规则标题', '規則標題', 'タイトル', 'ロアタイトル', '世界観タイトル', 'ルール名'])
     ?? existing?.title
   const inlineContent = extractTavernInlineBlockHeaderValue(draftSource, TAVERN_LOREBOOK_BLOCK_LABELS)
@@ -553,6 +558,7 @@ function buildLorebookDraftProposalFromSource(input: {
   return {
     id: generateTavernId('lore-draft', `${existing?.id ?? finalTitle}:${normalizedContent}`, input.now),
     loreId: existing?.id,
+    requiresExactTarget: targets.length ? true : undefined,
     title: finalTitle,
     content: normalizedContent,
     keywords,
@@ -565,37 +571,43 @@ function buildLorebookDraftProposalFromSource(input: {
 
 const TAVERN_LOREBOOK_BLOCK_LABELS = ['lore', 'lorebook', 'world info', 'world rule', 'background rule', 'background fact', 'canon', 'setting rule', 'worldbuilding', 'world building', '世界书', '世界書', '世界观', '世界觀', '世界规则', '世界規則', '背景规则', '背景規則', '背景事实', '背景事實', '正史', 'ロア', '世界観', '世界のルール', '背景ルール', '背景事実', '正史設定']
 
-function selectTavernLorebookDraftSource(source: string): string {
-  const blocks = splitTavernLorebookDraftBlocks(source)
-  if (blocks.length) return blocks[0]
-  return source
+const LOREBOOK_ID_PREFIX = /^(?:lore(?:book)?|world\s+info|世界书|世界書|ロア|世界観)\s*id\s*[:：=]/i
+const LOREBOOK_TARGET_PREFIX = /^(?:target\s+(?:lore(?:book)?|world\s+(?:info|rule))|目标世界书?|目標世界書?|目标规则|目標規則|対象ロア|対象世界観)\s*[:：=]/i
+
+function isTavernLorebookTarget(line: string): boolean {
+  return LOREBOOK_ID_PREFIX.test(line.trim()) || LOREBOOK_TARGET_PREFIX.test(line.trim())
 }
 
 function splitTavernLorebookDraftBlocks(source: string): string[] {
-  const lines = source.split(/\r?\n/)
   const blocks: string[] = []
   let current: string[] = []
-  for (const line of lines) {
+  let prefix: string[] = []
+  for (const line of source.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (isTavernLorebookDraftBlockStart(trimmed)) {
       if (current.length) blocks.push(current.join('\n'))
-      current = [line]
+      current = [...prefix, line]
+      prefix = []
       continue
     }
-    if (!current.length) continue
-    if (!trimmed) {
-      blocks.push(current.join('\n'))
+    // A first target can follow the content. Keep further targets together until
+    // another header confirms a new edit; otherwise check them for conflicts.
+    if (isTavernLorebookTarget(trimmed) && (!current.length || current.some(isTavernLorebookTarget))) {
+      prefix.push(line)
+      continue
+    }
+    if (!current.length && !prefix.length) continue
+    if (!trimmed && prefix.length) continue
+    if (!trimmed || isTavernNonLoreDraftBlockStart(trimmed)) {
+      blocks.push([...current, ...prefix].join('\n'))
       current = []
+      prefix = []
       continue
     }
-    if (isTavernNonLoreDraftBlockStart(trimmed)) {
-      blocks.push(current.join('\n'))
-      current = []
-      continue
-    }
-    current.push(line)
+    if (prefix.length) prefix.push(line)
+    else current.push(line)
   }
-  if (current.length) blocks.push(current.join('\n'))
+  if (current.length || prefix.length) blocks.push([...current, ...prefix].join('\n'))
   return blocks
 }
 

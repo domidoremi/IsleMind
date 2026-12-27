@@ -115,17 +115,26 @@ it.each([['duplicate', 'Duplicate'], ['conflict', 'Conflict']] as const)(
   },
 )
 
-it('disables approval for an unresolved scene and still allows dismissal', async () => {
-  const { view, row, original, read, revision } = await renderReview(normalizeTavernSnapshot({
+it.each([
+  ['missing lore target', normalizeTavernSnapshot({
+    lorebook: [{ id: 'rule', title: 'Gate', content: 'Keep' }],
+    pendingWritebacks: [{ id: 'pending', lorebookDraftProposal: {
+      loreId: 'RULE', requiresExactTarget: true, title: 'Gate', content: 'Wrong',
+    } }],
+  }, 100)],
+  ['unresolved scene', normalizeTavernSnapshot({
     scenes: [{ id: 'one', title: 'Room' }, { id: 'two', title: 'Room' }],
     pendingWritebacks: [{ id: 'pending', sceneChangeProposal: { unresolvedSceneRef: 'Room', location: 'Inn' } }],
-  }, 100))
+  }, 100)],
+] as const)('disables approval for a %s and still allows dismissal', async (_, snapshot) => {
+  const { view, row, original, read, revision } = await renderReview(snapshot)
   expect(row.getByText('Blocked')).toBeTruthy()
   expect(row.getByRole('button', { name: 'Approve' })).toBeDisabled()
   await fireEvent.press(row.getByRole('button', { name: 'Dismiss' }))
   await fireEvent.press(view.getByRole('button', { name: 'Confirm' }))
   expect(read().pendingWritebacks).toHaveLength(0)
   expect(read().scenes).toEqual(original.scenes)
+  expect(read().lorebook).toEqual(original.lorebook)
   expect(revision()).toBe(2)
 })
 

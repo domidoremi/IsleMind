@@ -223,6 +223,7 @@ function normalizeLorebookDraftProposal(value: Partial<TavernLorebookDraftPropos
   return {
     id: normalizeId(value.id) ?? generateTavernId('lore-draft', `${title}:${content}`, now),
     loreId: normalizeId(value.loreId),
+    requiresExactTarget: value.requiresExactTarget === true ? true : undefined,
     title,
     content,
     keywords: normalizeTextList(value.keywords).slice(0, 24),

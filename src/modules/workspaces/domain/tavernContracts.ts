@@ -194,6 +194,7 @@ export interface TavernCharacterDraftProposal {
 export interface TavernLorebookDraftProposal {
   id: string
   loreId?: string
+  requiresExactTarget?: true
   title: string
   content: string
   keywords: string[]
