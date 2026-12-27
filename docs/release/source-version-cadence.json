@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.402",
-  "sourceAndroidVersionCode": 527,
-  "includedThroughCommit": "4941ae31f03fefc1b06c7847e9a2be0534d2ef0b",
+  "sourceVersion": "1.1.403",
+  "sourceAndroidVersionCode": 528,
+  "includedThroughCommit": "dbb05ef6de25bb190b6849924e2b84eca69ead48",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.401",
-    "previousVersionCommit": "435e32b48d477a70b043b954d4ee72971d961bda",
-    "previousIncludedThroughCommit": "155f446757822e83966af9f1e764ce89ba06d6b5",
+    "previousVersion": "1.1.402",
+    "previousVersionCommit": "f6c5350f8811a575951262776d1f3a19c1ce0c60",
+    "previousIncludedThroughCommit": "4941ae31f03fefc1b06c7847e9a2be0534d2ef0b",
     "verifiedLatestPushes": [
-      "c237395aff3ceed6ee1a216fbc3431cd8129d5b6",
-      "dfae0c50785242f56a796b47633fa59e25e3a1d3",
-      "4941ae31f03fefc1b06c7847e9a2be0534d2ef0b"
+      "0c69118f6ea9c008c00f8ab962d297d7c7f61e85",
+      "a6e4ee16451b9056e89164f9b820dc30d2c7fab1",
+      "904de2e51ea7ccf929ec533084d030d039e42b03",
+      "dbb05ef6de25bb190b6849924e2b84eca69ead48"
     ],
-    "checkpointReason": "修复消息多选导出重复确认和分享，纳入定时任务终态未确认时保留防重与重启验证修正。"
+    "checkpointReason": "知识库文档单删、按确认范围清空和全清使用同一事务更新正文与检索索引，保留取消及冲突保护；同步主线启动、定时任务恢复和性能验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",

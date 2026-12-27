@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.402.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.403.md)
 
 ### What’s new in the source
 
+- Fixed an issue where documents still listed in the knowledge base could disappear from search results after a deletion was interrupted.
 - Fixed repeated source prompts and share sheets when tapping Export several times. The same selection is now exported only once while an export is in progress.
 - If a scheduled task stops without a confirmed result, you’ll be prompted to review the original run. Duplicate execution remains blocked.
 - Fixed an issue where saving a very small temperature, temperature limit, or Top P value could prevent even a provider name change after reopening settings. Existing values are preserved.
 - If a document draft won’t open, you can view and copy the last saved text in read-only mode. Your unsaved changes remain intact so you can retry recovery.
-- Reselecting an Agent’s current provider or model now preserves its confirmed tool capabilities without marking the form as changed. Switching to a different provider or model still requires confirmation.
 
 ## Documentation
 
