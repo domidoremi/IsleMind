@@ -25,7 +25,7 @@ const input: AgentTaskExecutionPlanInput = { id: 'plan-a', agentId: 'agent-a', a
   conversationId: 'conversation-a', text: 'Synthetic report task', firstDueAt, repeat: 'once',
   timeZone: 'UTC', analysisOnly: true, enabled: true }
 
-function fixture() {
+function fixture(onRows?: (rows: readonly object[]) => void) {
   const { Database } = require('bun:sqlite') as { Database: new (path: string) => NativeDatabase }
   const directory = mkdtempSync(join(tmpdir(), 'islemind-execution-plans-'))
   let native: NativeDatabase
@@ -52,7 +52,9 @@ function fixture() {
     async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
       const failure = readFailure?.(sql, values)
       if (failure) throw failure
-      return native.query(sql).all(...values) as readonly Row[]
+      const rows = native.query(sql).all(...values) as readonly Row[]
+      onRows?.(rows)
+      return rows
     },
   }
   let tail: Promise<unknown> = Promise.resolve()
@@ -692,6 +694,9 @@ test('an enabled repeating plan with a missing cursor is a persistence error, no
     await expect(f.plans.get(input.id)).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
     await expect(store.claimDue({ now: firstDueAt, limit: 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
     await expect(store.readNextWakeAt({ now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+    await f.database.run("UPDATE agent_task_execution_plans SET id = '' WHERE id = ?", [input.id])
+    await expect(store.claimDue({ now: firstDueAt, limit: 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+    await expect(store.readNextWakeAt({ now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
     expect(await f.claims()).toEqual([])
   } finally { f.dispose() }
 })
@@ -716,6 +721,28 @@ test('consumed plans share time zone validation without hiding a damaged row on 
     await expect(store.claimDue({ now: firstDueAt, limit: 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
     await expect(store.readNextWakeAt({ now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
   } finally { formatter.mockRestore(); f.dispose() }
+})
+
+test('wake and due scans read long consumed plans in bounded batches without skipping a plan', async () => {
+  const batches: string[][] = []
+  const f = fixture(rows => {
+    const ids = rows.flatMap(row => 'inputJson' in row && 'id' in row ? [String(row.id)] : [])
+    if (ids.length) batches.push(ids)
+  })
+  try {
+    const ids = Array.from({ length: 17 }, (_, index) => 'done-' + index).sort()
+    for (const id of ids) await f.save({ ...input, id, text: 'a' + '\u0001'.repeat(31_999) })
+    await f.database.run('UPDATE agent_task_execution_plans SET nextDueAt = NULL')
+    await f.save()
+    const store = await f.store()
+    expect(await store.readNextWakeAt({ now: firstDueAt - 1 })).toBe(firstDueAt)
+    expect(batches.flat().sort()).toEqual(ids)
+    expect(Math.max(...batches.map(batch => batch.length))).toBeLessThanOrEqual(8)
+    batches.length = 0
+    expect(await store.claimDue({ now: firstDueAt, limit: 1 })).toMatchObject([{ planId: input.id }])
+    expect(batches.flat().sort()).toEqual(ids)
+    expect(Math.max(...batches.map(batch => batch.length))).toBeLessThanOrEqual(8)
+  } finally { f.dispose() }
 })
 
 test('null-cursor inspection accepts 100 legitimately consumed once plans and rejects an overfull collection', async () => {
@@ -824,17 +851,28 @@ test('a corrupt minimum timestamp fails instead of scheduling an invalid deadlin
   } finally { f.dispose() }
 })
 
-for (const stage of ['null-cursor', 'deadline'] as const) {
+for (const stage of ['null-cursor', 'later null-cursor page', 'deadline'] as const) {
   test(`cancellation during the production ${stage} observation remains visible and does not change plans`, async () => {
     const f = fixture(), controller = new AbortController(), reason = new Error('Synthetic plan observation cancellation')
     try {
+      if (stage === 'later null-cursor page') {
+        for (let i = 0; i < 17; i += 1) await f.save({ ...input, id: 'done-' + i })
+        await f.database.run('UPDATE agent_task_execution_plans SET nextDueAt = NULL')
+      }
       const saved = await f.save(), store = await f.store()
       await store.readOccurrence('missing')
+      let pages = 0
       f.failRead(sql => {
-        if (stage === 'null-cursor' ? sql.includes('nextDueAt IS NULL LIMIT') : sql.includes('SELECT MIN')) controller.abort(reason)
+        if (stage === 'deadline') {
+          if (sql.includes('SELECT MIN')) controller.abort(reason)
+        } else if (sql.includes('nextDueAt IS NULL')) {
+          pages += 1
+          if (pages === (stage === 'null-cursor' ? 1 : 2)) controller.abort(reason)
+        }
         return undefined
       })
       await expect(store.readNextWakeAt({ now: firstDueAt - 1, signal: controller.signal })).rejects.toBe(reason)
+      if (stage === 'later null-cursor page') expect(pages).toBe(2)
       f.failRead()
       expect(await f.plans.get(input.id)).toEqual(saved)
       expect(await f.claims()).toEqual([])

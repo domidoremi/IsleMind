@@ -10,6 +10,7 @@ import type { SqliteAgentTaskScheduleOccurrence, SqliteAgentTaskSchedulePlansPor
 import { applyAgentTaskScheduleMigrations, PLAN_SCOPE } from './sqliteAgentTaskScheduleSchema'
 
 const maximumTime = Date.UTC(10000, 0, 1) - 1
+const cursorValidationPageSize = 8
 const identifier = v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/))
 const revision = v.pipe(v.number(), v.safeInteger(), v.minValue(1))
 const timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(maximumTime))
@@ -146,14 +147,23 @@ export function createSqliteAgentTaskExecutionPlanRepository(
   async function validateNullCursors(transaction: SqliteExecutor, options: AgentTaskSchedulerOperationOptions) {
     // A NULL cursor is valid only for consumed once plans. Do not let SQL's
     // filter turn a damaged repeating plan into a successful empty observation.
-    // The repository bounds the collection to 100 plans; bound this read too.
-    const withoutCursor = await transaction.getAll<PlanRow>(`SELECT * FROM agent_task_execution_plans
-      WHERE enabled = 1 AND nextDueAt IS NULL LIMIT ?`, [MAX_AGENT_TASK_EXECUTION_PLANS + 1])
-    throwIfAborted(options.signal)
-    if (withoutCursor.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskExecutionPlanPersistenceDataError()
-    for (const row of withoutCursor) {
-      decode(row)
+    // Page the full JSON bodies within this transaction. The first page has
+    // no lower bound so even a damaged empty ID must pass through decode.
+    let afterId: string | undefined, inspected = 0
+    while (true) {
       throwIfAborted(options.signal)
+      const limit = Math.min(cursorValidationPageSize, MAX_AGENT_TASK_EXECUTION_PLANS + 1 - inspected)
+      const page = await transaction.getAll<PlanRow>(`SELECT * FROM agent_task_execution_plans
+        WHERE enabled = 1 AND nextDueAt IS NULL${afterId === undefined ? '' : ' AND id > ?'}
+        ORDER BY id LIMIT ?`, afterId === undefined ? [limit] : [afterId, limit])
+      throwIfAborted(options.signal)
+      inspected += page.length
+      if (inspected > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskExecutionPlanPersistenceDataError()
+      for (const row of page) {
+        afterId = decode(row).id
+        throwIfAborted(options.signal)
+      }
+      if (page.length < limit) return
     }
   }
 
