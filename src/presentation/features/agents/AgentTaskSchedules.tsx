@@ -212,9 +212,10 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
     {read.plans.map(plan => {
       const latest = latestForPlan(plan, read.latest.get(plan.id))
       const consumedOnce = plan.repeat === 'once' && plan.nextDueAt === null
-      // The calendar advances on claim, not settlement. A missing or uncertain
-      // run holds the next occurrence even when the plan itself is still on.
-      const onHold = plan.repeat !== 'once' && latest && needsReview(latest)
+      // The calendar advances on claim. Waiting for the user also blocks the
+      // next occurrence, but the original run is known and needs no lookup.
+      const onHold = plan.repeat !== 'once' && latest && (needsReview(latest)
+        || latest.claim.state === 'paused' || latest.claim.state === 'awaiting-confirmation')
       const previous = latest?.previousResult
       const history = previous && [t('agentTasks.history'), date(previous.occurrence.dueAt, plan.timeZone),
         t(`agentTasks.status.${previous.claim.state}`), previous.reason && reasonText(previous.reason)].filter(Boolean).join(' · ')

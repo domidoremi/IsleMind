@@ -254,6 +254,29 @@ it.each(['daily', 'weekly'] as const)('marks the next %s date on hold across tog
   expect(open).not.toHaveBeenCalled()
 })
 
+it.each([
+  { repeat: 'daily', state: 'paused', settled: 'cancelled' },
+  { repeat: 'daily', state: 'awaiting-confirmation', settled: 'succeeded' },
+  { repeat: 'weekly', state: 'paused', settled: 'succeeded' },
+  { repeat: 'weekly', state: 'awaiting-confirmation', settled: 'failed' },
+] as const)('keeps the next $repeat date on hold while the original run is $state', async ({ repeat, state, settled }) => {
+  const nextDueAt = DUE + (repeat === 'daily' ? 1 : 7) * 86_400_000
+  const value = plan({ repeat, nextDueAt }), open = jest.fn()
+  const fx = fixture([value], [snapshot(value, { state })])
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  const deadline = 'agentSchedules.nextDue: ' + localTime(nextDueAt)
+  await view.findByText('agentTasks.status.' + state)
+  expect(view.getByText(deadline + ' · agentTasks.status.paused')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(fx.mocks.observationRecovery.retry).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
+  expect(open).toHaveBeenCalledWith('run-plan-a')
+  fx.replace([value], [snapshot(value, { state: settled })])
+  await act(async () => fx.emit())
+  await view.findByText('agentTasks.status.' + settled)
+  expect(view.getByText(deadline)).toBeTruthy()
+})
+
 it('asks the owner to review only visible uncertain runs on an explicit refresh, never on reads or events', async () => {
   const plans = [plan(), plan({ id: 'confirmed' }), plan({ id: 'pending' }), plan({ id: 'edited', revision: 2 })]
   const uncertain = snapshot(plans[0], { state: 'needs-review', reason: 'missing-run' })
