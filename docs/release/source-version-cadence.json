@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.406",
-  "sourceAndroidVersionCode": 531,
-  "includedThroughCommit": "d9168045fd646ee8d61e8a4b925765f7e01ded89",
+  "sourceVersion": "1.1.407",
+  "sourceAndroidVersionCode": 532,
+  "includedThroughCommit": "5cd8e2e95b059bdb4ab5ece036ce9619b615c61f",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.405",
-    "previousVersionCommit": "e2ad784b4e577b2a4348cd755266a6135b7a2819",
-    "previousIncludedThroughCommit": "30a29e2b502fc621aedbf133cef9fcab862af6f5",
+    "previousVersion": "1.1.406",
+    "previousVersionCommit": "dc83204528e6bb1b01325310893bee775472aee6",
+    "previousIncludedThroughCommit": "d9168045fd646ee8d61e8a4b925765f7e01ded89",
     "verifiedLatestPushes": [
-      "2862db9aec8759b2aa931a01b03acb28df6ba302",
-      "d9168045fd646ee8d61e8a4b925765f7e01ded89"
+      "b8055f73eca8a0efde2aa86fa26df74f37bf6de1",
+      "901a5ee65dc322782698a1cb94478827ba28bfaa",
+      "5cd8e2e95b059bdb4ab5ece036ce9619b615c61f"
     ],
-    "checkpointReason": "仅分享的备份在取消后也可能显示成功，容易让用户误以为已有可恢复副本；同批纳入主线的定时任务校时后恢复修复。设置、文件传输与恢复回归覆盖仅分享、手动重试、已保存、分享失败、超限和隐私提示；定时调度与 SQLite 回归覆盖时钟回拨、重启和其他执行者的有效租约。类型、三语、移动布局与架构检查通过。真机分享与接收方保存、系统校时后后台唤醒还没验证。"
+    "checkpointReason": "预览期间和确认后新增用量原会被覆盖。使用只读本机快照校验完整和选择性恢复，保留事务内核验。离线设置命令及 SQLite 已验证并发写入时拒绝旧确认、不留恢复日志、重新确认只替换一次；备份、迁移标记、不可读与取消、定时任务重启及历史采样宿主测试、类型与架构检查通过。真机文件选择、旧数据迁移、进程重启及前后台采样还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
