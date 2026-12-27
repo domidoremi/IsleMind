@@ -17,21 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.425",
-  "sourceAndroidVersionCode": 550,
-  "includedThroughCommit": "c4828709b90701664c68671fa5da350cb5279ea4",
+  "sourceVersion": "1.1.426",
+  "sourceAndroidVersionCode": 551,
+  "includedThroughCommit": "82343d24d3ec960620ad51cf961760cec7dbcc5b",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.424",
-    "previousVersionCommit": "f503bac8b7ed193b6a5099936e66a88f3f2daa74",
-    "previousIncludedThroughCommit": "a7e6b528c05f408ee5fe118687338ac443c11047",
+    "previousVersion": "1.1.425",
+    "previousVersionCommit": "2e60c6f4ed5d999d1d837f1196234a3f89250e07",
+    "previousIncludedThroughCommit": "c4828709b90701664c68671fa5da350cb5279ea4",
     "verifiedLatestPushes": [
-      "1a4654baae635eae6da979e9c6e85b3198168824",
-      "20d0648d782290eb0e4865b384d8b84f23d62bd4",
-      "18ca14a2a50667bfdb2e65a67b3454e0297f0f12",
-      "c4828709b90701664c68671fa5da350cb5279ea4"
+      "2d9215949396979261fa8a1626e453f82c3e36ad",
+      "51a4d63cedd4c585924c12479053760ade65a0a1",
+      "dbe1846bcb01136d99ab09cd93e749a2b69b64c3",
+      "82343d24d3ec960620ad51cf961760cec7dbcc5b"
     ],
-    "checkpointReason": "导入文件选择或预览返回较晚，用户离开后仍可能被旧确认打断。失焦仅撤销本次页面的确认和焦点回退，保留已批准写入及占用状态。已复现并验证迟到预览、记忆回执和 Web 焦点；系统设置及引用来源 3 套 261 项、恢复预览及操作和载荷 3 套 183 项通过。同步核对调度存储 113 项和原生启动检查脚本，类型、布局与架构门禁通过。真机、真实文件选择器和浏览器焦点还没验证。"
+    "checkpointReason": "批量确认同一作用域下的同一事实时，原本可能由写入先后决定生效内容。现按实际选择提前检查，发现冲突先提示选一条，不写入同批其他记忆；独立写入仍保留各自的失败处理。已在 SQLite 和界面复现并回归，记忆、设置及调度等 7 套 618 项，记忆导入 2 项，工作流应用、草稿保留与周期任务重启结算等 2 套 147 项通过。类型、布局和架构门禁通过。真机、实际系统唤醒和外部工具执行还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

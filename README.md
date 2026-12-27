@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.425.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.426.md)
 
 ### What’s new in the source
 
+- Before applying a workflow in chat, review the target conversation, tools and permission limits. Its opening message no longer replaces your draft.
+- If scheduling fails to load at startup, refresh the tasks page while the app is in the foreground to try again.
+- If a batch includes multiple memories for the same fact, you’ll see the conflict and can choose one individually. All memories in the batch stay pending.
 - When you check an answer’s sources, passage numbers or list positions help you tell citations with the same title apart.
 - Claiming or recovering a batch of scheduled tasks now looks up the scheduling sequence just once per batch.
-- After you leave the import page, late backup previews and memory import results no longer reopen prompts or redirect you. On the web, focus stays off the previous button.
-- If a routing plan changes or is deleted elsewhere while you edit it, save your draft as a new plan. Member order and routing strategy are preserved without overwriting other changes.
-- When an older app encounters a newer scheduled task database, it stops scheduling and leaves plans and pending runs untouched.
 
 ## Documentation
 
