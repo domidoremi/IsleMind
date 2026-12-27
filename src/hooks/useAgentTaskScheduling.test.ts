@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native'
 import type { AppStateStatus } from 'react-native'
+import { getAgentTaskScheduleImportRetry } from '@/bootstrap/agentTaskScheduleImportRecovery'
 
 function deferred() {
   let resolve!: () => void
@@ -38,6 +39,7 @@ new Function('require', 'module', 'exports', 'Promise', transformTypeScriptModul
   if (name === 'react') return require('react')
   if (name === 'react-native') return { AppState: appState }
   if (name === '@/bootstrap/agentTaskScheduleFeedback') return { reportAgentTaskScheduleFailure: report }
+  if (name === '@/bootstrap/agentTaskScheduleImportRecovery') return require(name)
   if (name === '@/bootstrap/agentTaskScheduling') {
     load()
     return { agentTaskScheduling: {
@@ -158,22 +160,32 @@ test('reports module-loading failure without starting or leaving a task owner', 
   const view = await renderHook(() => useAgentTaskScheduling(true))
   expect(report).toHaveBeenCalledWith(error)
   expect(start).not.toHaveBeenCalled()
+  const retry = getAgentTaskScheduleImportRetry()
+  if (!retry) throw new Error('Expected the failed import to offer a retry')
   await view.unmount()
+  expect(getAgentTaskScheduleImportRetry()).toBeUndefined()
+  await retry()
+  expect(load).toHaveBeenCalledTimes(1)
   expect(stop).not.toHaveBeenCalled()
   expect(listeners.size).toBe(0)
 })
 
-test('retries a transient import only on a real foreground return, then keeps the same owner', async () => {
+test('a real foreground return retires the import retry and keeps the same owner', async () => {
   const error = new Error('Synthetic unavailable bundle')
   load.mockImplementationOnce(() => { throw error })
   const view = await renderHook(() => useAgentTaskScheduling(true))
+  const retry = getAgentTaskScheduleImportRetry()
+  if (!retry) throw new Error('Expected the failed import to offer a retry')
   await emit('active')
   await emit('inactive')
   await emit('background')
+  await retry()
   expect(load).toHaveBeenCalledTimes(1)
   expect(report).toHaveBeenCalledWith(error)
   expect(start).not.toHaveBeenCalled()
   await emit('active')
+  expect(getAgentTaskScheduleImportRetry()).toBeUndefined()
+  await retry()
   expect(load).toHaveBeenCalledTimes(2)
   expect(start.mock.calls).toEqual([[true]])
   await emit('background')

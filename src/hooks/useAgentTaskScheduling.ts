@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { AppState } from 'react-native'
 import type { AgentTaskScheduling } from '@/bootstrap/agentTaskScheduling'
 import { reportAgentTaskScheduleFailure } from '@/bootstrap/agentTaskScheduleFeedback'
+import { offerAgentTaskScheduleImportRetry } from '@/bootstrap/agentTaskScheduleImportRecovery'
 
 /** Only the hydrated root owns scheduling. Backgrounding fences preparation;
  * it neither cancels nor opts admitted tasks into background execution. */
@@ -11,6 +12,7 @@ export function useAgentTaskScheduling(ready: boolean): void {
     let disposed = false
     let foreground = AppState.currentState === 'active'
     let runtime: AgentTaskScheduling | undefined
+    let clearImportRetry: (() => void) | undefined
     let stopWaitingForReset: (() => void) | undefined
     let starting = false
     const report = (error: unknown) => {
@@ -24,6 +26,8 @@ export function useAgentTaskScheduling(ready: boolean): void {
           const module = await import('@/bootstrap/agentTaskScheduling')
           if (disposed) return
           runtime = module.agentTaskScheduling
+          clearImportRetry?.()
+          clearImportRetry = undefined
           // Settings can load this same owner for a reset before the root attaches.
           if (runtime.hasFailedReset()) {
             // A late root has no driver to re-arm. Wait for the complete reset's
@@ -42,8 +46,14 @@ export function useAgentTaskScheduling(ready: boolean): void {
           // same single-flight and teardown guards as a foreground return.
           if (foreground) await startRuntime()
         })
-      } catch (error) { report(error) }
-      finally { starting = false }
+      } catch (error) {
+        if (!disposed && !runtime) {
+          clearImportRetry ??= offerAgentTaskScheduleImportRetry(async () => {
+            if (foreground && !runtime) await startRuntime()
+          })
+        }
+        report(error)
+      } finally { starting = false }
     }
     const subscription = AppState.addEventListener('change', state => {
       const nextForeground = state === 'active'
@@ -57,6 +67,7 @@ export function useAgentTaskScheduling(ready: boolean): void {
     return () => {
       disposed = true
       subscription.remove()
+      clearImportRetry?.()
       stopWaitingForReset?.()
       runtime?.stop()
     }

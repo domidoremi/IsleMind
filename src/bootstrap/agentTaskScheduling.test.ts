@@ -9,6 +9,7 @@ import { AgentTaskExecutionPlanConflictError, createExecutionResources, type Age
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
+import { getAgentTaskScheduleImportRetry } from './agentTaskScheduleImportRecovery'
 import * as scheduling from './agentTaskScheduling'
 import { createAssistantExecutionHost } from './assistantExecutionHost'
 
@@ -98,6 +99,7 @@ function fixture(prepareManualStart?: () => void) {
   const time = { now: firstDueAt - 60_000 }
   let sequence = 0
   const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe }, prepareManualStart,
+    getImportRetry: getAgentTaskScheduleImportRetry,
     clock: { now: () => time.now }, ids: { next: prefix => `${prefix}-${++sequence}` }, leaseMs: 100, onError,
     setTimer(callback, delayMs) {
       const timer = { callback, delayMs, cancelled: false }
@@ -615,6 +617,43 @@ test('the reset participant clears the same plan/claim database while suspended 
     expect(f.runs.get(claim.runId)?.status).toBe('running')
     expect(f.start).toHaveBeenCalledTimes(1)
   } finally { await f.close() }
+})
+
+test('the foreground root can reload after an import failure when the task page retries a saved plan', async () => {
+  const f = fixture(), failure = new Error('Synthetic schedule module unavailable')
+  const load = jest.fn(() => ({ agentTaskScheduling: f.runtime })).mockImplementationOnce(() => { throw failure })
+  const events = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+  const report = jest.mocked(reportAgentTaskScheduleFailure).mockClear()
+  const previousState = AppState.currentState
+  try {
+    AppState.currentState = 'active'
+    jest.doMock('./agentTaskScheduling', load)
+    const root = await renderHook(() => useAgentTaskScheduling(true))
+    await flush()
+    expect(report.mock.calls).toEqual([[failure]])
+    // The route loads the same module independently of the hydrated root.
+    const { agentTaskScheduling: page } = await import('./agentTaskScheduling')
+    const { enabled: _enabled, ...input } = plan
+    await page.create(input)
+    expect(await page.list({ conversationId: plan.conversationId })).toHaveLength(1)
+    expect(f.timers).toHaveLength(0)
+    expect(f.subscribe).not.toHaveBeenCalled()
+    expect(page.observationRecovery.needed()).toBe(true)
+    await Promise.all([page.observationRecovery.retry(), page.observationRecovery.retry()])
+    expect(page.observationRecovery.needed()).toBe(false)
+    expect(f.subscribe).toHaveBeenCalledTimes(1)
+    expect(f.timers).toHaveLength(1)
+    expect(f.start).not.toHaveBeenCalled()
+    await f.wake()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'accepted' }])
+    await root.unmount()
+  } finally {
+    jest.dontMock('./agentTaskScheduling')
+    AppState.currentState = previousState
+    events.mockRestore()
+    await f.close()
+  }
 })
 
 test('only an explicit retry through the foreground root recovers a failed startup and dispatches once', async () => {

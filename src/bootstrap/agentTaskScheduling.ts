@@ -13,6 +13,7 @@ import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleLifecycle } from './agentTaskScheduleLifecycle'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
+import { getAgentTaskScheduleImportRetry } from './agentTaskScheduleImportRecovery'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 
 interface AgentTaskSchedulingDependencies {
@@ -20,6 +21,7 @@ interface AgentTaskSchedulingDependencies {
   readonly tasks: Pick<AgentTaskRuntime, 'get' | 'start' | 'subscribe'>
   readonly executionHost?: Pick<typeof assistantExecutionHost, 'hasUnconfirmedExecution' | 'subscribeAgentStatus'>
   readonly prepareManualStart?: () => void
+  readonly getImportRetry?: typeof getAgentTaskScheduleImportRetry
   readonly clock: Clock
   readonly ids: IdGenerator
   readonly onError: (error: unknown) => void
@@ -123,10 +125,13 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     observationRecovery: {
       // Rows remain readable after a partial reset, but the fenced driver
       // cannot reconcile them. A page refresh must not lift that fence.
-      needed: () => lifecycle.hasFailedReset() || lifecycle.shouldRetryStart() || lifecycle.hasFailedObservation(),
+      needed: () => lifecycle.hasFailedReset() || lifecycle.shouldRetryStart() || lifecycle.hasFailedObservation()
+        || !!dependencies.getImportRetry?.(),
       async retry() {
         // Only an explicit refresh asks the root to retry. Reads, edits and
         // owners without a mounted root cannot arm the driver.
+        const retryImport = dependencies.getImportRetry?.()
+        if (retryImport) return retryImport()
         if (lifecycle.shouldRetryStart()) return retryStart?.()
         if (!lifecycle.hasFailedObservation()) return
         try { await lifecycle.refresh() }
@@ -206,6 +211,7 @@ export type AgentTaskScheduling = ReturnType<typeof createAgentTaskScheduling>
 export const agentTaskScheduling = createAgentTaskScheduling({
   provider: createExpoSqliteDatabaseProvider(), tasks: agentTaskRuntime, executionHost: assistantExecutionHost,
   prepareManualStart: () => assistantExecutionHost.prepareUserResume(),
+  getImportRetry: getAgentTaskScheduleImportRetry,
   clock: systemClock, ids: { next: prefix => `${prefix}-${Crypto.randomUUID()}` },
   onError: reportAgentTaskScheduleFailure,
 })
