@@ -51,15 +51,17 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   assert.equal(launch().readStage9MissingStarts().length, 0)
 
   // A missing definition rejects both manual and scheduled calls before a run exists.
-  const plan = { id: 'plan', agentId: missing[0], firstDueAt: 1000, agentRevision: 1, analysisOnly: true }
+  const task = { agentId: missing[2], conversationId: 'local-qualification-restart-absent-chat-test', text: 'Offline schedule qualification' }
+  const plan = { id: 'plan', ...task, firstDueAt: 1000, agentRevision: 1, analysisOnly: true }
   const scheduled = { runId: 'scheduled-run-test', agentRevision: 1, analysisOnly: true }
-  const schedule = { plan, latest: { claim: { runId: scheduled.runId } } }
-  async function attempt(at, options, currentState, background) {
+  const restartSchedule = { plan, latest: { claim: { runId: scheduled.runId } } }
+  async function attempt(at, options, currentState, overrides = {}) {
     const runtime = launch(at, currentState)
-    await assert.rejects(runtime.agentTaskRuntime.start({ ...input, agentId: plan.agentId, background }, options),
-      background ? /cannot enable background/ : /definition is unavailable/)
-    const missingAgentStarts = JSON.parse(JSON.stringify(runtime.readStage9MissingStarts()))
-    return () => assertQualificationScheduleStarts({ schedule, missingAgentStarts }, [plan])
+    await assert.rejects(runtime.agentTaskRuntime.start({ ...task, ...overrides }, options),
+      overrides.background ? /cannot enable background/ : /definition is unavailable/)
+    const receipt = JSON.stringify(runtime.readStage9MissingStarts())
+    assert.doesNotMatch(receipt, /absent-chat-|Offline schedule qualification|other task|other conversation/)
+    return () => assertQualificationScheduleStarts({ restartSchedule, missingAgentStarts: JSON.parse(receipt) }, [plan])
   }
   assert.doesNotThrow(await attempt(1000, scheduled))
   assert.throws(await attempt(1000, undefined), /start attempts/)
@@ -68,7 +70,9 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   for (const state of ['background', 'inactive', null]) {
     assert.throws(await attempt(1001, scheduled, state), /start attempts/)
   }
-  assert.throws(await attempt(1001, scheduled, 'active', true), /start attempts/)
+  for (const change of [{ background: true }, { conversationId: 'other conversation' }, { text: 'other task' }]) {
+    assert.throws(await attempt(1001, scheduled, 'active', change), /start attempts/)
+  }
   for (const change of [{ runId: 'different-run' }, { agentRevision: 2 }, { analysisOnly: false }]) {
     assert.throws(await attempt(1001, { ...scheduled, ...change }), /start attempts/)
   }
