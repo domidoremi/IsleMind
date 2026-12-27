@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.433",
-  "sourceAndroidVersionCode": 558,
-  "includedThroughCommit": "652bb3d15a500c75ec98a1e34f16120b48894949",
+  "sourceVersion": "1.1.434",
+  "sourceAndroidVersionCode": 559,
+  "includedThroughCommit": "6de256673054a70f9d3fbdbfe229d53553e0ac0f",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.432",
-    "previousVersionCommit": "ef6b4203b387c79ec19bd7a1bfb62fe389f5aa1d",
-    "previousIncludedThroughCommit": "48b56403337720f8fc1886b5adff6b9629f08d32",
+    "previousVersion": "1.1.433",
+    "previousVersionCommit": "5f16144de27e52ac01947dae7f9df0e5d0c9fb5d",
+    "previousIncludedThroughCommit": "652bb3d15a500c75ec98a1e34f16120b48894949",
     "verifiedLatestPushes": [
-      "652bb3d15a500c75ec98a1e34f16120b48894949"
+      "6de256673054a70f9d3fbdbfe229d53553e0ac0f"
     ],
-    "checkpointReason": "酒馆场景按精确 ID 保存出场和发言角色，仅在姓名唯一时按名称匹配。缺失角色保留绑定和顺序，分批确认后不跳位。旧实现九项失败；修复后五套 104 项、酒馆核心与界面和运行时脚本、类型与六项门禁通过。真机、实际模型和跨设备导入还没验证。"
+    "checkpointReason": "酒馆角色仅含约束的草稿重开后仍可审批；更新角色时不再用场景目标覆盖背景。旧实现八项失败，修复后五套 114 项、酒馆核心与界面和运行时脚本、类型及六项门禁通过，含私密边界二次确认。真机、真实模型与跨设备同步还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
