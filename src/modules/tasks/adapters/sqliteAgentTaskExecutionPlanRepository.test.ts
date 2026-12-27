@@ -76,8 +76,8 @@ function fixture() {
   const plans = repository()
   const save = (value = input) => plans.save(value, undefined, { now: firstDueAt - 60_000 })
   let ids = 0
-  const store = async (ownerId = 'dispatcher-a') => createSqliteAgentTaskScheduleStore(provider,
-    await plans.schedulePlans(), { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-${++ids}` } })
+  const store = async (ownerId = 'dispatcher-a', clock?: { now(): number }) => createSqliteAgentTaskScheduleStore(provider,
+    await plans.schedulePlans(), { ownerId, leaseMs: 100, clock, ids: { next: prefix => `${prefix}-${++ids}` } })
   return { database, plans, repository, save, store,
     claims: () => database.getAll<{ id: string; planId: string; occurrenceId: string; runId: string; state: string }>(
       'SELECT * FROM agent_task_schedule_claims ORDER BY dueAt, id'),
@@ -247,6 +247,26 @@ test('a rollback before dispatch preserves missed-date skipping and bounds the l
     expect(observed).toMatchObject({ state: 'dispatching', runId: claim.runId })
     await peer.compareAndSet(observed, { state: 'accepted' }, { now: firstDueAt })
     expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * day)
+  } finally { f.dispose() }
+})
+
+test('a queued dispatch corrects the skipped weekly date even when still due after clock rollback', async () => {
+  const f = fixture(), week = 7 * 86_400_000
+  let now = firstDueAt + week
+  try {
+    await f.save({ ...input, repeat: 'weekly' })
+    const store = await f.store('owner', { now: () => now })
+    const [claim] = await store.claimDue({ now, limit: 1 })
+    expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * week)
+    const ahead = f.database.transaction(async () => { now = firstDueAt + 1 })
+    const queued = store.compareAndSet(claim, { state: 'dispatching' }, { now })
+    await ahead
+    const dispatch = await queued
+    if (!dispatch) throw new Error('The first occurrence is still due')
+    await store.compareAndSet(dispatch, { state: 'succeeded' }, { now })
+    f.reopen()
+    expect(await (await f.store('peer')).readNextWakeAt({ now })).toBe(firstDueAt + week)
+    expect(await f.claims()).toMatchObject([{ runId: claim.runId, state: 'succeeded' }])
   } finally { f.dispose() }
 })
 

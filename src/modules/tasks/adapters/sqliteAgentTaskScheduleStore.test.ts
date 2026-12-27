@@ -355,6 +355,61 @@ test('after a corrected lease expires an admitted future claim waits for its dea
   } finally { f.dispose() }
 })
 
+test('a queued dispatch must renew a lease that expired while waiting for SQLite', async () => {
+  const f = fixture()
+  let now = 1_000
+  try {
+    await f.seed()
+    const store = f.store('owner', 100, { now: () => now })
+    const [claim] = await store.claimDue({ now, limit: 1 })
+    const ahead = f.database.transaction(async () => { now = 1_100 })
+    const queued = store.compareAndSet(claim, { state: 'dispatching' }, { now })
+    await ahead
+    expect(await queued).toBeUndefined()
+    expect((await store.readOccurrence(claim.id))?.claim).toEqual(claim)
+    const fresh = await store.reclaimPrepared(claim, { now })
+    if (!fresh) throw new Error('Expected a new claim revision')
+    expect((await store.compareAndSet(fresh, { state: 'dispatching' }, { now }))?.runId).toBe(claim.runId)
+  } finally { f.dispose() }
+})
+
+test('a clock rollback during the admission read cannot dispatch early or renew a live preparation', async () => {
+  const f = fixture()
+  let now = 1_000
+  try {
+    await f.seed()
+    const store = f.store('owner', 100, { now: () => now })
+    const [claim] = await store.claimDue({ now, limit: 1 })
+    f.plans.isAdmitted.mockImplementationOnce(async () => { now = 999; return true })
+    expect(await store.compareAndSet(claim, { state: 'dispatching' }, { now })).toBeUndefined()
+    now = 1_099
+    expect(await store.reclaimPrepared(claim, { now: 91_000 })).toBeUndefined()
+    expect(await f.rows()).toMatchObject([{ revision: claim.revision, state: 'claimed', leaseExpiresAt: 1_100 }])
+  } finally { f.dispose() }
+})
+
+test('an observation queued across expiry must renew from the current time before settlement', async () => {
+  const f = fixture()
+  let now = 1_000
+  try {
+    await f.seed()
+    const store = f.store('owner', 100, { now: () => now })
+    const [claim] = await store.claimDue({ now, limit: 1 })
+    await store.compareAndSet(claim, { state: 'accepted' }, { now })
+    const [read] = await store.claimUnsettled({ now, limit: 1 })
+    now = 1_100
+    expect(await store.compareAndSet(read, { state: 'succeeded' }, { now: 1_099 })).toBeUndefined()
+    const ahead = f.database.transaction(async () => { now = 1_500 })
+    const queued = store.reclaimObservation(read, { now })
+    await ahead
+    const fresh = await queued
+    if (!fresh) throw new Error('Expected a new observation revision')
+    expect(await store.readNextWakeAt({ now })).toBe(1_600)
+    expect(await f.store('peer').claimUnsettled({ now, limit: 1 })).toEqual([])
+    expect(await store.compareAndSet(fresh, { state: 'succeeded' }, { now })).toMatchObject({ state: 'succeeded', runId: claim.runId })
+  } finally { f.dispose() }
+})
+
 test('a long preparation can reacquire only its unchanged expired claim and must dispatch with the new revision', async () => {
   const f = fixture()
   try {

@@ -142,7 +142,6 @@ export function createSqliteAgentTaskScheduleStore(
     return value
   }
   function leaseUntil(now: number) {
-    v.parse(timestamp, now)
     return v.parse(timestamp, now + leaseMs)
   }
   function checkBatch(input: AgentTaskSchedulerBatchOptions) {
@@ -150,11 +149,11 @@ export function createSqliteAgentTaskScheduleStore(
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 32) throw new RangeError('Scheduled task batch limit must be between 1 and 32.')
     v.parse(timestamp, input.now)
   }
-  function beginBatch(request: AgentTaskSchedulerBatchOptions) {
+  function transactionInput<T extends AgentTaskSchedulerOperationOptions>(request: T) {
     throwIfAborted(request.signal)
-    // Both the clock and a peer's lease can change while queued for SQLite.
-    const input = options.clock ? { ...request, now: options.clock.now() } : request
-    return { input, expiresAt: leaseUntil(input.now) }
+    // SQLite serializes owners, not the wall clock. For a single claim sample
+    // after the last binding read, immediately before testing the lease.
+    return options.clock ? { ...request, now: v.parse(timestamp, options.clock.now()) } : request
   }
   async function nextRecoveryOrder(transaction: SqliteExecutor) {
     const row = await transaction.getFirst<{ next: number }>(
@@ -179,18 +178,19 @@ export function createSqliteAgentTaskScheduleStore(
       || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || terminalStates.has(row.state)) return undefined
     return { row, expiresAt: row.leaseExpiresAt }
   }
-  async function reclaimExpired(expected: AgentTaskSchedulerClaim, input: AgentTaskSchedulerOperationOptions) {
-    throwIfAborted(input.signal)
-    const expiresAt = leaseUntil(input.now)
+  async function reclaimExpired(expected: AgentTaskSchedulerClaim, request: AgentTaskSchedulerOperationOptions) {
+    throwIfAborted(request.signal)
+    v.parse(timestamp, request.now)
     return (await database()).transaction(async transaction => {
-      throwIfAborted(input.signal)
+      throwIfAborted(request.signal)
       const owned = await ownedClaim(transaction, expected)
-      if (!owned || owned.expiresAt > input.now) return undefined
+      if (!owned) return undefined
       // An undispatched reservation still needs current plan authority. After
       // dispatch, even a disabled plan must retain its fixed run's result.
-      if (owned.row.state === 'claimed' && (owned.row.dueAt > input.now
-        || !await plans.isAdmitted(transaction, occurrence(owned.row), input))) return undefined
-      throwIfAborted(input.signal)
+      if (owned.row.state === 'claimed' && !await plans.isAdmitted(transaction, occurrence(owned.row), request)) return undefined
+      const input = transactionInput(request)
+      if (owned.expiresAt > input.now || (owned.row.state === 'claimed' && owned.row.dueAt > input.now)) return undefined
+      const expiresAt = leaseUntil(input.now)
       const next = parseRow({ ...owned.row, revision: owned.row.revision + 1, leaseExpiresAt: expiresAt })
       const result = await transaction.run(
         `UPDATE agent_task_schedule_claims SET revision = ?, leaseExpiresAt = ?
@@ -242,7 +242,7 @@ export function createSqliteAgentTaskScheduleStore(
       checkBatch(request)
       const value = await database()
       return value.transaction(async transaction => {
-        const { input, expiresAt } = beginBatch(request)
+        const input = transactionInput(request), expiresAt = leaseUntil(input.now)
         const candidates = await plans.listDue(transaction, input)
         const claimed: AgentTaskSchedulerClaim[] = []
         for (const candidate of candidates.slice(0, input.limit)) {
@@ -277,7 +277,7 @@ export function createSqliteAgentTaskScheduleStore(
       checkBatch(request)
       const value = await database()
       return value.transaction(async transaction => {
-        const { input, expiresAt } = beginBatch(request)
+        const input = transactionInput(request), expiresAt = leaseUntil(input.now)
         // A rollback can put undispatched work back in the future. It must not
         // consume a recovery slot, but still retire it if an edit revoked its
         // binding so it cannot block a replacement with an earlier deadline.
@@ -354,20 +354,21 @@ export function createSqliteAgentTaskScheduleStore(
       return reclaimExpired(expected, input)
     },
     reclaimObservation: reclaimExpired,
-    async compareAndSet(expected, update, input) {
-      throwIfAborted(input.signal)
-      v.parse(timestamp, input.now)
+    async compareAndSet(expected, update, request) {
+      throwIfAborted(request.signal)
+      v.parse(timestamp, request.now)
       const value = await database()
       return value.transaction(async transaction => {
-        throwIfAborted(input.signal)
+        throwIfAborted(request.signal)
         const owned = await ownedClaim(transaction, expected)
-        if (!owned || owned.expiresAt <= input.now) return undefined
+        if (!owned) return undefined
         const { row } = owned
-        if (update.state === 'dispatching') {
-          if (row.state !== 'claimed' || row.dueAt > input.now || !await plans.isAdmitted(transaction, occurrence(row), input)) return undefined
-        } else if (update.state === 'claimed' && row.state !== 'claimed' && row.state !== 'dispatching') return undefined
-        throwIfAborted(input.signal)
         const retainedLease = update.state === 'dispatching'
+        if (retainedLease) {
+          if (row.state !== 'claimed' || !await plans.isAdmitted(transaction, occurrence(row), request)) return undefined
+        } else if (update.state === 'claimed' && row.state !== 'claimed' && row.state !== 'dispatching') return undefined
+        const input = transactionInput(request)
+        if (owned.expiresAt <= input.now || (retainedLease && row.dueAt > input.now)) return undefined
         const rolledBack = input.now < owned.expiresAt - leaseMs
         const next = parseRow({ ...row, revision: row.revision + 1, state: update.state, reason: update.reason ?? null,
           leaseOwner: retainedLease ? row.leaseOwner : null,
