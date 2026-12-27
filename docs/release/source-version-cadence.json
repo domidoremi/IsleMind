@@ -17,20 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.400",
-  "sourceAndroidVersionCode": 525,
-  "includedThroughCommit": "9976df48edd4d1691f97700a588e1c399ef6a657",
+  "sourceVersion": "1.1.401",
+  "sourceAndroidVersionCode": 526,
+  "includedThroughCommit": "155f446757822e83966af9f1e764ce89ba06d6b5",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.399",
-    "previousVersionCommit": "ae2e8496871c7b4847de6db7014e2f4926c9002d",
-    "previousIncludedThroughCommit": "ef246b3fd7b5787158b238b659d88f557942b74b",
+    "previousVersion": "1.1.400",
+    "previousVersionCommit": "ab4eeeea72a48d9da7e9e38787d083e389d57acc",
+    "previousIncludedThroughCommit": "9976df48edd4d1691f97700a588e1c399ef6a657",
     "verifiedLatestPushes": [
-      "a2a17a3d60a5c20f874da91c9fe577a01fd87778",
-      "36a2ebf6b11e24149a6da0dffc1c681d856cd8cc",
-      "9976df48edd4d1691f97700a588e1c399ef6a657"
+      "155f446757822e83966af9f1e764ce89ba06d6b5"
     ],
-    "checkpointReason": "草稿读取失败时可只读查看并复制已保存的文档，保留重试恢复入口；同步前台调度重启验收和长会话流式采样的归属核对。"
+    "checkpointReason": "修复模型参数和部署上限中的极小数重开后阻断供应商保存的问题，模型已从列表移除时也保留原值。"
   },
   "lastPublication": {
     "date": "2026-12-27",

@@ -44,15 +44,15 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.400.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.401.md)
 
 ### 当前源码更新亮点
 
+- 修复了保存极小的模型温度、温度上限或 Top P 后，再次打开供应商设置连名称也无法修改的问题。原有数值会保留。
 - 文档草稿打不开时，可只读查看并复制上次保存的正文。未保存的修改不会被覆盖，仍可重试恢复。
 - 编辑 Agent 时，重选当前供应商或模型会保留已确认的工具能力，也不会触发未保存提示。切换到其他供应商或模型后仍需重新确认。
 - 快速切回前台时，后台期间的旧请求即使失败，也不会再误停定时任务调度。
 - 批量检查定时计划时，减少对相同时区的重复验证。
-- 多个事件触发同一轮定时调度时，不再重复提醒同一次失败。
 
 ## 文档
 
