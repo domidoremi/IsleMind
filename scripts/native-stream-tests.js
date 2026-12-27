@@ -475,6 +475,21 @@ test('wrong history text during the final fixture read invalidates the presented
   h.restored()
 })
 
+for (const phase of ['presentation', 'final inspection']) {
+  test('reject a shortened final history layout during ' + phase, async t => {
+    const h = await historyHost(t)
+    await h.begin(/Unexpected streaming text layout/)
+    await h.commit()
+    await h.play()
+    const full = h.texts.at(-1)
+    assert.equal(full.length, 1000)
+    if (phase === 'presentation') h.layout(full.slice(0, 40))
+    else h.repository.load = () => { h.layout(full.slice(0, -1)); return h.snapshot }
+    await h.finish()
+    h.restored()
+  })
+}
+
 test('background during a pending preflight aborts the read and never mounts an overlay', async t => {
   const h = await historyHost(t)
   let signal, reply

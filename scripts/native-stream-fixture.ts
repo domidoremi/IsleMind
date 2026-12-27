@@ -26,7 +26,11 @@ export function createStreamFixture(inspectVisibleIndex?: () => number | undefin
   function onTextLayout({ nativeEvent }: TextLayoutEvent) {
     if (!complete) return
     const text = nativeEvent.lines.map(line => line.text).join('')
-    if (!text || !content.startsWith(text)) return fail?.(new Error('Unexpected streaming text layout'))
+    // Prefixes are valid while streaming, but cannot replace the complete
+    // layout while presentation or the retained history check is pending.
+    if (!text || !content.startsWith(text) || (lastLayout === expected.length && text !== expected)) {
+      return fail?.(new Error('Unexpected streaming text layout'))
+    }
     if (text.length <= lastLayout) return
     // A recycled row can still lay out offscreen between list commits. Check
     // every growing layout now, not just the viewport after presentation.
