@@ -1,5 +1,5 @@
 import { throwIfAborted } from '@/core'
-import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
+import type { SqliteDatabaseProvider, SqliteExecutor } from '@/platform/storage'
 import * as v from 'valibot'
 import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError, MAX_AGENT_TASK_EXECUTION_PLANS,
   type AgentTaskExecutionPlan, type AgentTaskExecutionPlanInput, type AgentTaskExecutionPlansPort,
@@ -7,8 +7,8 @@ import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError, 
 import { nextAgentTaskScheduleTime } from '../application/agentTaskScheduleCalendar'
 import type { AgentTaskSchedulerBatchOptions, AgentTaskSchedulerOperationOptions } from '../application/agentTaskScheduler'
 import type { SqliteAgentTaskScheduleOccurrence, SqliteAgentTaskSchedulePlansPort } from './sqliteAgentTaskScheduleStore'
+import { applyAgentTaskScheduleMigrations, PLAN_SCOPE } from './sqliteAgentTaskScheduleSchema'
 
-const SCOPE = 'agent-task-execution-plans'
 const maximumTime = Date.UTC(10000, 0, 1) - 1
 const identifier = v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/))
 const revision = v.pipe(v.number(), v.safeInteger(), v.minValue(1))
@@ -104,13 +104,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
   let initialized: Promise<void> | undefined
   async function database() {
     const value = await provider.get()
-    initialized ??= (async () => {
-      const marker = await value.getFirst<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'platform_schema_migrations'")
-      if (marker) {
-        const latest = await value.getFirst<{ version: number | null }>('SELECT MAX(version) AS version FROM platform_schema_migrations WHERE scope = ?', [SCOPE])
-        if ((latest?.version ?? 0) > 1) throw new Error('Unsupported scheduled task plan schema.')
-      }
-      await applySqliteMigrations(value, [{ scope: SCOPE, version: 1,
+    initialized ??= applyAgentTaskScheduleMigrations(value, [{ scope: PLAN_SCOPE, version: 1,
       name: 'explicit-versioned-execution-plans', async up(transaction) {
         await transaction.exec(`
           CREATE TABLE agent_task_execution_plans (
@@ -125,8 +119,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
             ON agent_task_execution_plans (nextDueAt, id) WHERE enabled = 1 AND nextDueAt IS NOT NULL;
           CREATE INDEX agent_task_execution_plans_conversation ON agent_task_execution_plans (conversationId, id);
         `)
-      } }])
-    })().catch(error => { initialized = undefined; throw error })
+      } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value
   }

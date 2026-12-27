@@ -190,6 +190,28 @@ test('a rolled-back initialization can retry without changing pre-existing plan 
   } finally { f.dispose() }
 })
 
+test.each([
+  { scope: 'agent-task-schedules', version: 4, kind: 'claim' },
+  { scope: 'agent-task-execution-plans', version: 2, kind: 'plan' },
+])('a restarted dispatcher leaves expired leases and due plans untouched with a newer $kind schema', async ({ scope, version, kind }) => {
+  const f = fixture()
+  try {
+    await f.seed('reserved')
+    await f.store().claimDue({ now: 1_000, limit: 1 })
+    await f.seed('due')
+    await f.database.run(`INSERT INTO platform_schema_migrations (scope, version, name, appliedAt)
+      VALUES (?, ?, 'synthetic future schema', 0)`, [scope, version])
+    const before = await f.rows()
+    f.reopen()
+    const older = f.store('restarted')
+    const error = `Unsupported scheduled task ${kind} schema`
+    await expect(older.claimUnsettled({ now: 1_100, limit: 1 })).rejects.toThrow(error)
+    await expect(older.claimDue({ now: 1_100, limit: 1 })).rejects.toThrow(error)
+    expect(await f.rows()).toEqual(before)
+    expect(await f.dueAt('due')).toBe(1_000)
+  } finally { f.dispose() }
+})
+
 test('cancellation during plan advancement rolls back both the plan cursor and claim', async () => {
   const f = fixture()
   try {

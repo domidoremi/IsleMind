@@ -1,5 +1,5 @@
 import { throwIfAborted, type Clock, type IdGenerator } from '@/core'
-import { applySqliteMigrations, type SqliteDatabaseProvider, type SqliteExecutor } from '@/platform/storage'
+import type { SqliteDatabaseProvider, SqliteExecutor } from '@/platform/storage'
 import * as v from 'valibot'
 import { MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
 import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
@@ -9,6 +9,7 @@ import type {
   AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
   AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOccurrence, AgentTaskSchedulerOperationOptions,
 } from '../application/agentTaskScheduler'
+import { applyAgentTaskScheduleMigrations, CLAIM_SCOPE } from './sqliteAgentTaskScheduleSchema'
 
 export type SqliteAgentTaskScheduleOccurrence = AgentTaskSchedulerOccurrence
 
@@ -106,7 +107,7 @@ export function createSqliteAgentTaskScheduleStore(
   let initialized: Promise<void> | undefined
   async function database() {
     const value = await provider.get()
-    initialized ??= applySqliteMigrations(value, [{ scope: 'agent-task-schedules', version: 1,
+    initialized ??= applyAgentTaskScheduleMigrations(value, [{ scope: CLAIM_SCOPE, version: 1,
       name: 'scheduled-occurrences-and-dispatch-claims', async up(transaction) {
         await transaction.exec(`
           CREATE TABLE IF NOT EXISTS agent_task_schedule_claims (
@@ -132,11 +133,11 @@ export function createSqliteAgentTaskScheduleStore(
             ON agent_task_schedule_claims (recoveryOrder, leaseExpiresAt)
             WHERE state NOT IN ('succeeded', 'failed', 'cancelled');
         `)
-      } }, { scope: 'agent-task-schedules', version: 2,
+      } }, { scope: CLAIM_SCOPE, version: 2,
       name: 'latest-occurrence-per-plan', async up(transaction) {
         await transaction.exec(`CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_plan
           ON agent_task_schedule_claims (planId, dueAt DESC, id DESC)`)
-      } }, { scope: 'agent-task-schedules', version: 3,
+      } }, { scope: CLAIM_SCOPE, version: 3,
       name: 'latest-occurrence-per-plan-revision', async up(transaction) {
         await transaction.exec(`CREATE INDEX IF NOT EXISTS agent_task_schedule_latest_revision
           ON agent_task_schedule_claims (planId, planRevision DESC, dueAt DESC, id DESC)`)

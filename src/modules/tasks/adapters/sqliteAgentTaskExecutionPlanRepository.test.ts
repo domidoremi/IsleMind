@@ -2,7 +2,7 @@ import { expect, jest, test } from '@jest/globals'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { applySqliteMigrations, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from '@/platform/storage'
 import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError,
   type AgentTaskExecutionPlanInput } from '../application/agentTaskExecutionPlans'
 import { createSqliteAgentTaskExecutionPlanRepository, AgentTaskExecutionPlanPersistenceDataError } from './sqliteAgentTaskExecutionPlanRepository'
@@ -617,6 +617,18 @@ test('a future persisted schema is rejected without adding migrations or overwri
     await expect(older.save(input, 1, { now: firstDueAt - 1 })).rejects.toThrow('Unsupported scheduled task plan schema')
     expect(await f.plans.get(input.id)).toEqual(saved)
     expect(await f.database.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM platform_schema_migrations')).toEqual({ count: 2 })
+  } finally { f.dispose() }
+})
+
+test('a newer claim schema blocks plan creation before any plan migration', async () => {
+  const f = fixture()
+  try {
+    await applySqliteMigrations(f.database, [{ scope: 'agent-task-schedules', version: 4,
+      name: 'synthetic future schema', async up() {} }])
+    await expect(f.plans.createOnce(input, { now: firstDueAt - 1 })).rejects.toThrow('Unsupported scheduled task claim schema')
+    expect(await f.database.getFirst("SELECT name FROM sqlite_master WHERE name = 'agent_task_execution_plans'")).toBeNull()
+    expect(await f.database.getAll('SELECT scope, version FROM platform_schema_migrations'))
+      .toEqual([{ scope: 'agent-task-schedules', version: 4 }])
   } finally { f.dispose() }
 })
 
