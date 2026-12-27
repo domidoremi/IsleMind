@@ -92,12 +92,14 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
   function reportError(epoch: number, error: unknown) {
     if (currentLifecycle(epoch)) dependencies.onError(error)
   }
-  function arm(dueAt: number | null, epoch: number): void {
+  function arm(dueAt: number | null, epoch: number, readAt = 0): void {
     clearDeadline()
     if (dueAt === null) return
     if (!Number.isSafeInteger(dueAt) || dueAt < 0) throw new TypeError('Invalid scheduled task wakeup.')
     const request: NonNullable<typeof scheduled> = { dueAt }
-    const remaining = Math.max(0, dueAt - now())
+    // A rollback during the read must not stretch a short lease into a long
+    // clock-only wait. The coordinator still checks the real due time on wake.
+    const remaining = Math.max(0, dueAt - Math.max(now(), readAt))
     const clockCheck = remaining > clockCheckIntervalMs
     const wake = () => {
       if (scheduled !== request || !currentLifecycle(epoch)) return
@@ -152,11 +154,12 @@ export function createAgentTaskScheduleDriver(dependencies: AgentTaskScheduleDri
         if (result.kind === 'processed') dependencies.onTick?.(result)
         if (!current(epoch, controller)) continue
         if (requested || result.kind !== 'processed') continue
-        const dueAt = await dependencies.wakeups.readNextWakeAt({ now: now(), signal: controller.signal,
+        const readAt = now()
+        const dueAt = await dependencies.wakeups.readNextWakeAt({ now: readAt, signal: controller.signal,
           recoveryClaimIds: [...recoveryClaims] })
         if (!current(epoch, controller) || requested) continue
         if (dueAt === null) recoveryClaims.clear() // Remaining identities are now terminal or absent.
-        arm(dueAt, epoch)
+        arm(dueAt, epoch, readAt)
       } catch (error) {
         if (!current(epoch, controller)) continue
         context.failureGeneration = epoch

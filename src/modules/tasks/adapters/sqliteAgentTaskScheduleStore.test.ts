@@ -105,8 +105,8 @@ function fixture() {
         [plan.planId, plan.planRevision])),
   } satisfies SqliteAgentTaskSchedulePlansPort
   let sequence = 0
-  const store = (ownerId = 'dispatcher-a') => createSqliteAgentTaskScheduleStore(
-    { get: async () => database }, plans, { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-${++sequence}` } },
+  const store = (ownerId = 'dispatcher-a', leaseMs = 100, clock?: { now(): number }) => createSqliteAgentTaskScheduleStore(
+    { get: async () => database }, plans, { ownerId, leaseMs, clock, ids: { next: prefix => `${prefix}-${++sequence}` } },
   )
   const runs = new Map<string, AgentTaskSchedulerRunSnapshot>()
   const read = jest.fn(async (runId: string) => runs.get(runId) ?? null)
@@ -219,6 +219,139 @@ test('recovery excludes the live dispatcher, transfers an expired lease and reje
     const dispatching = await second.compareAndSet(recovered, { state: 'dispatching' }, { now: 1_100 })
     expect(dispatching?.state).toBe('dispatching')
     expect(await second.compareAndSet(recovered, { state: 'dispatching' }, { now: 1_100 })).toBeUndefined()
+  } finally { f.dispose() }
+})
+
+test('clock correction keeps the original owner live for a full lease and does not renew on each observation', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const owner = f.store('live', 60_000), peer = f.store('peer')
+    const [original] = await owner.claimDue({ now: 91_000, limit: 1 })
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 151_000 }]) // read-only
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 61_000 }])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    expect(await peer.claimUnsettled({ now: 60_999, limit: 1 })).toEqual([])
+    expect((await peer.readOccurrence(original.id))?.claim).toEqual(original)
+    const dispatch = await owner.compareAndSet(original, { state: 'dispatching' }, { now: 60_999 })
+    expect(dispatch?.runId).toBe(original.runId)
+    expect(await peer.readNextWakeAt({ now: 60_999 })).toBe(61_000)
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 0, needsReview: 1 })
+    expect((await peer.readOccurrence(original.id))?.claim.state).toBe('needs-review')
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('a queued recovery with a stale timestamp cannot shorten a newer valid lease', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const owner = f.store('live', 60_000), peer = f.store('peer', 100, { now: () => 91_001 })
+    const [original] = await owner.claimDue({ now: 91_000, limit: 1 })
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 91_001 })).toBe(151_000)
+    expect((await owner.compareAndSet(original, { state: 'dispatching' }, { now: 150_999 }))?.runId).toBe(original.runId)
+  } finally { f.dispose() }
+})
+
+test('a rollback while recovery is queued cannot steal a new lease or keep the old fast-clock deadline', async () => {
+  const f = fixture()
+  try {
+    await f.seed('fast')
+    const owner = f.store('live', 60_000), peer = f.store('peer', 100, { now: () => 1_000 })
+    const [fast] = await owner.claimDue({ now: 91_000, limit: 1 })
+    await f.seed('corrected')
+    const [live] = await owner.claimDue({ now: 1_000, limit: 1 })
+    await f.seed('pending', 2_000)
+    expect(await peer.claimDue({ now: 91_000, limit: 1 })).toEqual([])
+    expect(await f.dueAt('pending')).toBe(2_000)
+    expect(await peer.claimUnsettled({ now: 91_000, limit: 2 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(2_000)
+    expect(await f.rows()).toMatchObject([
+      { id: fast.id, leaseExpiresAt: 61_000 }, { id: live.id, leaseExpiresAt: 61_000 },
+    ])
+    expect((await owner.compareAndSet(live, { state: 'dispatching' }, { now: 1_001 }))?.runId).toBe(live.runId)
+  } finally { f.dispose() }
+})
+
+test('the common lease ceiling is enforced and an invalid transaction clock cannot shorten a lease', async () => {
+  const f = fixture()
+  try {
+    expect(() => f.store('owner', 60_001)).toThrow()
+    await f.seed()
+    await f.store('owner', 60_000).claimDue({ now: 91_000, limit: 1 })
+    const peer = f.store('peer', 100, { now: () => Number.NaN })
+    await expect(peer.claimUnsettled({ now: 1_000, limit: 1 })).rejects.toThrow()
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 151_000 }])
+  } finally { f.dispose() }
+})
+
+test('interrupting cursor correction rolls back the lease cap and allows retry', async () => {
+  const f = fixture(), controller = new AbortController()
+  try {
+    await f.seed('daily', 1_000, 86_400_000)
+    const [original] = await f.store().claimDue({ now: 86_401_000, limit: 1 })
+    const peer = f.store('peer')
+    f.plans.restoreSkippedDates.mockImplementationOnce(async () => { controller.abort() })
+    await expect(peer.claimUnsettled({ now: 1_000, limit: 1, signal: controller.signal })).rejects.toThrow()
+    f.reopen()
+    expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 86_401_100 }])
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect((await peer.readOccurrence(original.id))?.claim).toEqual(original)
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+  } finally { f.dispose() }
+})
+
+test('an interrupted dispatch after a large clock correction is observed once without relaunching', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const owner = f.store(), [original] = await owner.claimDue({ now: 91_000, limit: 1 })
+    await owner.compareAndSet(original, { state: 'dispatching' }, { now: 91_000 })
+    f.reopen()
+    const peer = f.store('peer')
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    f.runs.set(original.runId, { runId: original.runId, status: 'succeeded' })
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect((await peer.readOccurrence(original.id))?.claim.state).toBe('succeeded')
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(f.plans.restoreSkippedDates).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('a lease moved before a revoked deadline unblocks the replacement as soon as the lease expires', async () => {
+  const f = fixture()
+  try {
+    await f.seed('future', 91_000)
+    const [original] = await f.store().claimDue({ now: 91_000, limit: 1 })
+    await f.database.run('UPDATE schedule_test_plans SET revision = 2, dueAt = 2000 WHERE id = ?', ['future'])
+    const peer = f.store('peer')
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 1_000 })).toBe(61_000)
+    // The timer read can straddle expiry even if the last tick did not.
+    expect(await peer.claimUnsettled({ now: 60_999, limit: 1 })).toEqual([])
+    expect(await peer.readNextWakeAt({ now: 61_000 })).toBe(61_000)
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 1, accepted: 1 })
+    expect((await peer.readOccurrence(original.id))?.claim.state).toBe('cancelled')
+    expect(f.launch.mock.calls[0][0].runId).not.toBe(original.runId)
+  } finally { f.dispose() }
+})
+
+test('after a corrected lease expires an admitted future claim waits for its deadline without polling', async () => {
+  const f = fixture()
+  try {
+    await f.seed('future', 91_000)
+    const [original] = await f.store().claimDue({ now: 91_000, limit: 1 })
+    const peer = f.store('peer')
+    expect(await peer.claimUnsettled({ now: 1_000, limit: 1 })).toEqual([])
+    expect(await f.scheduler(peer, () => 61_000).tick()).toMatchObject({ dispatched: 0 })
+    expect(await peer.readNextWakeAt({ now: 61_000, recoveryClaimIds: [original.id] })).toBe(91_000)
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(await f.scheduler(peer, () => 91_000).tick()).toMatchObject({ dispatched: 1, accepted: 1 })
+    expect(f.launch.mock.calls[0][0].runId).toBe(original.runId)
   } finally { f.dispose() }
 })
 

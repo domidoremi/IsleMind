@@ -355,6 +355,23 @@ test('a clock rollback uses a fresh clock before rearming the same occurrence', 
   f.driver.stop()
 })
 
+test('a rollback during the wakeup read cannot turn a short lease into a distant clock check', async () => {
+  const f = fixture()
+  f.setTime(91_000)
+  f.readNextWakeAt.mockImplementationOnce(async ({ now }) => {
+    f.setTime(1_000)
+    return now + 60_000
+  })
+  await f.driver.start(true)
+  expect(f.timers[0].delay).toBe(60_000)
+  f.setTime(61_000)
+  f.timers[0].callback()
+  await settle()
+  expect(f.tick).toHaveBeenCalledTimes(2)
+  expect(f.driver.getSnapshot().phase).toBe('idle')
+  f.driver.stop()
+})
+
 test('an overdue persisted wakeup yields through a zero deadline to drain the next bounded batch', async () => {
   const f = fixture()
   f.readNextWakeAt.mockResolvedValueOnce(500).mockResolvedValue(null)

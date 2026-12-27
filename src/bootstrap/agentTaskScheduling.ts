@@ -43,7 +43,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   function claims() {
     return claimsPromise ??= repository.schedulePlans().then(schedulePlans =>
       createSqliteAgentTaskScheduleStore(dependencies.provider, schedulePlans, {
-        ownerId: dependencies.ids.next('schedule-owner'), leaseMs: dependencies.leaseMs ?? 60_000, ids: dependencies.ids,
+        ownerId: dependencies.ids.next('schedule-owner'), leaseMs: dependencies.leaseMs, clock: dependencies.clock, ids: dependencies.ids,
       }),
     ).catch(error => { claimsPromise = undefined; throw error })
   }

@@ -386,6 +386,36 @@ test.each(['cancelled', 'background'] as const)('interrupted preparation lease r
   } finally { await f.dispose() }
 }, 10_000)
 
+test.each(['once', 'daily', 'weekly'] as const)('%s recovers a fast-clock lease left by a process exit before dispatch', async repeat => {
+  const f = await fixture('succeeded', false, repeat)
+  try {
+    const first = await f.coordinator('before-clock-correction'), period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+    const [original] = await first.claims.claimDue({ now: dueAt + period, limit: 1 })
+    await f.reopen()
+    const restarted = await f.coordinator('after-clock-correction')
+    const recoveryClaimIds = await restarted.claims.readRecoveryClaimIds({ now: dueAt })
+    expect(recoveryClaimIds).toEqual([original.id])
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    const wakeAt = dueAt + 60_000
+    expect(await restarted.claims.readNextWakeAt({ now: dueAt, recoveryClaimIds })).toBe(wakeAt)
+    f.setNow(wakeAt - 1)
+    await f.reopen()
+    const second = await f.coordinator('second-restart')
+    expect(await second.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(await second.claims.readNextWakeAt({ now: f.now(), recoveryClaimIds })).toBe(wakeAt)
+    expect(f.start).not.toHaveBeenCalled()
+    f.setNow(wakeAt)
+    expect(await second.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1 })
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    expect(await second.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect(await f.claims()).toMatchObject([{ id: original.id, runId: original.runId, state: 'succeeded' }])
+    expect((await f.plans().get(plan.id))?.nextDueAt).toBe(repeat === 'once' ? null : dueAt + period)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+  } finally { await f.dispose() }
+}, 10_000)
+
 test.each(['initial', 'renewed'] as const)('clock rollback before the %s dispatch CAS defers only until the original deadline', async lease => {
   const f = await fixture()
   try {
