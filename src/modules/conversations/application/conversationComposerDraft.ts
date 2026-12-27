@@ -574,9 +574,9 @@ function normalizeConversationComposerDraftDocuments(value: unknown): Conversati
 }
 
 export function normalizeConversationComposerDraftKey(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const key = value.trim()
-  return key && key.length <= CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH ? key : null
+  if (typeof value !== 'string' || value.length > CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH) return null
+  // Imported conversation IDs are exact storage keys, including any surrounding whitespace.
+  return value.trim() ? value : null
 }
 
 export function normalizeConversationComposerDraftContent(value: unknown): string {

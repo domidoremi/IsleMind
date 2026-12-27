@@ -29,6 +29,19 @@ it('restores document-only selections after a cold start and preserves their exa
   expect(await store.create().load('chat')).toBeNull()
 })
 
+it.each(['chat ', ' chat'])('keeps documents separate when an imported conversation ID is %j', async otherId => {
+  const store = fixture()
+  await store.create().save('chat', '', 100, [document])
+
+  const other = store.create()
+  await expect(other.load(otherId)).resolves.toBeNull()
+  await other.save(otherId, 'Another question')
+  const reopened = store.create()
+  await expect(reopened.load(otherId)).resolves.toEqual({ key: otherId, content: 'Another question', updatedAt: 100 })
+  await reopened.remove(otherId)
+  await expect(store.create().load('chat')).resolves.toMatchObject({ content: '', documents: [document] })
+})
+
 it('keeps the committed document selection when a replacement write fails', async () => {
   const store = fixture()
   const owner = store.create()

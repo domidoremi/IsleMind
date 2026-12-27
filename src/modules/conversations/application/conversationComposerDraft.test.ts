@@ -1,6 +1,7 @@
 import {
   CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS,
   CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH,
+  CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH,
   CONVERSATION_COMPOSER_DRAFT_SCHEMA,
   CONVERSATION_COMPOSER_DRAFT_TTL_MS,
   ConversationComposerDraftWriteGuard,
@@ -119,6 +120,15 @@ describe('conversation composer draft persistence', () => {
     }, now)
 
     expect(drafts).toEqual([{ key: 'keep', content: 'latest', updatedAt: now }])
+  })
+
+  it('applies the key length limit to the exact ID and rejects whitespace-only IDs', () => {
+    const key = 'x'.repeat(CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH - 1) + ' '
+    const draft = { key, content: 'At the limit', updatedAt: 100 }
+    expect(normalizeConversationComposerDraftEnvelope({
+      schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA,
+      drafts: [draft, { ...draft, key: key + ' ', updatedAt: 101 }, { ...draft, key: '   ' }],
+    }, 101)).toEqual([draft])
   })
 
   describe.each([
