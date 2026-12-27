@@ -535,6 +535,101 @@ it.each(['transcript first', 'excerpt first'] as const)('keeps speech and a sour
   }
 })
 
+it.each(['excerpt', 'speech', 'speech and excerpt'] as const)('keeps an uncommitted %s through successive IME events', async source => {
+  const key = 'ime-during-append'
+  const { restart, finishRead } = delayDraftRead(key, '前n后', [])
+  const persistence = restart()
+  let finishTranscript!: (text: string) => void
+  const transcript = new Promise<string>(resolve => { finishTranscript = resolve })
+  const onSend = jest.fn()
+  mockUseActualVoiceInput = source !== 'excerpt'
+  mockTranscribeLocalAudio.mockReset().mockReturnValueOnce(transcript)
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const type = async (text: string, cursor: number, eventCount: number) => {
+      await fireEvent(input(), 'change', { nativeEvent: { text, selection: { start: cursor, end: cursor }, eventCount } })
+      await fireEvent.changeText(input(), text)
+    }
+    if (source !== 'excerpt') {
+      await fireEvent.press(screen.getByRole('button', { name: 'chat.voiceInput' }))
+      await waitFor(() => expect(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled())
+      await fireEvent.press(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+      await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+    }
+    await act(async () => {
+      finishTranscript('Spoken next')
+      await transcript
+      if (source !== 'speech') await appendToConversationComposerDraft(key, '> Selected source')
+      await type('前ni后', 3, 1)
+      await type('前你后', 2, 2)
+      expect(input()).toHaveProp('value', '前n后')
+    })
+    const suffix = (source === 'excerpt' ? '' : '\nSpoken next') + (source === 'speech' ? '' : '\n\n> Selected source')
+    expect(onSend).not.toHaveBeenCalled()
+    expect(input()).toHaveProp('value', '前你后' + suffix)
+    expect(input()).toHaveProp('selection', { start: 2, end: 2 })
+    await fireEvent(input(), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } } })
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerExpandDraft' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+    expect(input()).toHaveProp('value', '前n后' + suffix)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerRedo' }))
+    expect(input()).toHaveProp('value', '前你后' + suffix)
+    await screen.unmount()
+    view = undefined
+    await persistence.load(key)
+    expect(await restart().load(key)).toMatchObject({ content: '前你后' + suffix })
+  } finally {
+    await act(async () => { finishTranscript(''); await transcript })
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    mockTranscribeLocalAudio.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
+it.each(['same text', 'edit', 'over limit'] as const)('allows review, deletion and sending after replacing a draft with an excerpt: %s', async scenario => {
+  const key = 'edit-before-append-commit'
+  const excerpt = '> Excerpt'
+  const { restart, finishRead } = delayDraftRead(key, excerpt, [])
+  const persistence = restart()
+  const onSend = jest.fn()
+  const typed = scenario === 'over limit' ? 'x'.repeat(CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH - excerpt.length - 1)
+    : scenario === 'edit' ? 'Revised' : ''
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    expect(input()).toHaveProp('value', excerpt)
+    const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    await act(async () => {
+      await fireEvent.changeText(input(), '')
+      await appendToConversationComposerDraft(key, excerpt)
+      if (typed) await fireEvent.changeText(input(), typed)
+      await fireEvent.press(send())
+    })
+    expect(onSend).not.toHaveBeenCalled()
+    expect(input()).toHaveProp('value', typed ? typed + '\n\n' + excerpt : excerpt)
+    if (scenario === 'over limit') expect(send()).toBeDisabled()
+    if (typed) await fireEvent.changeText(input(), typed)
+    await fireEvent.press(send())
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0]).toBe(typed || excerpt)
+  } finally {
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
 it.each(['finish', 'cancel', 'existing chat'] as const)('protects voice input during the first send: %s', async outcome => {
   const key = outcome === 'existing chat' ? 'voice-existing' : '__setup__'
   const { restart, finishRead } = delayDraftRead(key, 'Typed first', [])

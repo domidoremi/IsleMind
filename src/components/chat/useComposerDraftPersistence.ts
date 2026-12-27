@@ -26,7 +26,7 @@ import {
 } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import { subscribeConversationEditorInvalidation, subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
-  appendConversationDraftText, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX, ConversationComposerDraftConflictError,
+  appendConversationDraftText, joinConversationDraftText, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX, ConversationComposerDraftConflictError,
   ConversationComposerDraftWriteGuard, matchesConversationComposerDraftBase, normalizeConversationComposerDraftKey,
 } from '@/modules/conversations'
 import type { Attachment } from '@/types/chatContracts'
@@ -36,6 +36,7 @@ import {
   isTemporaryDraftAttachment,
   restoreDraftDocumentSelections,
 } from '@/presentation/features/conversations/conversationDraftDocuments'
+import { appendComposerVoiceTranscript } from './composerVoiceState'
 
 export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 450
 
@@ -75,6 +76,9 @@ interface ComposerDraftPersistenceState {
   captureOwnerSignal(): AbortSignal
   readCurrentContent(): string
   setCurrentContent(update: SetStateAction<string>): void
+  appendTranscript(transcript: string): void
+  hasPendingAppend(): boolean
+  rebasePendingAppend(nativeText: string): { previousNativeText: string; text: string; baseText: string } | undefined
   readCurrentAttachments(): Attachment[]
   setCurrentAttachments(update: SetStateAction<Attachment[]>): void
   markChanged(nextContent?: string): void
@@ -138,6 +142,12 @@ export function useComposerDraftPersistence({
   const activeKeyRef = useRef<string | undefined>(undefined)
   const restorePhaseRef = useRef<DraftRestorePhase>('loading')
   const contentRef = useRef(content)
+  // Until the next commit, native inputs still edit the text without these additions.
+  const pendingAppendRef = useRef<{
+    nativeText: string
+    content: string
+    additions: ((text: string) => string)[]
+  }>(undefined)
   const attachmentsRef = useRef(attachments)
   const sendingRef = useRef(sending)
   const changeRevisionRef = useRef(0)
@@ -185,12 +195,16 @@ export function useComposerDraftPersistence({
 
   const invalidateOwner = useCallback(() => {
     ownerEpochRef.current += 1
+    pendingAppendRef.current = undefined
     const controller = ownerAbortControllerRef.current
     ownerAbortControllerRef.current = undefined
     controller?.abort()
   }, [])
 
   useLayoutEffect(() => { contentRef.current = content }, [content])
+  useLayoutEffect(() => {
+    if (pendingAppendRef.current?.content === content) pendingAppendRef.current = undefined
+  })
   useLayoutEffect(() => { attachmentsRef.current = attachments }, [attachments])
   sendingRef.current = sending
 
@@ -198,6 +212,7 @@ export function useComposerDraftPersistence({
   const setCurrentContent = useCallback((update: SetStateAction<string>) => {
     // Async inserts can share a batch with an excerpt appended by another screen.
     const next = typeof update === 'function' ? update(contentRef.current) : update
+    if (pendingAppendRef.current && next !== pendingAppendRef.current.content) pendingAppendRef.current = undefined
     contentRef.current = next
     setContent(next)
   }, [setContent])
@@ -400,15 +415,47 @@ export function useComposerDraftPersistence({
     if (!temporaryOnly) attachmentsEditedRef.current = true
   }, [])
 
+  const appendContent = useCallback((next: string, append: (text: string) => string) => {
+    const current = contentRef.current
+    if (next === current) return
+    const pending = pendingAppendRef.current
+    if (pending?.content === current) {
+      pending.additions.push(append)
+      pending.content = next
+    } else {
+      pendingAppendRef.current = { nativeText: current, content: next, additions: [append] }
+    }
+    markChanged(next)
+    setContent(next)
+  }, [markChanged, setContent])
+
+  const appendTranscript = useCallback((transcript: string) => {
+    const append = (text: string) => appendComposerVoiceTranscript(text, transcript)
+    appendContent(append(contentRef.current), append)
+  }, [appendContent])
+
+  function hasPendingAppend() {
+    return pendingAppendRef.current?.content === contentRef.current
+  }
+
+  function rebasePendingAppend(nativeText: string) {
+    const pending = pendingAppendRef.current
+    if (!pending || pending.content !== contentRef.current) return
+    const previousNativeText = pending.nativeText
+    const baseText = pending.content
+    pending.nativeText = nativeText
+    pending.content = pending.additions.reduce((text, append) => append(text), nativeText)
+    return { previousNativeText, text: pending.content, baseText }
+  }
+
   useEffect(() => {
     if (!persistenceKey) return
     return registerConversationDraftAppender(persistenceKey, addition => {
       if (sendingRef.current || pendingDeferredRestore() || activeKeyRef.current !== persistenceKey || restorePhaseRef.current !== 'ready') throw new Error('draft_owner_busy')
       const next = appendConversationDraftText(contentRef.current, addition)
-      markChanged(next)
-      setContent(next)
+      appendContent(next, text => joinConversationDraftText(text, addition))
     })
-  }, [persistenceKey, markChanged, pendingDeferredRestore, setContent])
+  }, [persistenceKey, appendContent, pendingDeferredRestore])
 
   const shouldPreserveStoredDocuments = useCallback((documentsSignature: string) => (
     !attachmentsEditedRef.current && submittedRevisionRef.current === undefined
@@ -961,5 +1008,6 @@ export function useComposerDraftPersistence({
     webDraftSaveFailed: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'failed',
     webDraftConflict: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'conflict',
     deferredDraftWaiting: !!deferredDraft?.submissionId, restoringDeferredDraft, pendingDeferredRestore,
+    appendTranscript, hasPendingAppend, rebasePendingAppend,
     retryRestore, captureOwner, captureUnchangedDraft, captureOwnerSignal, readCurrentContent, setCurrentContent, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }
 }

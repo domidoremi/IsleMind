@@ -588,9 +588,15 @@ function normalizeConversationComposerDraftTimestamp(value: number, now: number)
   if (!Number.isFinite(value)) return now
   return Math.min(Math.max(0, value), now)
 }
+
+/** Reformat an already accepted excerpt after an edit, even if the draft now exceeds the send limit. */
+export function joinConversationDraftText(current: string, addition: string): string {
+  return current + (current ? '\n\n' : '') + addition
+}
+
 export function appendConversationDraftText(current: string, addition: string): string {
   if (!addition.trim()) throw new TypeError('empty_draft_addition')
-  const next = current + (current ? '\n\n' : '') + addition
+  const next = joinConversationDraftText(current, addition)
   if (next.length > CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH) throw new TypeError('draft_addition_too_large')
   return next
 }

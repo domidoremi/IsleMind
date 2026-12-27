@@ -30,7 +30,7 @@ import {
   type ComposerExternalSubmission,
   type ComposerSendResult,
 } from './composerDraftState'
-import { appendComposerVoiceTranscript, composerVoiceIsBusy, formatComposerVoiceDuration, type ComposerVoiceState } from './composerVoiceState'
+import { composerVoiceIsBusy, formatComposerVoiceDuration, type ComposerVoiceState } from './composerVoiceState'
 import { useComposerVoiceInput } from './useComposerVoiceInput'
 import { useComposerDraftPersistence } from './useComposerDraftPersistence'
 import { ChatWorkspaceDraftContext } from './useChatWorkspaceDraftSession'
@@ -242,6 +242,9 @@ export function Composer({
     captureOwnerSignal: captureDraftOwnerSignal,
     readCurrentContent,
     setCurrentContent: setContent,
+    appendTranscript,
+    hasPendingAppend,
+    rebasePendingAppend,
     readCurrentAttachments,
     setCurrentAttachments: setAttachments,
     markChanged: markDraftChanged,
@@ -298,15 +301,11 @@ export function Composer({
       if (pending.isCurrent()) pending.transcripts.push(transcript)
       return
     }
-    const append = () => {
-      markDraftChanged()
-      setContent((draft) => appendComposerVoiceTranscript(draft, transcript))
-    }
     const restoring = pendingDeferredRestore()
-    if (!restoring) { append(); return }
+    if (!restoring) return appendTranscript(transcript)
     const isCurrent = captureDraftOwner()
-    void restoring.then(() => { if (isCurrent()) append() })
-  }, [captureDraftOwner, markDraftChanged, pendingDeferredRestore])
+    void restoring.then(() => { if (isCurrent()) appendTranscript(transcript) })
+  }, [appendTranscript, captureDraftOwner, pendingDeferredRestore])
   const voiceInput = useComposerVoiceInput({
     enabled: !disabled && isMultimodalEntryAvailable('voice'),
     onTranscript: appendVoiceTranscript,
@@ -694,7 +693,7 @@ export function Composer({
     if (!isCurrentDraft()) return
     // Native typing updates both immediately. A transcript or excerpt may not be visible yet.
     const text = readCurrentContent()
-    if (text !== editor.currentText()) return
+    if (hasPendingAppend() || text !== editor.currentText()) return
     const files = readCurrentAttachments()
     if (text.length > COMPOSER_MAX_LENGTH || (!text.trim() && files.length === 0) || files.some(isUnavailableFile)) return
     // A streaming choice must keep the input until the user decides what to do with it.
@@ -778,10 +777,7 @@ export function Composer({
     } finally {
       const pending = documentAdmissionRef.current
       documentAdmissionRef.current = null
-      if (pending?.isCurrent() && pending.transcripts.length) {
-        markDraftChanged()
-        setContent(current => pending.transcripts.reduce(appendComposerVoiceTranscript, current))
-      }
+      if (pending?.isCurrent()) pending.transcripts.forEach(appendTranscript)
       submission?.release()
       releaseSubmission?.()
       releaseDocumentSend?.()
@@ -1103,7 +1099,9 @@ export function Composer({
         }}>
           <MessageInput
             value={content}
-            onChangeText={(value, selection) => { if (!isDraftEditingLocked()) editor.changeText(value, selection) }}
+            onChangeText={(value, selection) => {
+              if (!isDraftEditingLocked()) editor.changeText(value, selection, rebasePendingAppend(value))
+            }}
             surfaceHeight={composerGeometry.messageInputHeight}
             bodyHeight={composerGeometry.bodyViewportHeight}
             paddingVertical={COMPOSER_INPUT_VERTICAL_PADDING}

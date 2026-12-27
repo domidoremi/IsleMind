@@ -234,14 +234,16 @@ export function useComposerLongDraftEditor({
   );
 
   const changeText = useCallback(
-    (nextText: string, nextSelection?: ComposerTextSelection) => {
-      const previousText = valueRef.current;
+    (nextText: string, nextSelection?: ComposerTextSelection, append?: { previousNativeText: string; text: string; baseText: string }) => {
+      // Caret and edit kind refer to the native text. Undo starts from the complete draft.
+      const previousText = append?.previousNativeText ?? valueRef.current;
       commitSnapshot(
-        nextText,
+        append?.text ?? nextText,
         nextSelection ?? readWebInputSelection(inputRef.current, nextText) ??
           nextTypingSelection(previousText, nextText, selectionRef.current),
         editKind(previousText, nextText, selectionRef.current),
         false,
+        append?.baseText,
       );
     },
     [commitSnapshot],
@@ -279,6 +281,7 @@ export function useComposerLongDraftEditor({
   }, [changeSelection, updateHistory, updateSize]);
 
   useLayoutEffect(() => {
+    // Clearing then appending identical text in one batch changes the editor ref but not the prop.
     if (valueRef.current === value) return;
     valueRef.current = value;
     const externalSelection = {
@@ -298,7 +301,7 @@ export function useComposerLongDraftEditor({
       newDraftDuringSendRef.current = true;
       updateSize(createComposerSizeState());
     }
-  }, [changeSelection, updateHistory, updateSize, value]);
+  });
 
   useLayoutEffect(() => {
     committedMeasurementFrameRef.current = measurementFrame;
