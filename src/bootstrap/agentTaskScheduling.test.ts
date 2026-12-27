@@ -184,14 +184,15 @@ test.each([1, 2])('returns the whole due batch immediately after %i background i
   } finally { await f.close() }
 })
 
-test('a clock rollback during preparation defers the same run until the foreground timer reaches its due time again', async () => {
+test.each(['once', 'daily', 'weekly'] as const)('%s clock rollback during preparation defers the same run without losing the next date', async repeat => {
   const f = fixture()
   try {
-    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
-    f.time.now = firstDueAt
+    const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+    await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
+    f.time.now = repeat === 'once' ? firstDueAt : firstDueAt + period + 1
     f.start.mockImplementationOnce(async (_input, scheduled) => {
       if (!scheduled) throw new Error('Expected schedule admission')
-      f.time.now -= 60_000
+      f.time.now = firstDueAt - 60_000
       await scheduled.assertCurrent()
       return run(scheduled.runId, 'running')
     })
@@ -200,10 +201,25 @@ test('a clock rollback during preparation defers the same run until the foregrou
     expect(deferred).toMatchObject({ state: 'claimed', reason: null })
     expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([60_000])
     expect(f.runs.size).toBe(0)
+    expect((await f.runtime.plans.get(plan.id))?.nextDueAt).toBe(repeat === 'once' ? null : firstDueAt + period)
     await f.wake()
     expect(f.time.now).toBe(firstDueAt)
     expect(await f.rows()).toEqual([{ ...deferred, state: 'accepted' }])
     expect([...f.runs.keys()]).toEqual([deferred.runId])
+    await f.emit(run(deferred.runId, 'succeeded'), 'run.succeeded')
+    f.runtime.stop()
+    const next = f.owner()
+    f.time.now = firstDueAt + period - 1
+    await next.start(true)
+    expect(f.runs.size).toBe(1)
+    if (repeat === 'once') expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
+    else {
+      await f.wake()
+      expect(f.time.now).toBe(firstDueAt + period)
+      await next.refresh()
+      expect(f.runs.size).toBe(2)
+      expect(await f.rows()).toMatchObject([{ runId: deferred.runId, state: 'succeeded' }, { state: 'running' }])
+    }
     expect(f.onError).not.toHaveBeenCalled()
   } finally { await f.close() }
 })

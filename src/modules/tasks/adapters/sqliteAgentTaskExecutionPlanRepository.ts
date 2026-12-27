@@ -64,6 +64,10 @@ function occurrenceId(id: string, planRevision: number, dueAt: number): string {
   return `schedule:v1:${id}:${planRevision}:${dueAt}`
 }
 
+function nextDeadline({ firstDueAt, repeat, timeZone }: AgentTaskExecutionPlan, dueAt: number, now: number) {
+  return nextAgentTaskScheduleTime({ firstDueAt, dueAt, repeat, timeZone }, now)
+}
+
 // Keep the two exclusions separate: SQLite can probe the partial unsettled
 // index and the unique occurrence key instead of visiting all prior results.
 const occurrenceIdSql = `'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt`
@@ -154,6 +158,25 @@ export function createSqliteAgentTaskExecutionPlanRepository(
     }
   }
 
+  async function admittedPlan(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence,
+    options: AgentTaskSchedulerOperationOptions) {
+    checkOperation(options)
+    const current = await read(transaction, occurrence.planId)
+    throwIfAborted(options.signal)
+    if (current?.enabled && current.revision === occurrence.planRevision
+      && occurrence.occurrenceId === occurrenceId(current.id, current.revision, occurrence.dueAt)) return current
+    return null
+  }
+
+  async function updateCursor(transaction: SqliteExecutor, current: AgentTaskExecutionPlan, nextDueAt: number | null,
+    options: AgentTaskSchedulerOperationOptions) {
+    const result = await transaction.run(`UPDATE agent_task_execution_plans SET nextDueAt = ?
+      WHERE id = ? AND revision = ? AND enabled = 1 AND nextDueAt = ?`,
+    [nextDueAt, current.id, current.revision, current.nextDueAt])
+    throwIfAborted(options.signal)
+    return result.changes === 1
+  }
+
   const schedulePlans: SqliteAgentTaskSchedulePlansPort = {
     async nextDueAt(transaction, options) {
       checkOperation(options)
@@ -182,26 +205,20 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       return rows
     },
     async advance(transaction, occurrence, options) {
-      checkOperation(options)
-      const current = await read(transaction, occurrence.planId)
-      throwIfAborted(options.signal)
-      if (!current || !current.enabled || current.revision !== occurrence.planRevision
-        || current.nextDueAt !== occurrence.dueAt || occurrence.dueAt > options.now
-        || occurrence.occurrenceId !== occurrenceId(current.id, current.revision, occurrence.dueAt)) return false
-      const nextDueAt = nextAgentTaskScheduleTime({ firstDueAt: current.firstDueAt,
-        dueAt: occurrence.dueAt, repeat: current.repeat, timeZone: current.timeZone }, options.now)
-      const result = await transaction.run(`UPDATE agent_task_execution_plans SET nextDueAt = ?
-        WHERE id = ? AND revision = ? AND enabled = 1 AND nextDueAt = ?`,
-      [nextDueAt, current.id, current.revision, occurrence.dueAt])
-      throwIfAborted(options.signal)
-      return result.changes === 1
+      const current = await admittedPlan(transaction, occurrence, options)
+      if (!current || current.nextDueAt !== occurrence.dueAt || occurrence.dueAt > options.now) return false
+      const nextDueAt = nextDeadline(current, occurrence.dueAt, options.now)
+      return updateCursor(transaction, current, nextDueAt, options)
+    },
+    async restoreSkippedDates(transaction, occurrence, options) {
+      const current = await admittedPlan(transaction, occurrence, options)
+      if (!current || current.nextDueAt === null || current.nextDueAt <= options.now) return
+      const corrected = nextDeadline(current, occurrence.dueAt, options.now)
+      if (corrected !== null && corrected < current.nextDueAt
+        && !await updateCursor(transaction, current, corrected, options)) throw new AgentTaskExecutionPlanConflictError()
     },
     async isAdmitted(transaction, occurrence, options) {
-      checkOperation(options)
-      const current = await read(transaction, occurrence.planId)
-      throwIfAborted(options.signal)
-      return !!current && current.enabled && current.revision === occurrence.planRevision
-        && occurrence.occurrenceId === occurrenceId(current.id, current.revision, occurrence.dueAt)
+      return !!await admittedPlan(transaction, occurrence, options)
     },
   }
 

@@ -229,6 +229,72 @@ for (const [repeat, nextDueAt] of [['once', null], ['daily', Date.UTC(2027, 1, 9
   })
 }
 
+test('a rollback before dispatch preserves missed-date skipping and bounds the live lease to the corrected clock', async () => {
+  const f = fixture(), day = 86_400_000
+  try {
+    await f.save({ ...input, repeat: 'daily' })
+    const store = await f.store()
+    const [claim] = await store.claimDue({ now: firstDueAt + 4 * day, limit: 1 })
+    const now = firstDueAt + day + 1
+    const dispatch = await store.compareAndSet(claim, { state: 'dispatching' }, { now })
+    expect(dispatch).toMatchObject({ state: 'dispatching', runId: claim.runId })
+    expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * day)
+    expect(await store.readNextWakeAt({ now })).toBe(now + 100)
+    f.reopen()
+    const peer = await f.store('peer')
+    expect(await peer.claimUnsettled({ now: now + 99, limit: 1 })).toEqual([])
+    const [observed] = await peer.claimUnsettled({ now: now + 100, limit: 1 })
+    expect(observed).toMatchObject({ state: 'dispatching', runId: claim.runId })
+    await peer.compareAndSet(observed, { state: 'accepted' }, { now: firstDueAt })
+    expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * day)
+  } finally { f.dispose() }
+})
+
+test('an unstarted claim released before the clock correction restores the next date on recovered dispatch', async () => {
+  const f = fixture(), now = firstDueAt + 7 * 86_400_000
+  try {
+    await f.save({ ...input, repeat: 'weekly' })
+    const store = await f.store(), [claim] = await store.claimDue({ now, limit: 1 })
+    await store.compareAndSet(claim, { state: 'claimed' }, { now })
+    f.reopen()
+    const peer = await f.store('peer')
+    const [restored] = await peer.claimUnsettled({ now: firstDueAt, limit: 1 })
+    const dispatch = await peer.compareAndSet(restored, { state: 'dispatching' }, { now: firstDueAt })
+    expect(dispatch?.runId).toBe(claim.runId)
+    expect((await f.plans.get(input.id))?.nextDueAt).toBe(now)
+  } finally { f.dispose() }
+})
+
+test('clock correction on a preparation failure retains the local time through a DST change', async () => {
+  const f = fixture(), due = Date.UTC(2027, 2, 13, 14, 15)
+  try {
+    await f.save({ ...input, repeat: 'daily', firstDueAt: due, timeZone: 'America/New_York' })
+    const store = await f.store(), [claim] = await store.claimDue({ now: Date.UTC(2027, 2, 15), limit: 1 })
+    const failed = await store.compareAndSet(claim, { state: 'failed', reason: 'preparation-failed' }, { now: due })
+    expect(failed).toMatchObject({ state: 'failed', runId: claim.runId })
+    expect((await f.plans.get(input.id))?.nextDueAt).toBe(Date.UTC(2027, 2, 14, 13, 15))
+    expect(await store.claimDue({ now: due, limit: 1 })).toEqual([])
+  } finally { f.dispose() }
+})
+
+test('a failed clock correction rolls back the lease release and a retry cannot rewrite an edited plan', async () => {
+  const f = fixture(), day = 86_400_000, now = firstDueAt - 1
+  try {
+    await f.save({ ...input, repeat: 'daily' })
+    const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt + day, limit: 1 })
+    const dispatch = await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt + day })
+    if (!dispatch) throw new Error('Expected a reserved dispatch')
+    f.failRun(sql => sql.includes('UPDATE agent_task_execution_plans') ? new Error('cursor unavailable') : undefined)
+    await expect(store.compareAndSet(dispatch, { state: 'claimed' }, { now })).rejects.toThrow('cursor unavailable')
+    f.failRun()
+    expect((await store.readOccurrence(claim.id))?.claim).toEqual(dispatch)
+    expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * day)
+    const edit = await f.plans.save({ ...input, repeat: 'daily', firstDueAt: firstDueAt + 3 * day }, 1, { now })
+    expect((await store.compareAndSet(dispatch, { state: 'claimed' }, { now }))?.state).toBe('claimed')
+    expect(await f.plans.get(input.id)).toEqual(edit)
+  } finally { f.dispose() }
+})
+
 test('a real SQLite claim trigger failure rolls back advancement, retaining the exact first occurrence for retry', async () => {
   const f = fixture()
   try {

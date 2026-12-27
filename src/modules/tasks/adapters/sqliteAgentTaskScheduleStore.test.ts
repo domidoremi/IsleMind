@@ -99,6 +99,7 @@ function fixture() {
       return rows
     }),
     advance: jest.fn(advance),
+    restoreSkippedDates: jest.fn(async () => {}), // This fixture advances a fixed interval without skipping dates.
     isAdmitted: jest.fn(async (transaction: SqliteExecutor, plan: { planId: string; planRevision: number }) =>
       !!await transaction.getFirst('SELECT id FROM schedule_test_plans WHERE id = ? AND revision = ? AND enabled = 1',
         [plan.planId, plan.planRevision])),

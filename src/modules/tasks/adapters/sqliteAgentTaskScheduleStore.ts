@@ -25,6 +25,9 @@ export interface SqliteAgentTaskSchedulePlansPort {
   /** Rechecks plan revision/admission and advances once/daily/weekly nextDueAt.
    * False means no change. Failure rolls back both advancement and the claim. */
   advance(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
+  /** Only before launch. Correct skipped future dates for the same plan revision
+   * without replaying the claimed occurrence or postponing another due date. */
+  restoreSkippedDates(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<void>
   isAdmitted(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
 }
 
@@ -327,15 +330,26 @@ export function createSqliteAgentTaskScheduleStore(
         } else if (update.state === 'claimed' && row.state !== 'claimed' && row.state !== 'dispatching') return undefined
         throwIfAborted(input.signal)
         const retainedLease = update.state === 'dispatching'
+        const rolledBack = input.now < owned.expiresAt - options.leaseMs
         const next = parseRow({ ...row, revision: row.revision + 1, state: update.state, reason: update.reason ?? null,
-          leaseOwner: retainedLease ? row.leaseOwner : null, leaseExpiresAt: retainedLease ? row.leaseExpiresAt : null })
+          leaseOwner: retainedLease ? row.leaseOwner : null,
+          leaseExpiresAt: retainedLease ? Math.min(owned.expiresAt, input.now + options.leaseMs) : null })
         const result = await transaction.run(`
           UPDATE agent_task_schedule_claims SET revision = ?, state = ?, reason = ?, leaseOwner = ?, leaseExpiresAt = ?
           WHERE id = ? AND revision = ? AND leaseOwner = ? AND leaseExpiresAt > ?
         `, [next.revision, next.state, next.reason, next.leaseOwner, next.leaseExpiresAt,
           row.id, row.revision, options.ownerId, input.now])
         throwIfAborted(input.signal)
-        return result.changes === 1 ? projectClaim(next) : undefined
+        if (result.changes !== 1) return undefined
+        // The claim may have skipped dates using a fast clock. A recovered
+        // reservation has a new lease, so it cannot prove the original time.
+        const unstarted = retainedLease || update.state === 'claimed'
+          || (update.state === 'failed' && update.reason === 'preparation-failed' && (row.state === 'claimed' || row.state === 'dispatching'))
+        if (unstarted && (rolledBack || (row.state === 'claimed' && row.revision > 1))) {
+          await plans.restoreSkippedDates(transaction, occurrence(row), input)
+          throwIfAborted(input.signal)
+        }
+        return projectClaim(next)
       })
     },
     async readOccurrence(id) {
