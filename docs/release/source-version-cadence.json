@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.432",
-  "sourceAndroidVersionCode": 557,
-  "includedThroughCommit": "48b56403337720f8fc1886b5adff6b9629f08d32",
+  "sourceVersion": "1.1.433",
+  "sourceAndroidVersionCode": 558,
+  "includedThroughCommit": "652bb3d15a500c75ec98a1e34f16120b48894949",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.431",
-    "previousVersionCommit": "33d3025893d74d23a34796068f818b9b4a58ddf7",
-    "previousIncludedThroughCommit": "1a2f79488c5c0b4f6d220e169a12b095e06bdfdd",
+    "previousVersion": "1.1.432",
+    "previousVersionCommit": "ef6b4203b387c79ec19bd7a1bfb62fe389f5aa1d",
+    "previousIncludedThroughCommit": "48b56403337720f8fc1886b5adff6b9629f08d32",
     "verifiedLatestPushes": [
-      "48b56403337720f8fc1886b5adff6b9629f08d32"
+      "652bb3d15a500c75ec98a1e34f16120b48894949"
     ],
-    "checkpointReason": "首页首发等待保存时允许继续输入；发送受阻或离页后失败，原消息及临时附件作为单独的待恢复草稿保留。回执只认对应消息且仅处理一次，确认后及时解除保护，重置不复活。旧实现五项失败；修复后草稿、首发与消息等八套 500 项、会话与消息命令脚本、类型和六项门禁通过。真机切页、实际模型连接和系统强制结束进程后的恢复还没验证。"
+    "checkpointReason": "酒馆场景按精确 ID 保存出场和发言角色，仅在姓名唯一时按名称匹配。缺失角色保留绑定和顺序，分批确认后不跳位。旧实现九项失败；修复后五套 104 项、酒馆核心与界面和运行时脚本、类型与六项门禁通过。真机、实际模型和跨设备导入还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

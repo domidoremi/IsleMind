@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.432.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.433.md)
 
 ### What’s new in the source
 
+- Tavern scenes now keep characters whose IDs differ only in case or punctuation separate. Confirming a scene also preserves IDs containing separators.
+- Missing cast members stay pending. Adding them in stages preserves the original speaking order, and a namesake cannot replace a character already identified by ID.
 - If the first send from Home is blocked, your next question stays separate. Clear the input to recover the original question and attachments without adding its images to the next message.
 - If you leave Home during a send, the app protects your draft until it knows whether the message was saved. A reply that fails to start will not bring an already saved message back into the composer.
 - Lorebook edits now recognize entry IDs before or after the text. Editing multiple entries in one turn updates the specified entries without creating duplicates or overwriting similar IDs.
-- Edits with a blank ID, conflicting targets or a deleted entry stay pending and can still be dismissed.
-- Changing a routing strategy for the same model keeps the conversation’s preferred connection and preserves confirmation before switching connections.
 
 ## Documentation
 
