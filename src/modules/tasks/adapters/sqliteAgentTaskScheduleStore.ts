@@ -35,6 +35,7 @@ export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPo
   reclaimPrepared: NonNullable<AgentTaskSchedulerClaimsPort['reclaimPrepared']>
   reclaimObservation: NonNullable<AgentTaskSchedulerClaimsPort['reclaimObservation']>
   releaseUnstartedDispatch: NonNullable<AgentTaskSchedulerClaimsPort['releaseUnstartedDispatch']>
+  settlePreparationFailure: NonNullable<AgentTaskSchedulerClaimsPort['settlePreparationFailure']>
   /** A bounded snapshot lets one lifecycle/event reconcile the entire initial
    * collection without repeatedly polling old pauses or unknown run states. */
   readRecoveryClaimIds(options: AgentTaskSchedulerOperationOptions): Promise<readonly string[]>
@@ -203,6 +204,33 @@ export function createSqliteAgentTaskScheduleStore(
     })
   }
 
+  async function finishUnstarted(expected: AgentTaskSchedulerClaim, request: AgentTaskSchedulerOperationOptions,
+    outcome: 'release' | 'preparation-failed') {
+    throwIfAborted(request.signal)
+    const release = outcome === 'release'
+    if (expected.state !== (release ? 'dispatching' : 'claimed')) return false
+    v.parse(timestamp, request.now)
+    return (await database()).transaction(async transaction => {
+      const owned = await ownedClaim(transaction, expected)
+      if (!owned) return false
+      // Expiry permits takeover, but only a new revision invalidates this
+      // owner's proof of non-admission. Return no dispatch authority.
+      const input = transactionInput(request), { row } = owned
+      const result = await transaction.run(`UPDATE agent_task_schedule_claims
+        SET revision = ?, state = ?, reason = ?, leaseOwner = NULL, leaseExpiresAt = NULL
+        WHERE id = ? AND revision = ? AND state = ? AND leaseOwner = ?`,
+      [v.parse(positiveInteger, row.revision + 1), release ? 'claimed' : 'failed', release ? null : 'preparation-failed',
+        row.id, row.revision, row.state, options.ownerId])
+      throwIfAborted(input.signal)
+      if (result.changes !== 1) return false
+      if (input.now < owned.expiresAt - leaseMs || (row.state === 'claimed' && row.revision > 1)) {
+        await plans.restoreSkippedDates(transaction, occurrence(row), input)
+        throwIfAborted(input.signal)
+      }
+      return true
+    })
+  }
+
   return {
     async readRecoveryClaimIds(input) {
       throwIfAborted(input.signal)
@@ -355,29 +383,8 @@ export function createSqliteAgentTaskScheduleStore(
       return reclaimExpired(expected, input)
     },
     reclaimObservation: reclaimExpired,
-    async releaseUnstartedDispatch(expected, request) {
-      throwIfAborted(request.signal)
-      if (expected.state !== 'dispatching') return false
-      v.parse(timestamp, request.now)
-      return (await database()).transaction(async transaction => {
-        const owned = await ownedClaim(transaction, expected)
-        if (!owned) return false
-        // Expiry permits takeover, but only a new revision invalidates this
-        // owner's proof of non-admission. Return no dispatch authority.
-        const input = transactionInput(request), { row } = owned
-        const result = await transaction.run(`UPDATE agent_task_schedule_claims
-          SET revision = ?, state = 'claimed', reason = NULL, leaseOwner = NULL, leaseExpiresAt = NULL
-          WHERE id = ? AND revision = ? AND state = 'dispatching' AND leaseOwner = ?`,
-        [v.parse(positiveInteger, row.revision + 1), row.id, row.revision, options.ownerId])
-        throwIfAborted(input.signal)
-        if (result.changes !== 1) return false
-        if (input.now < owned.expiresAt - leaseMs) {
-          await plans.restoreSkippedDates(transaction, occurrence(row), input)
-          throwIfAborted(input.signal)
-        }
-        return true
-      })
-    },
+    releaseUnstartedDispatch: (expected, request) => finishUnstarted(expected, request, 'release'),
+    settlePreparationFailure: (expected, request) => finishUnstarted(expected, request, 'preparation-failed'),
     async compareAndSet(expected, update, request) {
       throwIfAborted(request.signal)
       v.parse(timestamp, request.now)

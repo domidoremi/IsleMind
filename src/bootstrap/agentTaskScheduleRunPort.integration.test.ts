@@ -198,10 +198,10 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   let sequence = 0
   const time = { now: dueAt }
   async function coordinator(ownerId = 'integration-owner', state = { active: true, foreground: true }) {
-    const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
-      { ownerId, leaseMs: 100, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
-    const lifecycle = { isActive: () => state.active, isForeground: () => state.foreground }
     const clock = { now: () => time.now }
+    const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
+      { ownerId, leaseMs: 100, clock, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
+    const lifecycle = { isActive: () => state.active, isForeground: () => state.foreground }
     const runs = createAgentTaskScheduleRunPort({ clock, plans, claims, tasks: { start, get: agentTaskRuntime.get }, ...lifecycle })
     const scheduler = createAgentTaskScheduler({ clock, claims, runs, ...lifecycle })
     return { claims, runs, scheduler }
@@ -400,8 +400,10 @@ test.each(['once', 'daily', 'weekly'] as const)('%s recovers a fast-clock lease 
   const f = await fixture('succeeded', false, repeat)
   try {
     const first = await f.coordinator('before-clock-correction'), period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
-    const [original] = await first.claims.claimDue({ now: dueAt + period, limit: 1 })
+    f.setNow(dueAt + period)
+    const [original] = await first.claims.claimDue({ now: f.now(), limit: 1 })
     await f.reopen()
+    f.setNow(dueAt)
     const restarted = await f.coordinator('after-clock-correction')
     const recoveryClaimIds = await restarted.claims.readRecoveryClaimIds({ now: dueAt })
     expect(recoveryClaimIds).toEqual([original.id])
@@ -1120,16 +1122,34 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
   }, 10_000,
 )
 
-test.each(['once', 'daily', 'weekly'] as const)(
-  'real %s preparation failure settles the unstarted occurrence and does not block a repaired later period', async repeat => {
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [false, true].map(expired => ({ repeat, expired }))))(
+  'real $repeat preparation failure settles only this occurrence (expired in background: $expired)', async ({ repeat, expired }) => {
     const f = await fixture('succeeded', false, repeat)
     const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
     try {
       mockProviderAvailable = false
-      const first = await f.coordinator('integration-preparation-failure')
-      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 0, needsReview: 0 })
+      const controller = new AbortController(), state = { active: true, foreground: true }
+      const first = await f.coordinator('integration-preparation-failure', state)
+      if (expired) {
+        const launch = first.runs.launch
+        jest.spyOn(first.runs, 'launch').mockImplementationOnce(async (...args) => {
+          const receipt = await launch(...args)
+          // The failure is known before backgrounding. The settlement write
+          // reaches SQLite at lease expiry, after the lifecycle cancelled us.
+          const transaction = mockDatabase.transaction
+          mockDatabase.transaction = work => transaction(async tx => {
+            mockDatabase.transaction = transaction
+            f.setNow(dueAt + 100)
+            state.foreground = false
+            controller.abort()
+            return work(tx)
+          })
+          return receipt
+        })
+      }
+      const result = await first.scheduler.tick({ signal: controller.signal })
+      expect(result).toMatchObject({ kind: expired ? 'cancelled' : 'processed', dispatched: 1, accepted: 0, needsReview: 0 })
       const [failed] = await f.claims()
-      expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
       expect(await f.persistence().get(asAssistantRunId(failed.runId))).toBeUndefined()
       expect(await f.persistence().list(asAssistantRunId(failed.runId))).toEqual([])
       expect(f.stream).not.toHaveBeenCalled()
@@ -1139,6 +1159,8 @@ test.each(['once', 'daily', 'weekly'] as const)(
       f.setNow(dueAt + 101)
       const restarted = await f.coordinator('integration-preparation-repaired')
       expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(result.conflicts).toBe(0)
       expect(await f.claims()).toEqual([expect.objectContaining(failed)])
       const [observed] = await restarted.claims.listLatestOccurrences({ planIds: [plan.id] })
       expect(observed.claim).toMatchObject({ runId: failed.runId, state: 'failed' })

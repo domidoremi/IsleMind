@@ -723,6 +723,44 @@ test.each([false, true])('cancellation after a committed barrier releases known 
   } finally { f.dispose() }
 })
 
+test('only the original preparation can settle its unchanged claim after expiry', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer'), expired = { now: 1_100 }
+    const [original] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await store.compareAndSet(original, { state: 'failed', reason: 'preparation-failed' }, expired)).toBeUndefined()
+    expect(await peer.settlePreparationFailure(original, expired)).toBe(false)
+    for (const field of ['id', 'runId', 'occurrenceId', 'planId'] as const) {
+      expect(await store.settlePreparationFailure({ ...original, [field]: 'different' }, expired)).toBe(false)
+    }
+    const [recovered] = await store.claimUnsettled({ ...expired, limit: 1 })
+    expect(await store.settlePreparationFailure(original, expired)).toBe(false)
+    expect((await store.readOccurrence(original.id))?.claim).toEqual(recovered)
+    const dispatching = await store.compareAndSet(recovered, { state: 'dispatching' }, expired)
+    if (!dispatching) throw new Error('Expected a committed dispatch barrier')
+    expect(await store.settlePreparationFailure(dispatching, { now: 1_200 })).toBe(false)
+    expect((await store.readOccurrence(original.id))?.claim).toEqual(dispatching)
+  } finally { f.dispose() }
+})
+
+test('a recovered preparation failure commits with skipped-date correction or rolls back both', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), expired = { now: 1_200 }
+    await store.claimDue({ now: 1_000, limit: 1 })
+    const [recovered] = await store.claimUnsettled({ now: 1_100, limit: 1 })
+    f.plans.restoreSkippedDates.mockRejectedValueOnce(new Error('Synthetic cursor failure'))
+    await expect(store.settlePreparationFailure(recovered, expired)).rejects.toThrow('Synthetic cursor failure')
+    expect((await store.readOccurrence(recovered.id))?.claim).toEqual(recovered)
+    expect(await store.settlePreparationFailure(recovered, expired)).toBe(true)
+    expect(await store.settlePreparationFailure(recovered, expired)).toBe(false)
+    expect(await f.rows()).toMatchObject([{ state: 'failed', reason: 'preparation-failed', runId: recovered.runId,
+      leaseOwner: null, leaseExpiresAt: null, revision: recovered.revision + 1 }])
+  } finally { f.dispose() }
+})
+
 test('unstarted dispatch cleanup is fenced by the original owner, identity and barrier revision even after expiry', async () => {
   const f = fixture()
   try {

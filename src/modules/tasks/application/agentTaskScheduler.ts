@@ -100,6 +100,11 @@ export interface AgentTaskSchedulerClaimsPort {
   releaseUnstartedDispatch?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<boolean>
+  /** A matching preparation failure may close this owner's unchanged claimed
+   * revision after expiry. Never renew it or settle a dispatch in progress. */
+  settlePreparationFailure?(
+    expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
+  ): Promise<boolean>
   compareAndSet(
     expected: AgentTaskSchedulerClaim,
     update: AgentTaskSchedulerClaimUpdate,
@@ -227,6 +232,19 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           if (!restored && !conflictAlreadyCounted) counts.conflicts += 1
         }
 
+        async function settlePreparationFailure(claim: AgentTaskSchedulerClaim) {
+          // A known failure must outlive cancellation while SQLite is queued.
+          // A dispatch barrier still requires the ordinary live-lease CAS.
+          const options = { now: dependencies.clock.now() }
+          if (claim.state === 'claimed' && dependencies.claims.settlePreparationFailure) {
+            const settled = await dependencies.claims.settlePreparationFailure(claim, options)
+            if (!settled) counts.conflicts += 1
+            return settled
+          }
+          const failed = await recordPreparation(claim, { state: 'failed', reason: 'preparation-failed' }, options)
+          return !!failed?.recorded
+        }
+
         async function dispatch(claim: AgentTaskSchedulerClaim, recovered = false): Promise<ReturnType<typeof blocked>> {
           let stop = blocked(signal)
           if (stop) return stop
@@ -275,10 +293,8 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             // The adapter observed that Harness was never invoked. Settle this
             // occurrence, including a transient preparation error, without
             // replaying it or blocking a later independent periodic occurrence.
-            const failed = await recordPreparation(
-              current, { state: 'failed', reason: 'preparation-failed' }, { now: dependencies.clock.now() },
-            )
-            if (failed?.recorded && recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
+            const settled = await settlePreparationFailure(current)
+            if (settled && recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
             return blocked(signal)
           }
           stop = blocked(signal)
