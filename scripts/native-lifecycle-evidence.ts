@@ -247,8 +247,9 @@ async function cancelAdmittedSchedule(launchId: unknown) {
   if (!result.ok) throw new Error(result.error.message)
   await waitForScheduler(owner)
   const saved = await admittedSnapshot(owner, launchId)
-  if (saved.run.status !== 'cancelled' || saved.latest.claim.state !== 'cancelled') throw new Error('Schedule cancellation not acknowledged')
-  return { runId: saved.run.id, state: saved.latest.claim.state }
+  if (result.value.status !== 'cancelled' || saved.run.status !== 'cancelled' || saved.latest.claim.state !== 'cancelled'
+    || saved.run.journalSequence !== result.value.journalSequence) throw new Error('Schedule cancellation not acknowledged')
+  return saved
 }
 export async function nativeLifecycleEvidence(name: string, input: Record<string, any>) {
   assertIsolated()

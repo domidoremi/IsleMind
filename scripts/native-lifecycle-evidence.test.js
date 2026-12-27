@@ -10,7 +10,8 @@ const { createProviderRemoteCompactLifecycle } = require('../src/modules/provide
 const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
 const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
   assertQualificationLifecycleSchedule, waitForStoppedSchedule, assertQualificationRestartSchedule,
-  assertAdmittedSchedule, assertAdmittedScheduleRecovery, collectAdmittedScheduleRecovery,
+  assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
+  assertQualificationLifecycleRead,
   waitForBackgroundSchedule, assertQualificationBackgroundSchedule } = require('./native-availability-qualification')
 
 // Reopen a disposable SQLite file for the run, chat and document stores.
@@ -482,7 +483,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     const bench = { ...stage, package: stage.packageName, processStartUptimeMs: 100 }
     const events = {}
     let pid = 42
-    const startup = await collectAdmittedScheduleRecovery(bench, {
+    const device = {
       readPids: () => [String(pid)],
       record(name, value) { events[name] = value; return value },
       command: async (name, args = {}) => {
@@ -517,7 +518,9 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
         pid++
         return { runId: stage.runId, pid, uptimeMs: pid * 100 + 50, processElapsedMs: 50 }
       },
-    })
+    }
+    const { startup, cancelledAdmission } = await collectAdmittedScheduleRecovery(bench, device)
+    expect(events['cancel-admitted-schedule']).toMatchObject({ claimCount: 1, run: { status: 'cancelled' } })
     expect(startup.pid).toBe(44)
     const before = events['admitted-schedule']
     expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, undefined)).toThrow(/receipt/)
@@ -545,6 +548,32 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     }
     await expect(command('lifecycle-cancel-admitted-schedule', { admittedScheduleLaunchId })).rejects.toThrow(/paused/)
     expect(tasks.cancel).toHaveBeenCalledTimes(1)
+    expect(cancelledAdmission).toEqual(events['cancel-admitted-schedule'])
+    for (const change of [v => { v.claimCount++ }, v => { v.latest.claim.revision = paused.latest.claim.revision },
+      v => { v.latest.claim.runId = randomUUID() }, v => { v.plan.nextDueAt = v.plan.firstDueAt },
+      v => { v.run.checkpoint.outputText = 'lost' }, v => { delete v.run.cancellationRequestedAt },
+      v => { v.journal.at(-2).data.reason = 'external_signal' }, v => { v.journal.at(-2).sequence-- },
+      v => { v.journal.at(-1).data.outputLength++ }, v => { v.journal.at(-1).runId = randomUUID() },
+      v => { v.journal[0].occurredAt++ }, v => { v.journal.push(v.journal.at(-1)) }]) {
+      const invalid = copy(cancelledAdmission)
+      change(invalid)
+      expect(() => assertAdmittedScheduleCancellation(paused, invalid)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+    }
+    let previous = startup
+    for (let index = 0; index < 2; index++) {
+      const next = await device.launchApp('post-cancellation', previous)
+      const snapshot = await device.command('lifecycle-inspect', { admittedScheduleLaunchId })
+      const value = { ...snapshot, observedPids: device.readPids() }
+      assertQualificationLifecycleRead(next, value, cancelledAdmission)
+      expect(tasks.cancel).not.toHaveBeenCalled()
+      const duplicate = copy(snapshot.admittedSchedule)
+      duplicate.journal.push(duplicate.journal.at(-1))
+      for (const admittedSchedule of [undefined, paused, duplicate]) {
+        expect(() => assertQualificationLifecycleRead(next, { ...value, admittedSchedule }, cancelledAdmission))
+          .toThrow(/scheduled cancellation/)
+      }
+      previous = next
+    }
     expect(start).not.toHaveBeenCalled()
     stage.mode = 'bench'
     await expect(command('lifecycle-schedule-preflight', {})).resolves.toEqual({ idle: true })

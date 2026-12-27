@@ -204,11 +204,12 @@ function assertQualificationLifecycleLaunch(preferences, startup, previous) {
   }
 }
 
-function assertQualificationLifecycleRead(startup, value) {
+function assertQualificationLifecycleRead(startup, value, cancelledAdmission) {
   // Android may reuse the launch Intent (including its runId) for a replacement process.
   assert.deepEqual(value.observedPids, [String(startup.pid)], 'App PID changed during the lifecycle read')
   assertAppStateOwner(startup.runId, startup.uptimeMs - startup.processElapsedMs, value.lifecycle)
   assert.equal(value.lifecycle.at(-1).state, 'active', 'Lifecycle read requires the foreground app')
+  if (cancelledAdmission) assert.deepEqual(value.admittedSchedule, cancelledAdmission, 'Lifecycle changed the acknowledged scheduled cancellation')
 }
 
 const lifecycleConversationId = 'local-qualification-conversation'
@@ -372,6 +373,27 @@ function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
   if (previous) assert.deepEqual(journal, previous.journal, 'Restart rewrote a paused run')
 }
 
+function assertAdmittedScheduleCancellation(paused, saved) {
+  assert(saved?.run && saved.latest?.claim && Array.isArray(saved.journal), 'Missing scheduled cancellation receipt')
+  const { plan, latest, claimCount, run, journal } = saved
+  assert.equal(claimCount, 1)
+  assert.deepEqual(plan, paused.plan)
+  const { revision } = latest.claim
+  assert(Number.isSafeInteger(revision) && revision > paused.latest.claim.revision)
+  assert.deepEqual(latest, { ...paused.latest, claim: { ...paused.latest.claim, revision, state: 'cancelled' } })
+  assert.deepEqual(journal.slice(0, -2), paused.journal, 'Cancellation changed the paused Agent journal')
+  const request = journal.at(-2), terminal = journal.at(-1)
+  assert(request.type === 'run.cancellation-requested' && request.data?.reason === 'caller_requested'
+    && request.runId === paused.run.id && request.sequence === journal.length - 1, 'Expected one explicit cancellation')
+  assert(terminal.type === 'run.cancelled' && terminal.runId === paused.run.id && terminal.sequence === journal.length,
+    'Expected one scheduled cancellation result')
+  assertTerminalCheckpoint(terminal, paused.run.checkpoint)
+  const { cancellationRequestedAt, completedAt } = run
+  assert(Number.isSafeInteger(cancellationRequestedAt) && cancellationRequestedAt > 0 && Number.isSafeInteger(completedAt) && completedAt > 0)
+  assert.deepEqual(run, { ...paused.run, status: 'cancelled', journalSequence: terminal.sequence, cancellationRequestedAt, completedAt,
+    lifecycleCheckpoint: { ...paused.run.lifecycleCheckpoint, phase: 'complete' } })
+}
+
 async function collectAdmittedScheduleRecovery(bench, { readPids, record, command, launchApp }) {
   const pids = readPids()
   assert(pids.length === 1 && bench.package === 'com.islemind.stage9' && bench.mode === 'bench'
@@ -395,10 +417,10 @@ async function collectAdmittedScheduleRecovery(bench, { readPids, record, comman
     'Expected a new process after bench admission')
   const paused = await inspect('recovered-admission', first)
   const startup = await launchApp('full-app-launch', first)
-  await inspect('repeat-admission', startup, paused)
-  assert.deepEqual(record('cancel-admitted-schedule', await command('lifecycle-cancel-admitted-schedule', input)),
-    { runId: admitted.run.id, state: 'cancelled' })
-  return startup
+  const repeated = await inspect('repeat-admission', startup, paused)
+  const cancelledAdmission = record('cancel-admitted-schedule', await command('lifecycle-cancel-admitted-schedule', input))
+  assertAdmittedScheduleCancellation(repeated, cancelledAdmission)
+  return { startup, cancelledAdmission }
 }
 
 function assertQualificationRestartSchedule(runId, armed, value, previousResult) {
@@ -643,7 +665,7 @@ module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qual
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
-  assertAdmittedSchedule, assertAdmittedScheduleRecovery, collectAdmittedScheduleRecovery,
+  assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,

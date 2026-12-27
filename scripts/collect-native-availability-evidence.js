@@ -452,8 +452,8 @@ async function lifecycleQualification() {
       assert.deepEqual(readAndroidPids(shell, pkg), [String(value.pid)], 'App PID changed after startup')
       return value
     }
-    const startup = profile.internet ? await launchApp('full-app-launch') : await collectAdmittedScheduleRecovery(bench,
-      { readPids: () => readAndroidPids(shell, pkg), record, command, launchApp })
+    const { startup, cancelledAdmission } = profile.internet ? { startup: await launchApp('full-app-launch') }
+      : await collectAdmittedScheduleRecovery(bench, { readPids: () => readAndroidPids(shell, pkg), record, command, launchApp })
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assertQualificationLifecycleSeed(startup.runId, seed)
     const created = profile.internet ? undefined : record('once-schedule', await command('lifecycle-schedule'))
@@ -461,11 +461,12 @@ async function lifecycleQualification() {
     const started = []
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
-    const input = { documentId: seed.document.id, runIds, scheduleLaunchId: profile.internet ? undefined : startup.runId }
+    const input = { documentId: seed.document.id, runIds, scheduleLaunchId: profile.internet ? undefined : startup.runId,
+      admittedScheduleLaunchId: profile.internet ? undefined : bench.runId }
     const inspect = async (name, owner, armed, previousResult) => {
       const snapshot = await command('lifecycle-inspect', { ...input, restartScheduleLaunchId: armed ? startup.runId : undefined })
       const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
-      assertQualificationLifecycleRead(owner, value)
+      assertQualificationLifecycleRead(owner, value, cancelledAdmission)
       assertData(seed, value)
       if (!profile.internet) assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
       if (armed) assertQualificationRestartSchedule(startup.runId, armed, value, previousResult)
@@ -520,7 +521,7 @@ async function lifecycleQualification() {
     save('lifecycle.json', { schema: 'islemind.full-app-lifecycle-qualification.v1', passed: true,
       scope: 'full-application-bootstrap-on-isolated-qualification-identity', identity, environment: env,
       scheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-preparation-failed-overdue-on-return-and-restart',
-      admittedScheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-synthetic-preparation-and-stream-harness-paused-on-restart',
+      admittedScheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-synthetic-harness-paused-on-restart-then-cancellation-preserved',
       productionBefore, productionAfter, productionPrivatePreservation: 'not-inspected', events,
       limitations: ['one physical Android/OEM device', 'qualification identity, not production-signed APK', 'no device power-loss or storage-hardware failure'],
       completedAt: new Date().toISOString() })
