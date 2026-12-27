@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.429.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.430.md)
 
 ### What’s new in the source
 
+- Scene IDs now work before or after the title. Editing several scenes in one chat turn updates the intended scenes without changing the active one by mistake.
+- Edits with an empty or conflicting scene ID or a deleted target stay pending. You can dismiss them without changing a scene with a similar ID or name.
 - Provider import previews now reflect the latest edit, even if you tap Review immediately. Clearing the input no longer brings back the previous configuration.
 - Editing, reopening the preview or changing how to handle duplicates invalidates earlier confirmations. Each new preview skips existing connections by default.
 - Source excerpts now add only the passage you are previewing. Repeated passages are distinguished by position.
-- Startup no longer loads the task scheduler early through the data reset module, so a failed scheduler load can be retried.
-- Character edits in chat now match IDs exactly, including case and punctuation. Missing, deleted or conflicting targets stay pending instead of overwriting a namesake or creating another card.
 
 ## Documentation
 

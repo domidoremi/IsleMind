@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.429",
-  "sourceAndroidVersionCode": 554,
-  "includedThroughCommit": "819a51124a5f35da019c801578bf0537266308d4",
+  "sourceVersion": "1.1.430",
+  "sourceAndroidVersionCode": 555,
+  "includedThroughCommit": "5515ce8ad4666ecda589cb3a39da69baeaa8ee30",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.428",
-    "previousVersionCommit": "82be32151d24120afee34d905832178eba182684",
-    "previousIncludedThroughCommit": "7b408714c6f393ea2fd6d320f54f9f02f2a0b178",
+    "previousVersion": "1.1.429",
+    "previousVersionCommit": "7b305a76d5a8e47960ea72ab28b9ee5a65ce3d05",
+    "previousIncludedThroughCommit": "819a51124a5f35da019c801578bf0537266308d4",
     "verifiedLatestPushes": [
-      "93dd44e1900611e2b9a582ab3fcdf9c701d45107",
-      "e710617eb4f9f7cae23ece30003f6c78487da05d",
-      "819a51124a5f35da019c801578bf0537266308d4"
+      "9b12aa5340392631e8dd24b1bff97a40d55e116b",
+      "5515ce8ad4666ecda589cb3a39da69baeaa8ee30"
     ],
-    "checkpointReason": "批量导入预览使用最新输入，确认仅对当前预览和重复连接策略生效；重新预览默认跳过已有连接，保留保存失败后只重试持久化的流程。旧实现复现 4 项失败，供应商 5 套 147 项、性能守卫、并行调度 72 项和来源摘录 114 项、类型和六项门禁通过。真机、真实连接导入与系统调度还没验证。"
+    "checkpointReason": "场景草稿在解析、存储、确认和直接写入时保留目标，显式 ID 精确匹配，目标缺失或冲突不改当前场景，仍支持唯一可读标题和历史草稿恢复。旧实现 12 项失败；空 ID、空行与空格另以合成输入复现。修复后工作区五套共 76 项、酒馆核心/界面/上下文、类型与六项门禁通过，并行原生生命周期 70 项及性能回放测试通过。真机对话、实际模型输出与系统补跑还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
