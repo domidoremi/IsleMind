@@ -208,8 +208,8 @@ function assertAppStateOwner(runId, start, current) {
 // The previous file can survive a process restart. Compare the ordered history,
 // not Date.now() values: wall-clock corrections must not imply a transition.
 function assertQualificationAppStateTransition(runId, previous, current, target) {
-  assert(Array.isArray(previous) && previous.length > 0 && Array.isArray(current) && current.length > previous.length,
-    'Missing new AppState events')
+  assert(Array.isArray(previous) && previous.length > 0 && Array.isArray(current) && current.length === previous.length + 1,
+    'Expected exactly one new AppState event')
   assertAppStateOwner(runId, previous[0]?.processStartUptimeMs, current)
   assert.deepEqual(current.slice(0, previous.length), previous, 'AppState history changed')
   assert.equal(previous.at(-1).state, target === 'active' ? 'background' : 'active', 'Unexpected previous AppState')
@@ -322,7 +322,6 @@ function waitForStoppedSchedule(runId, armed, hidden, device) {
 
 async function waitForBackgroundSchedule(startup, armed, previous, hidden, device) {
   assertQualificationAppStateTransition(startup.runId, previous, hidden, 'background')
-  assert.equal(hidden.length, previous.length + 1, 'Unexpected transition before the background deadline')
   assert(Number.isSafeInteger(startup.pid) && startup.pid > 0, 'Missing background process')
   const window = await waitForScheduleDeadline(startup.runId, armed, hidden.at(-1), device, startup.pid)
   assert.deepEqual(device.readLifecycle(), hidden, 'AppState changed before the scheduled foreground return')
@@ -334,7 +333,7 @@ function assertQualificationBackgroundSchedule(startup, armed, hidden, value) {
   assertQualificationLifecycleRead(startup, value)
   assertQualificationAppStateTransition(startup.runId, hidden, value.lifecycle, 'active')
   const event = value.lifecycle.at(-1)
-  assert(value.lifecycle.length === hidden.length + 1 && event.at >= dueAt, 'Expected a single return after the deadline')
+  assert(event.at >= dueAt, 'Expected a return at or after the deadline')
   assert.deepEqual(value.scheduleReturn, { event, row: {
     id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
   } }, 'Expected an overdue plan with no committed claim at the foreground boundary')
