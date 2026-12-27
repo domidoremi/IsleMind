@@ -5,10 +5,11 @@ import { RoutingPlansContent } from './RoutingPlansScreen'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
-import { MAX_MODEL_ROUTING_GROUP_MEMBERS, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { MAX_MODEL_ROUTING_GROUP_MEMBERS, MAX_MODEL_ROUTING_PLANS, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 let mockRouteFocused = true
+let mockCopyPress: (() => void) | undefined
 const mockConfirm = jest.fn(async () => false)
 jest.mock('expo-router', () => ({
   router: { canGoBack: () => false, replace: jest.fn(), push: jest.fn(), dismissTo: jest.fn() },
@@ -25,8 +26,10 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke
 jest.mock('@/components/ui/PageFeedback', () => ({ PageFeedbackBoundary: ({ children }: any) => children }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, TextInput } = jest.requireActual('react-native')
-  return { useIsleDialog: () => ({ confirm: mockConfirm }), IslePressable: MockPressable, IsleButton: ({ label, accessibilityLabel, onPress, disabled, testID }: { label: string; accessibilityLabel?: string; onPress: () => void; disabled?: boolean; testID?: string }) =>
-    <MockPressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} testID={testID}><Text>{label}</Text></MockPressable>,
+  return { useIsleDialog: () => ({ confirm: mockConfirm }), IslePressable: MockPressable, IsleButton: ({ label, accessibilityLabel, onPress, disabled, testID }: { label: string; accessibilityLabel?: string; onPress: () => void; disabled?: boolean; testID?: string }) => {
+    if (testID === 'routing-save-as-new' && !disabled) mockCopyPress = onPress
+    return <MockPressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} testID={testID}><Text>{label}</Text></MockPressable>
+  },
     IsleInput: ({ inputStyle, ...props }: any) => <TextInput {...props} style={inputStyle} /> }
 })
 jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: ({ children, role, ...props }: any) => {
@@ -41,6 +44,7 @@ let save: jest.Mock
 let persistence: SettingsStorePersistence
 beforeEach(() => {
   mockRouteFocused = true
+  mockCopyPress = undefined
   jest.clearAllMocks()
   mockConfirm.mockReset().mockResolvedValue(false)
   save = jest.fn(async () => undefined)
@@ -142,6 +146,7 @@ it.each(['replace', 'delete'] as const)('retains a group draft after a concurren
   await useSettingsStore.getState().saveRoutingPlan(original)
   const view = await render(<RoutingPlansContent planId={original.id} />)
   await fireEvent.changeText(view.getByTestId('routing-name'), 'Local group draft')
+  expect(view.queryByTestId('routing-save-as-new')).toBeNull()
   const newer = { ...original, name: 'Newer group', group: { ...original.group!, strategy: 'health-first' as const } }
   await act(async () => {
     if (change === 'replace') await useSettingsStore.getState().saveRoutingPlan(newer)
@@ -150,13 +155,93 @@ it.each(['replace', 'delete'] as const)('retains a group draft after a concurren
   save.mockClear()
 
   await fireEvent.press(view.getByTestId('routing-save'))
-  await waitFor(() => expect(view.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(view.getByText('routing.planChanged')).toBeTruthy())
+  expect(view.getByTestId('routing-save')).toBeDisabled()
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual(change === 'replace' ? [newer] : [])
   expect(view.getByTestId('routing-name').props.value).toBe('Local group draft')
   expect(view.getByTestId('routing-group-strategy')).toBeTruthy()
   expect(save).not.toHaveBeenCalled()
   await fireEvent.press(view.getByTestId('routing-save'))
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual(change === 'replace' ? [newer] : [])
+  expect(save).not.toHaveBeenCalled()
+
+  await fireEvent.press(view.getByTestId('routing-group-first-b'))
+  await fireEvent.press(view.getByText('routing.allow'))
+  await fireEvent.changeText(view.getByTestId('routing-name'), '  My revised plan  ')
+  const copy = view.getByTestId('routing-save-as-new')
+  expect(view.getByRole('button', { name: 'routing.saveAsNew' })).toBe(copy)
+  await fireEvent.press(copy)
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  const plans = useSettingsStore.getState().settings.modelRoutingPlans!
+  const saved = plans[plans.length - 1]
+  expect(saved.id).not.toBe(original.id)
+  expect(plans.slice(0, -1)).toEqual(change === 'replace' ? [newer] : [])
+  const members = [...original.group!.members].reverse()
+  expect(saved).toEqual({ ...original, id: saved.id, name: 'My revised plan', primary: members[0],
+    crossProvider: 'allow', group: { ...original.group, members } })
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelRoutingPlans: plans }))
+})
+
+const reviewedRoute: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'reviewed-route', name: 'Original',
+  mode: 'fixed', primary: { providerId: 'a', model: 'gpt-4o-mini' }, crossProvider: 'ask' }
+
+it('keeps a failed copy editable and commits only one new plan across repeated and late presses', async () => {
+  const savePlan = jest.fn(useSettingsStore.getState().saveRoutingPlan)
+  useSettingsStore.setState(state => ({ saveRoutingPlan: savePlan, settings: { ...state.settings, modelRoutingPlans: [reviewedRoute] } }))
+  const view = await render(<RoutingPlansContent planId={reviewedRoute.id} />)
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Local draft')
+  await act(async () => useSettingsStore.getState().removeRoutingPlan(reviewedRoute.id, reviewedRoute))
+  save.mockRejectedValueOnce(new Error('disk unavailable'))
+  await fireEvent.press(view.getByTestId('routing-save-as-new'))
+  await waitFor(() => expect(view.getByText('routing.saveFailed')).toBeTruthy())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([])
+  expect(view.getByTestId('routing-name').props.value).toBe('Local draft')
+  const stalePress = mockCopyPress!
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Retry copy')
+  const retry = mockCopyPress!
+  save.mockClear(); savePlan.mockClear()
+  let finish!: () => void
+  save.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+  try {
+    await act(() => { stalePress(); retry(); retry() })
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(view.getByTestId('routing-save-as-new')).toBeDisabled()
+    expect(view.getByTestId('routing-name').props.editable).toBe(false)
+    await act(async () => finish())
+    await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+    await act(() => retry())
+    const [saved] = useSettingsStore.getState().settings.modelRoutingPlans!
+    expect(saved.id).not.toBe(reviewedRoute.id)
+    expect(saved.name).toBe('Retry copy')
+    expect(savePlan).toHaveBeenCalledWith(saved, null)
+    expect(savePlan).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelRoutingPlans: [saved] }))
+  } finally { finish() }
+})
+
+it('rechecks available slots, the selected connection and original plan before accepting a copy', async () => {
+  const full = Array.from({ length: MAX_MODEL_ROUTING_PLANS - 1 }, (_, i) => ({ ...reviewedRoute, id: `other-${i}` }))
+  const setPlans = (plans: ModelRoutingPlan[]) => useSettingsStore.setState(state => ({ settings: { ...state.settings, modelRoutingPlans: plans } }))
+  setPlans([reviewedRoute, ...full])
+  const view = await render(<RoutingPlansContent planId={reviewedRoute.id} />)
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Edited')
+  expect(view.getByTestId('routing-save')).toBeEnabled()
+  await act(() => setPlans([{ ...reviewedRoute, name: 'Changed' }, ...full]))
+  expect(view.getByText('routing.planLimit')).toBeVisible()
+  expect(view.getByTestId('routing-save-as-new')).toBeDisabled()
+  await act(() => setPlans(full))
+  expect(view.queryByText('routing.planLimit')).toBeNull()
+  expect(view.getByTestId('routing-save-as-new')).toBeEnabled()
+  const copy = mockCopyPress!
+  await act(() => useSettingsStore.setState({ providers: [providers[1]] }))
+  expect(view.getByTestId('routing-save-as-new')).toBeDisabled()
+  await act(() => copy())
+  await act(() => { useSettingsStore.setState({ providers }); setPlans([reviewedRoute, ...full]) })
+  expect(view.queryByTestId('routing-save-as-new')).toBeNull()
+  expect(view.getByTestId('routing-save')).toBeEnabled()
+  expect(view.getByTestId('routing-name').props.value).toBe('Edited')
   expect(save).not.toHaveBeenCalled()
 })
 
@@ -174,6 +259,7 @@ it('retains the reviewed plan for a failed deletion retry instead of deleting it
 
   await fireEvent.press(view.getByLabelText('common.retry'))
   await waitFor(() => expect(view.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  expect(view.queryByTestId('routing-save-as-new')).toBeNull()
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([replacement])
   expect(save).not.toHaveBeenCalled()
 })
@@ -196,7 +282,8 @@ it('keeps the group editor open when its committed plan changes while persistenc
     await act(() => useSettingsStore.setState(state => ({ settings: { ...state.settings, modelRoutingPlans: [replacement] } })))
     await act(async () => { finish(); await pending })
 
-    await waitFor(() => expect(view.getByText('settingsWorkspace.conflict')).toBeTruthy())
+    await waitFor(() => expect(view.getByText('routing.planChanged')).toBeTruthy())
+    expect(view.getByTestId('routing-save-as-new')).toBeEnabled()
     expect(view.getByTestId('routing-name').props.value).toBe('Local group draft')
     expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([replacement])
   } finally { finish() }
