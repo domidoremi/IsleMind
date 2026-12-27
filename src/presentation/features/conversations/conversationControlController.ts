@@ -60,12 +60,27 @@ export function isSupersededConversationStop(operation: void | Promise<void>): b
   return !!operation && supersededStops.has(operation)
 }
 
+// Regeneration can keep an older completed answer selected across many attempts.
+// Only the attempt appended directly after the original tail belongs to this start.
+export function captureConversationRestartCancellation(getConversation: () => Conversation | undefined) {
+  const tail = getConversation()?.messages.at(-1)
+  const previousId = tail?.id
+  const rootId = tail?.answerVersionOf ?? previousId
+  return () => {
+    const messages = getConversation()?.messages
+    if (!messages || !previousId) return false
+    const index = messages.findLastIndex(message => message.id === previousId)
+    const attempt = index < 0 ? undefined : messages[index + 1]
+    return attempt?.status === 'cancelled' && attempt.answerVersionOf === rootId
+  }
+}
+
 export function createConversationControlController(
   dependencies: ConversationControlDependencies,
 ): ConversationControlController {
   type StopTarget = { revision: number; messageId: string }
   const pendingStops = new Map<string, { target: StopTarget; operation: Promise<void> }>()
-  const pendingRestarts = new Map<string, { revision: number; operation: Promise<void> }>()
+  const pendingRestarts = new Map<string, { revision: number; operation: Promise<void>; stopped: () => boolean }>()
 
   function stop(conversationId: string): void | Promise<void> {
     const active = dependencies.getActiveStream(conversationId)
@@ -236,7 +251,8 @@ export function createConversationControlController(
     assertCanRestart()
     const revision = getConversationStoreRestoreRevision()
     const pending = pendingRestarts.get(conversationId)
-    if (pending?.revision === revision) return pending.operation
+    if (pending?.revision === revision && !pending.stopped()) return pending.operation
+    const stopped = captureConversationRestartCancellation(() => dependencies.getConversation(conversationId))
     const operation = (async () => {
       const conversation = dependencies.getConversation(conversationId)
       if (!conversation) return
@@ -252,14 +268,15 @@ export function createConversationControlController(
       // Old messages and their source/request identities are never removed.
       await dependencies.startAssistantReplyAfterHistoryProjection(conversationId, messageId)
     })().catch(error => {
-      if (isConversationStoreRevisionCurrent(revision) && dependencies.isConversationCurrent(conversationId)) {
+      if (pendingRestarts.get(conversationId)?.operation === operation && isConversationStoreRevisionCurrent(revision)
+        && dependencies.isConversationCurrent(conversationId) && !stopped()) {
         dependencies.reportReplyStartFailure(kind, error)
       }
       throw error
     }).finally(() => {
       if (pendingRestarts.get(conversationId)?.operation === operation) pendingRestarts.delete(conversationId)
     })
-    pendingRestarts.set(conversationId, { revision, operation })
+    pendingRestarts.set(conversationId, { revision, operation, stopped })
     return operation
   }
 

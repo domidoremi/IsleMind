@@ -336,6 +336,54 @@ it('retries without deleting any answer, and coalesces concurrent restart reques
   expect(JSON.stringify(conversation)).toBe(before)
 })
 
+it.each(['retry', 'regenerate'] as const)('allows another %s immediately after stopping an attempt still being saved', async kind => {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  fx.message.status = kind === 'retry' ? 'error' : 'done'
+  conversation.messages.unshift({ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>()
+  let active: ReturnType<typeof fx.ports.getActiveStream>
+  fx.ports.getActiveStream = () => active
+  fx.ports.clearActiveStream = () => { active = undefined }
+  fx.ports.getMessage = (_, id) => conversation.messages.find(message => message.id === id)
+  fx.ports.updateMessage = (_, id, patch) => { Object.assign(fx.ports.getMessage(conversation.id, id)!, patch) }
+  const start = jest.mocked(fx.ports.startAssistantReplyAfterHistoryProjection)
+  start.mockImplementation((_, target) => {
+    const message: Message = { ...fx.message, id: 'attempt-' + start.mock.calls.length, status: 'streaming' }
+    Object.assign(conversation, appendConversationAnswerAttempt(conversation, message, target))
+    active = { messageId: message.id, controller: new AbortController() }
+    return start.mock.calls.length === 1 ? first.promise : second.promise
+  })
+  const restart = () => kind === 'retry' ? fx.controller.retry(conversation.id, conversation.messages.at(-1)!.id)
+    : fx.controller.regenerateLastAssistant(conversation.id)
+  const original = restart()
+  await Promise.resolve()
+  const firstHandle = fx.ports.getActiveStream(conversation.id)!
+  const duplicate = restart()
+  await Promise.resolve()
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(firstHandle.controller.signal.aborted).toBe(false)
+  await fx.controller.stop(conversation.id)
+  expect(firstHandle.controller.signal.aborted).toBe(true)
+
+  const replacement = restart()
+  await Promise.resolve()
+  expect(start).toHaveBeenCalledTimes(2)
+  expect(start).toHaveBeenLastCalledWith(conversation.id, kind === 'retry' ? 'attempt-1' : fx.message.id)
+  const failure = new Error('late save failure')
+  first.reject(failure)
+  await Promise.all([original, duplicate].map(request => expect(request).rejects.toBe(failure)))
+  expect(fx.ports.reportReplyStartFailure).not.toHaveBeenCalled()
+  const repeated = restart()
+  second.resolve()
+  await Promise.all([replacement, repeated])
+  expect(start).toHaveBeenCalledTimes(2)
+  expect(conversation.messages.map(({ id, status }) => [id, status])).toEqual([
+    ['question', 'done'], [fx.message.id, fx.message.status], ['attempt-1', 'cancelled'], ['attempt-2', 'streaming'],
+  ])
+  expect(fx.ports.getActiveStream(conversation.id)?.controller.signal.aborted).toBe(false)
+})
+
 describe.each(['retry', 'regenerate'] as const)('failed %s', kind => {
   it.each(['current', 'switched', 'restored'] as const)('reports only to the original chat (%s)', async selection => {
     const fx = fixture()

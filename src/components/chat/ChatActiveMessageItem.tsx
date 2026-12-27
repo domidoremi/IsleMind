@@ -12,7 +12,7 @@ import {
   resumePausedConversationMessage,
   stopConversationMessage,
 } from '@/presentation/features/conversations/conversationControlCommand'
-import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
+import { captureConversationRestartCancellation, isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { getPausedConversationResponseAction } from '@/presentation/features/conversations/pausedConversationResponseAction'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
@@ -193,7 +193,17 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
       target.abort()
     }
     onDismissLink?.()
-    await regenerateLastConversationAssistant(conversationId)
+    await restartAnswer(conversationId)
+  }
+
+  async function restartAnswer(id: string, retryMessageId?: string) {
+    const stopped = captureConversationRestartCancellation(() => useChatStore.getState().conversations.find(item => item.id === id))
+    try {
+      if (retryMessageId !== undefined) await retryConversationMessage(id, retryMessageId)
+      else await regenerateLastConversationAssistant(id)
+    } catch (error) {
+      if (!stopped()) throw error
+    }
   }
 
   function openBranch(item: Message, action: MessageAction) {
@@ -212,7 +222,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     const latest = conversationAnswerGroups(current).at(-1)
     if (latest?.messages.includes(item)) {
       assertReplyAttachmentsAvailable(current.messages)
-      await retryConversationMessage(conversationId, item.id)
+      await restartAnswer(conversationId, item.id)
       return
     }
     await confirmBranch(item, action, true)
@@ -244,7 +254,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     if (!id) {
       if (retry) throw new Error('conversation_branch_unavailable')
       dialog.toast({ title: t('messageBubble.branchChatUnavailable'), tone: 'amber' })
-    } else if (retry) await regenerateLastConversationAssistant(id)
+    } else if (retry) await restartAnswer(id)
   }
 
   function prepareMessageDraft(item: Message, prepare: typeof continueChatAgentWorkflow) {

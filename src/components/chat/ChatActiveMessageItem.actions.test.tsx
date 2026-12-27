@@ -699,6 +699,33 @@ it('retries the latest interrupted answer once without opening a branch confirma
   } finally { await view.unmount() }
 })
 
+it.each(['latest retry', 'regenerate'] as const)('keeps a failed save from a stopped %s out of the next attempt', async action => {
+  const { props } = fixture(action)
+  const source = mockChatState.conversations[0]
+  if (action === 'regenerate') props.message.status = 'done'
+  jest.mocked(props.dialog.confirm).mockResolvedValue(true)
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>()
+  const start = jest.mocked(action === 'regenerate' ? regenerateLastConversationAssistant : retryConversationMessage)
+  start.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const failure = new Error('Synthetic delayed save failure')
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const button = view.getByRole('button', { name: action === 'regenerate' ? action : 'branch retry' })
+    await fireEvent.press(button)
+    source.messages.push({ ...props.message, id: 'stopped', answerVersionOf: 'answer', status: 'cancelled' })
+    await fireEvent.press(button)
+    expect(start).toHaveBeenCalledTimes(2)
+    source.messages.push({ ...props.message, id: 'current', answerVersionOf: 'answer', status: 'error' })
+    await act(() => first.reject(failure))
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    await act(() => second.reject(failure))
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: action === 'regenerate' ? 'chat.regenerateFailed' : 'chat.retryFailed', tone: 'danger',
+    }))
+  } finally { first.resolve(); second.resolve(); await view.unmount() }
+})
+
 it.each(['current', 'retired', 'restored'] as const)('shows a latest-answer retry failure only in the original chat (%s)', async state => {
   const { props, controller } = fixture('latest retry')
   const pending = Promise.withResolvers<void>()
