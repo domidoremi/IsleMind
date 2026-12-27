@@ -117,7 +117,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       })
     },
     setEnabled(id: string, revision: number, enabled: boolean) {
-      return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now() })
+      return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now(), requireNextDueAt: true })
     },
     list: plans.list,
     observationRecovery: {

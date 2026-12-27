@@ -305,7 +305,9 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         checkOperation(options)
         const current = await read(transaction, id)
         throwIfAborted(options.signal)
-        if (!current || current.revision !== expectedRevision) throw new AgentTaskExecutionPlanConflictError()
+        if (!current || current.revision !== expectedRevision || (options.requireNextDueAt && current.nextDueAt === null)) {
+          throw new AgentTaskExecutionPlanConflictError()
+        }
         if (current.enabled === enabled) return current
         const { revision: _revision, nextDueAt, ...input } = current
         let cursor = nextDueAt

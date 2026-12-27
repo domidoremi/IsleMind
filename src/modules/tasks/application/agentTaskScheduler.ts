@@ -142,7 +142,7 @@ export interface AgentTaskSchedulerDependencies {
   readonly runs: AgentTaskSchedulerRunsPort
   readonly isActive: () => boolean
   readonly isForeground: () => boolean
-  /** Read-only refresh after a persisted result, before the next lookup or preparation.
+  /** Read-only refresh after a persisted claim batch or result, before the next lookup or preparation.
    * This is not a completed tick and must not request another scheduling pass. */
   readonly onReconciledBeforeDispatch?: () => void
   readonly batchSize?: number
@@ -389,8 +389,9 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
         if (stop) return { kind: stop, ...counts }
         const due = await dependencies.claims.claimDue(batchOptions())
         counts.claimed = due.length
-        // A recovered plan may already have its next occurrence in the new batch.
-        refreshPending = counts.reconciled > 0
+        // Claiming advances every plan cursor, even when there was nothing to
+        // reconcile. Publish the batch once before the first slow preparation.
+        refreshPending = due.length > 0
         stop = await processBatch(due, false)
         return { kind: blocked(signal) ?? stop ?? 'processed', ...counts }
       } finally {

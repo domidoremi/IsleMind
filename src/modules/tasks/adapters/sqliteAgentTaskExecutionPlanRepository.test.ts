@@ -468,6 +468,26 @@ test('disabled, replaced and re-enabled bindings cannot dispatch an older claime
   } finally { f.dispose() }
 })
 
+test('a list toggle can pause and resume a once plan only until the occurrence is claimed', async () => {
+  const f = fixture()
+  try {
+    const saved = await f.save()
+    const store = await f.store()
+    const toggle = { now: firstDueAt, requireNextDueAt: true } as const
+    const paused = await f.plans.setEnabled(saved.id, saved.revision, false, toggle)
+    expect(await store.claimDue({ now: firstDueAt, limit: 1 })).toEqual([])
+    const shown = await f.plans.setEnabled(saved.id, paused.revision, true, toggle)
+    const [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    await expect(f.plans.setEnabled(shown.id, shown.revision, false, toggle))
+      .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    expect(await f.plans.get(shown.id)).toEqual({ ...shown, nextDueAt: null })
+    expect(await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt + 1 }))
+      .toMatchObject({ state: 'dispatching', runId: claim.runId })
+    await expect(f.plans.setEnabled(shown.id, shown.revision, false, toggle))
+      .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+  } finally { f.dispose() }
+})
+
 test('a consumed once plan remains consumed after disable, re-enable and restart', async () => {
   const f = fixture()
   try {

@@ -460,12 +460,13 @@ describe('agent task scheduler foreground and late results', () => {
     expect(h.claims.claimDue).not.toHaveBeenCalled()
   })
 
-  it('does not report intermediate progress on a lost dispatch reservation', async () => {
+  it('reports the claimed batch once and no further progress on a lost dispatch reservation', async () => {
     const h = harness()
     h.claims.planned.push({ ...occurrence, id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' })
     h.claims.compareAndSet.mockResolvedValueOnce(undefined)
     expect(await h.scheduler.tick()).toMatchObject({ conflicts: 1, accepted: 1 })
-    expect(h.onReconciledBeforeDispatch).not.toHaveBeenCalled()
+    expect(h.onReconciledBeforeDispatch).toHaveBeenCalledTimes(1)
+    expect(h.onReconciledBeforeDispatch.mock.invocationCallOrder[0]).toBeLessThan(h.claims.compareAndSet.mock.invocationCallOrder[0])
   })
 
   it('releases the newly claimed batch if the recovery notification retires its foreground owner', async () => {

@@ -44,12 +44,14 @@ export interface AgentTaskExecutionPlansPort {
     expectedRevision: number | undefined,
     options: AgentTaskExecutionPlanWriteOptions,
   ): Promise<AgentTaskExecutionPlan>
-  /** Re-enabling preserves the cursor; a consumed once plan cannot run again. */
+  /** Re-enabling preserves the cursor; a consumed once plan cannot run again.
+   * A list toggle requires a pending occurrence because claims advance the
+   * cursor without changing the plan revision. */
   setEnabled(
     id: string,
     expectedRevision: number,
     enabled: boolean,
-    options: AgentTaskExecutionPlanWriteOptions,
+    options: AgentTaskExecutionPlanWriteOptions & { readonly requireNextDueAt?: true },
   ): Promise<AgentTaskExecutionPlan>
 }
 

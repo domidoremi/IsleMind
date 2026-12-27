@@ -5,7 +5,7 @@ import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
 import { createPortableDataResetRuntime, PortableUsagePreservationError } from '@/modules/data-management'
-import { createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
+import { AgentTaskExecutionPlanConflictError, createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
@@ -510,7 +510,8 @@ test('a missed foreground observation notifies the mounted page and cannot be re
     expect(f.timers).toHaveLength(0)
     await f.runtime.setForeground(true)
     await flush()
-    expect(changes).toEqual([true, false])
+    // The new claim and the completed tick both reflect foreground recovery.
+    expect(changes).toEqual([true, false, false])
     expect(f.start).toHaveBeenCalledTimes(1)
     unsubscribe()
   } finally { await f.close() }
@@ -997,6 +998,49 @@ test.each([
   } finally { await f.close() }
 })
 
+test('publishes every advanced cursor while the first newly claimed task is still preparing', async () => {
+  const f = fixture(), preparing = deferred(), release = deferred()
+  const launch = f.start.getMockImplementation()!
+  let starting: Promise<void> | undefined
+  try {
+    const repeats = ['once', 'daily', 'weekly'] as const
+    for (const [index, repeat] of repeats.entries()) {
+      await f.runtime.plans.save({ ...plan, id: 'plan-' + index, repeat }, undefined, { now: f.time.now })
+    }
+    const [shown] = await f.runtime.list({ conversationId: plan.conversationId })
+    expect(shown).toMatchObject({ repeat: 'once', nextDueAt: firstDueAt })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (...args) => {
+      preparing.resolve()
+      await release.promise
+      return launch(...args)
+    })
+    const pages: (number | null)[][] = []
+    const unsubscribe = f.runtime.subscribe(async () => {
+      const rows = await f.runtime.list({ conversationId: plan.conversationId })
+      pages.push(rows.map(row => row.nextDueAt))
+    })
+    starting = f.runtime.start(true)
+    await preparing.promise
+    await flush()
+    expect(await f.rows()).toMatchObject(repeats.map(() => ({ state: 'claimed' })))
+    expect(pages).toEqual([[null, firstDueAt + 86_400_000, firstDueAt + 7 * 86_400_000]])
+    expect(f.runtime.getSettledForegroundPhase()).toBeUndefined()
+    await expect(f.runtime.setEnabled(shown.id, shown.revision, false))
+      .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    unsubscribe()
+    release.resolve()
+    await starting
+    expect(f.start).toHaveBeenCalledTimes(3)
+    expect(await f.rows()).toMatchObject(repeats.map(() => ({ state: 'accepted' })))
+    expect(f.get).not.toHaveBeenCalled()
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+    try { await starting } finally { await f.close() }
+  }
+})
+
 test.each(['failed', 'accepted'] as const)('publishes the first %s occurrence while the same batch is still preparing the second', async state => {
   const f = fixture(), preparing = deferred(), release = deferred()
   const launch = f.start.getMockImplementation()!
@@ -1024,7 +1068,9 @@ test.each(['failed', 'accepted'] as const)('publishes the first %s occurrence wh
       { claim: { state }, reason: state === 'failed' ? 'preparation-failed' : null },
       { claim: { state: 'claimed' }, observationPending: true },
     ])
-    expect(pages).toEqual([current])
+    expect(pages).toHaveLength(2)
+    expect(pages[0].map(row => row.claim.state)).toEqual(['claimed', 'claimed'])
+    expect(pages[1]).toEqual(current)
     expect(f.runtime.getSettledForegroundPhase()).toBeUndefined()
     release.resolve()
     await starting
@@ -1109,8 +1155,8 @@ test('feedback observer failure cannot fail durable admission or create a retry 
     await expect(f.runtime.start(true)).resolves.toBeUndefined()
     await flush()
     expect((await f.rows())[0].state).toBe('accepted')
-    expect(f.onError).toHaveBeenCalledTimes(1)
-    expect(f.onError).toHaveBeenCalledWith(error)
+    // One failure for the new claim, another for the completed tick.
+    expect(f.onError.mock.calls).toEqual([[error], [error]])
     expect(f.start).toHaveBeenCalledTimes(1)
     unsubscribe()
   } finally { await f.close() }
