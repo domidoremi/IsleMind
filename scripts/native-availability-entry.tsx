@@ -517,7 +517,7 @@ async function collectStreamUi(input: Input, historyMode = false) {
     const start = await observe<Input>(native.startUsageSampling(commandId))
     checkSamplingStart(start, commandId, 'stream', startup?.uptimeMs ?? processStartUptimeMs, startup?.pid)
     const memoryBefore = memory()
-    const { streamEvents, ...work } = await observe(fixture.play(render))
+    const { streamEvents, ...work } = await observe(fixture.play(render, fail))
     list?.inspect()
     const { memorySamples, ...presented } = await observe<Input>(native.usagePresented(commandId))
     const memoryAfter = memory()

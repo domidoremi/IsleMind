@@ -452,6 +452,16 @@ for (const phase of ['presentation', 'final inspection']) {
   })
 }
 
+test('wrong history text during the final fixture read invalidates the presented sample', async t => {
+  const h = await historyHost(t)
+  await h.begin(/Unexpected streaming text layout/)
+  await h.commit()
+  await h.play()
+  h.repository.load = () => { h.layout('wrong'); return h.snapshot }
+  await h.finish()
+  h.restored()
+})
+
 test('background during a pending preflight aborts the read and never mounts an overlay', async t => {
   const h = await historyHost(t)
   let signal, reply
@@ -483,6 +493,7 @@ test('a drained 1000-event buffer is not a presentation until the full text layo
   h.layout(h.texts.at(-1))
   await flush()
   assert.equal(h.stops.length, 0)
+  h.layout(h.texts.at(-1)) // A repeated final layout while awaiting presentation is valid.
   h.frames.shift()()
   const reply = await result
   assert.equal(reply.intermediateLayouts, 2)
@@ -490,6 +501,20 @@ test('a drained 1000-event buffer is not a presentation until the full text layo
   assert.equal(reply.androidObservation.workload.streamEvents, 1000)
   assert.deepEqual(Object.keys(reply.androidObservation.workload), ['streamEvents'])
   assert.equal(reply.nativeQualified, false)
+  h.clean()
+})
+
+test('wrong text after the full layout invalidates a pending native presentation', async () => {
+  const h = host(), rejected = assert.rejects(h.start(), /Unexpected streaming text layout/)
+  await h.mount()
+  h.layout(h.texts[0])
+  h.drain()
+  h.layout(h.texts.at(-1))
+  await flush()
+  assert.equal(h.frames.length, 1)
+  h.layout('wrong')
+  h.frames.shift()()
+  await rejected
   h.clean()
 })
 

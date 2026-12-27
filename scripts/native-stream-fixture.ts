@@ -49,9 +49,11 @@ export function createStreamFixture(inspectVisibleIndex?: () => number | undefin
     complete()
   }
 
-  async function play(render: (text: string) => void) {
+  async function play(render: (text: string) => void, invalidateSample: StreamSurface['fail']) {
     await new Promise<void>((resolve, reject) => {
-      complete = resolve
+      // Presentation and the retained-fixture check outlive this promise.
+      // A bad layout must still invalidate the command until disposal.
+      complete = () => { fail = invalidateSample; resolve() }
       fail = reject
       function appendBatch() {
         try {
