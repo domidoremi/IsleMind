@@ -562,21 +562,23 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       const canSplit = options.selection?.mode !== 'selective' || (options.selection.categories?.length ?? 0) > 1
       if (!options.tavern && canSplit) messages.push(t('settings.exportFewerCategories'))
     }
-    const uri = result.publicUri ?? result.uri
-    const browserDownload = uri.startsWith('blob:')
-    messages.push(browserDownload
-      ? t('settings.exportBrowserReadyMessage')
-      : result.sharingFailed
+    // Closing the native share sheet also resolves successfully, without a saved copy.
+    const shareOnly = !result.publicUri && !result.uri.startsWith('blob:')
+    if (result.publicUri) {
+      messages.push(result.sharingFailed
         ? t('settings.exportDownloadsWithoutSharing')
-        : t('settings.exportDoneMessage', { uri }))
+        : t('settings.exportDoneMessage', { uri: result.publicUri }))
+    } else {
+      messages.push(t(shareOnly ? 'settings.exportShareReadyMessage' : 'settings.exportBrowserReadyMessage'))
+    }
     const tavernAudit = summarizeTavernExportAudit(result)
     if (tavernAudit.hidden || tavernAudit.privatePending || tavernAudit.pending) {
       messages.push(t('settings.exportTavernAuditNotice', tavernAudit))
     }
     dialog.notice({
-      title: t(result.importLimitExceeded ? 'settings.exportArchiveOnly' : browserDownload ? 'settings.exportReady' : 'settings.exportDone'),
+      title: t(result.importLimitExceeded ? 'settings.exportArchiveOnly' : result.publicUri ? 'settings.exportDone' : 'settings.exportReady'),
       message: messages.join('\n\n'),
-      tone: result.importLimitExceeded || result.sharingFailed ? 'amber' : 'mint',
+      tone: result.importLimitExceeded || result.sharingFailed || shareOnly ? 'amber' : 'mint',
     })
   }
 

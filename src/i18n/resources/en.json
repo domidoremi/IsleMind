@@ -3103,6 +3103,7 @@
     "exportUnreadableUsage": "Some usage records or manual prices could not be read. Under Backup categories, deselect Usage and choose Export selected to back up other data.",
     "exportDoneMessage": "JSON export is ready:\n{{uri}}",
     "exportDownloadsWithoutSharing": "Backup saved to Downloads. The share sheet did not open.",
+    "exportShareReadyMessage": "Check that the receiving app saved your backup. If you canceled sharing, export it again.",
     "exportArchiveOnly": "Archive only: cannot restore this file",
     "backupOverImportLimit": "This file exceeds the {{limit}} import limit and cannot be restored directly. Keep the original data until you have verified a backup you can restore.",
     "exportFewerCategories": "Try exporting fewer categories at a time and check each file separately.",

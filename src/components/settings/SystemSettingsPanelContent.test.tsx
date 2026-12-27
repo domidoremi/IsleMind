@@ -1385,8 +1385,30 @@ it('reports a browser backup as generated without presenting an expiring blob UR
   expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeEnabled()
 })
 
+it('asks to verify a shared backup and reports completion only after a retry saves to Downloads', async () => {
+  const uri = 'file:///app-private/backup.json'
+  mockExportData.mockResolvedValueOnce({ uri })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  const exportButton = screen.getByRole('button', { name: 'settings.exportJson' })
+  await fireEvent.press(exportButton)
+  expect(mockDialog.notice).toHaveBeenCalledWith({
+    title: 'settings.exportReady', message: 'settings.exportShareReadyMessage', tone: 'amber',
+  })
+  expect(exportButton).toBeEnabled()
+  expect(mockExportData).toHaveBeenCalledTimes(1)
+
+  mockExportData.mockResolvedValueOnce({ uri, publicUri: 'content://media/downloads/42' })
+  await fireEvent.press(exportButton)
+  expect(mockExportData).toHaveBeenCalledTimes(2)
+  expect(mockDialog.notice).toHaveBeenLastCalledWith({
+    title: 'settings.exportDone', message: 'settings.exportDoneMessage', tone: 'mint',
+  })
+  expect(exportButton).toBeEnabled()
+})
+
 it.each([
   [{ uri: 'blob:http://localhost/oversized' }, 'settings.exportBrowserReadyMessage'],
+  [{ uri: 'file:///app-private/backup.json' }, 'settings.exportShareReadyMessage'],
   [{ uri: 'file:///app/backups.json', publicUri: 'content://media/downloads/42', sharingFailed: true }, 'settings.exportDownloadsWithoutSharing'],
 ] as const)('warns before reporting delivery and privacy details for an oversized backup: %j', async (file, message) => {
   mockExportData.mockResolvedValueOnce({ ...file, importLimitExceeded: true,
@@ -1773,7 +1795,7 @@ it('does not export private workspace contents after a late confirmation', async
 })
 
 describe('private export confirmation focus lifetime', () => {
-  const exported = { uri: 'file:///synthetic-private-backup.json' }
+  const exported = { uri: 'file:///synthetic-private-backup.json', publicUri: 'content://media/downloads/43' }
 
   beforeEach(() => { mockExportData.mockReset().mockResolvedValue(exported) })
   afterEach(() => { mockExportData.mockReset() })
