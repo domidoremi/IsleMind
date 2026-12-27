@@ -35,6 +35,13 @@ function canOpen(row: AgentTaskScheduleOccurrenceSnapshot) {
   return row.reason === null && OPENABLE_STATES.has(row.claim.state)
 }
 
+function latestForPlan(plan: AgentTaskExecutionPlan, row?: AgentTaskScheduleLatestOccurrence) {
+  if (!row || row.occurrence.planRevision === plan.revision) return row
+  // Edits reset the cursor to the first deadline. Only a pause or re-enable
+  // can preserve an advanced cursor across revisions without a newer claim.
+  if (row.occurrence.planRevision < plan.revision && plan.nextDueAt !== plan.firstDueAt) return row
+}
+
 /** A disposable view of saved intent and persisted observations, never an executor. */
 export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled = false }: {
   port: AgentTaskSchedulePort
@@ -191,7 +198,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
     {read.changeFailed ? <Text accessibilityRole="alert" style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.changeFailed')}</Text> : null}
     {read.loaded && !read.plans.length && !read.loadFailed ? <Text style={caption}>{t('agentSchedules.empty')}</Text> : null}
     {read.plans.map(plan => {
-      const latest = read.latest.get(plan.id)
+      const latest = latestForPlan(plan, read.latest.get(plan.id))
       const consumedOnce = plan.repeat === 'once' && plan.nextDueAt === null
       const previous = latest?.previousResult
       const history = previous && [t('agentTasks.history'), date(previous.occurrence.dueAt, plan.timeZone),

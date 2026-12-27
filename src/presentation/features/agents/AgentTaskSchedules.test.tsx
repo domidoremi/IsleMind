@@ -102,6 +102,34 @@ it('reads a bounded page and its latest persisted observation without creating o
   expect(fx.unsubscribe).toHaveBeenCalledTimes(1)
 })
 
+it.each([
+  { planRevision: 2, observedRevision: 1 },
+  { planRevision: 1, observedRevision: 2 },
+])('hides an unrelated execution before the first claim ($planRevision / $observedRevision)', async ({ planRevision, observedRevision }) => {
+  const firstDueAt = DUE + 60_000
+  const changed = plan({ text: 'New request', revision: planRevision, firstDueAt, nextDueAt: firstDueAt })
+  const other = snapshot(plan({ revision: observedRevision }), { state: 'succeeded' })
+  const fx = fixture([changed], [other])
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  await view.findByText('New request')
+  expect(view.queryByText('agentTasks.status.succeeded')).toBeNull()
+  expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
+  expect(view.getByText('agentSchedules.noOccurrence')).toBeTruthy()
+})
+
+it('keeps the admitted run accessible after pausing and re-enabling an advanced schedule', async () => {
+  const running = plan({ nextDueAt: DUE + 86_400_000 })
+  const fx = fixture([running], [snapshot(running, { state: 'running' })]), open = jest.fn()
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  await view.findByText('agentTasks.status.running')
+  for (const state of ['disabled', 'enabled']) {
+    await fireEvent.press(view.getByTestId('agent-task-schedule-toggle-plan-a'))
+    await view.findByText('agentSchedules.' + state)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
+  }
+  expect(open.mock.calls).toEqual([['run-plan-a'], ['run-plan-a']])
+})
+
 it('does not query observations for an empty page or disguise a failed first read as empty', async () => {
   const fx = fixture([], [])
   fx.mocks.list.mockRejectedValueOnce(new Error('Read unavailable'))
