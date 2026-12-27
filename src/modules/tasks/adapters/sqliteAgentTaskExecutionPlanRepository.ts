@@ -218,10 +218,11 @@ export function createSqliteAgentTaskExecutionPlanRepository(
     },
     async restoreSkippedDates(transaction, occurrence, options) {
       const current = await admittedPlan(transaction, occurrence, options)
-      if (!current) return
+      if (!current) return false
       const corrected = correctedCursor(current, occurrence.dueAt, options.now)
       if (corrected !== current.nextDueAt
         && !await updateCursor(transaction, current, corrected, options)) throw new AgentTaskExecutionPlanConflictError()
+      return true
     },
     async isAdmitted(transaction, occurrence, options) {
       return !!await admittedPlan(transaction, occurrence, options)

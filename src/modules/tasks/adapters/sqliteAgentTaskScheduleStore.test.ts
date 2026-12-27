@@ -76,6 +76,9 @@ function fixture() {
     `, [plan.planId, plan.planRevision, plan.dueAt])
     return updated.changes === 1
   }
+  const isAdmitted = async (transaction: SqliteExecutor, plan: { planId: string; planRevision: number }) =>
+    !!await transaction.getFirst('SELECT id FROM schedule_test_plans WHERE id = ? AND revision = ? AND enabled = 1',
+      [plan.planId, plan.planRevision])
   const plans = {
     nextDueAt: jest.fn(async (transaction: SqliteExecutor, _input: AgentTaskSchedulerOperationOptions) => {
       const row = await transaction.getFirst<{ nextDueAt: number | null }>(`
@@ -99,10 +102,9 @@ function fixture() {
       return rows
     }),
     advance: jest.fn(advance),
-    restoreSkippedDates: jest.fn(async () => {}), // This fixture advances a fixed interval without skipping dates.
-    isAdmitted: jest.fn(async (transaction: SqliteExecutor, plan: { planId: string; planRevision: number }) =>
-      !!await transaction.getFirst('SELECT id FROM schedule_test_plans WHERE id = ? AND revision = ? AND enabled = 1',
-        [plan.planId, plan.planRevision])),
+    // The fixture's fixed interval never skips dates; only admission needs checking.
+    restoreSkippedDates: jest.fn(isAdmitted),
+    isAdmitted: jest.fn(isAdmitted),
   } satisfies SqliteAgentTaskSchedulePlansPort
   let sequence = 0
   const store = (ownerId = 'dispatcher-a', leaseMs = 100, clock?: { now(): number }) => createSqliteAgentTaskScheduleStore(
@@ -294,7 +296,7 @@ test('interrupting cursor correction rolls back the lease cap and allows retry',
     await f.seed('daily', 1_000, 86_400_000)
     const [original] = await f.store().claimDue({ now: 86_401_000, limit: 1 })
     const peer = f.store('peer')
-    f.plans.restoreSkippedDates.mockImplementationOnce(async () => { controller.abort() })
+    f.plans.restoreSkippedDates.mockImplementationOnce(async () => { controller.abort(); return true })
     await expect(peer.claimUnsettled({ now: 1_000, limit: 1, signal: controller.signal })).rejects.toThrow()
     f.reopen()
     expect(await f.rows()).toMatchObject([{ leaseExpiresAt: 86_401_100 }])

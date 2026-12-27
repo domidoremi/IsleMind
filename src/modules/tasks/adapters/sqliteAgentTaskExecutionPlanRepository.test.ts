@@ -316,6 +316,47 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat => [false, true].map(rec
   },
 )
 
+test('future reservations share one plan read per binding without crowding the recovery batch after clock correction', async () => {
+  const f = fixture(), day = 86_400_000, fast = firstDueAt + 8 * day, now = firstDueAt - 30_000
+  try {
+    for (let index = 0; index < 10; index++) {
+      await f.save({ ...input, id: `future-${index}`, repeat: (['once', 'daily', 'weekly'] as const)[index % 3] })
+    }
+    await f.save({ ...input, id: 'started' })
+    const store = await f.store(), claims = await store.claimDue({ now: fast, limit: 11 })
+    expect(claims).toHaveLength(11)
+    for (const claim of claims) {
+      await store.compareAndSet(claim, { state: claim.planId === 'started' ? 'accepted' : 'claimed' }, { now: fast })
+    }
+    await f.plans.setEnabled('future-9', 1, false, { now })
+    await f.save({ ...input, id: 'independent', firstDueAt: now })
+    f.reopen()
+    const peer = await f.store('peer'), recoveryClaimIds = await peer.readRecoveryClaimIds({ now })
+    const launch = jest.fn(async ({ runId }: { runId: string }) => ({ runId }))
+    const scheduler = createAgentTaskScheduler({ clock: { now: () => now }, claims: peer,
+      runs: { read: async runId => ({ runId, status: 'succeeded' }), launch }, isActive: () => true, isForeground: () => true })
+    let futureReads = 0
+    f.failRead((sql, values) => {
+      if (sql.includes('FROM agent_task_execution_plans') && String(values[0]).startsWith('future-')) futureReads++
+      return undefined
+    })
+    expect(await scheduler.tick()).toMatchObject({ reconciled: 1, claimed: 1, dispatched: 1, accepted: 1 })
+    f.failRead()
+    const rows = await f.claims()
+    expect(rows.filter(row => row.state === 'claimed')).toHaveLength(9)
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ planId: 'started', state: 'succeeded' }),
+      expect.objectContaining({ planId: 'future-9', state: 'cancelled' }),
+      expect.objectContaining({ planId: 'independent', state: 'accepted', runId: launch.mock.calls[0][0].runId }),
+    ]))
+    expect(launch).toHaveBeenCalledTimes(1)
+    expect((await f.plans.get('future-1'))?.nextDueAt).toBe(firstDueAt + day)
+    expect((await f.plans.get('future-2'))?.nextDueAt).toBe(firstDueAt + 7 * day)
+    expect(await peer.readNextWakeAt({ now, recoveryClaimIds })).toBe(firstDueAt)
+    expect(futureReads).toBeLessThanOrEqual(10)
+  } finally { f.dispose() }
+})
+
 test('pausing after clock correction cannot rewind a date skipped by an uncertain dispatch', async () => {
   const f = fixture(), day = 86_400_000, now = firstDueAt + day
   try {

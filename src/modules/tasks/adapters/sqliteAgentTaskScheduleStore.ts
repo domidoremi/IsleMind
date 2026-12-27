@@ -26,8 +26,9 @@ export interface SqliteAgentTaskSchedulePlansPort {
    * False means no change. Failure rolls back both advancement and the claim. */
   advance(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
   /** Only before launch. Correct skipped future dates for the same plan revision
-   * without replaying the claimed occurrence or postponing another due date. */
-  restoreSkippedDates(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<void>
+   * without replaying the claimed occurrence or postponing another due date.
+   * Return whether the binding is still admitted, even if no correction was needed. */
+  restoreSkippedDates(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
   isAdmitted(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
 }
 
@@ -341,8 +342,12 @@ export function createSqliteAgentTaskScheduleStore(
           // Only claimed is known not to have crossed the dispatch barrier.
           // Retire revoked work after its lease ends, in the same transaction
           // as admission observation. Unknown external effects are not cancelled.
-          if (row.state === 'claimed' && (await plans.isAdmitted(transaction, occurrence(row), input)) === false) {
-            throwIfAborted(input.signal)
+          const future = row.state === 'claimed' && row.dueAt > input.now
+          const admitted = row.state !== 'claimed' || (future
+            ? await plans.restoreSkippedDates(transaction, occurrence(row), input)
+            : await plans.isAdmitted(transaction, occurrence(row), input))
+          throwIfAborted(input.signal)
+          if (admitted === false) {
             const retired = parseRow({ ...row, revision: row.revision + 1, state: 'cancelled',
               leaseOwner: null, leaseExpiresAt: null, reason: 'plan-unavailable' })
             await transaction.run(`UPDATE agent_task_schedule_claims
@@ -352,11 +357,7 @@ export function createSqliteAgentTaskScheduleStore(
             throwIfAborted(input.signal)
             continue
           }
-          if (row.state === 'claimed' && row.dueAt > input.now) {
-            // The owner may have released this claim before the clock changed.
-            // Fix the following date now, without consuming the reserved one.
-            await plans.restoreSkippedDates(transaction, occurrence(row), input)
-            throwIfAborted(input.signal)
+          if (future) {
             if (row.leaseExpiresAt !== null) {
               await transaction.run(`UPDATE agent_task_schedule_claims
                 SET revision = revision + 1, leaseOwner = NULL, leaseExpiresAt = NULL
