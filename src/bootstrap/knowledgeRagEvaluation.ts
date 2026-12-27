@@ -49,9 +49,11 @@ export async function runRagGoldEvaluation(
   return run
 }
 
-export async function loadRagDebugSnapshot(): Promise<RagDebugSnapshot> {
+export async function loadRagDebugSnapshot(
+  { includeEvaluations = true }: { includeEvaluations?: boolean } = {},
+): Promise<RagDebugSnapshot> {
   const [evaluations, indexingJobs] = await Promise.all([
-    ragEvaluationRepository.list(8).then((items) => [...items]),
+    includeEvaluations ? ragEvaluationRepository.list(8).then((items) => [...items]) : [],
     knowledgeAgenticIndex.listJobs(24).then((jobs) => [...jobs]),
   ])
   return { evaluations, indexingJobs }

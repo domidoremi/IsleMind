@@ -655,7 +655,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
           section === 'knowledge' ? null : listMemories(['pending', 'active', 'disabled']),
           section === 'memory' ? [] : listKnowledgeDocuments(),
           showContext ? loadRagEmbeddingJobSummary(50) : null,
-          section === 'memory' ? null : loadRagDebugSnapshot(),
+          section === 'memory' ? null : loadRagDebugSnapshot({ includeEvaluations: showContext }),
           review ? knowledgeRepository.readLocalSource({ type: 'knowledge', documentId: review.identity.id }, { signal }) : undefined,
         ])
         if (signal.aborted || request !== catalogRead.current) return 'retired'

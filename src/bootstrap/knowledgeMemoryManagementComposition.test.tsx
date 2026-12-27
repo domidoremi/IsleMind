@@ -1656,6 +1656,33 @@ it('preserves the new owner’s actual indexes on a late canonical knowledge del
   expect(await persistedMemory(saved.pending.id)).toEqual(saved.pending)
 })
 
+it('keeps knowledge deletion verifiable when the separate RAG evaluation history is unavailable', async () => {
+  const saved = await seed()
+  const retained = 'Retained research'
+  const imported = await importKnowledgePlainText(retained, 'Keep this independent local source.',
+    undefined, { signal: new AbortController().signal, settings: useSettingsStore.getState().settings })
+  expect(imported.ok).toBe(true)
+  const screen = await managementScreen('knowledge')
+  await ready(screen, saved.document.title)
+  await deleteDialog(screen, saved.document.title)
+  const jobReads = () => writes('FROM indexing_jobs').filter(event => event.sql.startsWith('SELECT')).length
+  const before = jobReads()
+  expect(before).toBeGreaterThan(0)
+  expect(writes('FROM rag_evaluation_logs')).toHaveLength(0)
+  host.hooks.beforeSql = async source => {
+    if (source.includes('FROM rag_evaluation_logs')) throw new Error('Evaluation history unavailable')
+  }
+  await confirmDelete(screen)
+  await waitFor(() => expect(writes('DELETE FROM knowledge_documents')).toHaveLength(1))
+  expect((await freshRepository().listDocuments()).map(item => item.title)).toEqual([retained])
+  await waitFor(() => expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeEnabled())
+  expect(screen.queryByText('settingsSubsystem.operationReadbackFailed')).toBeNull()
+  await ready(screen, retained)
+  expect(screen.queryByText(saved.document.title)).toBeNull()
+  expect(jobReads()).toBeGreaterThan(before)
+  await expect(loadRagDebugSnapshot()).rejects.toThrow('Evaluation history unavailable')
+})
+
 it('distinguishes an actual canonical knowledge deletion from failed catalog readback and retries no destructive operation', async () => {
   const saved = await seed()
   const screen = await managementScreen('knowledge')
