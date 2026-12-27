@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.420.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.421.md)
 
 ### What’s new in the source
 
+- Before accepting an AI document revision, you can expand each source in the order it was sent to check the original text and update time.
+- If you rename a scene without saving it, the deletion prompt shows the saved name and warns that unsaved changes will be lost. Cancel to keep the draft.
+- An earlier Save or Delete action can no longer overwrite your latest scene edits. Requesting a new scene capture also invalidates any pending deletion confirmation.
 - If you cancel a knowledge file import after the file is saved and indexed, you’ll see that there’s no need to import it again, even when a filter hides it. If verification fails, Retry checks the saved data without repeating the import.
 - After an interrupted import, the index is no longer reported as ready when the document list and the saved document disagree.
-- If clearing data fails and schedules pause, the list warns that run results may be out of date. Refreshing the list no longer dismisses this warning.
-- Branches and new chats started from a scene no longer pick up text or documents from the new chat screen. Edits made during the first send stay with the right conversation once it is saved.
-- If the first message in a branch or scene chat could not be saved, choose Edit in history to recover the draft. It stays in this session only and is never resent automatically.
 
 ## Documentation
 

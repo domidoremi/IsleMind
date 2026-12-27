@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.420",
-  "sourceAndroidVersionCode": 545,
-  "includedThroughCommit": "d8fe69d067a515f232ef78494cc0b21940c1bfbc",
+  "sourceVersion": "1.1.421",
+  "sourceAndroidVersionCode": 546,
+  "includedThroughCommit": "d3d2707835370c9eb243c623fa999667a3b282be",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.419",
-    "previousVersionCommit": "921604d47f1dae87794645018c14c7a3f3b4c3db",
-    "previousIncludedThroughCommit": "325af389b72b656ff48838860b8fa4a0f4353e84",
+    "previousVersion": "1.1.420",
+    "previousVersionCommit": "ebb00b29976448791db39ea66f6c92adf97af713",
+    "previousIncludedThroughCommit": "d8fe69d067a515f232ef78494cc0b21940c1bfbc",
     "verifiedLatestPushes": [
-      "f9d61e63bb4e930c45dbd06465507f73e9736a5d",
-      "05474b21edaad033ff8453a88eb1b94500a10157",
-      "d8fe69d067a515f232ef78494cc0b21940c1bfbc"
+      "11eca59fd985476ad53ea5d24008a0c9ed8c3705",
+      "e952da9b0b169a232ac7d3b922d98b775e5e6e66",
+      "d3d2707835370c9eb243c623fa999667a3b282be"
     ],
-    "checkpointReason": "取消已保存的文件导入后，筛选会掩盖写入结果并诱导重复导入，单独发版。已复现并回归临时副本清理时取消、回读失败后仅重试核对、列表与正文索引状态不一致，离线 SQLite 核对单次写入和筛选保留；导入运行时、管理页、类型、架构和布局检查通过。并入定时任务清除失败后的结果过期提示及启动和串流观测的一致性核对，相关离线回归通过。真机、原生选择器及在线模型还没验证。"
+    "checkpointReason": "场景草稿改名后，删除确认可能显示另一方案的名称，影响用户判断，单独发版。已复现并回归同名和空名、输入与旧操作同批到达、切换提取请求时迟到的删除确认；场景 9 套 195 项通过。同步核对主线文档修订来源快照及定时补跑准备检查，文档和生命周期 2 套 297 项、启动检查、类型、架构及布局门禁通过。真机、原生键盘及在线模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
