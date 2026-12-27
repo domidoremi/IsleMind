@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.426.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.427.md)
 
 ### What’s new in the source
 
-- Before applying a workflow in chat, review the target conversation, tools and permission limits. Its opening message no longer replaces your draft.
-- If scheduling fails to load at startup, refresh the tasks page while the app is in the foreground to try again.
-- If a batch includes multiple memories for the same fact, you’ll see the conflict and can choose one individually. All memories in the batch stay pending.
-- When you check an answer’s sources, passage numbers or list positions help you tell citations with the same title apart.
-- Claiming or recovering a batch of scheduled tasks now looks up the scheduling sequence just once per batch.
+- Schedule checks now read completed one-time plans in smaller batches to limit how much text is loaded at once.
+- Recurring schedules show when they are paused pending verification. Refresh the list to recheck unconfirmed results without running tasks again.
+- Quoting a message or continuing work waits for an empty draft, keeping existing text and attachments separate. Only the editor that inserts the text confirms it. A previous chat can no longer clear the queued text.
+- When sending a saved document or choosing how to send during a reply, the composer waits for voice input to finish or be cancelled so you don’t lose the transcript when switching chats.
+- When you first save a document or save a copy after a conflict, the editor keeps your unsent revision instructions. You still choose the model and sources again.
 
 ## Documentation
 

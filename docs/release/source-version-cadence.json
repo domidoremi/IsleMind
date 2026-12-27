@@ -17,21 +17,25 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.426",
-  "sourceAndroidVersionCode": 551,
-  "includedThroughCommit": "82343d24d3ec960620ad51cf961760cec7dbcc5b",
+  "sourceVersion": "1.1.427",
+  "sourceAndroidVersionCode": 552,
+  "includedThroughCommit": "2b65d5b72cf20b8bc0e55d2f4ec36e452aeccbad",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.425",
-    "previousVersionCommit": "2e60c6f4ed5d999d1d837f1196234a3f89250e07",
-    "previousIncludedThroughCommit": "c4828709b90701664c68671fa5da350cb5279ea4",
+    "previousVersion": "1.1.426",
+    "previousVersionCommit": "53f676f540cedb340d1761c60f0963fd18969235",
+    "previousIncludedThroughCommit": "82343d24d3ec960620ad51cf961760cec7dbcc5b",
     "verifiedLatestPushes": [
-      "2d9215949396979261fa8a1626e453f82c3e36ad",
-      "51a4d63cedd4c585924c12479053760ade65a0a1",
-      "dbe1846bcb01136d99ab09cd93e749a2b69b64c3",
-      "82343d24d3ec960620ad51cf961760cec7dbcc5b"
+      "f43b95d54ff782a80de7c5d21acad66b9aa9a4df",
+      "c9e2eec83fda74248d9740651698c6b8172009f4",
+      "fd59f4bb740f729d2e6ad15ee7944dc83ad783ce",
+      "7d0582eb1917f309bdb72c218869ac8e6ab82c81",
+      "09ad563d8b62a32d2f66ffa9a0bcd0b78e1f83ae",
+      "51a730aeb63012660910802677a4610680763e95",
+      "67ca9923d9f61f667619301f101b9fb303a9e14b",
+      "2b65d5b72cf20b8bc0e55d2f4ec36e452aeccbad"
     ],
-    "checkpointReason": "批量确认同一作用域下的同一事实时，原本可能由写入先后决定生效内容。现按实际选择提前检查，发现冲突先提示选一条，不写入同批其他记忆；独立写入仍保留各自的失败处理。已在 SQLite 和界面复现并回归，记忆、设置及调度等 7 套 618 项，记忆导入 2 项，工作流应用、草稿保留与周期任务重启结算等 2 套 147 项通过。类型、布局和架构门禁通过。真机、实际系统唤醒和外部工具执行还没验证。"
+    "checkpointReason": "保留草稿发送等候语音转写或取消，文档初次保存和另存副本延续未发出的修订指令，已离开的编辑器不再消费排队的引用。已复现离页重开、同帧操作、文档身份切换和旧回调丢稿。聊天6套478项、文档7套287项、SQLite计划与调度183项、前台调度3套179项、引用排队5套500项、集成修复后直接消费者3套344项及原生证据合成夹具128项通过，类型、布局、兼容和架构门禁通过。真机、实际模型和系统唤醒还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
