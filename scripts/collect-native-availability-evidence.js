@@ -7,7 +7,7 @@ const crypto = require('node:crypto')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
-  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule, assertQualificationScheduleStarts,
   collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
   assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
@@ -473,6 +473,7 @@ async function lifecycleQualification() {
       return value
     }
     const before = await inspect('before-background', startup)
+    if (!profile.internet) assertQualificationScheduleStarts(before, [created.plan])
     assertQualificationLifecycleBaseline({ runIds, started, cancelled, text: seed.conversation.messages[0].content }, before.runs)
     const pendingReturn = profile.internet ? undefined : record('schedule-before-background', await command('lifecycle-schedule-before-background'))
     const beforePid = String(startup.pid)
@@ -490,7 +491,10 @@ async function lifecycleQualification() {
     assert.equal(shell(`pidof ${pkg}`), beforePid, 'Foreground/background test unexpectedly recreated the process')
     const active = await waitForAppState(hidden, 'active')
     const foreground = await inspect('foreground-read', startup)
-    if (pendingReturn) assertQualificationBackgroundSchedule(startup, pendingReturn, hidden, foreground)
+    if (pendingReturn) {
+      assertQualificationBackgroundSchedule(startup, pendingReturn, hidden, foreground)
+      assertQualificationScheduleStarts(foreground, [created.plan, pendingReturn.plan])
+    }
     assert.deepEqual(foreground.lifecycle, active, 'AppState changed again before the foreground read')
     assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
     const armed = profile.internet ? undefined : record('schedule-before-stop', await command('lifecycle-schedule-before-stop'))

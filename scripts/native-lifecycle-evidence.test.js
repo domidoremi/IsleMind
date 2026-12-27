@@ -9,7 +9,7 @@ const { createSqliteDocumentRepository } = require('../src/modules/documents')
 const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
 const { createProviderCompactStateRepository } = require('../src/modules/providers/providerCompactStateRepository')
 const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
-  assertQualificationLifecycleSchedule, waitForStoppedSchedule, assertQualificationRestartSchedule,
+  assertQualificationLifecycleSchedule, assertQualificationScheduleStarts, waitForStoppedSchedule, assertQualificationRestartSchedule,
   assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
   assertQualificationLifecycleRead,
   waitForBackgroundSchedule, assertQualificationBackgroundSchedule } = require('./native-availability-qualification')
@@ -190,12 +190,15 @@ test('a failed terminal write is not a cancellation acknowledgement, even when r
 })
 
 describe('isolated once schedule across lifecycle reads', () => {
+  const runtime = require('../src/bootstrap/agentTaskRuntime')
   const scheduleLaunchId = randomUUID()
   const previousState = AppState.currentState
   const start = jest.fn(async () => { throw new Error('Synthetic missing Agent') })
   const onError = jest.fn()
   let owner, created, receipt, time = Date.now()
   async function mount(autoAdvance = true, scheduleProvider = provider) {
+    const priorStarts = start.mock.calls.length
+    runtime.readStage9MissingStarts = () => start.mock.calls.slice(priorStarts).map(([input]) => input.agentId)
     owner = scheduling.createAgentTaskScheduling({ provider: scheduleProvider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
       clock: { now: () => time }, ids: { next: kind => kind + '-' + randomUUID() }, onError,
       setTimer(callback, delay) {
@@ -207,7 +210,7 @@ describe('isolated once schedule across lifecycle reads', () => {
     scheduling.agentTaskScheduling = owner
     await owner.start(true)
   }
-  const read = async () => copy((await command('lifecycle-inspect', { scheduleLaunchId })).schedule)
+  const read = async () => copy(await command('lifecycle-inspect', { scheduleLaunchId }))
   const originalOwner = scheduling.agentTaskScheduling
   beforeAll(async () => {
     AppState.currentState = 'active'
@@ -218,27 +221,33 @@ describe('isolated once schedule across lifecycle reads', () => {
     const clock = jest.spyOn(Date, 'now').mockImplementation(() => time)
     try { created = copy(await command('lifecycle-schedule', {})) }
     finally { clock.mockRestore() }
-    receipt = await read()
+    receipt = (await read()).schedule
   })
   afterAll(() => {
     owner?.stop()
+    delete runtime.readStage9MissingStarts
     scheduling.agentTaskScheduling = originalOwner
     AppState.currentState = previousState
   })
   test('natural timer, foreground return and fresh SQLite owners keep one pre-admission failure', async () => {
     assertQualificationLifecycleSchedule(scheduleLaunchId, created, receipt)
+    assertQualificationScheduleStarts(await read(), [created.plan])
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ agentId: created.plan.agentId }),
       expect.objectContaining({ analysisOnly: true, runId: receipt.latest.claim.runId }))
     await owner.setForeground(false)
     await owner.setForeground(true)
-    expect(await read()).toEqual(receipt)
+    const returned = await read()
+    expect(returned.schedule).toEqual(receipt)
+    assertQualificationScheduleStarts(returned, [created.plan])
     for (let i = 0; i < 3; i++) {
       owner.stop()
       native.close()
       native.open()
       NativeModules.Stage9.runId = randomUUID()
       await mount()
-      expect(await read()).toEqual(receipt)
+      const snapshot = await read()
+      expect(snapshot.schedule).toEqual(receipt)
+      assertQualificationScheduleStarts(snapshot, [])
     }
     expect(start).toHaveBeenCalledTimes(1)
     expect(onError).not.toHaveBeenCalled()
@@ -278,7 +287,7 @@ describe('isolated once schedule across lifecycle reads', () => {
       native.exec("UPDATE agent_task_execution_plans SET nextDueAt = NULL; UPDATE agent_task_schedule_claims SET state = 'running'")
       await expect(command('lifecycle-schedule-preflight', {})).rejects.toThrow(/pending/)
     } finally { native.exec('ROLLBACK TO remaining; RELEASE remaining'); NativeModules.Stage9.mode = 'app' }
-    expect(await read()).toEqual(receipt)
+    expect((await read()).schedule).toEqual(receipt)
   })
   test('no network, bench, background, absent launch identity or existing Agent can seed a schedule', async () => {
     const stage = NativeModules.Stage9
@@ -331,11 +340,12 @@ describe('isolated once schedule across lifecycle reads', () => {
     const active = event('active', time)
     const read = probe.readBoundary()
     const resumed = owner.setForeground(true)
-    const inspect = async () => copy((await command('lifecycle-inspect', { backgroundScheduleLaunchId: runId })).backgroundSchedule)
+    const inspect = async () => copy(await command('lifecycle-inspect', { backgroundScheduleLaunchId: runId }))
     const value = { lifecycle: [...hidden, active], observedPids: ['42'], scheduleReturn: { event: active, row: copy(await read) },
-      backgroundSchedule: await inspect() }
+      ...await inspect() }
     await resumed
     assertQualificationBackgroundSchedule(startup, armed, hidden, value)
+    assertQualificationScheduleStarts(value, [armed.plan])
     for (const change of [v => { v.scheduleReturn.row.claimCount++ }, v => { v.scheduleReturn.row.nextDueAt = null },
       v => { v.scheduleReturn.row.revision++ }, v => { v.scheduleReturn.event.processStartUptimeMs++ },
       v => { delete v.scheduleReturn }, v => { v.lifecycle.splice(-1, 0, active, hidden.at(-1)) },
@@ -347,13 +357,15 @@ describe('isolated once schedule across lifecycle reads', () => {
     }
     await owner.setForeground(false)
     await owner.setForeground(true)
-    expect(await inspect()).toEqual(value.backgroundSchedule)
+    expect((await inspect()).backgroundSchedule).toEqual(value.backgroundSchedule)
     owner.stop()
     native.close()
     native.open()
     NativeModules.Stage9.runId = randomUUID()
     await mount(false)
-    expect(await inspect()).toEqual(value.backgroundSchedule)
+    const reopened = await inspect()
+    expect(reopened.backgroundSchedule).toEqual(value.backgroundSchedule)
+    assertQualificationScheduleStarts(reopened, [])
     expect(start).toHaveBeenCalledTimes(1)
     expect(onError).not.toHaveBeenCalled()
   })
@@ -406,6 +418,12 @@ describe('isolated once schedule across lifecycle reads', () => {
       expect(snapshot.schedule).toEqual(receipt)
       const value = { ...snapshot, lifecycle: [event], restartScheduleBoundary }
       assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value, previousResult)
+      // A repeated preparation failure leaves both the claim and journal unchanged.
+      const attempts = value.missingAgentStarts
+      for (const missingAgentStarts of [[...attempts, armed.plan.agentId], [...attempts, created.plan.agentId], undefined]) {
+        expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
+          { ...value, missingAgentStarts }, previousResult)).toThrow(/start attempts/)
+      }
       const initial = { ...event, state: null }
       assertQualificationRestartSchedule(restartScheduleLaunchId, armed, {
         ...value, lifecycle: [initial, event, event],
@@ -422,6 +440,8 @@ describe('isolated once schedule across lifecycle reads', () => {
       }
       await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/unclaimed/)
       if (!previousResult) {
+        expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
+          { ...value, missingAgentStarts: [] })).toThrow(/start attempts/)
         for (const change of [v => { delete v.restartScheduleBoundary }, v => { v.restartScheduleBoundary.row.claimCount++ },
           v => { v.restartScheduleBoundary.row.nextDueAt = null }, v => { v.restartScheduleBoundary.row.id = created.plan.id },
           v => { v.restartScheduleBoundary.row.enabled = 0 }, v => { v.restartScheduleBoundary.row.revision++ },

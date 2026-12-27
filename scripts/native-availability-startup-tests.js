@@ -13,7 +13,7 @@ const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
 const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
 
-test('the isolated runtime counts admitted Agent starts before cancellation or definition lookup, even without a journal', async () => {
+test('the isolated runtime tracks admitted and missing Agent starts before preparation, even without a journal', async () => {
   const file = path.join(root, 'src/bootstrap/agentTaskRuntime.ts')
   const source = fs.readFileSync(file, 'utf8')
   const staged = instrumentQualificationAdmittedStarts(source)
@@ -32,7 +32,7 @@ test('the isolated runtime counts admitted Agent starts before cancellation or d
     code.runInNewContext({ exports, require: name => imports[name] ?? {} })
     return exports
   }
-  const { agentTaskRuntime, readStage9AdmittedStarts } = launch()
+  const { agentTaskRuntime, readStage9AdmittedStarts, readStage9MissingStarts } = launch()
   const input = { text: 'synthetic', agentId: 'local-qualification-admitted-agent-test' }
   await assert.rejects(agentTaskRuntime.start({ ...input, agentId: 'local-qualification-missing-test' }), /definition is unavailable/)
   assert.equal(readStage9AdmittedStarts(), 0)
@@ -41,6 +41,14 @@ test('the isolated runtime counts admitted Agent starts before cancellation or d
   await assert.rejects(agentTaskRuntime.start(input, {}), /definition is unavailable/)
   assert.equal(readStage9AdmittedStarts(), 2)
   assert.equal(launch().readStage9AdmittedStarts(), 0)
+  const missing = ['local-qualification-missing-test', 'local-qualification-background-missing-test',
+    'local-qualification-restart-missing-test', 'local-qualification-restart-missing-test']
+  for (const agentId of [...missing.slice(1), 'another-agent']) {
+    await assert.rejects(agentTaskRuntime.start({ ...input, agentId }), /definition is unavailable/)
+  }
+  assert.deepEqual([...readStage9MissingStarts()], missing)
+  assert.equal(readStage9AdmittedStarts(), 2)
+  assert.equal(launch().readStage9MissingStarts().length, 0)
 })
 
 function fixture(initialState = 'active', mode = 'app', startupPssRequested = false, restartScheduleLaunchId = '') {

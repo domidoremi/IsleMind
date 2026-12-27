@@ -123,8 +123,11 @@ function instrumentQualificationAdmittedStarts(source) {
   assert(!source.includes('stage9AdmittedStarts'), 'Expected an uninstrumented Agent runtime')
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   return source.replace(runtime, ['let stage9AdmittedStarts = 0',
-    'export const readStage9AdmittedStarts = () => stage9AdmittedStarts', runtime].join(newline))
-    .replace(start, [start, "    if (input.agentId.startsWith('local-qualification-admitted-agent-')) stage9AdmittedStarts++"].join(newline))
+    'export const readStage9AdmittedStarts = () => stage9AdmittedStarts',
+    'const stage9MissingStarts: string[] = []',
+    'export const readStage9MissingStarts = () => [...stage9MissingStarts]', runtime].join(newline))
+    .replace(start, [start, "    if (input.agentId.startsWith('local-qualification-admitted-agent-')) stage9AdmittedStarts++",
+      '    if (/^local-qualification-(?:background-|restart-)?missing-/.test(input.agentId)) stage9MissingStarts.push(input.agentId)'].join(newline))
 }
 
 function instrumentQualificationStartupBootstrap(source) {
@@ -293,6 +296,12 @@ function assertQualificationLifecycleSchedule(runId, created, snapshot) {
   assertScheduleResult(created.plan, snapshot)
 }
 
+// Preparation failures leave no Harness journal. Check all such attempts in
+// this process separately from the durable results that survive every launch.
+function assertQualificationScheduleStarts(value, plans) {
+  assert.deepEqual(value.missingAgentStarts, plans.map(plan => plan.agentId), 'Unexpected missing Agent start attempts')
+}
+
 // Use the scheduler's device wall clock, not the host clock or an assumed ADB
 // latency. Each date sample covers an entire second, including its last ms.
 async function waitForScheduleDeadline(runId, armed, hidden, { shell, sleep }, backgroundPid) {
@@ -454,6 +463,7 @@ function assertQualificationRestartSchedule(runId, armed, value, previousResult)
   assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
     'Restart did not begin after the schedule was due')
   assertRestartReconciliation(value)
+  assertQualificationScheduleStarts(value, previousResult ? [] : [armed.plan])
   if (previousResult) {
     assert.deepEqual(value.restartSchedule, previousResult, 'Restart replaced the overdue schedule result')
   } else {
@@ -689,7 +699,7 @@ function validateQualificationProbe(receipt) {
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   instrumentQualificationAdmittedStarts, assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
-  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
+  assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule, assertQualificationScheduleStarts,
   assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
   assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,

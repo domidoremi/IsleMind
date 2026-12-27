@@ -322,6 +322,8 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   if (name === 'lifecycle-inspect') {
     const db = await database.get()
     const previousLaunch = input.restartScheduleLaunchId ?? input.admittedScheduleLaunchId
+    const inspectStarts = input.scheduleLaunchId !== undefined || input.backgroundScheduleLaunchId !== undefined
+      || input.restartScheduleLaunchId !== undefined
     return { restartScheduleObservation: previousLaunch === undefined ? undefined : await waitForRestartObservation(previousLaunch),
       admittedSchedule: input.admittedScheduleLaunchId === undefined ? undefined : await admittedSnapshot(scheduleOwner(), input.admittedScheduleLaunchId),
       schedule: input.scheduleLaunchId === undefined ? undefined : await inspectSchedule(input.scheduleLaunchId, 'foreground'),
@@ -338,7 +340,8 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
       sqlite: await db.getFirst('SELECT sqlite_version() AS version'),
       journal: await db.getFirst('PRAGMA journal_mode'), synchronous: await db.getFirst('PRAGMA synchronous'),
       foreignKeys: await db.getFirst('PRAGMA foreign_keys'), integrity: await db.getAll('PRAGMA integrity_check'),
-      foreignKeyViolations: await db.getAll('PRAGMA foreign_key_check') }
+      foreignKeyViolations: await db.getAll('PRAGMA foreign_key_check'),
+      missingAgentStarts: inspectStarts ? require('../src/bootstrap/agentTaskRuntime').readStage9MissingStarts() : undefined }
   }
   throw new Error(`Unknown lifecycle evidence command: ${name}`)
 }
