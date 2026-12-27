@@ -27,7 +27,7 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const typography = colors.design!.semantic.typography
   const editor = useDocumentEditorController(repository)
   const openLibrary = useRouteRecovery('documents')
-  const { draft, saved, loading, error, recoveryError, recoveryPreview, savedPreview, viewSaved, busy, operation, preview } = editor
+  const { draft, saved, loading, error, recoveryError, recoveryPreview, savedPreview, viewSaved, createBlank, busy, operation, preview } = editor
   const readOnly = recoveryPreview ?? savedPreview
   const visibleError = recoveryError === 'recoverySaveFailed' && !editor.dirty ? 'recoveryClearFailed' : recoveryError ?? error
   const saving = operation === 'save' || operation === 'saveCopy'
@@ -80,8 +80,12 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
         {visibleError ? <WorkspaceSurface role="support" testID="document-editor-error" style={{ gap: 12 }}>
           <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${visibleError}`)}</Text>
           {viewSaved && error ? <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${error}`)}</Text> : null}
+          {createBlank ? <Text selectable accessibilityRole={error ? 'alert' : undefined} style={[typography.body, { color: colors.text }]}>
+            {t(error ? 'documents.createBlankFailed' : 'documents.createBlankHint')}
+          </Text> : null}
           {!draft ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {visibleError === 'loadFailed' || visibleError === 'recoveryLoadFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={event => retry(event, editor.retryRead)} /> : null}
+            {createBlank ? <IsleButton label={t('documents.createBlank')} multiline busy={operation === 'save'} disabled={busy} onPress={event => retry(event, createBlank)} /> : null}
             {viewSaved ? <IsleButton label={t('documents.viewSaved')} onPress={event => retry(event, viewSaved)} /> : null}
             {recoveryPreview && visibleError === 'saveFailed' ? <IsleButton label={t('documents.retryOriginal')} disabled={busy} onPress={event => retry(event, editor.retryRead)} /> : null}
             <IsleButton label={t('documents.openLibrary')} disabled={busy} onPress={openLibrary} />

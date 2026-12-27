@@ -356,6 +356,48 @@ it.each(['rename', 'new', 'copy after conflict', 'failure', 'conflict'] as const
   },
 )
 
+it('reopens a new blank document from the retained catalog when new-draft recovery and refresh fail', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const blank = { title: 'documents.untitled', body: '' }
+  const saved: SavedDocument = { ...blank, schema: SAVED_DOCUMENT_SCHEMA, id: 'fresh-note', revision: 'r1', createdAt: 1, updatedAt: 1 }
+  const create = jest.fn<ReturnType<DocumentRepository['create']>, Parameters<DocumentRepository['create']>>().mockResolvedValue(saved)
+  const list = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
+    .mockResolvedValueOnce([]).mockRejectedValue(new Error('Unavailable catalog'))
+  const load = jest.fn(async (key: string) => {
+    if (key === documentRecoveryKey({})) throw new Error('Unreadable new draft')
+    return { cursor: new DocumentRecoveryCursor(key, 'generation', null), content: null }
+  })
+  const unexpectedWrite = jest.fn(async () => { throw new Error('Only a new document may be created') })
+  const repository: DocumentRepository = {
+    create, list, get: async id => id === saved.id ? saved : undefined, loadSnapshot: async () => [],
+    save: unexpectedWrite, remove: unexpectedWrite, replaceSnapshot: unexpectedWrite, clear: unexpectedWrite,
+    draftRecovery: { load, write: unexpectedWrite },
+  }
+  const revision: DocumentRevisionPort = { listTargets: () => [], readSource: unexpectedWrite, propose: unexpectedWrite }
+  const route = renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'documents/index': () => <DocumentLibraryScreen repository={repository} />,
+    'documents/edit': () => <DocumentEditorScreen repository={repository} revision={revision} />,
+  }, { initialUrl: '/documents' })
+  const view = await route
+
+  await fireEvent.press(await view.findByTestId('document-library-create'))
+  expect(await view.findByRole('alert')).toHaveTextContent('documents.recoveryLoadFailed')
+  await fireEvent.press(view.getByRole('button', { name: 'documents.createBlank' }))
+  await waitFor(() => expect(route.getSearchParams().id).toBe(saved.id))
+  expect(await view.findByTestId('document-body')).toHaveProp('value', '')
+  expect(view.getByTestId('document-body')).toBeEnabled()
+  expect(create.mock.calls).toEqual([[blank]])
+
+  await act(() => router.back())
+  expect(await view.findByRole('alert')).toHaveTextContent('documents.refreshFailed')
+  await fireEvent.press(view.getByRole('button', { name: saved.title }))
+  expect(await view.findByTestId('document-title')).toHaveProp('value', saved.title)
+  expect(route.getSearchParams().id).toBe(saved.id)
+  expect(load).toHaveBeenLastCalledWith(documentRecoveryKey({ id: saved.id }))
+  expect(unexpectedWrite).not.toHaveBeenCalled()
+})
+
 it('removes a deleted document from the retained catalog even when refreshing fails', async () => {
   const base = { schema: SAVED_DOCUMENT_SCHEMA, revision: 'stored-revision', createdAt: 1, updatedAt: 1 }
   const deleted = { ...base, id: 'note-a', title: 'Project Alpha', body: 'Text A' }

@@ -117,10 +117,11 @@ function deferred<T>() {
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
   return { promise, resolve, reject }
 }
-function enableRecovery(f: ReturnType<typeof fixture>) {
+function enableRecovery(f: ReturnType<typeof fixture>, unreadableKey?: string) {
   let sequence = 0
   const records = new Map<string, { revision: string; payload: string | null }>()
   const load = jest.fn(async (key: string) => {
+    if (key === unreadableKey) throw Error('Unreadable recovery')
     const row = records.get(key)
     return { cursor: new DocumentRecoveryCursor(key, 'generation', row?.revision ?? null),
       content: row?.payload ? parseDocumentRecoveryContent(JSON.parse(row.payload), key) : null }
@@ -257,6 +258,7 @@ it('blocks blind editing when recovery cannot be read and retries before loading
   recovery.load.mockRejectedValueOnce(Error('private recovery read failure'))
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
   expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryLoadFailed')
+  expect(view.queryByRole('button', { name: 'documents.createBlank' })).toBeNull()
   expect(view.queryByTestId('document-body')).toBeNull()
   expect(f.get).not.toHaveBeenCalled()
   await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
@@ -342,14 +344,108 @@ it('deduplicates a saved preview read and aborts it when another document opens'
   await view.unmount()
 })
 
-it('does not offer a saved preview for a new draft with unreadable recovery', async () => {
+it('starts a separate document once and recovers its edits without writing the unreadable new draft', async () => {
   delete mockRoute.id
-  const f = fixture(), recovery = enableRecovery(f)
-  recovery.load.mockRejectedValue(Error('Unreadable recovery'))
-  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const f = fixture(), recovery = enableRecovery(f, documentRecoveryKey({})), pending = deferred<SavedDocument>()
+  const blank = { title: 'documents.untitled', body: '' }
+  const created = parseSavedDocument({ ...f.durable(), ...blank, id: 'separate', origin: undefined })
+  f.create.mockReturnValueOnce(pending.promise)
+  f.get.mockResolvedValue(created)
+  const screen = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(screen())
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
   expect(view.getByText('documents.recoveryLoadFailed')).toBeTruthy()
   expect(view.queryByRole('button', { name: 'documents.viewSaved' })).toBeNull()
   expect(f.get).not.toHaveBeenCalled()
+  expect(f.create).not.toHaveBeenCalled()
+  const create = retainedPress(view.getByRole('button', { name: 'documents.createBlank' }))
+  const retry = retainedPress(view.getByRole('button', { name: 'common.retry' }))
+  await act(() => { create(); create(); retry() })
+  expect(f.create.mock.calls).toEqual([[blank]])
+  expect(view.getByRole('button', { name: 'documents.createBlank' })).toBeDisabled()
+  expect(view.getByRole('button', { name: 'common.retry' })).toBeDisabled()
+  expect(recovery.load).toHaveBeenCalledTimes(2)
+  await act(() => pending.resolve(created))
+  expect(mockSetEditorParams).toHaveBeenCalledWith({ id: created.id })
+  await act(() => { create(); retry() })
+  expect(f.create).toHaveBeenCalledTimes(1)
+  expect(recovery.write).not.toHaveBeenCalled()
+  expect(view.queryByTestId('document-body')).toBeNull()
+  mockRoute.id = created.id
+  await view.rerender(screen())
+  expect(view.getByTestId('document-body')).toHaveProp('value', '')
+  await fireEvent.changeText(view.getByTestId('document-title'), 'Separate report')
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Unfinished text')
+  expect(recovery.write.mock.calls.map(([cursor]) => cursor.key)).toEqual([recovery.key(), recovery.key()])
+  await view.unmount()
+  const reopened = await render(screen())
+  expect(reopened.getByTestId('document-title')).toHaveProp('value', 'Separate report')
+  expect(reopened.getByTestId('document-body')).toHaveProp('value', 'Unfinished text')
+  expect(f.save).not.toHaveBeenCalled()
+  await reopened.unmount()
+})
+
+it('retries a failed blank creation but only retries opening the new ID after the save succeeds', async () => {
+  delete mockRoute.id
+  const f = fixture(), recovery = enableRecovery(f, documentRecoveryKey({}))
+  f.create.mockRejectedValueOnce(Error('private storage failure'))
+  const screen = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(screen())
+  const create = () => fireEvent.press(view.getByRole('button', { name: 'documents.createBlank' }))
+  await create()
+  expect(view.getByText('documents.createBlankFailed')).toBeTruthy()
+  expect(view.queryByText('private storage failure')).toBeNull()
+  expect(mockSetEditorParams).not.toHaveBeenCalled()
+  await create()
+  expect(mockSetEditorParams).toHaveBeenCalledWith({ id: f.durable().id })
+  mockRoute.id = f.durable().id
+  recovery.load.mockRejectedValueOnce(Error('Storage unavailable'))
+  await view.rerender(screen())
+  expect(view.queryByText('documents.createBlank')).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  expect(view.getByTestId('document-body')).toHaveProp('value', f.durable().body)
+  expect(f.create).toHaveBeenCalledTimes(2)
+  expect(recovery.write).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it.each(['covered', 'replaced'])('does not redirect a %s editor when a blank document finishes saving', async transition => {
+  delete mockRoute.id
+  const f = fixture(), pending = deferred<SavedDocument>()
+  enableRecovery(f, documentRecoveryKey({}))
+  f.create.mockReturnValueOnce(pending.promise)
+  const screen = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(screen())
+  const create = retainedPress(view.getByRole('button', { name: 'documents.createBlank' }))
+  await act(() => create())
+  if (transition === 'covered') mockEditorFocused = false
+  else mockRoute.id = f.durable().id
+  await view.rerender(screen())
+  await act(() => pending.resolve({ ...f.durable(), id: 'created', body: '', origin: undefined }))
+  expect(mockSetEditorParams).not.toHaveBeenCalled()
+  mockEditorFocused = true
+  await view.rerender(screen())
+  await act(() => create())
+  expect(f.create).toHaveBeenCalledTimes(1)
+  if (transition === 'covered') expect(mockSetEditorParams).toHaveBeenCalledWith({ id: 'created' })
+  else {
+    expect(mockSetEditorParams).not.toHaveBeenCalled()
+    expect(view.getByTestId('document-body')).toHaveProp('value', f.durable().body)
+  }
+  await view.unmount()
+})
+
+it.each(['chat', 'partial', 'invalid'])('does not offer an unrelated blank document for a %s route', async route => {
+  delete mockRoute.id
+  if (route === 'chat') routeFromAnswer('Source')
+  if (route === 'partial') mockRoute.messageId = 'answer'
+  if (route === 'invalid') mockRoute.id = ''
+  const f = fixture()
+  enableRecovery(f).load.mockRejectedValue(Error('Unreadable recovery'))
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByRole('alert')).toHaveTextContent(route === 'invalid' ? 'documents.invalidLink' : 'documents.recoveryLoadFailed')
+  expect(view.queryByRole('button', { name: 'documents.createBlank' })).toBeNull()
+  expect(f.create).not.toHaveBeenCalled()
   await view.unmount()
 })
 

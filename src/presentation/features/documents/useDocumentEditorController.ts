@@ -37,11 +37,12 @@ type EditorContent = {
   saved: SavedDocument | null
   initialDraft: DocumentDraft | null
   loading: boolean
-  error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'reloadFailed' | 'conflict' | null
+  error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'createBlankFailed' | 'reloadFailed' | 'conflict' | null
   recoveryError: RecoveryError | null
   clearingRecovery?: boolean
   operation: EditorOperation | null
   promotedId?: string
+  createdBlankId?: string
 }
 type EditorState = EditorContent & { scope: EditorScope }
 type RecoverySession = {
@@ -365,6 +366,12 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (promotedId && sessionRef.current?.scope === scope) navigation.setParams({ id: promotedId })
   }, [navigation, promotedId, scope])
 
+  // A separate document needs its own recovery read, not promotion of the unreadable cursor.
+  const createdBlankId = state.scope === scope ? state.createdBlankId : undefined
+  useFocusEffect(useCallback(() => {
+    if (createdBlankId && sessionRef.current?.scope === scope) navigation.setParams({ id: createdBlankId })
+  }, [createdBlankId, navigation, scope]))
+
   function matchesSnapshot(session: EditorSession, reviewedDraft: DocumentDraft | null, reviewedSaved: SavedDocument | null) {
     const current = latestState.current
     return isCurrent(session) && current.scope === session.scope && current.draft === reviewedDraft && current.saved === reviewedSaved
@@ -570,8 +577,26 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     setReadAttempt(value => value + 1)
   }
 
-  const canViewSaved = !!id && !loading && !busy && !draft && recoveryError === 'recoveryLoadFailed'
+  const unreadableDraft = !loading && !draft && recoveryError === 'recoveryLoadFailed'
     && !state.recoveryPreview && !state.savedPreview
+  const canCreateBlank = unreadableDraft && !invalidLink && !id && !conversationId && !messageId
+  async function createBlank() {
+    const session = currentSession()
+    if (!session || !canCreateBlank || latestState.current !== state || !navigation.isFocused() || !begin(session, 'save')) return
+    update(session, { error: null })
+    const commitCatalog = captureDocumentCatalogSave(repository)
+    let created: SavedDocument
+    try {
+      created = await repository.create({ title: t('documents.untitled'), body: '' })
+    } catch {
+      update(session, { error: 'createBlankFailed', operation: null })
+      return
+    }
+    update(session, { loading: true, createdBlankId: created.id, recoveryError: null, operation: null })
+    commitCatalog(created)
+  }
+
+  const canViewSaved = unreadableDraft && !!id && !busy
   async function viewSaved() {
     const session = currentSession()
     if (!session || !id || !canViewSaved || latestState.current !== state || !navigation.isFocused()) return
@@ -727,6 +752,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   return {
     recoveryPreview: state.scope === scope && !loading ? state.recoveryPreview : undefined,
     savedPreview: state.scope === scope && !loading ? state.savedPreview : undefined,
+    createBlank: canCreateBlank ? createBlank : undefined,
     viewSaved: canViewSaved ? viewSaved : undefined,
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
