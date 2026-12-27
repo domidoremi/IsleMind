@@ -1,4 +1,4 @@
-import { createContext, useCallback, useMemo, useSyncExternalStore, type SetStateAction } from 'react'
+import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type SetStateAction } from 'react'
 import { Platform } from 'react-native'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { subscribeConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
@@ -134,6 +134,7 @@ export const ChatWorkspaceDraftContext = createContext<ReturnType<typeof useChat
 export function useChatWorkspaceDraftSession(conversationId: WorkspaceId, onInserted?: (title: string) => void) {
   const snapshot = useSyncExternalStore(subscribe, useCallback(() => read(conversationId), [conversationId]))
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
+  const editor = useRef<{ consume: (key: string | number) => void; onInserted: typeof onInserted } | null>(null)
 
   const actions = useMemo(() => ({
     holdDirectSubmission: () => holdForCommit(conversationId, epoch),
@@ -172,16 +173,22 @@ export function useChatWorkspaceDraftSession(conversationId: WorkspaceId, onInse
       const current = read(conversationId)
       write(conversationId, { ...current, drafts: appendDraft(current.drafts, content, attachments, restoreIfEmpty, insertedTitle) })
     },
-    consumeQuickStartDraft(key: string | number) {
-      if (epoch !== epochFor(conversationId)) return
+    consumeQuickStartDraft: function consume(key: string | number) {
+      const owner = editor.current
+      if (owner?.consume !== consume || epoch !== epochFor(conversationId)) return
       const current = read(conversationId)
       const consumed = current.drafts.find(draft => draft.key === key)
       if (!consumed) return
       write(conversationId, { ...current, drafts: current.drafts.filter(draft => draft.key !== key) })
-      // Only the consuming editor can acknowledge insertion, never the route that queued it.
-      if (consumed.insertedTitle) onInserted?.(consumed.insertedTitle)
+      if (consumed.insertedTitle && editor.current === owner) owner.onInserted?.(consumed.insertedTitle)
     },
-  }), [conversationId, epoch, onInserted])
+  }), [conversationId, epoch])
+
+  // Focus changes replace the listener, not the actions. Only the committed editor can consume a handoff.
+  useLayoutEffect(() => {
+    editor.current = { consume: actions.consumeQuickStartDraft, onInserted }
+    return () => { editor.current = null }
+  }, [actions, onInserted])
 
   return { ...snapshot, quickStartDraft: snapshot.drafts[0] ?? null, ...actions }
 }

@@ -282,6 +282,35 @@ it('discards a temporary branch including unsent handoffs and late recovery from
   release()
 })
 
+it('keeps draft actions stable and announces insertion to the current listener only', async () => {
+  const first = jest.fn(), current = jest.fn()
+  const owner = await renderHook((listener: ((title: string) => void) | null) =>
+    useChatWorkspaceDraftSession(conversation.id, listener ?? undefined), { initialProps: first })
+  const actions = owner.result.current
+  await act(() => actions.applyQuickStartDraft('Quote', [], true, 'Quote inserted'))
+  const key = owner.result.current.quickStartDraft!.key
+  await owner.rerender(null)
+  expect(owner.result.current.applyQuickStartDraft).toBe(actions.applyQuickStartDraft)
+  await owner.rerender(current)
+  expect(owner.result.current.consumeQuickStartDraft).toBe(actions.consumeQuickStartDraft)
+  await act(() => actions.consumeQuickStartDraft(key))
+  expect(first).not.toHaveBeenCalled()
+  expect(current.mock.calls).toEqual([['Quote inserted']])
+})
+
+it.each(['switches chats', 'unmounts'])('keeps the waiting draft when its previous editor %s before acknowledging insertion', async boundary => {
+  const inserted = jest.fn()
+  const owner = await renderHook((id: string) => useChatWorkspaceDraftSession(id, inserted), { initialProps: conversation.id })
+  await act(() => owner.result.current.applyQuickStartDraft('Quote', [], true, 'Quote inserted'))
+  const previous = owner.result.current
+  if (boundary === 'unmounts') await owner.unmount()
+  else await owner.rerender('other')
+  await act(() => previous.consumeQuickStartDraft(previous.quickStartDraft!.key))
+  const restored = await renderHook(() => useChatWorkspaceDraftSession(conversation.id))
+  expect(restored.result.current.quickStartDraft?.content).toBe('Quote')
+  expect(inserted).not.toHaveBeenCalled()
+})
+
 it('announces a queued prompt only once in the editor that actually inserts it', async () => {
   const original = jest.fn(), inserted = jest.fn()
   const home = await renderHook(() => useChatWorkspaceDraftSession(conversation.id, original))
