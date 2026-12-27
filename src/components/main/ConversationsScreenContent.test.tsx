@@ -818,21 +818,26 @@ it('does not report a final empty result when unreadable records may have matche
 })
 
 it.each([
-  { os: 'web', matches: true, open: false },
-  { os: 'web', matches: false, open: false },
-  { os: 'android', matches: true, open: true },
-  { os: 'ios', matches: true, open: true },
-] as const)('handles blur after a queued Enter on $os (matches: $matches)', async ({ os, matches, open }) => {
+  { os: 'web', matches: true, refocus: false, open: false },
+  { os: 'web', matches: false, refocus: false, open: false },
+  { os: 'android', matches: true, refocus: false, open: true },
+  { os: 'ios', matches: true, refocus: false, open: true },
+  { os: 'android', matches: true, refocus: true, open: false },
+  { os: 'ios', matches: true, refocus: true, open: false },
+  { os: 'ios', matches: false, refocus: true, open: false },
+] as const)('handles blur after a queued Enter on $os (refocus: $refocus, matches: $matches)', async ({ os, matches, refocus, open }) => {
   const platform = jest.replaceProperty(Platform, 'OS', os)
   const page = deferredPage()
   mockLoadHistorySearchPage.mockReturnValueOnce(page.promise)
   try {
     const screen = await render(<ConversationsScreenContent />)
     const input = screen.getByLabelText(searchLabel)
+    await fireEvent(input, 'focus')
     await fireEvent.changeText(input, 'Archived')
     await waitFor(() => expect(searchCursors()).toEqual([undefined]))
     await fireEvent(input, 'submitEditing')
     await fireEvent(input, 'blur')
+    if (refocus) await fireEvent(input, 'focus')
     await act(async () => { page.resolve(searchPage(matches ? [target] : [])) })
     if (matches) expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
     else expect(await screen.findByText('conversation.noSearchResults')).toBeVisible()
@@ -842,6 +847,7 @@ it.each([
     if (!open && matches) {
       await fireEvent(input, 'submitEditing')
       expect(router.push).toHaveBeenCalledTimes(1)
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
     }
     expect(searchCursors()).toEqual([undefined])
   } finally {

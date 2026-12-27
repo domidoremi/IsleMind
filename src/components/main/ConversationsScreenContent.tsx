@@ -842,6 +842,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
 
   const handleSearchFocus = useCallback(() => {
     clearCurrentConversationVisibilityFrame()
+    // Returning to edit after native submit withdraws the queued open, not the search.
+    pendingSearchSubmitRef.current = null
     setSearchInputFocused(true)
     setScrollTopActionVisibility(false)
     setCurrentConversationActionVisibility(false)
