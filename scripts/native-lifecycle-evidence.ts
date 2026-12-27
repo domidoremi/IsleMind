@@ -169,7 +169,13 @@ function runtime() {
     providerGateway: { describe: () => undefined, async *stream() { throw new Error('Qualification must never call a provider') } } })
 }
 
-async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown) {
+function readAppStarts(): number {
+  // The offline source copy counts attempts from the first entry into start.
+  // A missing probe must never be interpreted as zero attempts.
+  return require('../src/bootstrap/agentTaskRuntime').readStage9AdmittedStarts()
+}
+
+async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown, readStarts = readAppStarts) {
   const { id, agentId, conversationId } = scheduleIdentity(launchId, 'admitted')
   const [latest] = await owner.listLatestOccurrences({ planIds: [id] })
   const runId = asAssistantRunId(`scheduled-run-${launchId}`)
@@ -178,7 +184,8 @@ async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown) {
   if (run?.agentDefinition?.id !== agentId || run.conversationId !== conversationId || run.parentRunId) {
     throw new Error('Missing scheduled qualification Agent')
   }
-  return { plan: await owner.plans.get(id), latest, claimCount: await claimCount(id), run, journal: await runs.list(runId) }
+  return { plan: await owner.plans.get(id), latest, claimCount: await claimCount(id), run, journal: await runs.list(runId),
+    startAttempts: readStarts() }
 }
 
 // Only the offline bench has no mounted application scheduler. Exercise its
@@ -196,10 +203,11 @@ async function admitSchedule() {
       yield { type: 'text-delta', text }
       await new Promise<never>(() => { /* the host stops this isolated process */ })
     } } })
-  let checkpointed = false, failure: unknown
+  let checkpointed = false, failure: unknown, startAttempts = 0
   const owner = createAgentTaskScheduling({ provider: database, clock: systemClock, ids, onError: error => { failure = error },
     tasks: { subscribe: instance.subscribe, get: id => instance.getRun(asAssistantRunId(id)),
       async start(input, scheduled) {
+        startAttempts++
         if (!scheduled?.analysisOnly || scheduled.agentRevision !== agentDefinition.revision || input.background
           || input.conversationId !== identity.conversationId || input.agentId !== identity.agentId
           || scheduled.runId !== ids.next('scheduled-run')) throw new Error('Unexpected scheduled work')
@@ -228,7 +236,7 @@ async function admitSchedule() {
     if (failure) throw failure
     await owner.start(true)
     await waitForScheduler(owner, () => { if (failure) throw failure; return checkpointed })
-    const snapshot = await admittedSnapshot(owner, launchId)
+    const snapshot = await admittedSnapshot(owner, launchId, () => startAttempts)
     if (failure) throw failure
     // Retain the synthetic stream until process death, not for manual cancellation.
     pending.set(snapshot.run.id, instance)

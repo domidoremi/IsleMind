@@ -10,7 +10,7 @@ const { inspectBuildToolchain } = require('./android-build-toolchain')
 const { qualificationProfile, qualificationInputFingerprint, configureQualificationGradle, configureQualificationManifest,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, instrumentQualificationUsageScreen,
   instrumentQualificationUsageRoute, instrumentQualificationStreamText, instrumentQualificationHistoryHome,
-  instrumentQualificationHistoryStreamList } = require('./native-availability-qualification')
+  instrumentQualificationHistoryStreamList, instrumentQualificationAdmittedStarts } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const args = process.argv.slice(2)
@@ -389,6 +389,7 @@ class Stage9Module(context: ReactApplicationContext) : ReactContextBaseJavaModul
 `)
 // Source-copy callbacks measure production bootstrap; the isolated SQL inspector owns its UI callbacks.
 edit('src/hooks/useBootstrap.ts', instrumentQualificationStartupBootstrap)
+if (!profile.internet) edit('src/bootstrap/agentTaskRuntime.ts', instrumentQualificationAdmittedStarts)
 edit('src/theme/useAppFontsReady.ts', instrumentQualificationStartupFonts)
 edit('app/_layout.tsx', instrumentQualificationStartupRoot)
 edit('src/components/settings/UsageStatisticsScreen.tsx', instrumentQualificationUsageScreen)
@@ -424,7 +425,7 @@ for (const file of ['scripts/native-availability-entry.tsx', 'scripts/native-ava
   'src/components/chat/MessageContent.tsx', 'src/components/chat/MessageBubble.tsx',
   'scripts/native-tool-discovery-evidence.ts', 'scripts/tool-discovery-fixture.ts',
   'scripts/NativeModelEvidenceScreen.tsx', 'scripts/useNativeModelEvidencePage.ts',
-  'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts',
+  'scripts/native-embedding-evidence.ts', 'scripts/native-lifecycle-evidence.ts', 'src/bootstrap/agentTaskRuntime.ts',
   'src/bootstrap/knowledgeEmbeddingProvider.ts', 'src/bootstrap/providerModelAvailabilityRuntime.ts',
   'src/modules/providers/adapters/sqliteModelAvailabilityRepository.ts', 'src/platform/storage/expoSqliteDatabase.ts',
   'src/hooks/useBootstrap.ts', 'src/theme/useAppFontsReady.ts', 'src/theme/appFontAssets.ts',

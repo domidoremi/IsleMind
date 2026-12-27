@@ -114,6 +114,19 @@ function instrumentQualificationStartupActivity(source) {
   ].join(newline))
 }
 
+// Install in the disposable offline source before bootstrap. A replay can
+// fail in preparation and never create an observable Harness journal entry.
+function instrumentQualificationAdmittedStarts(source) {
+  const runtime = 'export const agentTaskRuntime = {', start = 'scheduled?: AgentTaskScheduledStartOptions) {'
+  assert.equal(source.split(runtime).length, 2, 'Qualification Agent runtime anchor changed')
+  assert.equal(source.split(start).length, 2, 'Qualification Agent start anchor changed')
+  assert(!source.includes('stage9AdmittedStarts'), 'Expected an uninstrumented Agent runtime')
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  return source.replace(runtime, ['let stage9AdmittedStarts = 0',
+    'export const readStage9AdmittedStarts = () => stage9AdmittedStarts', runtime].join(newline))
+    .replace(start, [start, "    if (input.agentId.startsWith('local-qualification-admitted-agent-')) stage9AdmittedStarts++"].join(newline))
+}
+
 function instrumentQualificationStartupBootstrap(source) {
   const anchor = "        void safeBootstrap(st('bootstrap.stagedApkCleanup'), async () => {"
   assert.equal(source.split(anchor).length, 2, 'Qualification bootstrap anchor changed')
@@ -330,6 +343,7 @@ function assertRestartReconciliation(value) {
 
 function assertAdmittedSchedule(launchId, snapshot) {
   assert(snapshot?.run && snapshot.latest?.claim && Array.isArray(snapshot.journal), 'Missing scheduled admission receipt')
+  assert.equal(snapshot.startAttempts, 1, 'Expected one synthetic scheduled Agent start')
   const { requestedAt, plan, latest, claimCount, run, journal } = snapshot
   const prefix = 'local-qualification-admitted-', id = prefix + 'plan-' + launchId
   const dueAt = requestedAt + 1000, occurrenceId = `schedule:v1:${id}:1:${dueAt}`, runId = 'scheduled-run-' + launchId
@@ -358,6 +372,7 @@ function assertAdmittedSchedule(launchId, snapshot) {
 function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
   assert.notEqual(value.lifecycle[0].runId, launchId)
   assertRestartReconciliation(value)
+  assert.equal(value.admittedSchedule?.startAttempts, 0, 'Expected no scheduled Agent start during recovery')
   const { plan, latest, claimCount, run, journal } = value.admittedSchedule
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, before.plan)
@@ -375,6 +390,7 @@ function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
 
 function assertAdmittedScheduleCancellation(paused, saved) {
   assert(saved?.run && saved.latest?.claim && Array.isArray(saved.journal), 'Missing scheduled cancellation receipt')
+  assert.equal(saved.startAttempts, 0, 'Expected no scheduled Agent start during cancellation')
   const { plan, latest, claimCount, run, journal } = saved
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, paused.plan)
@@ -663,7 +679,7 @@ function validateQualificationProbe(receipt) {
 
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
-  assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
+  instrumentQualificationAdmittedStarts, assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule,
   assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,

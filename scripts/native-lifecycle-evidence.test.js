@@ -468,7 +468,7 @@ describe('isolated once schedule across lifecycle reads', () => {
 test('a scheduled synthetic Agent survives process loss at a real Harness checkpoint without replay', async () => {
   const stage = NativeModules.Stage9, original = { ...stage }, state = AppState.currentState
   const originalOwner = scheduling.agentTaskScheduling
-  const tasks = require('../src/bootstrap/agentTaskRuntime').agentTaskRuntime
+  const runtime = require('../src/bootstrap/agentTaskRuntime'), tasks = runtime.agentTaskRuntime
   const start = jest.fn(async () => { throw new Error('Unexpected automatic replay') })
   const admittedScheduleLaunchId = randomUUID()
   let owner
@@ -509,6 +509,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
         const instance = createAssistantRuntime({ persistence: createSqliteAssistantRunPersistence(provider), clock: { now: Date.now },
           ids, providerGateway: { describe: () => undefined, async *stream() { throw new Error('Unexpected provider') } } })
         tasks.cancel = jest.fn(instance.cancel)
+        runtime.readStage9AdmittedStarts = () => start.mock.calls.length
         owner = scheduling.agentTaskScheduling = scheduling.createAgentTaskScheduling({ provider,
           tasks: { start, get: instance.getRun, subscribe: instance.subscribe }, clock: { now: Date.now },
           ids, onError: error => { throw error } })
@@ -520,11 +521,13 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       },
     }
     const { startup, cancelledAdmission } = await collectAdmittedScheduleRecovery(bench, device)
-    expect(events['cancel-admitted-schedule']).toMatchObject({ claimCount: 1, run: { status: 'cancelled' } })
+    expect(events['cancel-admitted-schedule']).toMatchObject({ claimCount: 1, startAttempts: 0, run: { status: 'cancelled' } })
     expect(startup.pid).toBe(44)
     const before = events['admitted-schedule']
+    expect(before.startAttempts).toBe(1)
     expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, undefined)).toThrow(/receipt/)
-    for (const change of [v => { v.claimCount++ }, v => { v.latest.observationPending = true },
+    for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
+      v => { v.claimCount++ }, v => { v.latest.observationPending = true },
       v => { v.run.agentDefinition.id = 'other' }, v => { v.plan.nextDueAt = v.plan.firstDueAt },
       v => { v.run.checkpoint.outputText = 'lost' }, v => { v.journal.pop() }]) {
       const invalid = copy(before)
@@ -533,10 +536,12 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     }
     let paused
     for (const value of [events['recovered-admission'], events['repeat-admission']]) {
+      expect(value.admittedSchedule.startAttempts).toBe(0)
       expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, {
         ...value, admittedSchedule: paused ?? before,
       }, paused)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
-      for (const change of [v => { v.latest.claim.runId = randomUUID() }, v => { v.latest.claim.state = 'running' },
+      for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
+        v => { v.latest.claim.runId = randomUUID() }, v => { v.latest.claim.state = 'running' },
         v => { v.journal.at(-1).data.reason = 'application_background' }, v => { v.journal[0].occurredAt++ },
         v => { v.run.lifecycleCheckpoint.waitingReason = 'other' }, v => { v.journal.push(v.journal.at(-1)) }]) {
         const invalid = copy(value)
@@ -549,7 +554,8 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     await expect(command('lifecycle-cancel-admitted-schedule', { admittedScheduleLaunchId })).rejects.toThrow(/paused/)
     expect(tasks.cancel).toHaveBeenCalledTimes(1)
     expect(cancelledAdmission).toEqual(events['cancel-admitted-schedule'])
-    for (const change of [v => { v.claimCount++ }, v => { v.latest.claim.revision = paused.latest.claim.revision },
+    for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
+      v => { v.claimCount++ }, v => { v.latest.claim.revision = paused.latest.claim.revision },
       v => { v.latest.claim.runId = randomUUID() }, v => { v.plan.nextDueAt = v.plan.firstDueAt },
       v => { v.run.checkpoint.outputText = 'lost' }, v => { delete v.run.cancellationRequestedAt },
       v => { v.journal.at(-2).data.reason = 'external_signal' }, v => { v.journal.at(-2).sequence-- },
@@ -575,11 +581,18 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       previous = next
     }
     expect(start).not.toHaveBeenCalled()
+    // A failed entry into start can leave both the persisted run and the journal intact.
+    await expect(start()).rejects.toThrow('Unexpected automatic replay')
+    const late = await device.command('lifecycle-inspect', { admittedScheduleLaunchId })
+    expect(late.admittedSchedule).toEqual({ ...cancelledAdmission, startAttempts: 1 })
+    expect(() => assertQualificationLifecycleRead(previous, { ...late, observedPids: device.readPids() }, cancelledAdmission))
+      .toThrow(/scheduled cancellation/)
     stage.mode = 'bench'
     await expect(command('lifecycle-schedule-preflight', {})).resolves.toEqual({ idle: true })
   } finally {
     owner?.stop()
     delete tasks.cancel
+    delete runtime.readStage9AdmittedStarts
     scheduling.agentTaskScheduling = originalOwner
     Object.assign(stage, original)
     AppState.currentState = state

@@ -6,12 +6,42 @@ const vm = require('node:vm')
 const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-support')
 const { collectColdStartup, collectWarmStartup, validateColdObservation, validateWarmObservation } = require('./native-startup-measurement')
 const { instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, assertQualificationStartupReady,
-  assertQualificationAppStateTransition, assertQualificationLifecycleLaunch,
+  assertQualificationAppStateTransition, assertQualificationLifecycleLaunch, instrumentQualificationAdmittedStarts,
   assertQualificationLifecycleRead } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
 const entry = transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename)
+
+test('the isolated runtime counts admitted Agent starts before cancellation or definition lookup, even without a journal', async () => {
+  const file = path.join(root, 'src/bootstrap/agentTaskRuntime.ts')
+  const source = fs.readFileSync(file, 'utf8')
+  const staged = instrumentQualificationAdmittedStarts(source)
+  assert.throws(() => instrumentQualificationAdmittedStarts(staged))
+  assert.throws(() => instrumentQualificationAdmittedStarts(source.replace('scheduled?:', 'other?:')))
+  const code = new vm.Script(transformTypeScriptModule(staged, file))
+  function launch() {
+    const exports = {}, imports = {
+      '@/core': { throwIfAborted: signal => signal?.throwIfAborted() },
+      '@/modules/knowledge': { createSqliteContextSnapshotRepository() {}, createContextSnapshotAssembler() {} },
+      '@/platform/storage': { createExpoSqliteDatabaseProvider() {} },
+      './agentDefinitionManagement': { agentDefinitionManagement: { async get() {} } },
+      './applicationAssistantRuntime': { applicationAssistantRuntime: {} },
+      './assistantExecutionHostRuntime': { assistantExecutionHost: {} },
+    }
+    code.runInNewContext({ exports, require: name => imports[name] ?? {} })
+    return exports
+  }
+  const { agentTaskRuntime, readStage9AdmittedStarts } = launch()
+  const input = { text: 'synthetic', agentId: 'local-qualification-admitted-agent-test' }
+  await assert.rejects(agentTaskRuntime.start({ ...input, agentId: 'local-qualification-missing-test' }), /definition is unavailable/)
+  assert.equal(readStage9AdmittedStarts(), 0)
+  await assert.rejects(agentTaskRuntime.start(input, { signal: AbortSignal.abort() }), /abort/i)
+  assert.equal(readStage9AdmittedStarts(), 1)
+  await assert.rejects(agentTaskRuntime.start(input, {}), /definition is unavailable/)
+  assert.equal(readStage9AdmittedStarts(), 2)
+  assert.equal(launch().readStage9AdmittedStarts(), 0)
+})
 
 function fixture(initialState = 'active', mode = 'app', startupPssRequested = false, restartScheduleLaunchId = '') {
   const writes = [], presentations = []
