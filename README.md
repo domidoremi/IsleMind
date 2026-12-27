@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.416.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.417.md)
 
 ### What’s new in the source
 
+- Imported chats whose IDs differ only by leading or trailing spaces now keep separate drafts and document selections, preventing accidental attachments in another chat.
+- A scheduled task is now marked as cancelled if its schedule is disabled during preparation and the task never starts.
 - If saving a copy after an editing conflict fails, the document editor now shows an error and keeps your changes on screen for another attempt.
 - Returning to the app after interrupting a manual scheduler retry no longer reports the same error twice.
 - In the Tavern, you can now review multiple changes to the same scene from one reply separately. If the review list is too full for the entire group, no drafts are partially saved or overwritten.
-- When reviewing Tavern memories, character IDs that differ only by case or punctuation now stay distinct. Unclear targets remain pending, and replacing a memory cannot overwrite another character’s entry.
-- Completed results from a batch of scheduled tasks now appear without waiting for the remaining tasks to finish preparing.
 
 ## Documentation
 

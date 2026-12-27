@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.416",
-  "sourceAndroidVersionCode": 541,
-  "includedThroughCommit": "0fa6be5364e2089487b6afb44d9a70d7b548196b",
+  "sourceVersion": "1.1.417",
+  "sourceAndroidVersionCode": 542,
+  "includedThroughCommit": "8dfd500dfb7370ad7e298e9fdc88e26fb884aa1e",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.415",
-    "previousVersionCommit": "185ba2fabd5814087b84c1f1ec1a8cc00233ee9f",
-    "previousIncludedThroughCommit": "cbd47f0be53b9e49db87e21a260f7238877e35e7",
+    "previousVersion": "1.1.416",
+    "previousVersionCommit": "9cb327d14eb5903e1fb0d08deae47694f11a5cd7",
+    "previousIncludedThroughCommit": "0fa6be5364e2089487b6afb44d9a70d7b548196b",
     "verifiedLatestPushes": [
-      "1380ed18face3300eaab9171d593766a95df9e65",
-      "3e0702ee4511888f06504277e075d706716f91e6",
-      "0fa6be5364e2089487b6afb44d9a70d7b548196b"
+      "a39afa349182390a794afa366a1037d558b2cabb",
+      "f4892f5b14d5cd85301abc5784c31d25d0170f4c",
+      "0a6558f329af5a1e0c2c68cf7513cf76e12a01a4",
+      "8dfd500dfb7370ad7e298e9fdc88e26fb884aa1e"
     ],
-    "checkpointReason": "文档发生编辑冲突时，另存副本失败不再只提示冲突。保存错误会独立显示，当前页面的修改与其他会话的恢复稿均保留。包含主线手动重试调度的错误去重及 Android 进程号复用后的性能样本归属校验。文档相关测试 274 项、任务调度 55 项、性能测量离线测试 59 项通过，移动布局、兼容性、架构检查及类型检查通过。真机、真实浏览器、读屏播放及真实设备性能测量还没验证。"
+    "checkpointReason": "聊天草稿按完整会话标识读写，空白判断不再改变存储键。旧实现复现跨会话恢复同一文档和长度超限键覆盖；修复后，在内存 SQLite 中重开会话并发送，只有原会话读取和保存了该文档。已有合并记录不能自动判定原属会话。包含主线调度取消修复及重启后对话续接、任务请求和日志验收校验。草稿与消息相关测试 459 项、SQLite 118 项、调度与生命周期 133 项、类型及架构检查通过。真机、真实浏览器与在线模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
