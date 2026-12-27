@@ -280,6 +280,82 @@ it.each(['changed', 'changed and restored'] as const)('keeps an import draft %s 
   expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
 })
 
+const firstImport = JSON.stringify({ name: 'First connection', baseUrl: 'https://first.invalid/v1', apiKey: 'fixture-only' })
+const nextImport = JSON.stringify({ name: 'Next connection', baseUrl: 'https://next.invalid/v1', apiKey: 'fixture-only' })
+
+it.each([['replacement', nextImport], ['cleared', '  ']])('reviews the live draft after a same-frame edit: %s', async (_, latest) => {
+  const submit = jest.fn().mockResolvedValue(true)
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  const input = () => screen.getByLabelText('providerSettings.importContent')
+  await fireEvent.changeText(input(), firstImport)
+  const preview = importButtonHandler(screen, 'providerSettings.reviewImport')
+  await act(() => { input().props.onChangeText(latest); preview() })
+  expect(submit).not.toHaveBeenCalled()
+  expect(screen.queryByText('First connection')).toBeNull()
+  if (!latest.trim()) {
+    expect(input()).toHaveProp('value', latest)
+    expect(screen.queryByTestId('provider-import-review')).toBeNull()
+    return
+  }
+  expect(screen.getByText('Next connection')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.import' }))
+  expect(submit.mock.calls).toEqual([[nextImport, true]])
+})
+
+it('retires the previous import confirmation when duplicate handling changes', async () => {
+  const original = useSettingsStore.getState().providers
+  const submit = jest.fn().mockResolvedValue(false)
+  useSettingsStore.setState({ providers: parseProviderImportText(firstImport).providers })
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), firstImport)
+    await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+    const radio = (name: string) => screen.getByRole('radio', { name })
+    await fireEvent.press(radio('providerSettings.importKeepBoth'))
+    const keepBoth = importButtonHandler(screen, 'providerSettings.import')
+    await fireEvent.press(radio('providerSettings.importSkipExisting'))
+    expect(screen.getByRole('button', { name: 'providerSettings.import' })).toBeDisabled()
+    await act(() => keepBoth())
+    expect(submit).not.toHaveBeenCalled()
+    await fireEvent.press(radio('providerSettings.importKeepBoth'))
+    await fireEvent.press(screen.getByRole('button', { name: 'common.edit' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+    expect(radio('providerSettings.importSkipExisting')).toBeChecked()
+    expect(screen.getByRole('button', { name: 'providerSettings.import' })).toBeDisabled()
+  } finally {
+    await screen.unmount()
+    useSettingsStore.setState({ providers: original })
+  }
+})
+
+it('rejects a retired import confirmation while editing and after opening a new preview', async () => {
+  const submit = jest.fn().mockResolvedValue(false)
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  const preview = async (text: string) => {
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), text)
+    await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+  }
+  await preview(firstImport)
+  const oldConfirm = importButtonHandler(screen, 'providerSettings.import')
+  const edit = importButtonHandler(screen, 'common.edit')
+  await act(() => { edit(); oldConfirm() })
+  expect(submit).not.toHaveBeenCalled()
+  await preview(firstImport)
+  await act(() => oldConfirm())
+  expect(submit).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.edit' }))
+  await preview(nextImport)
+  await act(() => oldConfirm())
+  expect(submit).not.toHaveBeenCalled()
+  expect(screen.getByText('Next connection')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.import' }))
+  expect(submit.mock.calls).toEqual([[nextImport, true]])
+  const confirm = importButtonHandler(screen, 'providerSettings.import')
+  await screen.unmount()
+  await act(() => confirm())
+  expect(submit).toHaveBeenCalledTimes(1)
+})
+
 it.each([false, true])('reviews the first import input before rendering before discarding (approved: %s)', async approved => {
   mockConfirm.mockResolvedValueOnce(approved)
   const close = jest.fn()
