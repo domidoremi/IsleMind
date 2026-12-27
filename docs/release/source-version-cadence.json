@@ -17,23 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.414",
-  "sourceAndroidVersionCode": 539,
-  "includedThroughCommit": "fb21f0d7d79471a94b9969175566822043ab6d17",
+  "sourceVersion": "1.1.415",
+  "sourceAndroidVersionCode": 540,
+  "includedThroughCommit": "cbd47f0be53b9e49db87e21a260f7238877e35e7",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.413",
-    "previousVersionCommit": "72ad99fdb732c69582ad9be5df9f0ae510f27a37",
-    "previousIncludedThroughCommit": "98592fe75923aeccd5009a6af9d3d0df3cb17fbc",
+    "previousVersion": "1.1.414",
+    "previousVersionCommit": "c9d84afc4f5d1ee307809e4162c0d1dbc36a13c8",
+    "previousIncludedThroughCommit": "fb21f0d7d79471a94b9969175566822043ab6d17",
     "verifiedLatestPushes": [
-      "4a5e2782b39ebf396cefe12bd6ecfe1e6c2bec05",
-      "950e0509a12c6165eb3bf9246dbf6e91edd61a4a",
-      "a4a9fb2af23355723c7c8c8192b55a833a29fb8c",
-      "4faa3b38ae341eba51423c0802691b739058874e",
-      "7573f16984aca41668ea8f8d8721ebc4e0305d29",
-      "fb21f0d7d79471a94b9969175566822043ab6d17"
+      "eec22ac947328fad750ad64b316cf033fef3e000",
+      "603080bd0b3f7abb880d88c31ee2a4bbf5a43f3d",
+      "cbd47f0be53b9e49db87e21a260f7238877e35e7"
     ],
-    "checkpointReason": "酒馆关系记忆曾在审核后写给标点或大小写相近的另一角色。现按完整标识写入，无法确认的目标留待审核，禁止跨角色替换。写回、重试、冲突、场景上下文、导入和审核界面的 6 套 55 项测试通过（审核界面单独复跑通过）；内存 SQLite 重建仓库对象回读、酒馆核心与上下文脚本、类型和架构检查通过。同步收录定时任务结果刷新及原生验收修正，调度相关 4 套 226 项与串流、启动和 Android 性能采样离线检查通过。真机、进程重启和真实模型还没验证。"
+    "checkpointReason": "同一回复中指向同一场景的第三份修改曾覆盖第二份，容量超限也会误报成功。现保留各份待审稿和来源，只有同一消息的主稿允许原位更新。旧代码复现丢稿和容量误报；修复后，键值存储和内存 SQLite 已验证整组拒绝，SQLite 还验证重建仓库、释放名额、旧修订号拒绝和回执重放。审核与写回等 6 套 55 项测试、酒馆脚本、类型和架构检查通过。真机、进程重启与真实模型还没验证。同步收录定时任务未结算重启采样测试，23 项校验及单次、每日、每周三组宿主采样通过，不代表 Android 性能。并行的任务恢复次数核对已通过启动脚本与 64 项生命周期宿主测试。"
   },
   "lastPublication": {
     "date": "2026-12-27",
