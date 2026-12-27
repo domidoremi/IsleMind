@@ -124,10 +124,12 @@ function instrumentQualificationAdmittedStarts(source) {
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   return source.replace(runtime, ['let stage9AdmittedStarts = 0',
     'export const readStage9AdmittedStarts = () => stage9AdmittedStarts',
-    'const stage9MissingStarts: string[] = []',
+    'const stage9MissingStarts: { agentId: string; at: number; runId?: string; agentRevision?: number; analysisOnly?: boolean }[] = []',
     'export const readStage9MissingStarts = () => [...stage9MissingStarts]', runtime].join(newline))
     .replace(start, [start, "    if (input.agentId.startsWith('local-qualification-admitted-agent-')) stage9AdmittedStarts++",
-      '    if (/^local-qualification-(?:background-|restart-)?missing-/.test(input.agentId)) stage9MissingStarts.push(input.agentId)'].join(newline))
+      '    if (/^local-qualification-(?:background-|restart-)?missing-/.test(input.agentId)) stage9MissingStarts.push({',
+      '      agentId: input.agentId, at: Date.now(), runId: scheduled?.runId,',
+      '      agentRevision: scheduled?.agentRevision, analysisOnly: scheduled?.analysisOnly })'].join(newline))
 }
 
 function instrumentQualificationStartupBootstrap(source) {
@@ -319,10 +321,20 @@ function assertQualificationLifecycleSchedule(runId, created, snapshot) {
   assertScheduleResult(created.plan, snapshot)
 }
 
-// Preparation failures leave no Harness journal. Check all such attempts in
-// this process separately from the durable results that survive every launch.
+// Preparation failures leave no Harness journal. The result can be observed
+// after the deadline even if the wrong invocation entered preparation early.
 function assertQualificationScheduleStarts(value, plans) {
-  assert.deepEqual(value.missingAgentStarts, plans.map(plan => plan.agentId), 'Unexpected missing Agent start attempts')
+  const attempts = value.missingAgentStarts, message = 'Unexpected missing Agent start attempts'
+  assert(Array.isArray(attempts) && attempts.length === plans.length, message)
+  const results = [value.schedule, value.backgroundSchedule, value.restartSchedule]
+  for (const [index, plan] of plans.entries()) {
+    const runId = results.find(result => result?.plan?.id === plan.id)?.latest?.claim?.runId
+    assert(typeof runId === 'string' && runId.length > 0, message)
+    const at = attempts[index]?.at
+    assert.deepEqual(attempts[index], { agentId: plan.agentId, at, runId,
+      agentRevision: plan.agentRevision, analysisOnly: plan.analysisOnly }, message)
+    assert(Number.isSafeInteger(at) && at >= plan.firstDueAt, 'Agent preparation started before the schedule was due')
+  }
 }
 
 // Use the scheduler's device wall clock, not the host clock or an assumed ADB

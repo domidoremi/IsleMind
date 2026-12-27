@@ -218,12 +218,16 @@ describe('isolated once schedule across lifecycle reads', () => {
   const runtime = require('../src/bootstrap/agentTaskRuntime')
   const scheduleLaunchId = randomUUID()
   const previousState = AppState.currentState
-  const start = jest.fn(async () => { throw new Error('Synthetic missing Agent') })
+  const start = jest.fn()
   const onError = jest.fn()
   let owner, created, receipt, time = Date.now()
   async function mount(autoAdvance = true, scheduleProvider = provider) {
-    const priorStarts = start.mock.calls.length
-    runtime.readStage9MissingStarts = () => start.mock.calls.slice(priorStarts).map(([input]) => input.agentId)
+    const attempts = []
+    runtime.readStage9MissingStarts = () => [...attempts]
+    start.mockImplementation(async ({ agentId }, { runId, agentRevision, analysisOnly }) => {
+      attempts.push({ agentId, at: time, runId, agentRevision, analysisOnly })
+      throw new Error('Synthetic missing Agent')
+    })
     owner = scheduling.createAgentTaskScheduling({ provider: scheduleProvider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
       clock: { now: () => time }, ids: { next: kind => kind + '-' + randomUUID() }, onError,
       setTimer(callback, delay) {
@@ -445,7 +449,9 @@ describe('isolated once schedule across lifecycle reads', () => {
       assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value, previousResult)
       // A repeated preparation failure leaves both the claim and journal unchanged.
       const attempts = value.missingAgentStarts
-      for (const missingAgentStarts of [[...attempts, armed.plan.agentId], [...attempts, created.plan.agentId], undefined]) {
+      const replay = { agentId: armed.plan.agentId, at: time, runId: value.restartSchedule.latest.claim.runId,
+        agentRevision: armed.plan.agentRevision, analysisOnly: armed.plan.analysisOnly }
+      for (const missingAgentStarts of [[...attempts, replay], [...attempts, { ...replay, agentId: created.plan.agentId }], undefined]) {
         expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
           { ...value, missingAgentStarts }, previousResult)).toThrow(/start attempts/)
       }

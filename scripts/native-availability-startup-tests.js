@@ -7,7 +7,7 @@ const { transformTypeScriptModule, parseTypeScriptModule } = require('./node-ts-
 const { collectColdStartup, collectWarmStartup, validateColdObservation, validateWarmObservation } = require('./native-startup-measurement')
 const { instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot, assertQualificationStartupReady,
   assertQualificationAppStateTransition, assertQualificationLifecycleLaunch, instrumentQualificationAdmittedStarts,
-  assertQualificationLifecycleRead } = require('./native-availability-qualification')
+  assertQualificationLifecycleRead, assertQualificationScheduleStarts } = require('./native-availability-qualification')
 
 const root = path.resolve(__dirname, '..')
 const filename = path.join(root, 'scripts/native-availability-entry.tsx')
@@ -20,7 +20,7 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   assert.throws(() => instrumentQualificationAdmittedStarts(staged))
   assert.throws(() => instrumentQualificationAdmittedStarts(source.replace('scheduled?:', 'other?:')))
   const code = new vm.Script(transformTypeScriptModule(staged, file))
-  function launch() {
+  function launch(at = 1000) {
     const exports = {}, imports = {
       '@/core': { throwIfAborted: signal => signal?.throwIfAborted() },
       '@/modules/knowledge': { createSqliteContextSnapshotRepository() {}, createContextSnapshotAssembler() {} },
@@ -29,7 +29,7 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
       './applicationAssistantRuntime': { applicationAssistantRuntime: {} },
       './assistantExecutionHostRuntime': { assistantExecutionHost: {} },
     }
-    code.runInNewContext({ exports, require: name => imports[name] ?? {} })
+    code.runInNewContext({ exports, Date: { now: () => at }, require: name => imports[name] ?? {} })
     return exports
   }
   const { agentTaskRuntime, readStage9AdmittedStarts, readStage9MissingStarts } = launch()
@@ -46,9 +46,26 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   for (const agentId of [...missing.slice(1), 'another-agent']) {
     await assert.rejects(agentTaskRuntime.start({ ...input, agentId }), /definition is unavailable/)
   }
-  assert.deepEqual([...readStage9MissingStarts()], missing)
   assert.equal(readStage9AdmittedStarts(), 2)
   assert.equal(launch().readStage9MissingStarts().length, 0)
+
+  // A missing definition rejects both manual and scheduled calls before a run exists.
+  const plan = { id: 'plan', agentId: missing[0], firstDueAt: 1000, agentRevision: 1, analysisOnly: true }
+  const scheduled = { runId: 'scheduled-run-test', agentRevision: 1, analysisOnly: true }
+  const schedule = { plan, latest: { claim: { runId: scheduled.runId } } }
+  async function attempt(at, options) {
+    const runtime = launch(at)
+    await assert.rejects(runtime.agentTaskRuntime.start({ ...input, agentId: plan.agentId }, options), /definition is unavailable/)
+    const missingAgentStarts = JSON.parse(JSON.stringify(runtime.readStage9MissingStarts()))
+    return () => assertQualificationScheduleStarts({ schedule, missingAgentStarts }, [plan])
+  }
+  assert.doesNotThrow(await attempt(1000, scheduled))
+  assert.throws(await attempt(1000, undefined), /start attempts/)
+  assert.throws(await attempt(999, scheduled), /before.*due/)
+  for (const change of [{ runId: 'different-run' }, { agentRevision: 2 }, { analysisOnly: false }]) {
+    assert.throws(await attempt(1001, { ...scheduled, ...change }), /start attempts/)
+  }
+  assert.deepEqual(Array.from(readStage9MissingStarts(), attempt => attempt.agentId), missing)
 })
 
 function fixture(initialState = 'active', mode = 'app', startupPssRequested = false, restartScheduleLaunchId = '') {
