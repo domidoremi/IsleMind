@@ -1,10 +1,13 @@
 import { useCallback, type Dispatch, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 
+import { isSameModelRoutingMemberEligible } from '@/bootstrap/providerRoutingGroups'
+import { sameModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { useChatStore } from '@/store/chatStore'
+import { useSettingsStore } from '@/store/settingsStore'
 import { isConversationLocked } from '@/services/conversationLock'
 import type { Attachment, CommandReference, Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -109,6 +112,17 @@ export function useChatActiveWorkspaceActions({
       intent,
       setShowOptions,
       switchConversationModel,
+      updateRoutingPlan: plan => {
+        const state = useChatStore.getState()
+        const live = state.getCurrent()
+        if (!live || live.id !== activeConversation.id || live.providerId !== activeConversation.providerId
+          || live.model !== activeConversation.model || !sameModelRoutingPlan(live.routingPlan, activeConversation.routingPlan)
+          || live.messages.some(message => message.status === 'streaming')) return false
+        const { providers, settings } = useSettingsStore.getState()
+        const provider = providers.find(item => item.id === nextProvider.id)
+        if (!plan.group || !isSameModelRoutingMemberEligible(provider, nextModel, plan.group.model, settings)) return false
+        return state.updateConversation(live.id, { routingPlan: plan })
+      },
     })
   }
 

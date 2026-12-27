@@ -32,6 +32,7 @@ function options() {
     modelAccessSettings: {},
     setShowOptions: jest.fn(),
     switchConversationModel: jest.fn(() => true),
+    updateRoutingPlan: jest.fn(() => true),
     dialog: { toast: jest.fn() },
     t: ((key: string) => key) as never,
   }
@@ -86,27 +87,47 @@ it.each(['strategy', 'consent'] as const)('keeps the selected group open after a
   const routingPlan = field === 'strategy' ? { ...current, group: { ...current.group!, strategy: 'health-first' as const } }
     : { ...current, crossProvider: 'allow' as const }
   expect(confirmConversationModelSwitch({ ...input, routingPlan, intent: 'routing-preference' })).toBe(true)
-  expect(input.switchConversationModel).toHaveBeenCalledWith('chat', 'next', 'current-model', { routingPlan })
+  expect(input.updateRoutingPlan).toHaveBeenCalledWith(routingPlan)
+  expect(input.switchConversationModel).not.toHaveBeenCalled()
   expect(input.setShowOptions).not.toHaveBeenCalled()
 })
 
-it.each(['locked', 'streaming', 'policy', 'switch'] as const)('rejects a routing preference at the %s boundary', reason => {
+it.each(['locked', 'streaming', 'policy', 'update'] as const)('rejects a routing preference at the %s boundary', reason => {
   const input = options(), routingPlan = group()
   input.activeConversation.routingPlan = routingPlan
+  input.nextModel = 'current-model'
   if (reason === 'locked') mockLocked.mockReturnValue(true)
   if (reason === 'streaming') mockStreaming.mockReturnValue(true)
   if (reason === 'policy') mockAccess.mockReturnValue({ allowed: false })
-  if (reason === 'switch') input.switchConversationModel.mockReturnValue(false)
-  expect(confirmConversationModelSwitch({ ...input, routingPlan, intent: 'routing-preference' })).toBe(false)
+  if (reason === 'update') input.updateRoutingPlan.mockReturnValue(false)
+  expect(confirmConversationModelSwitch({ ...input, routingPlan: { ...routingPlan, crossProvider: 'allow' }, intent: 'routing-preference' })).toBe(false)
   expect(input.setShowOptions).not.toHaveBeenCalled()
-  if (reason !== 'switch') expect(input.switchConversationModel).not.toHaveBeenCalled()
+  expect(input.updateRoutingPlan).toHaveBeenCalledTimes(reason === 'update' ? 1 : 0)
+  expect(input.switchConversationModel).not.toHaveBeenCalled()
 })
 
-it.each(['same-group', 'different-group', 'changed-members'] as const)('closes after selecting %s as a model choice', kind => {
+it('closes after explicitly selecting the same group as a model choice', () => {
   const input = options(), current = group()
   input.activeConversation.routingPlan = current
-  const routingPlan = kind === 'different-group' ? { ...current, id: 'other' }
-    : kind === 'changed-members' ? { ...current, group: { ...current.group!, members: current.group!.members.slice(0, 1) } } : current
-  expect(confirmConversationModelSwitch({ ...input, routingPlan, ...(kind === 'same-group' ? {} : { intent: 'routing-preference' as const }) })).toBe(true)
+  input.nextModel = 'current-model'
+  expect(confirmConversationModelSwitch({ ...input, routingPlan: current })).toBe(true)
+  expect(input.switchConversationModel).toHaveBeenCalledWith('chat', 'next', 'current-model', { routingPlan: current })
+  expect(input.updateRoutingPlan).not.toHaveBeenCalled()
   expect(input.setShowOptions).toHaveBeenCalledWith(false)
 })
+
+it.each(['missing', 'different group', 'changed members', 'nonmember', 'unknown preference'] as const)(
+  'never treats a rejected preference as model selection: %s', reason => {
+    const input = options(), current = group()
+    input.activeConversation.routingPlan = current
+    input.nextModel = reason === 'nonmember' ? 'other' : 'current-model'
+    if (reason === 'unknown preference') input.activeConversation.providerId = null
+    const plan = group()
+    if (reason === 'different group') plan.id = 'other'
+    if (reason === 'changed members') plan.group!.members.push({ providerId: 'other', model: 'current-model' })
+    expect(confirmConversationModelSwitch({ ...input, routingPlan: reason === 'missing' ? undefined : plan, intent: 'routing-preference' })).toBe(false)
+    expect(input.updateRoutingPlan).not.toHaveBeenCalled()
+    expect(input.switchConversationModel).not.toHaveBeenCalled()
+    expect(input.setShowOptions).not.toHaveBeenCalled()
+  },
+)

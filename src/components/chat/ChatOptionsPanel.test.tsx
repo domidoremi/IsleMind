@@ -615,6 +615,7 @@ it('keeps an existing conversation panel mounted through consecutive validated r
       colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope="essential" onClose={() => setOpen(false)}
       onSwitchModel={(nextProvider, nextModel, routingPlan, intent) => confirmConversationModelSwitch({ activeConversation: chat,
         nextProvider, nextModel, routingPlan, intent, modelAccessSettings: {}, setShowOptions: setOpen,
+        updateRoutingPlan: plan => { setChat({ ...chat, routingPlan: plan }); return true },
         switchConversationModel: (_id, providerId, model, options) => { setChat({ ...chat, providerId, model, routingPlan: options?.routingPlan }); return true },
       })} /> : null
   }
