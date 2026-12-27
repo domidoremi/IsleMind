@@ -286,6 +286,7 @@ export function Composer({
   }, [removeDraftAttachment])
   const editor = useComposerLongDraftEditor({
     value: content,
+    readCurrentContent,
     onValueChange: setContent,
     markDraftChanged,
     lineHeight: effectiveInputLineHeight,
@@ -691,8 +692,9 @@ export function Composer({
     if (setupDraft && (waitingForVoice || voiceInput.isActive())) return
     const isCurrentDraft = captureDraftOwner()
     if (!isCurrentDraft()) return
-    // A native change event can reach the editor before React renders the new value.
-    const text = editor.currentText()
+    // Native typing updates both immediately. A transcript or excerpt may not be visible yet.
+    const text = readCurrentContent()
+    if (text !== editor.currentText()) return
     const files = readCurrentAttachments()
     if (text.length > COMPOSER_MAX_LENGTH || (!text.trim() && files.length === 0) || files.some(isUnavailableFile)) return
     // A streaming choice must keep the input until the user decides what to do with it.
@@ -729,7 +731,7 @@ export function Composer({
         editor.completeSuccessfulSend()
         return false
       }
-      const restoredText = restoreRejectedComposerText(editor.currentText(), text)
+      const restoredText = restoreRejectedComposerText(readCurrentContent(), text)
       editor.restoreRejectedSend(recovery, restoredText)
       if (files.length) markDraftAttachmentsChanged(files.every(isTemporaryDraftAttachment))
       setAttachments(current => restoreRejectedComposerAttachments(current, files))
@@ -792,8 +794,8 @@ export function Composer({
     if (Platform.OS === 'web' && isWebClipboardWritePending()) return
     const ownsDraft = captureDraftOwner()
     if (!ownsDraft()) return
-    const text = editor.currentText()
-    const isCurrent = () => ownsDraft() && editor.currentText() === text
+    const text = readCurrentContent()
+    const isCurrent = () => ownsDraft() && readCurrentContent() === text
     try {
       const copied = await writeClipboardText(text)
       if (!isCurrent()) return
@@ -836,7 +838,7 @@ export function Composer({
   }
 
   function replaceActiveToken(next: string) {
-    if (!trigger || isDraftEditingLocked() || editor.currentText() !== content) return false
+    if (!trigger || isDraftEditingLocked() || readCurrentContent() !== content) return false
     editor.applyToolText(content.slice(0, trigger.start) + next)
     return true
   }

@@ -264,6 +264,82 @@ it('keeps a source excerpt appended before the workspace path selection commits'
   }
 })
 
+it.each(['accepted', 'rejected'] as const)('waits for an external append before sending the reviewed draft: %s', async outcome => {
+  const key = 'append-before-send'
+  const { restart, finishRead, storage } = delayDraftRead(key, 'Original draft', [])
+  const persistence = restart()
+  const onSend = jest.fn((_text: string) => outcome === 'rejected' ? false as const : undefined)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  bindConversationComposerDraftPersistence(persistence)
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const send = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    expect(send()).toBeEnabled()
+    await act(async () => {
+      await appendToConversationComposerDraft(key, '> Selected source')
+      expect(input()).toHaveProp('value', 'Original draft')
+      await fireEvent.press(send())
+    })
+    const appended = 'Original draft\n\n> Selected source'
+    expect(onSend).not.toHaveBeenCalled()
+    expect(storage.write.mock.calls.some(([value]) => value.drafts.some(draft => draft.submissionId))).toBe(false)
+    expect(input()).toHaveProp('value', appended)
+    await fireEvent.press(send())
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0]).toBe(appended)
+    expect(input()).toHaveProp('value', outcome === 'accepted' ? '' : appended)
+    await screen.unmount()
+    view = undefined
+    await persistence.load(key)
+    const reopened = await restart().load(key)
+    expect(reopened?.content).toBe(outcome === 'accepted' ? undefined : appended)
+  } finally {
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
+it.each(['command', 'copy'] as const)('uses an external append before the %s action commits', async action => {
+  const key = 'append-before-action'
+  const original = action === 'command' ? 'Draft /No' : 'Draft line\n'.repeat(7) + 'Last line'
+  const { restart, finishRead } = delayDraftRead(key, original, [])
+  const persistence = restart()
+  const run = jest.fn()
+  const copy = jest.mocked(Clipboard.setStringAsync).mockReset().mockResolvedValue(true)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  bindConversationComposerDraftPersistence(persistence)
+  try {
+    await finishRead()
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()}
+      commands={[{ id: 'notes', label: 'Notes', run }]} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    const button = action === 'command' ? screen.getByRole('button', { name: 'Notes' }) : await openDraftCopyToolbar(screen)
+    await act(async () => {
+      await appendToConversationComposerDraft(key, '> Selected source')
+      expect(input()).toHaveProp('value', original)
+      await fireEvent.press(button)
+    })
+    const appended = original + '\n\n> Selected source'
+    expect(run).not.toHaveBeenCalled()
+    if (action === 'copy') expect(copy).toHaveBeenCalledWith(appended)
+    expect(input()).toHaveProp('value', appended)
+    await screen.unmount()
+    view = undefined
+    await persistence.load(key)
+    expect(await restart().load(key)).toMatchObject({ content: appended })
+  } finally {
+    await view?.unmount()
+    copy.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
 it.each(['command', 'reference'] as const)('ignores a stale %s when native input has already changed', async kind => {
   const run = jest.fn()
   const onReferenceSelected = jest.fn()
