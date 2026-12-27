@@ -360,15 +360,15 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const logClearConfirmation = useRef<AbortController | undefined>(undefined)
   const maintenanceConfirmation = useRef<AbortController | undefined>(undefined)
   const privateExportConfirmation = useRef<AbortController | undefined>(undefined)
-  const restoreConfirmation = useRef<AbortController | undefined>(undefined)
-  const importedMemoryConfirmation = useRef<AbortController | undefined>(undefined)
+  const importReview = useRef<AbortController | undefined>(undefined)
+  const dataActionFocus = useRef<{ target: HTMLElement; lifetime: AbortSignal } | undefined>(undefined)
   useFocusEffect(useCallback(() => {
     const retire = () => {
+      dataActionFocus.current = undefined
       logClearConfirmation.current?.abort()
       maintenanceConfirmation.current?.abort()
       privateExportConfirmation.current?.abort()
-      restoreConfirmation.current?.abort()
-      importedMemoryConfirmation.current?.abort()
+      importReview.current?.abort()
     }
     retire()
     return retire
@@ -507,7 +507,6 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }, [expandedGovernanceGroups.observability, expandedGroups.governance, getObservabilitySinkApiKey, observabilityReadAttempt])
 
   const { busy: dataBusy, failed: dataFailed, run: runDataOperation } = useSettingsOperation(panel)
-  const dataActionFocus = useRef<{ target: HTMLElement; lifetime: AbortSignal } | undefined>(undefined)
   const [importCancellation, setImportCancellation] = useState<{ lifetime: AbortSignal; phase: 'selecting' | 'waiting'; cancel: () => void }>()
   const cancelImport = dataBusy && importCancellation && !importCancellation.lifetime.aborted ? importCancellation : undefined
   const waitingToRestore = cancelImport?.phase === 'waiting'
@@ -654,6 +653,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       lifetime.addEventListener('abort', abort, { once: true })
       showCancellation('selecting')
     }
+    // The originating visit owns the prompt, even while the preview is loading.
+    // A blur must not abort an already approved write or release its lock.
+    const confirmation = new AbortController()
+    const abortReview = () => confirmation.abort(signal.reason)
+    signal.addEventListener('abort', abortReview, { once: true })
+    importReview.current = confirmation
     try {
       const result = await importPortableDataFromJsonFile({
         signal,
@@ -664,70 +669,47 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           onRestoreAdmitted: () => showCancellation(),
         } : {}),
         confirmRestore: async (preview) => {
-          if (signal.aborted) return false
-          const confirmation = new AbortController()
-          const abortReview = () => confirmation.abort(signal.reason)
-          signal.addEventListener('abort', abortReview, { once: true })
-          restoreConfirmation.current = confirmation
           try {
-            let confirmed: boolean
-            try {
-              confirmed = await dialog.confirm({
-                title: t('settings.restorePreviewTitle'),
-                message: formatPortableRestorePreview(preview, t),
-                confirmLabel: t('settings.restorePreviewConfirm'),
-                cancelLabel: t('common.cancel'),
-                tone: 'amber',
-                signal: confirmation.signal,
-                renderBody: () => <PortableRestoreReview preview={preview} />,
-              })
-            } catch (error) {
-              if (signal.aborted || confirmation.signal.aborted) {
-                reviewExpired = true
-                return false
-              }
-              throw error
-            }
-            if (signal.aborted || confirmation.signal.aborted) {
-              reviewExpired = true
-              return false
-            }
+            if (confirmation.signal.aborted) return false
+            const confirmed = await dialog.confirm({
+              title: t('settings.restorePreviewTitle'),
+              message: formatPortableRestorePreview(preview, t),
+              confirmLabel: t('settings.restorePreviewConfirm'),
+              cancelLabel: t('common.cancel'),
+              tone: 'amber',
+              signal: confirmation.signal,
+              renderBody: () => <PortableRestoreReview preview={preview} />,
+            })
+            if (confirmation.signal.aborted) return false
             if (confirmed && controller) showCancellation('waiting')
             return confirmed
+          } catch (error) {
+            if (confirmation.signal.aborted) return false
+            throw error
           } finally {
-            signal.removeEventListener('abort', abortReview)
-            if (restoreConfirmation.current === confirmation) restoreConfirmation.current = undefined
+            reviewExpired = confirmation.signal.aborted
           }
         },
       })
       if (lifetime.aborted || (signal.aborted && !cancelledWait) || reviewExpired) return
       if (result.ok && result.kind === 'mem0') {
-        const confirmation = new AbortController()
-        const abortReview = () => confirmation.abort(signal.reason)
-        signal.addEventListener('abort', abortReview, { once: true })
-        importedMemoryConfirmation.current = confirmation
+        if (confirmation.signal.aborted) return
+        let reviewNow: boolean
         try {
-          let reviewNow: boolean
-          try {
-            reviewNow = await dialog.confirm({
-              title: t('settings.importDone'),
-              message: importResultMessage(result, t),
-              confirmLabel: t('settings.reviewImportedMemories'),
-              cancelLabel: t('settings.reviewImportedMemoriesLater'),
-              tone: 'mint',
-              signal: confirmation.signal,
-            })
-          } catch (error) {
-            if (signal.aborted || confirmation.signal.aborted) return
-            throw error
-          }
-          if (!reviewNow || signal.aborted || confirmation.signal.aborted) return
-          if (importedMemoryConfirmation.current === confirmation) importedMemoryConfirmation.current = undefined
-          pushSettingsChildRoute('/settings/memory', { focus: 'review' })
-        } finally {
-          signal.removeEventListener('abort', abortReview)
-          if (importedMemoryConfirmation.current === confirmation) importedMemoryConfirmation.current = undefined
+          reviewNow = await dialog.confirm({
+            title: t('settings.importDone'),
+            message: importResultMessage(result, t),
+            confirmLabel: t('settings.reviewImportedMemories'),
+            cancelLabel: t('settings.reviewImportedMemoriesLater'),
+            tone: 'mint',
+            signal: confirmation.signal,
+          })
+        } catch (error) {
+          if (confirmation.signal.aborted) return
+          throw error
         }
+        if (!reviewNow || confirmation.signal.aborted) return
+        pushSettingsChildRoute('/settings/memory', { focus: 'review' })
         return
       }
       const settingsRefreshPending = result.ok && result.kind === 'islemind' && result.settingsRefreshPending
@@ -740,6 +722,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       })
     } finally {
       phase = undefined
+      signal.removeEventListener('abort', abortReview)
+      if (importReview.current === confirmation) importReview.current = undefined
       if (controller) lifetime.removeEventListener('abort', abort)
     }
   }
