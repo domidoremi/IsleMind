@@ -115,6 +115,7 @@ function host(index = 1) {
         fixtureSettings: { autoUpdateCheckEnabled: false }, ...present(100 + index), memorySampleIntervalMs: 100, memorySamples: memory(90) } }
     },
     readStatus: () => status,
+    readLifecycle: () => [event('active'), event('background'), event('active')],
     prompt(value) { assert.equal(value.commandId, armed.commandId) },
     waitForWarmStartup(id, sampleId) {
       return { runId: id, sampleId, commandId: armed.commandId, history: projection,
@@ -149,11 +150,28 @@ test('pairing allows initial AppState hydration but not an earlier unmeasured re
     const first = { ...armed.lifecycle[0], state: initial }
     armed.lifecycle.unshift(first)
     receipt.lifecycle.unshift(first)
+    raw.after.lifecycle.unshift(first)
     assert.doesNotThrow(() => validatePerformanceLaunch(raw))
 
     armed.lifecycle = structuredClone(receipt.lifecycle)
     receipt.lifecycle.push(...receipt.lifecycle.slice(-2))
     assert.throws(() => validatePerformanceLaunch(raw), /first warm start/)
+  }
+})
+
+test('paired operations reject an extra resume after warm presentation even in the same process', async () => {
+  const h = host(), events = h.options.readLifecycle(), active = events.at(-1)
+  const interrupted = [...events, { ...active, state: 'background' }, active]
+  await assert.rejects(h.collect({ readLifecycle: () => interrupted }), /unmeasured resume/)
+  const raw = h.records.at(-1)
+  assert.deepEqual(raw.after.lifecycle, interrupted)
+  assert.throws(() => validatePerformanceLaunch(raw), /unmeasured resume/)
+  raw.after.lifecycle = [...events, active]
+  assert.doesNotThrow(() => validatePerformanceLaunch(raw))
+  for (const lifecycle of [undefined, events.slice(1), [...events, { ...active, processStartUptimeMs: 1 }],
+    [{ ...events[0], at: 0 }, ...events.slice(1)], [...events, { ...active, state: 'inactive' }]]) {
+    raw.after.lifecycle = lifecycle
+    assert.throws(() => validatePerformanceLaunch(raw), /AppState|unmeasured resume/)
   }
 })
 

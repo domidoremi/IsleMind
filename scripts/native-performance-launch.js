@@ -1,7 +1,7 @@
 // One ordered observation per scenario, all on a single cold launch. The
 // collector only borrows fixtures from a previous launch and never stops an app.
 const assert = require('node:assert/strict')
-const { qualificationProfile } = require('./native-availability-qualification')
+const { assertAppStateOwner, qualificationProfile } = require('./native-availability-qualification')
 const { collectColdStartup, collectWarmStartup, historyFixture, usageFixture, verifyHistory, verifyUsage,
   validateColdObservation, validateWarmObservation, validateHistoryInspection, validateUsageInspection } = require('./native-startup-measurement')
 const { validateStreamObservation } = require('./native-stream-batch')
@@ -75,6 +75,17 @@ function checkOperation(raw, key, cold, previous, context) {
   return sample
 }
 
+function checkAfter(raw, { runId, processStartUptimeMs }) {
+  // The two operation guards cover only their own measurements. A return in
+  // either gap can refresh the UI without changing the process or Activity.
+  const previous = raw.warm.receipt.lifecycle, current = raw.after.lifecycle
+  assertAppStateOwner(runId, processStartUptimeMs, current)
+  assert.deepEqual(current.slice(0, previous.length), previous, 'Warm AppState history changed')
+  assert(current.slice(previous.length).every(event => event.state === 'active'),
+    'Unexpected interruption or unmeasured resume after warm presentation')
+  assert.equal(raw.after.installedApkSha256, raw.source.apkSha256, 'Installed qualification APK changed during collection')
+}
+
 // Recompute exclusively from raw native observations; no summary or declared
 // stream count is ever substituted for the same launch's visible tail.
 function validatePerformanceLaunch(raw) {
@@ -85,14 +96,14 @@ function validatePerformanceLaunch(raw) {
   const overview = checkOperation(raw, 'overview', cold, stream, context)
   validateHistoryInspection(raw.after?.history, context.expected, cold.startupReference)
   validateUsageInspection(raw.after?.usage, context.retained, cold.startupReference)
-  assert.equal(raw.after?.installedApkSha256, raw.source.apkSha256, 'Installed qualification APK changed during collection')
+  checkAfter(raw, cold.startupReference)
   return { source: raw.source, device: raw.device, history: raw.history, usage: raw.usage,
     conditions: { ...cold.display, ...stream.workload, memorySampler: stream.memorySampler,
       memorySampleIntervalMs: stream.memorySampleIntervalMs }, samples: [cold.sample, warm, stream, overview] }
 }
 
 async function collectPerformanceLaunch({ runId, history, usage, identity, shell, command, record,
-  waitForStartup, readStatus, waitForWarmStartup, prompt, installedHash }) {
+  waitForStartup, readStatus, waitForWarmStartup, readLifecycle, prompt, installedHash }) {
   const raw = { schema: SCHEMA, nativeQualified: false, ...identity, history, usage }
   const context = launchContext(raw, runId)
   const { expected, retained, streamId, usageId } = context
@@ -119,9 +130,9 @@ async function collectPerformanceLaunch({ runId, history, usage, identity, shell
   save('overview')(await command('usage-ui-observe', { sampleId: usageId, history: expected.projection, ...retained.input }, 45000))
   checkOperation(raw, 'overview', cold, stream, context)
   checkProcess()
-  save('after')({ history: await verifyHistory(expected, cold.startupReference, command, shell),
+  save('after')({ lifecycle: readLifecycle(), history: await verifyHistory(expected, cold.startupReference, command, shell),
     usage: await verifyUsage(retained, cold.startupReference, command, shell), installedApkSha256: installedHash() })
-  assert.equal(raw.after.installedApkSha256, raw.source.apkSha256, 'Installed qualification APK changed during collection')
+  checkAfter(raw, cold.startupReference)
   return raw
 }
 

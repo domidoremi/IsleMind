@@ -545,7 +545,8 @@ async function main() {
     const env = environment(), identity = performanceIdentity(build, installedIdentity(), env)
     runId = crypto.randomUUID()
     await collectPerformanceLaunch({ runId, history, usage, identity, shell, command, waitForStartup, installedHash: installedApkHash,
-      readStatus: () => read('stage9-status.json'), waitForWarmStartup, prompt: promptWarmStartup,
+      readStatus: () => read('stage9-status.json'), readLifecycle: () => read('stage9-lifecycle.json'),
+      waitForWarmStartup, prompt: promptWarmStartup,
       record: raw => save(LAUNCH_FILE, raw) })
     return
   }
