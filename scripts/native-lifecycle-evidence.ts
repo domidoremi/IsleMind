@@ -95,6 +95,12 @@ function readScheduleBoundary(db: SqliteDatabase, id: string) {
       (SELECT COUNT(*) FROM agent_task_schedule_claims c WHERE c.planId = p.id) AS claimCount
       FROM agent_task_execution_plans p WHERE p.id = ?`, [id])
 }
+// A preparation attempt can leave no journal. Count just this probe's Agent:
+// the same process may have already handled the foreground control plan.
+function countScheduleStarts(agentId: string) {
+  const starts: readonly { agentId: string }[] = require('../src/bootstrap/agentTaskRuntime').readStage9MissingStarts()
+  return starts.filter(start => start.agentId === agentId).length
+}
 export async function readRestartScheduleBoundary(launchId: unknown) {
   const stage = NativeModules.Stage9
   if (stage.packageName !== 'com.islemind.stage9' || stage.mode !== 'app' || stage.runId === launchId) {
@@ -103,22 +109,25 @@ export async function readRestartScheduleBoundary(launchId: unknown) {
   // AppState may still be initializing before the root is mounted. The host
   // also verifies foreground presentation and process ownership after mount.
   scheduleIdentity(stage.runId, 'restart')
-  const { id } = scheduleIdentity(launchId, 'restart')
+  const { id, agentId } = scheduleIdentity(launchId, 'restart')
   const row = await readScheduleBoundary(await database.get(), id)
   const observedAt = Date.now()
   if (!row || row.revision !== 1 || row.enabled !== 1 || row.nextDueAt === null || row.nextDueAt > observedAt || row.claimCount !== 0) {
     throw new Error('Expected an unclaimed overdue schedule before root mount')
   }
-  return { row, observedAt }
+  return { row, observedAt, startAttempts: countScheduleStarts(agentId) }
 }
 export async function armBackgroundSchedule() {
   const armed = await createSchedule('background')
   if (!armed.plan) throw new Error('Missing future background plan')
-  const id = armed.plan.id, db = await database.get()
+  const { id, agentId } = armed.plan, db = await database.get()
   scheduleScope('app')
   // The entry calls this before the root's active listener. Enqueue synchronously
   // on the same file queue as claimDue; do not await a connection on return.
-  return { armed, readBoundary: async () => readScheduleBoundary(db, id) }
+  return { armed, readBoundary: async () => {
+    const startAttempts = countScheduleStarts(agentId)
+    return { startAttempts, row: await readScheduleBoundary(db, id) }
+  } }
 }
 function waitForSchedule(owner: AgentTaskScheduling, id: string) {
   return new Promise<AgentTaskScheduleLatestOccurrence>((resolve, reject) => {

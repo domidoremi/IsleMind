@@ -27,9 +27,10 @@ function appStateEvent(state: string) {
   return { state, at: Date.now(), runId: native.runId, processStartUptimeMs: native.processStartUptimeMs }
 }
 const lifecycle = [appStateEvent(AppState.currentState)]
-let readScheduleOnReturn: (() => Promise<unknown>) | undefined
+type ScheduleBoundary = { row: unknown; startAttempts: number }
+let readScheduleOnReturn: (() => Promise<ScheduleBoundary>) | undefined
 let scheduleReturn: Promise<unknown> | undefined
-let restartScheduleBoundary: { launch: ReturnType<typeof appStateEvent>; row: unknown; observedAt: number } | undefined
+let restartScheduleBoundary: ScheduleBoundary & { launch: ReturnType<typeof appStateEvent>; observedAt: number } | undefined
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message) }
 function save(file: File, value: unknown) { file.write(JSON.stringify(value)) }
@@ -59,7 +60,7 @@ AppState.addEventListener('change', state => {
   if (state === 'active' && readScheduleOnReturn) {
     // Registered before ExpoRoot: take the first return snapshot before the
     // root can schedule a catch-up tick, without relying on background timers.
-    scheduleReturn = readScheduleOnReturn().then(row => ({ event, row }), error => ({ event, error: String(error) }))
+    scheduleReturn = readScheduleOnReturn().then(snapshot => ({ event, ...snapshot }), error => ({ event, error: String(error) }))
     readScheduleOnReturn = undefined
   }
   lifecycle.push(event); save(lifecycleFile, lifecycle)

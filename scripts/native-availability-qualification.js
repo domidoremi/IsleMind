@@ -383,9 +383,9 @@ function assertQualificationBackgroundSchedule(startup, armed, hidden, value) {
   assertQualificationAppStateTransition(startup.runId, hidden, value.lifecycle, 'active')
   const event = value.lifecycle.at(-1)
   assert(event.at >= dueAt, 'Expected a return at or after the deadline')
-  assert.deepEqual(value.scheduleReturn, { event, row: {
+  assert.deepEqual(value.scheduleReturn, { event, startAttempts: 0, row: {
     id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
-  } }, 'Expected an overdue plan with no committed claim at the foreground boundary')
+  } }, 'Expected an overdue plan with no claim or start attempt at the foreground boundary')
   assertScheduleResult(armed.plan, value.backgroundSchedule)
 }
 
@@ -524,9 +524,9 @@ function assertQualificationRestartSchedule(runId, armed, value, previousResult)
     const observedAt = value.restartScheduleBoundary?.observedAt
     assert(Number.isSafeInteger(launch.processStartUptimeMs) && launch.processStartUptimeMs >= 0
       && Number.isSafeInteger(observedAt) && observedAt >= launch.at, 'Missing schedule observation before root mount')
-    assert.deepEqual(value.restartScheduleBoundary, { launch, observedAt, row: {
+    assert.deepEqual(value.restartScheduleBoundary, { launch, observedAt, startAttempts: 0, row: {
       id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
-    } }, 'Expected the overdue schedule unclaimed in this process before root mount')
+    } }, 'Expected an overdue plan with no claim or start attempt in this process before root mount')
   }
   assertScheduleResult(armed.plan, value.restartSchedule)
 }

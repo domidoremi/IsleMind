@@ -814,7 +814,7 @@ test('only the first return queues the armed schedule read, before the app root 
   const f = await warmFixture(null), events = []
   const armed = { plan: { id: 'fixture' } }, row = { id: 'fixture', claimCount: 0 }
   f.imports['./native-lifecycle-evidence'].armBackgroundSchedule = async () => ({ armed,
-    readBoundary() { events.push('read'); return Promise.resolve(row) } })
+    readBoundary() { events.push('read'); return Promise.resolve({ row, startAttempts: 1 }) } })
   f.imports['react-native'].AppState.addEventListener('change', state => { if (state === 'active') events.push('root') })
   const command = name => vm.runInContext(`command('${name}', {})`, f.context)
   assert.deepEqual(await command('lifecycle-schedule-before-background'), armed)
@@ -823,7 +823,7 @@ test('only the first return queues the armed schedule read, before the app root 
   f.transition('active')
   assert.deepEqual(events, ['read', 'root'])
   const value = structuredClone(await command('lifecycle-inspect'))
-  assert.deepEqual(value.scheduleReturn, { event: value.lifecycle.at(-1), row })
+  assert.deepEqual(value.scheduleReturn, { event: value.lifecycle.at(-1), row, startAttempts: 1 })
   f.transition('background'); f.transition('active')
   assert.deepEqual(events, ['read', 'root', 'root'])
   assert.deepEqual(structuredClone((await command('lifecycle-inspect')).scheduleReturn), value.scheduleReturn)
@@ -833,7 +833,7 @@ test('a failed boundary read cannot be replaced by a later successful foreground
   const f = await warmFixture(null)
   let reads = 0
   f.imports['./native-lifecycle-evidence'].armBackgroundSchedule = async () => ({ armed: {},
-    async readBoundary() { if (++reads === 1) throw new Error('read failed'); return { claimCount: 0 } } })
+    async readBoundary() { if (++reads === 1) throw new Error('read failed'); return { row: { claimCount: 0 }, startAttempts: 0 } } })
   await vm.runInContext("command('lifecycle-schedule-before-background', {})", f.context)
   f.transition('background'); f.transition('active')
   f.transition('background'); f.transition('active')
@@ -851,7 +851,7 @@ test('only the requested restart waits for its unclaimed SQLite snapshot before 
     f.imports.react.useState = () => [snapshotReady, value => { snapshotReady = value }]
     f.imports.react.useEffect = callback => { effect = callback }
     f.imports['react/jsx-runtime'].jsx = component => component
-    const snapshot = { observedAt: Date.now(), row: { id: 'fixture', claimCount: 0 } }
+    const snapshot = { observedAt: Date.now(), row: { id: 'fixture', claimCount: 0 }, startAttempts: 1 }
     f.imports['./native-lifecycle-evidence'].readRestartScheduleBoundary = launch => {
       assert.equal(launch, 'original-launch')
       return new Promise((resolve, reject) => {
@@ -955,7 +955,7 @@ test('lifecycle inspection must stay in the foreground until the return boundary
   const pending = vm.runInContext("command('lifecycle-inspect', {})", f.context)
   await flush()
   f.transition('background'); f.transition('active')
-  finish({ claimCount: 0 })
+  finish({ row: { claimCount: 0 }, startAttempts: 0 })
   await assert.rejects(pending, /Lifecycle inspection was interrupted/)
 })
 

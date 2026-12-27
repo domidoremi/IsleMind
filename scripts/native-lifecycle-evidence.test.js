@@ -368,15 +368,25 @@ describe('isolated once schedule across lifecycle reads', () => {
     expect(start).not.toHaveBeenCalled()
     AppState.currentState = 'active'
     const active = event('active', time)
-    const read = probe.readBoundary()
+    const priorStarts = jest.spyOn(runtime, 'readStage9MissingStarts')
+      .mockReturnValueOnce([{ agentId: created.plan.agentId }, { agentId: armed.plan.agentId }])
+      .mockReturnValueOnce([{ agentId: created.plan.agentId }])
+    let read
+    try {
+      expect((await probe.readBoundary()).startAttempts).toBe(1)
+      read = probe.readBoundary()
+      expect(priorStarts).toHaveBeenCalledTimes(2)
+    } finally { priorStarts.mockRestore() }
     const resumed = owner.setForeground(true)
     const inspect = async () => copy(await command('lifecycle-inspect', { backgroundScheduleLaunchId: runId }))
-    const value = { lifecycle: [...hidden, active], observedPids: ['42'], scheduleReturn: { event: active, row: copy(await read) },
+    const value = { lifecycle: [...hidden, active], observedPids: ['42'], scheduleReturn: { event: active, ...copy(await read) },
       ...await inspect() }
     await resumed
     assertQualificationBackgroundSchedule(startup, armed, hidden, value)
     assertQualificationScheduleStarts(value, [armed.plan])
+    expect(value.missingAgentStarts[0].at).toBe(active.at)
     for (const change of [v => { v.scheduleReturn.row.claimCount++ }, v => { v.scheduleReturn.row.nextDueAt = null },
+      v => { delete v.scheduleReturn.startAttempts }, v => { v.scheduleReturn.startAttempts = 1 },
       v => { v.scheduleReturn.row.revision++ }, v => { v.scheduleReturn.event.processStartUptimeMs++ },
       v => { delete v.scheduleReturn }, v => { v.lifecycle.splice(-1, 0, active, hidden.at(-1)) },
       v => { v.lifecycle.at(-1).at = v.scheduleReturn.event.at = window.dueAt - 1 },
@@ -438,6 +448,9 @@ describe('isolated once schedule across lifecycle reads', () => {
         try {
           clock.mockReturnValueOnce(window.dueAt - 1)
           await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/overdue/)
+          const priorStarts = jest.spyOn(runtime, 'readStage9MissingStarts').mockReturnValueOnce([{ agentId: armed.plan.agentId }])
+          try { expect((await readRestartScheduleBoundary(restartScheduleLaunchId)).startAttempts).toBe(1) }
+          finally { priorStarts.mockRestore() }
           restartScheduleBoundary = { launch: event, ...copy(await readRestartScheduleBoundary(restartScheduleLaunchId)) }
         } finally { clock.mockRestore() }
         expect(start).not.toHaveBeenCalled()
@@ -472,9 +485,11 @@ describe('isolated once schedule across lifecycle reads', () => {
       }
       await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/unclaimed/)
       if (!previousResult) {
+        expect(attempts[0].at).toBe(restartScheduleBoundary.observedAt)
         expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
           { ...value, missingAgentStarts: [] })).toThrow(/start attempts/)
         for (const change of [v => { delete v.restartScheduleBoundary }, v => { v.restartScheduleBoundary.row.claimCount++ },
+          v => { delete v.restartScheduleBoundary.startAttempts }, v => { v.restartScheduleBoundary.startAttempts = 1 },
           v => { v.restartScheduleBoundary.row.nextDueAt = null }, v => { v.restartScheduleBoundary.row.id = created.plan.id },
           v => { v.restartScheduleBoundary.row.enabled = 0 }, v => { v.restartScheduleBoundary.row.revision++ },
           v => { v.restartScheduleBoundary.launch.processStartUptimeMs++ }, v => { v.restartScheduleBoundary.launch.runId = randomUUID() },
