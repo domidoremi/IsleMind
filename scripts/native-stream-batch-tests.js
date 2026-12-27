@@ -145,6 +145,9 @@ for (const [fault, overrides] of Object.entries({
 }
 
 for (const [fault, change] of Object.entries({
+  'development bundle without heap readings': r => { r.hermes = true; r.dev = true },
+  'non-Hermes bundle without heap readings': r => { r.hermes = false; r.dev = false },
+  'incomplete runtime flags without heap readings': r => { r.hermes = true },
   'wrong workload': r => { r.androidObservation.workload.usageRecords-- },
   'missing history count': r => { delete r.androidObservation.workload.historyMessages },
   'different history': r => { r.history.conversationId += '-old' },

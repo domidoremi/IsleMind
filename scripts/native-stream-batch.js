@@ -49,6 +49,10 @@ function checkStreamObservation(receipt, { sampleId, startupReference, activityS
   assert(receipt?.schema === 'islemind.native-stream-ui-observation.v1' && receipt.nativeQualified === false
     && receipt.scope === (history ? historyScope : benchScope) && receipt.runId === runId && receipt.processStartUptimeMs === processStartUptimeMs
     && receipt.sampleId === sampleId, 'Stream sample or launch mismatch')
+  // Older stream receipts omitted both flags. A reported runtime must agree
+  // with the optimized launch even when neither heap endpoint is available.
+  assert((receipt.hermes === undefined && receipt.dev === undefined) || (receipt.hermes === true && receipt.dev === false),
+    'Stream observation requires optimized Hermes')
   if (history) {
     assert.deepEqual(receipt.startupReference, startupReference, 'Stream history startup changed')
     assert.deepEqual(receipt.history, history, 'Stream history fixture changed')
