@@ -53,8 +53,7 @@ function checkUsageObservation(receipt, { sampleId, startupReference, activitySt
     && presented.processElapsedMs === presented.uptimeMs - startupReference.processStartUptimeMs,
   'Wrong or overlapping Android Usage observation')
   // Android can recreate the Activity between commands without changing the PID.
-  assert(presented.activityElapsedMs === presented.uptimeMs - activityStart
-    && presented.uptimeMs - observation.start.atMs < 30000, 'Usage Activity changed or sampler expired')
+  assert(presented.activityElapsedMs === presented.uptimeMs - activityStart, 'Usage Activity changed')
   const { memorySampler, memorySampleIntervalMs } = observation
   assert.deepEqual({ memorySampler, memorySampleIntervalMs }, androidPss, 'Unexpected Usage PSS sampler')
   return { ...measureUiOperation(receipt), attempt }

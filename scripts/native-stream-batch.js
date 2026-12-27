@@ -81,8 +81,8 @@ function checkStreamObservation(receipt, { sampleId, startupReference, activityS
     && observation.end?.atMs === presented.uptimeMs && observation.memorySampler === streamProfile.memorySampler
     && observation.memorySampleIntervalMs === streamProfile.memorySampleIntervalMs, 'Wrong or overlapping native stream observation')
   const presentedActivityStart = presented.uptimeMs - presented.activityElapsedMs
-  assert((activityStart === undefined || activityStart === presentedActivityStart) && presentedActivityStart <= observation.start.atMs
-    && presented.uptimeMs - observation.start.atMs < 30000, 'Stream activity changed or sampler expired')
+  assert((activityStart === undefined || activityStart === presentedActivityStart) && presentedActivityStart <= observation.start.atMs,
+    'Stream activity changed')
   return { ...measureUiOperation(receipt), attempt }
 }
 

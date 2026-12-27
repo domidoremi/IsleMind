@@ -10,6 +10,7 @@ const { NATIVE_SCHEMA, nativeScenarioIds, summarize, validateNativeReceipt,
 
 const RAW_SCHEMA = 'islemind.provider-native-performance-samples.v1'
 const MEASUREMENT_SCOPE = 'native-latency-and-sampled-memory-association'
+const ANDROID_PSS_TIMEOUT_MS = 30_000 // Stage9ProcessSampler.TIMEOUT_MS
 const androidPss = Object.freeze({
   memorySampler: 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)',
   memorySampleIntervalMs: 100,
@@ -70,6 +71,15 @@ function measureNativeInterval(sample, sampler = sample) {
     maxObservedMemoryBytes = Math.max(maxObservedMemoryBytes, memory.bytes)
     maxUnobservedGapMs = Math.max(maxUnobservedGapMs, memory.atMs - lastAtMs)
     lastAtMs = memory.atMs
+  }
+  if (fixedPss && sampler.memorySampleIntervalMs === androidPss.memorySampleIntervalMs) {
+    // Cold sampling starts after process creation, no later than its first
+    // read. UI operations start at sampling; warm resume is already inside
+    // the stricter arm-to-presentation deadline checked on the full receipt.
+    const cold = sample.scenario === 'cold-start'
+    const latestStart = cold ? sample.memorySamples[0].atMs : sample.start.atMs
+    assert(sample.end.atMs - latestStart < ANDROID_PSS_TIMEOUT_MS,
+      sample.sampleId + ': ' + (cold ? 'Startup ' : '') + 'PSS sampler expired before presentation')
   }
   return { latencyMs: sample.end.atMs - sample.start.atMs,
     maxObservedMemoryBytes, maxUnobservedGapMs: Math.max(maxUnobservedGapMs, sample.end.atMs - lastAtMs) }
@@ -263,6 +273,6 @@ if (require.main === module) {
   try { process.exitCode = main() } catch (error) { console.error(error.message); process.exitCode = 1 }
 }
 
-module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, androidPss, boundaries, measureNativeInterval, summarizeNativeMeasurements,
-  measureUiOperation, summarizeUiBatch, summarizeHeapEndpoints,
+module.exports = { RAW_SCHEMA, MEASUREMENT_SCOPE, ANDROID_PSS_TIMEOUT_MS, androidPss, boundaries,
+  measureNativeInterval, summarizeNativeMeasurements, measureUiOperation, summarizeUiBatch, summarizeHeapEndpoints,
   buildNativeMeasurementReceipt, validateNativeMeasurements, main }

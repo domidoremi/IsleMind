@@ -189,7 +189,7 @@ test('a launch cannot mix processes, record two cold starts or overlap serial op
   assert.equal(prepare(raw).receipt.nativeQualified, false)
 })
 
-test('fixed-delay PSS validates adjacent completed reads, not leading or trailing gaps, even on run-only metadata', () => {
+function pssFixture() {
   const raw = fixture()
   raw.conditions.memorySampler = 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)'
   const clock = 'android-uptime'
@@ -199,6 +199,36 @@ test('fixed-delay PSS validates adjacent completed reads, not leading or trailin
     sample.start.clock = sample.end.clock = clock
     sample.memorySamples = [{ clock, atMs: sample.start.atMs, bytes: 1024 }]
   }
+  return raw
+}
+
+for (const scenario of nativeScenarioIds) {
+  test('raw ' + scenario + ' enforces the Stage9 PSS deadline at the observable sampling boundary', () => {
+    const raw = pssFixture()
+    const sample = raw.samples.findLast(value => value.scenario === scenario)
+    const first = sample.memorySamples[0]
+    first.atMs = sample.start.atMs + 10
+    const limit = (scenario === 'cold-start' ? first.atMs : sample.start.atMs) + 30_000
+    sample.end.atMs = limit - 1
+    assert.equal(prepare(raw).receipt.scenarios.find(value => value.id === scenario).maxMs, limit - 1 - sample.start.atMs)
+    sample.end.atMs = limit
+    assert.throws(() => prepare(raw), /PSS sampler expired/)
+  })
+}
+
+test('other sampling profiles do not inherit the Stage9 timeout', () => {
+  const raw = pssFixture()
+  const sample = raw.samples.findLast(value => value.scenario === 'warm-start')
+  sample.end.atMs = sample.start.atMs + 30_000
+  raw.conditions.memorySampleIntervalMs = 250
+  assert.equal(prepare(raw).receipt.nativeQualified, false)
+  raw.conditions.memorySampleIntervalMs = 100
+  raw.conditions.memorySampler = 'other sampler'
+  assert.equal(prepare(raw).receipt.nativeQualified, false)
+})
+
+test('fixed-delay PSS validates adjacent completed reads, not leading or trailing gaps, even on run-only metadata', () => {
+  const raw = pssFixture(), clock = 'android-uptime'
   const sample = raw.samples.findLast(value => value.scenario === 'stream-refresh')
   const start = sample.start.atMs
   sample.end.atMs = start + 110
