@@ -7,7 +7,7 @@ const test = require('node:test')
 const { sha256 } = require('./dependency-advisory-audit')
 const { validateNativeEvidence, nativeScenarioIds } = require('./provider-performance-baseline')
 const { RAW_SCHEMA, MEASUREMENT_SCOPE, boundaries, buildNativeMeasurementReceipt,
-  validateNativeMeasurements } = require('./provider-native-performance-measurements')
+  validateNativeMeasurements, measureUiOperation, summarizeUiBatch } = require('./provider-native-performance-measurements')
 
 function fixture() {
   const conditions = { historyMessages: 1000, usageRecords: 1000, streamEvents: 1000, refreshRateHz: 60, fontScale: 1,
@@ -88,7 +88,56 @@ for (const scenario of nativeScenarioIds) {
       ? { ...structuredClone(first), sampleId: sample.sampleId } : sample)
     assert.throws(() => prepare(raw), /cold start|overlapping/i)
   })
+
+  test('distinct sample and launch IDs cannot multiply a single Android ' + scenario + ' window', () => {
+    const raw = fixture(), clock = 'android-uptime'
+    const first = raw.samples.find(sample => sample.scenario === scenario)
+    first.start.clock = first.end.clock = clock
+    first.end.atMs = first.start.atMs + 500
+    first.memorySamples = [10, 120, 230, 340].map(offset => ({ clock, atMs: first.start.atMs + offset, bytes: 4096 }))
+    raw.samples = raw.samples.map(sample => sample.scenario === scenario
+      ? { ...structuredClone(first), sampleId: sample.sampleId, runId: sample.runId } : sample)
+    assert.throws(() => prepare(raw), /repeated Android/i)
+  })
 }
+
+for (const scenario of ['usage-load', 'stream-refresh']) {
+  test('standalone ' + scenario + ' batches reject repeated instants but allow adjacent windows', () => {
+    const clock = 'android-uptime'
+    const sample = (sampleId, start, end) => measureUiOperation({ sampleId, runId: 'one-launch',
+      androidObservation: { scenario, pidBefore: 500, pidAfter: 500,
+        start: { clock, phase: boundaries[scenario][0], atMs: start }, end: { clock, phase: boundaries[scenario][1], atMs: end },
+        memorySamples: [{ clock, atMs: start, bytes: 4096 }] } })
+    const adjacent = Array.from({ length: 30 }, (_, i) => sample('a' + i, 1000 + i * 500, 1500 + i * 500))
+    assert.equal(summarizeUiBatch(adjacent).latency.count, 30)
+    const repeated = Array.from({ length: 30 }, (_, i) => sample('b' + i, 1500, 1500))
+    assert.throws(() => summarizeUiBatch(repeated), /repeated/i)
+  })
+}
+
+test('different PIDs, later windows of a reused PID and independent Hermes clocks remain distinct', () => {
+  const raw = fixture(), [cold, second, third] = raw.samples
+  raw.samples[1] = { ...structuredClone(cold), pidAfter: second.pidAfter, sampleId: second.sampleId, runId: second.runId }
+  third.pidAfter = cold.pidAfter
+  const [first, next] = raw.samples.filter(sample => sample.scenario === 'usage-load')
+  Object.assign(next, structuredClone(first), { sampleId: next.sampleId, runId: next.runId })
+  assert.deepEqual(prepare(raw).receipt.scenarios.map(result => result.count), [30, 30, 30, 30])
+})
+
+test('receipt validation rejects a warm-start window reused for Usage even with matching metrics and digest', () => {
+  const raw = fixture()
+  withEvidence((receipt, directory) => {
+    const usage = raw.samples.find(sample => sample.scenario === 'usage-load')
+    usage.start.clock = usage.end.clock = 'android-uptime'
+    for (const point of usage.memorySamples) point.clock = 'android-uptime'
+    const text = JSON.stringify(raw)
+    fs.writeFileSync(path.join(directory, 'raw.json'), text, 'utf8')
+    receipt.evidence[0].sha256 = sha256(text)
+    const result = validateNativeMeasurements(receipt, directory)
+    assert.equal(result.measurementAssociationVerified, false)
+    assert.match(result.issues.join(';'), /repeated Android/i)
+  }, raw)
+})
 
 test('a launch cannot mix processes, record two cold starts or overlap serial operation windows', () => {
   const raw = fixture(), [cold, another] = raw.samples
@@ -110,6 +159,8 @@ test('fixed-delay PSS validates adjacent completed reads, not leading or trailin
   raw.conditions.memorySampler = 'android.os.Debug.getPss (KiB to bytes, uptime after read, fixed delay)'
   const clock = 'android-uptime'
   for (const sample of raw.samples) {
+    if (sample.scenario === 'usage-load') sample.pidBefore = sample.pidAfter = 501
+    if (sample.scenario === 'stream-refresh') sample.pidBefore = sample.pidAfter = 502
     sample.start.clock = sample.end.clock = clock
     sample.memorySamples = [{ clock, atMs: sample.start.atMs, bytes: 1024 }]
   }
@@ -137,6 +188,7 @@ test('fixed-delay PSS validates adjacent completed reads, not leading or trailin
 
 test('an Android Usage fragment needs observed companion workloads and a consistent sampler before association', () => {
   const raw = fixture(), sample = raw.samples.find(value => value.scenario === 'usage-load')
+  sample.pidBefore = sample.pidAfter = 501
   sample.start.clock = sample.end.clock = 'android-uptime'
   for (const point of sample.memorySamples) point.clock = 'android-uptime'
   sample.memorySampler = raw.conditions.memorySampler

@@ -122,12 +122,14 @@ function summarizeMemoryWindows(windows) {
 }
 
 function summarizeUiBatch(observations) {
+  const samples = observations.map(value => value.sample)
+  checkLaunchWindows(samples)
   const metrics = observations.map(({ sample, metrics }) => ({ sample, ...metrics }))
   return { latency: summarize(metrics.map(value => value.latencyMs)),
     memoryObservation: summarizeMemoryWindows(metrics),
     maxObservedMemoryBytes: Math.max(...metrics.map(value => value.maxObservedMemoryBytes)),
     maxUnobservedGapMs: Math.max(...metrics.map(value => value.maxUnobservedGapMs)),
-    hermesHeapEndpoints: summarizeHeapEndpoints(observations.map(value => value.sample)) }
+    hermesHeapEndpoints: summarizeHeapEndpoints(samples) }
 }
 
 function validateSample(sample, conditions) {
@@ -162,6 +164,15 @@ function checkLaunchWindows(samples) {
           current.sampleId + ': overlapping or repeated native observations')
       }
     }
+  }
+  // Android uptime is shared across app launches on the device. Hermes
+  // performance.now is process-local, so only compare it within each launch.
+  const androidWindows = new Set()
+  for (const { sampleId, pidAfter, start, end } of samples) {
+    if (start.clock !== 'android-uptime') continue
+    const key = `${pidAfter}:${start.atMs}:${end.atMs}`
+    assert(!androidWindows.has(key), sampleId + ': repeated Android process window')
+    androidWindows.add(key)
   }
 }
 
