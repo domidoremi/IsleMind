@@ -124,11 +124,13 @@ function instrumentQualificationAdmittedStarts(source) {
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   return source.replace(runtime, ['let stage9AdmittedStarts = 0',
     'export const readStage9AdmittedStarts = () => stage9AdmittedStarts',
-    'const stage9MissingStarts: { agentId: string; at: number; runId?: string; agentRevision?: number; analysisOnly?: boolean }[] = []',
+    'const stage9MissingStarts: { agentId: string; at: number; appState: string | null; background: boolean;',
+    '  runId?: string; agentRevision?: number; analysisOnly?: boolean }[] = []',
     'export const readStage9MissingStarts = () => [...stage9MissingStarts]', runtime].join(newline))
     .replace(start, [start, "    if (input.agentId.startsWith('local-qualification-admitted-agent-')) stage9AdmittedStarts++",
       '    if (/^local-qualification-(?:background-|restart-)?missing-/.test(input.agentId)) stage9MissingStarts.push({',
       '      agentId: input.agentId, at: Date.now(), runId: scheduled?.runId,',
+      "      appState: require('react-native').AppState.currentState, background: !!input.background,",
       '      agentRevision: scheduled?.agentRevision, analysisOnly: scheduled?.analysisOnly })'].join(newline))
 }
 
@@ -322,7 +324,7 @@ function assertQualificationLifecycleSchedule(runId, created, snapshot) {
 }
 
 // Preparation failures leave no Harness journal. The result can be observed
-// after the deadline even if the wrong invocation entered preparation early.
+// after returning even if preparation started too early or in the background.
 function assertQualificationScheduleStarts(value, plans) {
   const attempts = value.missingAgentStarts, message = 'Unexpected missing Agent start attempts'
   assert(Array.isArray(attempts) && attempts.length === plans.length, message)
@@ -331,7 +333,7 @@ function assertQualificationScheduleStarts(value, plans) {
     const runId = results.find(result => result?.plan?.id === plan.id)?.latest?.claim?.runId
     assert(typeof runId === 'string' && runId.length > 0, message)
     const at = attempts[index]?.at
-    assert.deepEqual(attempts[index], { agentId: plan.agentId, at, runId,
+    assert.deepEqual(attempts[index], { agentId: plan.agentId, at, runId, appState: 'active', background: false,
       agentRevision: plan.agentRevision, analysisOnly: plan.analysisOnly }, message)
     assert(Number.isSafeInteger(at) && at >= plan.firstDueAt, 'Agent preparation started before the schedule was due')
   }

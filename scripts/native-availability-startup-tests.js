@@ -20,8 +20,9 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   assert.throws(() => instrumentQualificationAdmittedStarts(staged))
   assert.throws(() => instrumentQualificationAdmittedStarts(source.replace('scheduled?:', 'other?:')))
   const code = new vm.Script(transformTypeScriptModule(staged, file))
-  function launch(at = 1000) {
+  function launch(at = 1000, currentState = 'active') {
     const exports = {}, imports = {
+      'react-native': { AppState: { currentState } },
       '@/core': { throwIfAborted: signal => signal?.throwIfAborted() },
       '@/modules/knowledge': { createSqliteContextSnapshotRepository() {}, createContextSnapshotAssembler() {} },
       '@/platform/storage': { createExpoSqliteDatabaseProvider() {} },
@@ -53,15 +54,21 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   const plan = { id: 'plan', agentId: missing[0], firstDueAt: 1000, agentRevision: 1, analysisOnly: true }
   const scheduled = { runId: 'scheduled-run-test', agentRevision: 1, analysisOnly: true }
   const schedule = { plan, latest: { claim: { runId: scheduled.runId } } }
-  async function attempt(at, options) {
-    const runtime = launch(at)
-    await assert.rejects(runtime.agentTaskRuntime.start({ ...input, agentId: plan.agentId }, options), /definition is unavailable/)
+  async function attempt(at, options, currentState, background) {
+    const runtime = launch(at, currentState)
+    await assert.rejects(runtime.agentTaskRuntime.start({ ...input, agentId: plan.agentId, background }, options),
+      background ? /cannot enable background/ : /definition is unavailable/)
     const missingAgentStarts = JSON.parse(JSON.stringify(runtime.readStage9MissingStarts()))
     return () => assertQualificationScheduleStarts({ schedule, missingAgentStarts }, [plan])
   }
   assert.doesNotThrow(await attempt(1000, scheduled))
   assert.throws(await attempt(1000, undefined), /start attempts/)
   assert.throws(await attempt(999, scheduled), /before.*due/)
+  // Both kinds of rejection can leave the same failure and no Harness journal.
+  for (const state of ['background', 'inactive', null]) {
+    assert.throws(await attempt(1001, scheduled, state), /start attempts/)
+  }
+  assert.throws(await attempt(1001, scheduled, 'active', true), /start attempts/)
   for (const change of [{ runId: 'different-run' }, { agentRevision: 2 }, { analysisOnly: false }]) {
     assert.throws(await attempt(1001, { ...scheduled, ...change }), /start attempts/)
   }

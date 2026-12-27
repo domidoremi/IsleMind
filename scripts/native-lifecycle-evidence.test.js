@@ -224,8 +224,8 @@ describe('isolated once schedule across lifecycle reads', () => {
   async function mount(autoAdvance = true, scheduleProvider = provider) {
     const attempts = []
     runtime.readStage9MissingStarts = () => [...attempts]
-    start.mockImplementation(async ({ agentId }, { runId, agentRevision, analysisOnly }) => {
-      attempts.push({ agentId, at: time, runId, agentRevision, analysisOnly })
+    start.mockImplementation(async ({ agentId, background }, { runId, agentRevision, analysisOnly }) => {
+      attempts.push({ agentId, at: time, runId, agentRevision, analysisOnly, appState: AppState.currentState, background: !!background })
       throw new Error('Synthetic missing Agent')
     })
     owner = scheduling.createAgentTaskScheduling({ provider: scheduleProvider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
@@ -449,7 +449,7 @@ describe('isolated once schedule across lifecycle reads', () => {
       assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value, previousResult)
       // A repeated preparation failure leaves both the claim and journal unchanged.
       const attempts = value.missingAgentStarts
-      const replay = { agentId: armed.plan.agentId, at: time, runId: value.restartSchedule.latest.claim.runId,
+      const replay = { agentId: armed.plan.agentId, at: time, runId: value.restartSchedule.latest.claim.runId, appState: 'active', background: false,
         agentRevision: armed.plan.agentRevision, analysisOnly: armed.plan.analysisOnly }
       for (const missingAgentStarts of [[...attempts, replay], [...attempts, { ...replay, agentId: created.plan.agentId }], undefined]) {
         expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
