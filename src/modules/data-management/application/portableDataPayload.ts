@@ -17,6 +17,7 @@ import {
 } from '@/modules/providers'
 import {
   parseUsagePortableSnapshot,
+  UsageRecordRepositoryDataError,
   type UsagePortableSnapshot,
   type UsagePortableSnapshotRepository,
 } from '@/modules/diagnostics'
@@ -157,6 +158,7 @@ export interface PortableDataApplicationImportPlan {
   /** Incoming records. Selective restoration merges them when capturing the rollback snapshot. */
   readonly knowledge: Partial<PortableKnowledgeSnapshot>
   readonly usage?: UsagePortableSnapshot
+  readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
@@ -198,7 +200,10 @@ export interface PortableDataPayloadRuntimeDependencies {
   conversations: PortableDataConversationSourcePort
   knowledge: PortableDataKnowledgePort
   workspaces: PortableDataWorkspacePort
-  usage: UsagePortableSnapshotRepository
+  usage: UsagePortableSnapshotRepository & {
+    /** Export can migrate legacy data; reviewing a restore must only read the local ledger. */
+    loadForExport?: UsagePortableSnapshotRepository['load']
+  }
   documents: Pick<DocumentRepository, 'loadSnapshot'>
   recovery: PortableDataRecoveryPort
   now(): number
@@ -258,7 +263,7 @@ export function createPortableDataPayloadRuntime(
       has('mcp') ? dependencies.records.loadMcpServers() : [],
       includeSettings ? dependencies.records.loadLanguagePreferenceSource({ strict: true }) : undefined,
       has('knowledge') ? dependencies.knowledge.exportSnapshot({ signal }) : undefined,
-      has('usage') ? dependencies.usage.load({ signal }) : undefined,
+      has('usage') ? dependencies.usage.loadForExport?.({ signal }) ?? dependencies.usage.load({ signal }) : undefined,
       has('documents') ? dependencies.documents.loadSnapshot({ signal }) : undefined,
       includeSettings ? dependencies.records.loadAgentDefinitions?.() : undefined,
     ])
@@ -447,6 +452,7 @@ export function createPortableDataPayloadRuntime(
         let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
         let reviewedMcpServers: ReadonlyMap<string, string> | undefined
+        let reviewedUsage: UsagePortableSnapshot | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
         if (options.confirmRestore) {
           const sources = await loadPortableRestoreSources(dependencies, selection, {
@@ -494,6 +500,17 @@ export function createPortableDataPayloadRuntime(
           } else {
             // A full restore can also erase records not present in the backup.
             reviewedFullConversations = sources.conversations
+          }
+          if (has('usage') && importedUsage) {
+            try {
+              reviewedUsage = await dependencies.usage.load({ signal: options.signal })
+            } catch (error) {
+              if (options.signal?.aborted) return cancelledImportResult()
+              if (error instanceof UsageRecordRepositoryDataError) {
+                return { ok: false, kind: 'invalid', reason: 'usage_unreadable' }
+              }
+              throw error
+            }
           }
           if (sources.documents && importedDocuments) {
             const revisions = new Map(sources.documents.map(({ id, revision }) => [id, revision]))
@@ -595,6 +612,7 @@ export function createPortableDataPayloadRuntime(
               mcpServerMergeBase: current?.mcpServers,
               knowledge,
               usage: importedUsage,
+              reviewedUsage,
               savedDocuments: importedDocuments,
               reviewedDocumentRevisions,
               agentDefinitions: importedAgents,

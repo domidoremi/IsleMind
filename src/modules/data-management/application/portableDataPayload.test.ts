@@ -7,7 +7,7 @@ import type {
   PortableDataImportFailureReason,
   PortableDataRestorePreview,
 } from '../contracts'
-import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
+import { UsageRecordRepositoryDataError, type UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
 import { resolveSearchProvider } from '@/modules/integrations'
 import { chooseCredentialForModel, getProviderApiEndpoint } from '@/modules/providers'
@@ -1777,6 +1777,49 @@ describe('portable provider identity validation', () => {
       ok: false, kind: 'invalid', reason: 'invalid_structure',
     })
     expect(importedPlans).toHaveLength(0)
+  })
+
+  it('binds a full restore to the reviewed usage without running export-time migration', async () => {
+    const { dependencies, importedPlans } = runtime()
+    const loadForExport = jest.fn(async () => populatedUsageSnapshot)
+    const load = jest.fn(async () => emptyUsageSnapshot)
+    const payloadRuntime = createPortableDataPayloadRuntime({ ...dependencies, usage: { ...dependencies.usage, load, loadForExport } })
+    const { json } = await payloadRuntime.exportJson()
+    const controller = new AbortController()
+    const confirmRestore = jest.fn(() => true)
+    await expect(payloadRuntime.importJson(json, { signal: controller.signal, confirmRestore })).resolves.toMatchObject({ ok: true })
+    expect(loadForExport).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledWith({ signal: controller.signal })
+    expect(load.mock.invocationCallOrder[0]).toBeLessThan(confirmRestore.mock.invocationCallOrder[0])
+    expect(importedPlans[0]).toMatchObject({ usage: populatedUsageSnapshot, reviewedUsage: emptyUsageSnapshot })
+  })
+
+  it.each(['unreadable', 'cancelled'] as const)('stops before confirmation if the usage baseline is %s', async reason => {
+    const { payloadRuntime, dependencies, importedPlans } = runtime()
+    const { json } = await payloadRuntime.exportJson({ selection: { mode: 'selective', categories: ['usage'] } })
+    const controller = new AbortController()
+    const confirmRestore = jest.fn(() => true)
+    jest.spyOn(dependencies.usage, 'load').mockImplementationOnce(async () => {
+      if (reason === 'unreadable') throw new UsageRecordRepositoryDataError()
+      controller.abort()
+      return emptyUsageSnapshot
+    })
+    await expect(payloadRuntime.importJson(json, { signal: controller.signal, confirmRestore })).resolves.toEqual({
+      ok: false, kind: 'invalid', reason: reason === 'unreadable' ? 'usage_unreadable' : 'operation_cancelled',
+    })
+    expect(confirmRestore).not.toHaveBeenCalled()
+    expect(importedPlans).toHaveLength(0)
+  })
+
+  it('skips the usage baseline for unselected and legacy backups without a usage replacement', async () => {
+    const { payloadRuntime, dependencies, importedPlans } = runtime()
+    const { json } = await payloadRuntime.exportJson({ selection: { mode: 'selective', categories: ['documents'] } })
+    const load = jest.spyOn(dependencies.usage, 'load')
+    for (const input of [json, payload(provider())]) {
+      await expect(payloadRuntime.importJson(input, { confirmRestore: () => true })).resolves.toMatchObject({ ok: true })
+    }
+    expect(load).not.toHaveBeenCalled()
+    expect(importedPlans).toHaveLength(2)
   })
 
   it('exports and imports usage as an independent selective category', async () => {

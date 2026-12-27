@@ -32,6 +32,7 @@ import { PortableImportRecoveryPendingError, type PortableBackupCategory, type P
 import {
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   parseUsagePortableSnapshot,
+  sameUsagePortableSnapshot,
   USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   UsageRecordRepositoryDataError,
   UsageSnapshotConflictError,
@@ -135,6 +136,7 @@ export interface PortableApplicationImportPlan {
   readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
   readonly knowledge: Partial<PortableKnowledgeSnapshot>
   readonly usage?: UsagePortableSnapshot
+  readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
@@ -976,6 +978,9 @@ function createUsageParticipant(
           throw new PortableImportPreparationError('usage_unreadable', 'Local usage could not be read before the import.')
         }
         throw error
+      }
+      if (plan.reviewedUsage && !sameUsagePortableSnapshot(source, plan.reviewedUsage)) {
+        throw new PortableImportPreviewChangedError('Usage changed while preparing the import.')
       }
       const requested = parseUsagePortableSnapshot(plan.usage)
       // New journals keep the exact marker precondition even for a V1 backup.

@@ -969,6 +969,62 @@ it.each(['before preparation', 'during apply', 'before interrupted cleanup'] as 
   }
 })
 
+it.each(['during review', 'after approval', 'migration marker'] as const)(
+  'requires a fresh usage review when the local ledger changes: %s', async timing => {
+    const fixture = openSqliteImportFixture()
+    const usage = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+    const records = createSqliteUsageRecordRepository(fixture.provider)
+    mockUsage = usage
+    const unused = async () => { throw new Error('Unexpected port in a usage-only restore') }
+    const payload = createPortableDataPayloadRuntime({
+      records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+      conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
+      usage, documents: { loadSnapshot: unused },
+      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+      now: () => 30, reportFailure: jest.fn(),
+    })
+    try {
+      const original = createUsageRestoreTestRecord('original', 7)
+      const incoming = createUsageRestoreTestRecord('backup', 11)
+      const concurrent = createUsageRestoreTestRecord('concurrent', 23)
+      await records.append(original)
+      const json = JSON.stringify(createPortableBackupEnvelope({
+        app: 'islemind', version: 2, exportedAt: 30, conversations: [], settings: null, providers: [], skills: [], mcpServers: [],
+        usage: { ...await usage.load(), records: [incoming] },
+      }, { mode: 'selective', categories: ['usage'] }, 30))
+      const change = async () => {
+        if (timing === 'migration marker') await records.importOnce(LEGACY_CONVERSATION_USAGE_IMPORT, [])
+        else await records.append(concurrent)
+      }
+      const confirmRestore = jest.fn(async () => {
+        if (timing === 'after approval') mockBeforeEnvelopeWrite.mockImplementationOnce(change)
+        else await change()
+        return true
+      })
+
+      const result = await payload.importJson(json, { confirmRestore })
+      expect(confirmRestore).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+      expect(mockBeforeUsageReplacement).not.toHaveBeenCalled()
+      expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+      expect([...mockRecords.keys()].some(key => key.startsWith(PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX))).toBe(false)
+      expect(await usage.load()).toMatchObject({
+        records: timing === 'migration marker' ? [original] : [original, concurrent],
+        legacyConversationUsageImported: timing === 'migration marker',
+      })
+
+      await expect(payload.importJson(json, { confirmRestore: () => true })).resolves.toMatchObject({ ok: true })
+      expect(mockBeforeUsageReplacement).toHaveBeenCalledTimes(1)
+      expect((await usage.load()).records).toEqual([incoming])
+    } finally {
+      mockUsage = undefined
+      fixture.close()
+    }
+  },
+)
+
 it.each(['unchanged source', 'usage during apply', 'price during apply', 'usage during rollback'] as const)(
   'protects the SQLite usage ledger when restoring with %s', async timing => {
     const fixture = openSqliteImportFixture()
