@@ -24,11 +24,11 @@ import {
 import { mergeAgenticKnowledgeCandidates } from '../domain/retrievalCandidateFusion'
 import { rerankKnowledgeSources } from '../domain/retrievalReranking'
 import type { KnowledgeScope } from '../domain/knowledgeScope'
-import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { knowledgeReadinessTrigger, sqliteKnowledgeScope } from './sqliteKnowledgeScope'
 import { assertKnowledgeChunkSourcesUnchanged, snapshotKnowledgeChunk } from '../domain/knowledgeMutationGuard'
 
 const MIGRATION_SCOPE = 'knowledge-agentic-index'
-const MIGRATION_VERSION = 3
+const MIGRATION_VERSION = 4
 const MAX_QUERY_LENGTH = 16_384
 const MAX_LIMIT = 24
 const MAX_PERSISTED_ROWS = 420
@@ -278,9 +278,16 @@ export function createSqliteKnowledgeAgenticIndex(
         },
       }, {
         scope: MIGRATION_SCOPE,
-        version: MIGRATION_VERSION,
+        version: 3,
         name: 'preserve-agentic-recovery-state',
         up: replaceAgenticSourceTriggers,
+      }, {
+        scope: MIGRATION_SCOPE,
+        version: MIGRATION_VERSION,
+        name: 'track-agentic-document-readiness',
+        async up(transaction) {
+          await transaction.exec(knowledgeReadinessTrigger('knowledge_agentic_index_state'))
+        },
       }])
       // The marker survives a process exit or rebuild failure after migration.
       // Restore only previously indexed documents, using current canonical text.

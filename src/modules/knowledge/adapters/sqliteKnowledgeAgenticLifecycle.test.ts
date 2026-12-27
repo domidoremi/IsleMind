@@ -52,14 +52,14 @@ async function fixture() {
   let sequence = 0
   const repository = createSqliteKnowledgeRepository(storage, { clock, ids: { next: prefix => `${prefix}-${++sequence}` } })
   let beforeOpen: (() => Promise<void>) | undefined
-  let afterRead: ((sql: string) => Promise<void>) | undefined
+  let afterRead: ((sql: string, rows: readonly object[]) => Promise<void>) | undefined
   const index = createSqliteKnowledgeAgenticIndex({ get: async () => {
     await beforeOpen?.()
     return {
       ...database,
       async getAll<Row extends object>(sql: string, parameters?: readonly SqliteValue[]) {
         const rows = await database.getAll<Row>(sql, parameters)
-        await afterRead?.(sql)
+        await afterRead?.(sql, rows)
         return rows
       },
     }
@@ -94,7 +94,12 @@ async function fixture() {
     await database.exec('DROP TABLE knowledge_agentic_document_state')
     await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?', ['knowledge-agentic-index', 2])
   }
+  async function useVersionThreeSchema() {
+    await database.exec('DROP TRIGGER knowledge_agentic_index_state_readiness')
+    await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-agentic-index', 4])
+  }
   async function useVersionTwoSourceTriggers() {
+    await useVersionThreeSchema()
     const triggers = await database.getAll<{ name: string; sql: string }>(
       "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'knowledge_agentic_%'",
     )
@@ -110,7 +115,8 @@ async function fixture() {
     await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-agentic-index', 3])
   }
   return {
-    database, native, repository, index, otherIndex, chunks, save, search, storage, clock, useLegacyIndexSchema, useVersionTwoSourceTriggers,
+    database, native, repository, index, otherIndex, chunks, save, search, storage, clock,
+    useLegacyIndexSchema, useVersionTwoSourceTriggers, useVersionThreeSchema,
     beforeOpen: (hook?: typeof beforeOpen) => { beforeOpen = hook },
     afterRead: (hook?: typeof afterRead) => { afterRead = hook },
     createIndex: (provider: SqliteDatabaseProvider = storage) => createSqliteKnowledgeAgenticIndex(provider, { repository, clock }),
@@ -123,6 +129,54 @@ async function fixture() {
     close: () => native.close(),
   }
 }
+
+it.each(['raptor', 'graphrag'] as const)(
+  'limits %s candidates to ready documents without deleting their indexes',
+  async technique => {
+    const f = await fixture()
+    try {
+      await f.index.synchronize([...f.chunks, ...await f.save('Other island memory', 'b')])
+      const counts = f.counts()
+      const ids = async () => new Set((await f.search(technique)).map(hit => hit.documentId))
+      expect(await ids()).toEqual(new Set(['a', 'b']))
+      f.afterRead(async (sql, rows) => {
+        if (!/FROM (raptor_nodes|graph_entities|graph_relations) AS /.test(sql)) return
+        for (const row of rows) expect(row).toMatchObject({ documentId: 'b' })
+      })
+      for (const status of ['extracting', 'error'] as const) {
+        await f.repository.updateDocumentStatus('a', status)
+        expect(await ids()).toEqual(new Set(['b']))
+      }
+      f.afterRead()
+      await f.repository.updateDocumentStatus('a', 'ready')
+      expect(await ids()).toEqual(new Set(['a', 'b']))
+      expect(f.counts()).toEqual(counts)
+    } finally { f.close() }
+  },
+)
+
+it.each(['raptor', 'graphrag'] as const)(
+  'invalidates %s content read across a readiness change but not a repeated ready write',
+  async technique => {
+    const f = await fixture()
+    try {
+      await f.otherIndex.synchronize(f.chunks)
+      await f.useVersionThreeSchema()
+      const hits = await f.search(technique)
+      expect(hits.length).toBeGreaterThan(0)
+      for (const change of [false, true]) {
+        f.afterRead(async sql => {
+          if (!sql.includes(technique === 'raptor' ? 'FROM raptor_nodes AS node' : 'FROM knowledge_chunks AS chunk')) return
+          f.afterRead()
+          if (change) await f.repository.updateDocumentStatus('a', 'error')
+          await f.repository.updateDocumentStatus('a', 'ready')
+        })
+        expect(await f.search(technique)).toEqual(change ? [] : hits)
+      }
+      expect(await f.search(technique)).toEqual(hits)
+    } finally { f.close() }
+  },
+)
 
 it.each(['replacement', 'deletion'] as const)(
   'rejects stale synchronization after source %s during initialization',

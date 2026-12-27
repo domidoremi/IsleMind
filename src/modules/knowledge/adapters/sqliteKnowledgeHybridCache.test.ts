@@ -127,24 +127,26 @@ async function fixture(cacheTtlMs?: number) {
 it.each(['miss', 'hit', 'disabled'] as const)(
   'discards sources changed during hit attribution on a cache %s',
   async cache => {
-    for (const change of ['deletion', 'same-id-replacement', 'document-provenance'] as const) {
+    for (const change of ['deletion', 'not-ready', 'same-id-replacement', 'document-provenance'] as const) {
       const f = await fixture(cache === 'disabled' ? 0 : undefined)
       try {
         if (cache === 'hit') await f.index.searchHybrid(f.input)
         f.afterMarkHits(async () => {
           f.afterMarkHits()
           if (change === 'deletion') await f.repository.deleteDocument('a')
+          else if (change === 'not-ready') await f.repository.updateDocumentStatus('a', 'error')
           else if (change === 'same-id-replacement') await f.save('a')
           else await f.database.run('UPDATE knowledge_documents SET sourceUri = ? WHERE id = ?', ['content://knowledge/current', 'a'])
         })
         const results = await f.index.searchHybrid(f.input)
-        if (cache === 'hit' && change !== 'deletion') {
+        const removed = change === 'deletion' || change === 'not-ready'
+        if (cache === 'hit' && !removed) {
           expect(results).toHaveLength(1)
           if (change === 'document-provenance') expect(results[0].sourceUri).toBe('content://knowledge/current')
           expect(f.embeddingCalls()).toBe(2)
         } else expect(results).toEqual([])
         const fresh = await f.index.searchHybrid(f.input)
-        expect(fresh).toHaveLength(change === 'deletion' ? 0 : 1)
+        expect(fresh).toHaveLength(removed ? 0 : 1)
       } finally { f.close() }
     }
   },
@@ -339,6 +341,43 @@ it.each(['chunk-title', 'document-provenance'] as const)(
   },
 )
 
+it('only embeds ready candidates and expires partial results when another document becomes ready', async () => {
+  const f = await fixture()
+  try {
+    await f.repository.updateDocumentStatus('a', 'extracting')
+    expect(await f.index.searchHybrid(f.input)).toEqual([])
+    expect(f.embeddingCalls()).toBe(0)
+    await f.save('b')
+    const partial = await f.index.searchHybrid(f.input)
+    expect(partial.map(hit => hit.documentId)).toEqual(['b'])
+    await f.repository.updateDocumentStatus('a', 'error')
+    await f.repository.updateDocumentStatus('b', 'ready')
+    expect(await f.otherIndex.searchHybrid(f.input)).toEqual(partial)
+    expect(f.embeddingCalls()).toBe(1)
+    await f.repository.updateDocumentStatus('a', 'ready')
+    expect(f.cacheCount()).toBe(0)
+    const complete = await f.otherIndex.searchHybrid(f.input)
+    expect(complete.map(hit => hit.documentId).sort()).toEqual(['a', 'b'])
+    expect(f.embeddingCalls()).toBe(2)
+  } finally { f.close() }
+})
+
+it('invalidates pre-readiness caches on upgrade and keeps the new cache on reopen', async () => {
+  const f = await fixture()
+  try {
+    const cached = await f.index.searchHybrid(f.input)
+    expect(f.cacheCount()).toBe(1)
+    await f.database.exec('DROP TRIGGER IF EXISTS knowledge_hybrid_cache_state_readiness')
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?', ['knowledge-hybrid-index', 5])
+    expect(await f.createIndex().searchHybrid(f.input)).toEqual(cached)
+    expect(f.embeddingCalls()).toBe(2)
+    expect(await f.createIndex().searchHybrid(f.input)).toEqual(cached)
+    expect(f.embeddingCalls()).toBe(2)
+    await f.repository.updateDocumentStatus('a', 'error')
+    expect(f.cacheCount()).toBe(0)
+  } finally { f.close() }
+})
+
 it('upgrades a version 3 index atomically and retries without changing canonical sources', async () => {
   const f = await fixture()
   try {
@@ -349,7 +388,7 @@ it('upgrades a version 3 index atomically and retries without changing canonical
     )
     for (const { name } of triggers) await f.database.exec(`DROP TRIGGER ${name}`)
     await f.database.exec('DROP TABLE knowledge_hybrid_cache_state')
-    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-hybrid-index', 4])
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?', ['knowledge-hybrid-index', 4])
     let fail = true
     const failure = new Error('cache revision migration failed')
     const migrating = f.createIndex({ get: async () => ({

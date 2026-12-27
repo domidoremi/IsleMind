@@ -89,7 +89,7 @@ async function fixture() {
     }
     await database.exec('DROP TABLE knowledge_colbert_index_state')
     await database.exec('DROP TABLE knowledge_colbert_document_state')
-    await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-colbert-index', 2])
+    await database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version >= ?', ['knowledge-colbert-index', 2])
   }
   return {
     database, native, repository, index, otherIndex, chunks, save, input, storage, clock, useLegacyIndexSchema,
@@ -103,6 +103,49 @@ async function fixture() {
     close: () => native.close(),
   }
 }
+
+it('excludes non-ready documents before the ColBERT candidate limit without deleting their indexes', async () => {
+  const f = await fixture()
+  try {
+    // Fill all 24 candidate slots with stronger matches than the one ready document.
+    const chunks = [...f.chunks]
+    for (let i = 1; i < 24; i++) chunks.push(...await f.save('Island memory archive', 'pending-' + i))
+    await f.index.synchronize([...chunks, ...await f.save('Island archive', 'b')])
+    const counts = f.counts()
+    const search = () => f.index.search({ ...f.input, limit: 1 })
+    const first = await search()
+    expect(first).toHaveLength(1)
+    expect(first[0]?.documentId).not.toBe('b')
+    for (const status of ['extracting', 'error'] as const) {
+      await f.database.run('UPDATE knowledge_documents SET status = ? WHERE id <> ?', [status, 'b'])
+      expect((await search()).map(hit => hit.documentId)).toEqual(['b'])
+    }
+    await f.repository.updateDocumentStatus('a', 'ready')
+    expect((await search()).map(hit => hit.documentId)).toEqual(['a'])
+    expect(f.counts()).toEqual(counts)
+  } finally { f.close() }
+})
+
+it('invalidates ColBERT content read across a readiness change but not a repeated ready write', async () => {
+  const f = await fixture()
+  try {
+    await f.otherIndex.synchronize(f.chunks)
+    await f.database.exec('DROP TRIGGER knowledge_colbert_index_state_readiness')
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version = ?', ['knowledge-colbert-index', 3])
+    const hits = await f.index.search(f.input)
+    expect(hits).toHaveLength(1)
+    for (const change of [false, true]) {
+      f.afterRead(async sql => {
+        if (!sql.includes('FROM knowledge_chunks AS c')) return
+        f.afterRead()
+        if (change) await f.repository.updateDocumentStatus('a', 'error')
+        await f.repository.updateDocumentStatus('a', 'ready')
+      })
+      expect(await f.index.search(f.input)).toEqual(change ? [] : hits)
+    }
+    expect(await f.index.search(f.input)).toEqual(hits)
+  } finally { f.close() }
+})
 
 it.each(['replacement', 'deletion'] as const)(
   'rejects stale synchronization after source %s during initialization',

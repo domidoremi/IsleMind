@@ -15,11 +15,11 @@ import type {
 } from '../contracts'
 import { createLocalKnowledgeEmbedding, tokenizeKnowledgeText } from '../domain/localVectorIndex'
 import type { KnowledgeScope } from '../domain/knowledgeScope'
-import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { knowledgeReadinessTrigger, sqliteKnowledgeScope } from './sqliteKnowledgeScope'
 import { assertKnowledgeChunkSourcesUnchanged, snapshotKnowledgeChunk } from '../domain/knowledgeMutationGuard'
 
 const MIGRATION_SCOPE = 'knowledge-colbert-index'
-const MIGRATION_VERSION = 2
+const MIGRATION_VERSION = 3
 const MODEL_ID = 'local-token-hash-v1'
 const MAX_INDEX_TOKENS = 48
 const MAX_QUERY_TOKENS = 24
@@ -154,7 +154,7 @@ export function createSqliteKnowledgeColbertIndex(
         },
       }, {
         scope: MIGRATION_SCOPE,
-        version: MIGRATION_VERSION,
+        version: 2,
         name: 'source-bound-colbert-index',
         async up(transaction) {
           await transaction.exec(`
@@ -206,6 +206,13 @@ export function createSqliteKnowledgeColbertIndex(
               END;
             `)
           }
+        },
+      }, {
+        scope: MIGRATION_SCOPE,
+        version: MIGRATION_VERSION,
+        name: 'track-colbert-document-readiness',
+        async up(transaction) {
+          await transaction.exec(knowledgeReadinessTrigger('knowledge_colbert_index_state'))
         },
       }])
       const legacyDocuments = await value.getAll<{ documentId: string }>(
@@ -316,6 +323,7 @@ export function createSqliteKnowledgeColbertIndex(
       `SELECT chunkId, COUNT(DISTINCT token) AS matched
        FROM colbert_embeddings
        JOIN knowledge_chunks AS c ON c.id = colbert_embeddings.chunkId
+       JOIN knowledge_documents AS d ON d.id = c.documentId
        WHERE token IN (${placeholders}) AND ${scope.sql}
        GROUP BY chunkId
        ORDER BY matched DESC

@@ -762,7 +762,7 @@ export function createSqliteKnowledgeRepository(
                 d.sourceUri, d.rawPath, bm25(knowledge_fts) AS score
          FROM knowledge_fts
          JOIN knowledge_chunks AS c ON c.id = knowledge_fts.id
-         LEFT JOIN knowledge_documents AS d ON d.id = c.documentId
+         JOIN knowledge_documents AS d ON d.id = c.documentId
          WHERE knowledge_fts MATCH ? AND ${scope.sql}
          ORDER BY score
          LIMIT ?`,
@@ -773,7 +773,7 @@ export function createSqliteKnowledgeRepository(
                 d.sourceUri, d.rawPath, 0.0 AS score
          FROM knowledge_fts
          JOIN knowledge_chunks AS c ON c.id = knowledge_fts.id
-         LEFT JOIN knowledge_documents AS d ON d.id = c.documentId
+         JOIN knowledge_documents AS d ON d.id = c.documentId
          WHERE (${searchTerms.map(() => '(LOWER(knowledge_fts.title) LIKE ? OR LOWER(knowledge_fts.content) LIKE ?)').join(' OR ')}) AND ${scope.sql}
          ORDER BY c.ordinal ASC
          LIMIT ?`,
@@ -802,6 +802,7 @@ export function createSqliteKnowledgeRepository(
         await run(
           transaction,
           `UPDATE knowledge_chunks SET lastHitAt = ? WHERE id = ? AND retrievalRevision = ?
+           AND EXISTS (SELECT 1 FROM knowledge_documents AS d WHERE d.id = knowledge_chunks.documentId AND d.status = 'ready')
            AND (lastHitAt IS NULL OR lastHitAt < ?)`,
           [timestamp, id, retrievalRevision, timestamp],
           operation.signal,
@@ -832,7 +833,7 @@ export function createSqliteKnowledgeRepository(
                   d.sourceUri, d.rawPath, 0.0 AS score
            FROM knowledge_chunks AS c
            JOIN knowledge_documents AS d ON d.id = c.documentId
-           WHERE c.id IN (${batch.map(() => '?').join(', ')})`,
+           WHERE c.id IN (${batch.map(() => '?').join(', ')}) AND d.status = 'ready'`,
           batch,
         )
         throwIfAborted(signal)
