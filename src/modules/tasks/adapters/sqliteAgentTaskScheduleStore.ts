@@ -353,8 +353,10 @@ export function createSqliteAgentTaskScheduleStore(
             continue
           }
           if (row.state === 'claimed' && row.dueAt > input.now) {
-            // The plan is still admitted. Release only the expired lease so
-            // the next wakeup waits for the original due date without polling.
+            // The owner may have released this claim before the clock changed.
+            // Fix the following date now, without consuming the reserved one.
+            await plans.restoreSkippedDates(transaction, occurrence(row), input)
+            throwIfAborted(input.signal)
             if (row.leaseExpiresAt !== null) {
               await transaction.run(`UPDATE agent_task_schedule_claims
                 SET revision = revision + 1, leaseOwner = NULL, leaseExpiresAt = NULL

@@ -285,6 +285,50 @@ test('an unstarted claim released before the clock correction restores the next 
   } finally { f.dispose() }
 })
 
+test.each((['daily', 'weekly'] as const).flatMap(repeat => [false, true].map(reconcile => ({ repeat, reconcile }))))(
+  '$repeat keeps the next real date when paused after clock correction (reconcile first: $reconcile)', async ({ repeat, reconcile }) => {
+    const f = fixture(), period = (repeat === 'daily' ? 1 : 7) * 86_400_000
+    const fast = firstDueAt + period + 60_000, now = firstDueAt - 30_000
+    try {
+      await f.save({ ...input, repeat })
+      const store = await f.store(), [early] = await store.claimDue({ now: fast, limit: 1 })
+      await store.compareAndSet(early, { state: 'claimed' }, { now: fast })
+      expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * period)
+      f.reopen()
+      const peer = await f.store('peer')
+      if (reconcile) {
+        expect(await peer.claimUnsettled({ now, limit: 1 })).toEqual([])
+        expect(await peer.readNextWakeAt({ now })).toBe(firstDueAt)
+        expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + period)
+      }
+      await f.plans.setEnabled(input.id, 1, false, { now })
+      await f.plans.setEnabled(input.id, 2, true, { now: now + 1 })
+      expect(await peer.claimUnsettled({ now: now + 2, limit: 1 })).toEqual([])
+      expect(await peer.readOccurrence(early.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
+      expect(await peer.readNextWakeAt({ now: now + 2 })).toBe(firstDueAt + period)
+      expect(await peer.claimDue({ now: firstDueAt, limit: 1 })).toEqual([])
+      const next = { now: firstDueAt + period, limit: 1 }
+      const [fresh] = await peer.claimDue(next)
+      expect(fresh.runId).not.toBe(early.runId)
+      expect((await peer.readOccurrence(fresh.id))?.occurrence).toMatchObject({ dueAt: next.now, planRevision: 3 })
+      expect(await store.claimDue(next)).toEqual([])
+    } finally { f.dispose() }
+  },
+)
+
+test('pausing after clock correction cannot rewind a date skipped by an uncertain dispatch', async () => {
+  const f = fixture(), day = 86_400_000, now = firstDueAt + day
+  try {
+    await f.save({ ...input, repeat: 'daily' })
+    const store = await f.store(), [early] = await store.claimDue({ now, limit: 1 })
+    const dispatched = await store.compareAndSet(early, { state: 'dispatching' }, { now })
+    expect(dispatched).toBeDefined()
+    const paused = await f.plans.setEnabled(input.id, 1, false, { now: firstDueAt - 1 })
+    expect(paused.nextDueAt).toBe(firstDueAt + 2 * day)
+    expect((await store.readOccurrence(early.id))?.claim).toEqual(dispatched)
+  } finally { f.dispose() }
+})
+
 test('clock correction on a preparation failure retains the local time through a DST change', async () => {
   const f = fixture(), due = Date.UTC(2027, 2, 13, 14, 15)
   try {

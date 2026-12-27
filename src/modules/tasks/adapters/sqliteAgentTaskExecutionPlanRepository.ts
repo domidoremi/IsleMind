@@ -68,6 +68,12 @@ function nextDeadline({ firstDueAt, repeat, timeZone }: AgentTaskExecutionPlan, 
   return nextAgentTaskScheduleTime({ firstDueAt, dueAt, repeat, timeZone }, now)
 }
 
+function correctedCursor(current: AgentTaskExecutionPlan, dueAt: number, now: number) {
+  if (current.nextDueAt === null || current.nextDueAt <= now) return current.nextDueAt
+  const corrected = nextDeadline(current, dueAt, now)
+  return corrected !== null && corrected < current.nextDueAt ? corrected : current.nextDueAt
+}
+
 // Keep the two exclusions separate: SQLite can probe the partial unsettled
 // index and the unique occurrence key instead of visiting all prior results.
 const occurrenceIdSql = `'schedule:v1:' || p.id || ':' || p.revision || ':' || p.nextDueAt`
@@ -212,9 +218,9 @@ export function createSqliteAgentTaskExecutionPlanRepository(
     },
     async restoreSkippedDates(transaction, occurrence, options) {
       const current = await admittedPlan(transaction, occurrence, options)
-      if (!current || current.nextDueAt === null || current.nextDueAt <= options.now) return
-      const corrected = nextDeadline(current, occurrence.dueAt, options.now)
-      if (corrected !== null && corrected < current.nextDueAt
+      if (!current) return
+      const corrected = correctedCursor(current, occurrence.dueAt, options.now)
+      if (corrected !== current.nextDueAt
         && !await updateCursor(transaction, current, corrected, options)) throw new AgentTaskExecutionPlanConflictError()
     },
     async isAdmitted(transaction, occurrence, options) {
@@ -301,7 +307,20 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         if (!current || current.revision !== expectedRevision) throw new AgentTaskExecutionPlanConflictError()
         if (current.enabled === enabled) return current
         const { revision: _revision, nextDueAt, ...input } = current
-        const saved = await write(transaction, { ...input, enabled }, current.revision + 1, nextDueAt)
+        let cursor = nextDueAt
+        if (!enabled && nextDueAt !== null && nextDueAt > Math.max(current.firstDueAt, options.now)) {
+          // A pause can win the race with foreground recovery. Once the plan
+          // revision changes, the old claim can no longer correct a fast clock.
+          const pending = await transaction.getFirst<{ state: string; dueAt: number; occurrenceId: string }>(`
+            SELECT state, dueAt, occurrenceId FROM agent_task_schedule_claims
+            WHERE planId = ? AND planRevision = ? AND state NOT IN ('succeeded', 'failed', 'cancelled')`,
+          [id, current.revision])
+          throwIfAborted(options.signal)
+          if (pending?.state === 'claimed' && pending.occurrenceId === occurrenceId(id, current.revision, pending.dueAt)) {
+            cursor = correctedCursor(current, pending.dueAt, options.now)
+          }
+        }
+        const saved = await write(transaction, { ...input, enabled }, current.revision + 1, cursor)
         throwIfAborted(options.signal)
         return saved
       })
