@@ -77,8 +77,9 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const confirmation = useRef<AbortController | undefined>(undefined)
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false; confirmation.current?.abort() }
+    return () => { mounted.current = false }
   }, [])
+  useEffect(() => () => confirmation.current?.abort(), [captureIntent])
   useFocusEffect(useCallback(() => {
     const controller = new AbortController()
     confirmation.current?.abort()
@@ -104,13 +105,17 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   // A new route invalidates old consent before the draft guard can discard anything.
   const draftSnapshot = useRef({ signature, captureIntent })
   if (draftSnapshot.current.captureIntent !== captureIntent) draftSnapshot.current = { ...draftSnapshot.current, captureIntent }
+  const reviewedDraft = draftSnapshot.current
+  function isCurrentDraft() {
+    return !!readSignal && !readSignal.aborted && baseline.current === base && draftSnapshot.current === reviewedDraft
+  }
   function updateForm(value: ScenePlanForm | undefined) {
     const signature = JSON.stringify(value)
     if (draftSnapshot.current.signature !== signature) draftSnapshot.current = { signature, captureIntent: latestCapture.current }
     setForm(value)
   }
   function clearDraft() { updateForm(undefined); updateBase(undefined); setFeedback(undefined) }
-  const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, draftSnapshot.current, () => draftSnapshot.current, () => {
+  const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, reviewedDraft, () => draftSnapshot.current, () => {
     const currentBase = baseline.current
     const currentSignature = draftSnapshot.current.signature
     return currentSignature !== undefined && !!currentBase && (currentBase.plan === null || currentSignature !== currentBase.signature)
@@ -152,6 +157,23 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     } finally {
       if (inFlight.current === active) { inFlight.current = undefined; if (!signal.aborted) setBusy(false) }
     }
+  }
+  function requestDelete() {
+    const plan = base?.plan
+    if (!plan || !isCurrentDraft()) return
+    void operation(async signal => {
+      const controller = new AbortController()
+      confirmation.current = controller
+      try {
+        const message = t('scenes.deleteMessage', { name: plan.name })
+        if (!await dialog.confirm({ title: t('scenes.deleteTitle'),
+          message: dirty ? message + '\n\n' + t('settingsWorkspace.discardMessage') : message,
+          confirmLabel: t('common.delete'), cancelLabel: t('common.cancel'), tone: 'danger', signal: controller.signal })
+          || controller.signal.aborted || signal.aborted || !isCurrentDraft()) return
+      } finally { if (confirmation.current === controller) confirmation.current = undefined }
+      await removePlan(plan.id, plan)
+      if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.deleted', error: false }) }
+    }, 'scenes.deleteFailed')
   }
   async function capture(signal: AbortSignal, intent: typeof captureIntent) {
     const sourceId = intent.conversationId
@@ -257,23 +279,12 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     {formConflict && feedback?.key === 'scenes.templateConflict' ? null : notice}
     <View style={styles.actions}>
       <IsleButton testID="scene-save" label={t('common.save')} tone="primary" busy={busy} disabled={!valid || busy || formConflict || !base}
-        onPress={() => { if (valid && base) void operation(async signal => {
+        onPress={() => { if (valid && base && isCurrentDraft()) void operation(async signal => {
           await savePlan(valid, base.plan)
           if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.saved', error: false }) }
         }, 'scenes.saveFailed') }} />
       <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void leave(() => { clearDraft(); setTask(undefined) })} />
-      {base?.plan ? <IsleButton testID="scene-delete" label={t('common.delete')} tone="danger" disabled={busy}
-        onPress={() => void operation(async signal => {
-          const controller = new AbortController()
-          confirmation.current = controller
-          try {
-            if (!await dialog.confirm({ title: t('scenes.deleteTitle'), message: t('scenes.deleteMessage', { name: form.plan.name }),
-              confirmLabel: t('common.delete'), cancelLabel: t('common.cancel'), tone: 'danger', signal: controller.signal })
-              || controller.signal.aborted || signal.aborted) return
-          } finally { if (confirmation.current === controller) confirmation.current = undefined }
-          await removePlan(form.plan.id, base.plan!)
-          if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.deleted', error: false }) }
-        }, 'scenes.deleteFailed')} /> : null}
+      {base?.plan ? <IsleButton testID="scene-delete" label={t('common.delete')} tone="danger" disabled={busy} onPress={requestDelete} /> : null}
     </View>
   </View> : null
   const targetValue = targetId ? `conversation:${targetId}` : 'new'
