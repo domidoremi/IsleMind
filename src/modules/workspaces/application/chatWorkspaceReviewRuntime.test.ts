@@ -2,7 +2,11 @@ import { buildTavernContextPack } from '../domain/tavernContextPolicy'
 import { normalizeTavernSnapshot } from '../domain/tavernSnapshotPolicy'
 import { applyTavernTurnWritebackProposal, buildTavernTurnWritebackProposal } from '../domain/tavernWritebackPolicy'
 import type { TavernSnapshot } from '../domain/tavernContracts'
-import { createChatWorkspaceReviewRuntime, type ChatWorkspaceReviewScopeCompareAndSwapInput } from './chatWorkspaceReviewRuntime'
+import {
+  createChatWorkspaceReviewRuntime,
+  type ChatWorkspacePrivateMemoryConfirmation,
+  type ChatWorkspaceReviewScopeCompareAndSwapInput,
+} from './chatWorkspaceReviewRuntime'
 
 async function approve(draft: object) {
   const snapshot = normalizeTavernSnapshot({
@@ -15,7 +19,7 @@ async function approve(draft: object) {
   return approveSnapshot(snapshot, 'pending')
 }
 
-async function approveSnapshot(snapshot: TavernSnapshot, pendingWritebackId: string) {
+async function approveSnapshot(snapshot: TavernSnapshot, pendingWritebackId: string, confirmation?: ChatWorkspacePrivateMemoryConfirmation) {
   const before = JSON.stringify(snapshot)
   const compareAndSwap = jest.fn(async (input: ChatWorkspaceReviewScopeCompareAndSwapInput) => ({
     status: 'applied' as const, conversationId: input.conversationId, workspaceId: input.workspaceId,
@@ -26,7 +30,7 @@ async function approveSnapshot(snapshot: TavernSnapshot, pendingWritebackId: str
     loadLinkedScope: jest.fn(), compareAndSwap,
   } })
   const result = await runtime.approvePendingWriteback({
-    conversationId: 'chat', expected: { workspaceId: 'workspace', revision: 1 }, pendingWritebackId,
+    conversationId: 'chat', expected: { workspaceId: 'workspace', revision: 1 }, pendingWritebackId, confirmation,
   }, { signal: new AbortController().signal })
   expect(JSON.stringify(snapshot)).toBe(before)
   return { result, compareAndSwap }
@@ -77,6 +81,75 @@ it('does not redirect an explicit card edit to a namesake after the targeted car
   const { result, compareAndSwap } = await approveSnapshot(reopened, reopened.pendingWritebacks[0]!.id)
   expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
   expect(compareAndSwap).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['Character ID: a\nBoundaries: No spoilers', 'Aria', 'No spoilers'],
+  ['Character: Aria\nAvoid phrases: Why?', 'Aria', 'Avoid phrase: Why?'],
+  ['キャラクター：Aria\n制約：話を遮らない', 'Aria', '話を遮らない'],
+  ['Character: Tao\nBoundaries: Ask first', 'Tao', 'Ask first'],
+])('keeps a constraints-only character draft through review: %s', async (assistantOutput, name, constraint) => {
+  const snapshot = normalizeTavernSnapshot({ characters: [{ id: 'a', name: 'Aria', background: 'Astronomer' }] }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { assistantOutput }, 101)
+  const queued = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 102).snapshot
+  const reopened = normalizeTavernSnapshot(JSON.parse(JSON.stringify(queued)), 103)
+  expect(reopened.characters).toEqual(snapshot.characters)
+  const pending = reopened.pendingWritebacks[0]
+  expect(pending?.characterDraftProposal).toMatchObject({ name, constraints: [constraint] })
+  const { result, compareAndSwap } = await approveSnapshot(reopened, pending!.id)
+  expect(result).toMatchObject({ operation: 'approved', changed: true })
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.characters.find(card => card.name === name)?.constraints).toEqual([constraint])
+  expect(saved.characters.find(card => card.id === 'a')?.background).toBe('Astronomer')
+  expect(saved.pendingWritebacks).toHaveLength(0)
+})
+
+it('keeps a constraints-only card edit pending alongside a private boundary until confirmed', async () => {
+  const snapshot = normalizeTavernSnapshot({ characters: [{ id: 'a', name: 'Aria' }] }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { assistantOutput: '角色 ID：a\n边界：不剧透' }, 101)
+  const queued = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 102).snapshot
+  const pending = queued.pendingWritebacks[0]!
+  expect(pending.characterDraftProposal).toMatchObject({ characterId: 'a', constraints: ['不剧透'] })
+  const first = await approveSnapshot(queued, pending.id)
+  expect(first.compareAndSwap).not.toHaveBeenCalled()
+  if (first.result.status !== 'confirmation_required') throw new Error('Expected a private memory confirmation')
+  expect(first.result.confirmation.privateMemoryCount).toBe(1)
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id, first.result.confirmation)
+  expect(result).toMatchObject({ operation: 'approved', changed: true })
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.characters).toMatchObject([{ id: 'a', constraints: ['不剧透'] }])
+  expect(saved.relationshipMemories).toMatchObject([{ characterId: 'a', kind: 'boundary' }])
+  expect(saved.pendingWritebacks).toHaveLength(0)
+})
+
+it('ignores blank character constraints and tags without an actual edit', () => {
+  const snapshot = normalizeTavernSnapshot({
+    pendingWritebacks: [{
+      id: 'empty', characterDraftProposal: { name: 'Aria', tags: ['conversation-shaped'], constraints: ['', '   '] },
+    }],
+  }, 100)
+  expect(snapshot.pendingWritebacks).toHaveLength(0)
+})
+
+it.each([
+  ['Character ID: a\nBoundaries: No spoilers', 'a', { background: 'Astronomer', constraints: ['No spoilers'] }],
+  ['Character: Aria\nPersona: Calm', 'a', { background: 'Astronomer', persona: 'Calm' }],
+  ['Character: Mira\nVoice: Warm', 'b', { background: 'Baker', speechStyle: 'Warm' }],
+  ['Character ID: b\nVoice: Warm\nBackground: Pilot', 'b', { background: 'Pilot', speechStyle: 'Warm' }],
+] as const)('keeps scene goals separate from character background updates: %s', async (assistantOutput, target, fields) => {
+  const snapshot = normalizeTavernSnapshot({
+    characters: [{ id: 'a', name: 'Aria', background: 'Astronomer' }, { id: 'b', name: 'Mira', background: 'Baker' }],
+    scenes: [{ id: 'room', title: 'Room', activeCharacterIds: ['a'], narrativeGoal: 'Find a quiet bench' }],
+  }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { sceneId: 'room', assistantOutput }, 101)
+  const queued = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 102).snapshot
+  const { compareAndSwap } = await approveSnapshot(queued, queued.pendingWritebacks[0]!.id)
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  const direct = applyTavernTurnWritebackProposal(snapshot, proposal, { commitCharacterDraft: true }, 102).snapshot
+  for (const state of [saved, direct]) {
+    expect(state.characters.find(card => card.id === target)).toMatchObject(fields)
+    expect(state.scenes).toEqual(snapshot.scenes)
+  }
 })
 
 const loreTargets = [

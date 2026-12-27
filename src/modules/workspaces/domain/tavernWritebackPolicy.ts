@@ -84,7 +84,6 @@ export function buildTavernTurnWritebackProposal(
     assistantOutput: options.assistantOutput,
     characters,
     allCharacters: normalized.characters,
-    scene,
     now,
   })
   const characterDraftProposal = characterDraftProposals[0]
@@ -375,7 +374,6 @@ function buildCharacterDraftProposals(input: {
   assistantOutput?: string
   characters: TavernCharacterCard[]
   allCharacters?: TavernCharacterCard[]
-  scene?: TavernScene
   now: number
 }): TavernCharacterDraftProposal[] {
   const source = [input.userInput, input.assistantOutput]
@@ -391,7 +389,6 @@ function buildCharacterDraftProposals(input: {
         source: block,
         characters: input.characters,
         allCharacters: input.allCharacters,
-        scene: input.scene,
         now: input.now,
         fallbackExisting: blocks.length === 1 ? input.characters[0] : undefined,
         multiCharacterDraft: blocks.length > 1,
@@ -406,7 +403,6 @@ function buildCharacterDraftProposalFromSource(input: {
   source: string
   characters: TavernCharacterCard[]
   allCharacters?: TavernCharacterCard[]
-  scene?: TavernScene
   now: number
   fallbackExisting?: TavernCharacterCard
   multiCharacterDraft: boolean
@@ -441,7 +437,7 @@ function buildCharacterDraftProposalFromSource(input: {
     wordingStyle ? `Wording: ${wordingStyle}` : '',
     ...exampleLines.map((exampleLine) => `Example line: ${exampleLine}`),
   ].filter(isString)).join(' '), TEXT_LIMIT)
-  let background = extractTavernLabeledField(source, ['background', 'scene', 'first scene', 'opening scene', '背景', '场景', '開場', '开场', '場面'])
+  const background = extractTavernLabeledField(source, ['background', 'scene', 'first scene', 'opening scene', '背景', '场景', '開場', '开场', '場面'])
   const openingMessage = extractTavernLabeledField(source, ['opening', 'first line', 'first reply', 'first message', 'opening message', 'greeting', '开场白', '开场', '開場白', '開場', '第一句', '第一句话', '第一句話', '第一条消息', '第一條消息', '首次回应', '首次回應', '问候', '問候', '冒頭', '最初の一言', '最初の言葉', '第一声', '初回メッセージ', '挨拶'])
   const constraints = uniqueStrings([
     ...splitTavernStructuredList(extractTavernLabeledListField(source, ['boundaries', 'boundary', 'constraints', 'limits', 'avoid', '边界', '邊界', '限制', '禁忌', '境界', '制約'])),
@@ -456,7 +452,6 @@ function buildCharacterDraftProposalFromSource(input: {
   ])
   const hasDraftContent = Boolean(persona || speechStyle || background || openingMessage || constraints.length)
   if (!hasDraftContent) return undefined
-  background = background ?? input.scene?.narrativeGoal
   return {
     id: generateTavernId('character-draft', `${existing?.id ?? name}:${input.blockIndex}:${persona ?? ''}:${speechStyle ?? ''}:${background ?? ''}:${openingMessage ?? ''}`, input.now),
     characterId: existing?.id,

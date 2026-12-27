@@ -242,9 +242,11 @@ function normalizeCharacterDraftProposal(value: Partial<TavernCharacterDraftProp
   const speechStyle = normalizeText(value.speechStyle, TEXT_LIMIT)
   const background = normalizeText(value.background, TEXT_LIMIT)
   const openingMessage = normalizeText(value.openingMessage, TEXT_LIMIT)
-  if (!name || (!persona && !speechStyle && !background && !openingMessage)) return undefined
+  const constraints = normalizeTextList(value.constraints)
+  const content = persona ?? speechStyle ?? background ?? openingMessage ?? constraints.join('\n')
+  if (!name || !content) return undefined
   return {
-    id: normalizeId(value.id) ?? generateTavernId('character-draft', `${name}:${persona ?? speechStyle ?? background ?? openingMessage}`, now),
+    id: normalizeId(value.id) ?? generateTavernId('character-draft', `${name}:${content}`, now),
     characterId: normalizeId(value.characterId),
     requiresExactTarget: value.requiresExactTarget === true ? true : undefined,
     name,
@@ -252,7 +254,7 @@ function normalizeCharacterDraftProposal(value: Partial<TavernCharacterDraftProp
     speechStyle,
     background,
     openingMessage,
-    constraints: normalizeTextList(value.constraints),
+    constraints,
     tags: normalizeTextList(value.tags),
     reason: normalizeText(value.reason, TEXT_LIMIT) ?? 'Detected a conversational character-shaping summary. User confirmation is required before saving the character card.',
     requiresUserConfirmation: true,
