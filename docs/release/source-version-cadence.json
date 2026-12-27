@@ -17,21 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.431",
-  "sourceAndroidVersionCode": 556,
-  "includedThroughCommit": "1a2f79488c5c0b4f6d220e169a12b095e06bdfdd",
+  "sourceVersion": "1.1.432",
+  "sourceAndroidVersionCode": 557,
+  "includedThroughCommit": "48b56403337720f8fc1886b5adff6b9629f08d32",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.430",
-    "previousVersionCommit": "849c0614f91b66e6e2c57f17259f2cba774ff0a2",
-    "previousIncludedThroughCommit": "5515ce8ad4666ecda589cb3a39da69baeaa8ee30",
+    "previousVersion": "1.1.431",
+    "previousVersionCommit": "33d3025893d74d23a34796068f818b9b4a58ddf7",
+    "previousIncludedThroughCommit": "1a2f79488c5c0b4f6d220e169a12b095e06bdfdd",
     "verifiedLatestPushes": [
-      "b6a269be7b54549e188deb11c4d7775fdbb7bf3c",
-      "a147d76757cdbcdd754c68bbce4aac9cb129fe6c",
-      "dd8886b11033c16037c6349eab0b9747077fac82",
-      "1a2f79488c5c0b4f6d220e169a12b095e06bdfdd"
+      "48b56403337720f8fc1886b5adff6b9629f08d32"
     ],
-    "checkpointReason": "世界书草稿按指定 ID 精确更新，多条修改、审批及重新打开保留目标，目标丢失或矛盾时不降级覆盖同名条目。旧实现 17 项失败；修复后工作区五套 95 项、酒馆核心/界面/运行上下文、14 组直接写入及快照往返、类型和六项门禁通过。并行路由与计划调度 190 项、SQLite 计划仓库 70 项、原生生命周期证据 70 项及长历史流式宿主测试通过。真机对话、实际模型输出、跨版本存档及系统唤醒还没验证。"
+    "checkpointReason": "首页首发等待保存时允许继续输入；发送受阻或离页后失败，原消息及临时附件作为单独的待恢复草稿保留。回执只认对应消息且仅处理一次，确认后及时解除保护，重置不复活。旧实现五项失败；修复后草稿、首发与消息等八套 500 项、会话与消息命令脚本、类型和六项门禁通过。真机切页、实际模型连接和系统强制结束进程后的恢复还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
