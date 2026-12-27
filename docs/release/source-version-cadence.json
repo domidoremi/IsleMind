@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.399",
-  "sourceAndroidVersionCode": 524,
-  "includedThroughCommit": "ef246b3fd7b5787158b238b659d88f557942b74b",
+  "sourceVersion": "1.1.400",
+  "sourceAndroidVersionCode": 525,
+  "includedThroughCommit": "9976df48edd4d1691f97700a588e1c399ef6a657",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.398",
-    "previousVersionCommit": "c5d7ef6a08d7b705941dfcc2d4dd702f4febb149",
-    "previousIncludedThroughCommit": "1b19c8bc0e70d7621661aba98812c8fc9b0fb73e",
+    "previousVersion": "1.1.399",
+    "previousVersionCommit": "ae2e8496871c7b4847de6db7014e2f4926c9002d",
+    "previousIncludedThroughCommit": "ef246b3fd7b5787158b238b659d88f557942b74b",
     "verifiedLatestPushes": [
-      "5b31b0f298341f6cf63e43b759a541f3ec37d8d7",
-      "ef246b3fd7b5787158b238b659d88f557942b74b"
+      "a2a17a3d60a5c20f874da91c9fe577a01fd87778",
+      "36a2ebf6b11e24149a6da0dffc1c681d856cd8cc",
+      "9976df48edd4d1691f97700a588e1c399ef6a657"
     ],
-    "checkpointReason": "重选当前供应商或模型不再清除已确认的 Agent 工具能力；同时修复快速返回前台时旧请求失败误停定时调度的问题。"
+    "checkpointReason": "草稿读取失败时可只读查看并复制已保存的文档，保留重试恢复入口；同步前台调度重启验收和长会话流式采样的归属核对。"
   },
   "lastPublication": {
     "date": "2026-12-27",

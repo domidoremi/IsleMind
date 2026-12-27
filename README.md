@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.399.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.400.md)
 
 ### What’s new in the source
 
+- If a document draft won’t open, you can view and copy the last saved text in read-only mode. Your unsaved changes remain intact so you can retry recovery.
 - Reselecting an Agent’s current provider or model now preserves its confirmed tool capabilities without marking the form as changed. Switching to a different provider or model still requires confirmation.
 - When you quickly return to the app, a delayed failure from a previous background request no longer stops scheduled tasks.
 - Scheduled plans that share a time zone now reuse the same validation result during batch checks.
 - When several events trigger the same scheduling pass, a failure is now reported only once.
-- The knowledge and memory screens now load their lists separately. You can still view and import documents if a memory cannot be read, or view and confirm memories if a document cannot be read.
 
 ## Documentation
 
