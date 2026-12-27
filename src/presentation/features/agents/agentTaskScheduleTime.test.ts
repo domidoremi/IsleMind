@@ -158,6 +158,23 @@ it('accepts and roundtrips a representable minute during a DST fold', () => {
   `)).toEqual({ beforeOffset: 240, afterOffset: 300, finite: true, formatted: '2027-11-07 01:30', roundtrip: true })
 }, 15_000)
 
+it.each([
+  ['America/New_York', '2027-11-07 01:30', '2027-11-07T05:30Z', '2027-11-07T06:30Z'],
+  ['Australia/Lord_Howe', '2027-04-04T01:45', '2027-04-03T14:45Z', '2027-04-03T15:15Z'],
+])('selects the first still-future copy of a repeated local minute in %s', (zone, value, early, late) => {
+  const first = Date.parse(early), second = Date.parse(late)
+  expect(inTimeZone(zone, `
+    const times = [${first} - 1, ${first}, ${second} - 1, ${second}, ${second} + 1]
+    console.log(JSON.stringify(times.map(now => parseAgentTaskScheduleLocalTime(${JSON.stringify(value)}, now))))
+  `)).toEqual([first, second, second, null, null])
+}, 15_000)
+
+it('does not move a past minute outside the repeated hour forward by the offset change', () => {
+  expect(inTimeZone('America/New_York', `
+    console.log(JSON.stringify(parseAgentTaskScheduleLocalTime('2027-11-07 00:30', Date.parse('2027-11-07T04:45Z'))))
+  `)).toBeNull()
+}, 15_000)
+
 it('rejects a local calendar day skipped by a timezone transition', () => {
   expect(inTimeZone('Pacific/Apia', `
     console.log(JSON.stringify({
