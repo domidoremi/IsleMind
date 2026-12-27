@@ -157,7 +157,7 @@ it.each([false, true])('uses displayed rows for announcements and motion across 
       messageSelectionController: { selectedMessageIds: new Set(), rewindingMessageIds: new Set(), selectedMessageSignature: '',
         multiSelectActive: false, editUserMessage: noop, quoteMessage: noop, startMessageMultiSelect: noop, toggleSelectedMessage: noop,
         clearMessageSelection: noop, copyConversationLink: noop, copySelectedMessages: noop,
-        deleteSelectedMessages: noop, exportSelectedMessages: noop, selectedMessages: [],
+        deleteSelectedMessages: noop, exportSelectedMessages: noop, exportPending: false, selectedMessages: [],
       } as Parameters<typeof useChatActiveMessageFeedState>[0]['messageSelectionController'],
     })
     return <ChatActiveMessageVirtualList {...props} conversation={conversation} display={display} feedState={feedState} />
