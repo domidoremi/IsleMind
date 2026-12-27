@@ -447,6 +447,27 @@ describe('agent task scheduler failure and recovery', () => {
 })
 
 describe('agent task scheduler foreground and late results', () => {
+  it('rechecks the foreground after reporting a recovered result before the next lookup', async () => {
+    const h = harness()
+    h.claims.seed('running')
+    h.claims.seed('claimed', { id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' })
+    h.snapshots.set(occurrence.runId, { runId: occurrence.runId, status: 'succeeded' })
+    h.onReconciledBeforeDispatch.mockImplementationOnce(() => { h.environment.foreground = false })
+    expect(await h.scheduler.tick()).toMatchObject({ kind: 'background', reconciled: 1, dispatched: 0 })
+    expect(h.claims.current().state).toBe('succeeded')
+    expect(h.claims.current('tail')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+    expect(h.read).toHaveBeenCalledTimes(1)
+    expect(h.claims.claimDue).not.toHaveBeenCalled()
+  })
+
+  it('does not report intermediate progress on a lost dispatch reservation', async () => {
+    const h = harness()
+    h.claims.planned.push({ ...occurrence, id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' })
+    h.claims.compareAndSet.mockResolvedValueOnce(undefined)
+    expect(await h.scheduler.tick()).toMatchObject({ conflicts: 1, accepted: 1 })
+    expect(h.onReconciledBeforeDispatch).not.toHaveBeenCalled()
+  })
+
   it('releases the newly claimed batch if the recovery notification retires its foreground owner', async () => {
     const h = harness()
     h.claims.seed('running')

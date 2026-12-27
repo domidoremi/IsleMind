@@ -934,6 +934,48 @@ test.each([
   } finally { await f.close() }
 })
 
+test.each(['failed', 'accepted'] as const)('publishes the first %s occurrence while the same batch is still preparing the second', async state => {
+  const f = fixture(), preparing = deferred(), release = deferred()
+  const launch = f.start.getMockImplementation()!
+  const planIds = [plan.id, 'plan-b']
+  const latest = () => f.runtime.listLatestOccurrences({ planIds, order: 'plan-revision' })
+  let starting: Promise<void> | undefined
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    f.start.mockImplementationOnce(async (...args) => {
+      if (state === 'failed') throw new Error('Synthetic failure before admission')
+      return launch(...args)
+    }).mockImplementationOnce(async (...args) => {
+      preparing.resolve()
+      await release.promise
+      return launch(...args)
+    })
+    const pages: Awaited<ReturnType<typeof latest>>[] = []
+    const unsubscribe = f.runtime.subscribe(async () => { pages.push(await latest()) })
+    starting = f.runtime.start(true)
+    await preparing.promise
+    await flush()
+    const current = await latest()
+    expect(current).toMatchObject([
+      { claim: { state }, reason: state === 'failed' ? 'preparation-failed' : null },
+      { claim: { state: 'claimed' }, observationPending: true },
+    ])
+    expect(pages).toEqual([current])
+    expect(f.runtime.getSettledForegroundPhase()).toBeUndefined()
+    release.resolve()
+    await starting
+    await flush()
+    expect(pages.at(-1)?.[1].claim).toMatchObject({ state: 'accepted', runId: current[1].claim.runId })
+    expect(f.start.mock.calls.map(([, binding]) => binding?.runId)).toEqual(current.map(row => row.claim.runId))
+    expect(f.onError).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally {
+    release.resolve()
+    try { await starting } finally { await f.close() }
+  }
+})
+
 test.each(['once', 'daily', 'weekly'] as const)('%s root restart after a post-admission write failure observes the fixed run without a second launch', async repeat => {
   const f = fixture(), error = new Error('Synthetic post-admission claim write failure')
   const launch = f.start.getMockImplementation()!

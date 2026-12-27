@@ -142,7 +142,7 @@ export interface AgentTaskSchedulerDependencies {
   readonly runs: AgentTaskSchedulerRunsPort
   readonly isActive: () => boolean
   readonly isForeground: () => boolean
-  /** Read-only refresh between persisted recovery and a new batch's preparation.
+  /** Read-only refresh after a persisted result, before the next lookup or preparation.
    * This is not a completed tick and must not request another scheduling pass. */
   readonly onReconciledBeforeDispatch?: () => void
   readonly batchSize?: number
@@ -192,6 +192,12 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
       const batchOptions = () => ({ ...operationOptions(), limit: batchSize })
 
       try {
+        let refreshPending = false
+        function recordProgress(claim: AgentTaskSchedulerClaim, recovered: boolean) {
+          refreshPending = true
+          if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
+        }
+
         async function recordPreparation(claim: AgentTaskSchedulerClaim, update: AgentTaskSchedulerClaimUpdate,
           options: AgentTaskSchedulerOperationOptions) {
           let expected = claim
@@ -297,7 +303,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             // occurrence, including a transient preparation error, without
             // replaying it or blocking a later independent periodic occurrence.
             const settled = await settlePreparationFailure(current)
-            if (settled && recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
+            if (settled) recordProgress(claim, recovered)
             return blocked(signal)
           }
           stop = blocked(signal)
@@ -309,7 +315,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
               : { state: 'accepted' }
           const recorded = await dependencies.claims.compareAndSet(current, update, operationOptions())
           if (recorded) {
-            if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
+            recordProgress(claim, recovered)
             if (update.state === 'accepted') counts.accepted += 1
             else counts.needsReview += 1
           } else counts.conflicts += 1
@@ -330,8 +336,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             if (fresh && !blocked(signal)) recorded = await dependencies.claims.compareAndSet(fresh, update, operationOptions())
           }
           if (recorded) {
-            counts.reconciled += 1
-            reconciledClaimIds.push(claim.id)
+            recordProgress(claim, true)
             if (update.state === 'needs-review') counts.needsReview += 1
           } else counts.conflicts += 1
         }
@@ -342,13 +347,15 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           let next = 0
           let stop = blocked(signal)
           try {
-            // The next occurrence can already be due when its predecessor
-            // settles. Publish both together before a slow start hides the result.
-            if (!recovery && !stop && limit > 0 && counts.reconciled > 0) {
-              dependencies.onReconciledBeforeDispatch?.()
-              stop = blocked(signal)
-            }
             while (!stop && next < limit) {
+              // A slow lookup or preparation must not hide committed progress.
+              // The driver publishes the final result once the tick completes.
+              if (refreshPending) {
+                refreshPending = false
+                dependencies.onReconciledBeforeDispatch?.()
+                stop = blocked(signal)
+                if (stop) break
+              }
               const claim = batch[next]
               // A recovered reservation needs authoritative absence before its
               // first dispatch. An interrupted or failed read is not absence.
@@ -382,6 +389,8 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
         if (stop) return { kind: stop, ...counts }
         const due = await dependencies.claims.claimDue(batchOptions())
         counts.claimed = due.length
+        // A recovered plan may already have its next occurrence in the new batch.
+        refreshPending = counts.reconciled > 0
         stop = await processBatch(due, false)
         return { kind: blocked(signal) ?? stop ?? 'processed', ...counts }
       } finally {
