@@ -144,7 +144,7 @@ test('history instrumentation rejects changed anchors or a second application', 
 
 // Run the staged Home/list, React hooks, command and 25 real buffer batches.
 // Only the native viewport, presentation events and storage are supplied here.
-async function historyHost(t) {
+async function historyHost(t, { lateBodies = false } = {}) {
   const h = host('app'), stream = {}, usageFixture = {}, historyFixture = {}
   const historyContext = vm.createContext({ exports: historyFixture, require(name) {
     assert.equal(name, '../src/modules/conversations')
@@ -201,9 +201,11 @@ async function historyHost(t) {
   h.imports['expo-file-system'].File.prototype.write = value => writes.push(JSON.parse(value))
   h.native.presented = () => ({ clock, pid: 42, startupInterrupted: false, uptimeMs: 95, activityElapsedMs: 15, processElapsedMs: 45 })
   const stage9Bootstrap = { initialErrors: 0 }
+  if (lateBodies) chat.conversations = [{ ...conversation, messages: conversation.messages.map(m => ({ ...m, content: '' })) }]
   h.context.__stage9BootstrapReady(stage9Bootstrap, chat)
   const unmountRoot = h.context.__stage9AppReady({ bootstrapReady: true, fontsReady: true, fontsLoaded: true, stage9Bootstrap })
   await flush()
+  if (lateBodies) chat.conversations = [conversation]
   const root = createRoot()
   const render = active => root.render(React.createElement(home.HomeScreenContent, { active }))
   t.after(async () => { await act(async () => root.unmount()) })
@@ -259,6 +261,17 @@ test('the host consumes 30 consecutive app receipts from the same mounted histor
   assert.equal(summary.nativeQualified, false)
   assert.equal(h.reads.length, 62)
   assert.equal(events.length, 35)
+})
+
+test('a complete history loaded after presentation cannot stand in for empty startup message bodies', async t => {
+  const h = await historyHost(t, { lateBodies: true })
+  assert.equal(h.startup.value.startupPhase, 'root-navigation-presented')
+  const input = { fixtureId: 'b'.repeat(32), expectedMessages: 1000 }
+  await assert.rejects(h.context.command('history-fixture-inspect', input), /lost its active history/)
+  await h.begin(/lost its active history/)
+  await h.result
+  assert.equal(h.starts.length, 0)
+  h.restored()
 })
 
 test('the app streams into one visible row without rewriting history or rerendering the list per batch', async t => {

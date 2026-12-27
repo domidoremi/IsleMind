@@ -67,7 +67,7 @@ AppState.addEventListener('change', state => {
 })
 global.__stage9SqlRead = (sql: string) => { if (native.mode === 'app' && /provider_model_observations/.test(sql)) startupReads.push(sql.replace(/\s+/g, ' ')) }
 type StartupHistory = ReturnType<typeof captureStartupHistory>
-type BootstrapDetail = { initialErrors: number; history?: StartupHistory; reference?: StartupReference }
+type BootstrapDetail = { initialErrors: number; history?: StartupHistory; historyMessages?: WeakSet<object>; reference?: StartupReference }
 const startupBootstraps = new WeakMap<object, BootstrapDetail>()
 let startupRoot: { detail: Input; pending: boolean; history?: StartupHistory } | undefined
 type StartupReference = { runId: string; clock: 'android-uptime'; pid: number; uptimeMs: number; processStartUptimeMs: number; fontsLoaded: true }
@@ -125,6 +125,9 @@ global.__stage9BootstrapReady = (attempt: { initialErrors: number }, chat?: Para
   if (native.packageName === 'com.islemind.stage9' && native.mode === 'app' && chat?.currentId?.startsWith('stage9-history-v1-')) {
     const fixture = require('./native-history-fixture') as typeof import('./native-history-fixture')
     bootstrap.history = fixture.captureStartupHistory(chat)
+    // Bind the later content check to this bootstrap's immutable message list
+    // without retaining the conversation or scanning bodies on the startup clock.
+    if (bootstrap.history) bootstrap.historyMessages = new WeakSet([chat.conversations[0].messages])
   }
   startupBootstraps.set(attempt, bootstrap)
   presentStartupIfReady()
@@ -173,7 +176,8 @@ function activeHistory(expected: Input, operation: string) {
   const { captureStartupHistory } = require('./native-history-fixture') as typeof import('./native-history-fixture')
   const { useChatStore } = require('../src/store/chatStore') as typeof import('../src/store/chatStore')
   const chat = useChatStore.getState(), current = captureStartupHistory(chat)
-  assert(current && current.conversationId === startup.conversationId && current.activeMessages === startup.activeMessages,
+  assert(current && current.conversationId === startup.conversationId && current.activeMessages === startup.activeMessages
+    && rootBootstrap()?.historyMessages?.has(chat.conversations[0].messages),
     operation + ' lost its active history')
   return { history: startup, conversation: chat.conversations[0] }
 }
