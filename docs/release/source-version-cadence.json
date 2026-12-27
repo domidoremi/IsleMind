@@ -17,21 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.417",
-  "sourceAndroidVersionCode": 542,
-  "includedThroughCommit": "8dfd500dfb7370ad7e298e9fdc88e26fb884aa1e",
+  "sourceVersion": "1.1.418",
+  "sourceAndroidVersionCode": 543,
+  "includedThroughCommit": "8174afe242d7bc14a308719aea782268977fbc7a",
   "lastUpdate": {
-    "date": "2026-12-27",
-    "previousVersion": "1.1.416",
-    "previousVersionCommit": "9cb327d14eb5903e1fb0d08deae47694f11a5cd7",
-    "previousIncludedThroughCommit": "0fa6be5364e2089487b6afb44d9a70d7b548196b",
+    "date": "2026-12-28",
+    "previousVersion": "1.1.417",
+    "previousVersionCommit": "4f6fc58b3587c605c30b7277cad4d60a2b3fa543",
+    "previousIncludedThroughCommit": "8dfd500dfb7370ad7e298e9fdc88e26fb884aa1e",
     "verifiedLatestPushes": [
-      "a39afa349182390a794afa366a1037d558b2cabb",
-      "f4892f5b14d5cd85301abc5784c31d25d0170f4c",
-      "0a6558f329af5a1e0c2c68cf7513cf76e12a01a4",
-      "8dfd500dfb7370ad7e298e9fdc88e26fb884aa1e"
+      "3c508db1aa9808954f16b4a108e5af33b2a2f188",
+      "be16fffbdedf46095e9f31d0569b8ab0e99217ab",
+      "58de6c7a83780f11141ed02e5e1a69480b4eaaa3",
+      "e3f9b8c6a8ab35c62cd9b46cbdce2d581a389072",
+      "8174afe242d7bc14a308719aea782268977fbc7a"
     ],
-    "checkpointReason": "聊天草稿按完整会话标识读写，空白判断不再改变存储键。旧实现复现跨会话恢复同一文档和长度超限键覆盖；修复后，在内存 SQLite 中重开会话并发送，只有原会话读取和保存了该文档。已有合并记录不能自动判定原属会话。包含主线调度取消修复及重启后对话续接、任务请求和日志验收校验。草稿与消息相关测试 459 项、SQLite 118 项、调度与生命周期 133 项、类型及架构检查通过。真机、真实浏览器与在线模型还没验证。"
+    "checkpointReason": "导入会话与新建页可能共用草稿和附件，直接影响发送内容，单独发版。已复现并回归草稿、队列、来源和编辑器归属；在离线宿主通过备份解析、SQLite 会话及文档重开、消息写入、回执及删除重建验证。并入的清除数据调度、夏令时与串流观测校验通过相关测试，类型、架构及布局检查通过。历史共享键无法判断原始归属，按新建草稿保留；真机、真实多标签页、在线模型及设备性能还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-27",
