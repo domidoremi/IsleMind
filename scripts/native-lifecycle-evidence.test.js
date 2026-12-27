@@ -11,15 +11,24 @@ const { createProviderCompactStateRepository } = require('../src/modules/provide
 const { assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
   assertQualificationLifecycleSchedule, assertQualificationScheduleStarts, waitForStoppedSchedule, assertQualificationRestartSchedule,
   assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
-  assertQualificationLifecycleRead,
+  assertQualificationLifecycleRead, assertQualificationLifecycleData,
   waitForBackgroundSchedule, assertQualificationBackgroundSchedule } = require('./native-availability-qualification')
 
-// Reopen a disposable SQLite file for the run, chat and document stores.
+// The continuation store owns another connection to the same application file.
 // No provider, native file or user data access.
 const directory = mkdtempSync(join(tmpdir(), 'islemind-lifecycle-'))
 const file = join(directory, 'fixture.db')
 const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture(file)
-const compactDb = new DatabaseSync(':memory:')
+const compactDb = new DatabaseSync(file)
+function openStores() {
+  for (const db of [native, compactDb]) {
+    if (!db.isOpen) db.open()
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;')
+  }
+}
+function closeStores() {
+  for (const db of [native, compactDb]) if (db.isOpen) db.close()
+}
 const compactStore = createProviderCompactStateRepository({ openDatabase: async () => ({
   execAsync: async sql => compactDb.exec(sql),
   runAsync: async (sql, ...args) => compactDb.prepare(sql).run(...args),
@@ -59,30 +68,42 @@ function recover() {
 
 let seed, reopened, baseline, before, after
 beforeAll(async () => {
+  openStores()
   seed = copy(await command('lifecycle-seed', {}))
   const started = []
   for (const id of runIds) started.push(await command('lifecycle-start-run', { id }))
   const cancelled = await command('lifecycle-cancel-run', { id: runIds[1] })
   baseline = copy({ runIds, started, cancelled, text: seed.conversation.messages[0].content })
   before = await inspect()
-  native.close()
-  native.open()
+  closeStores()
+  openStores()
   expect(await recover()).toMatchObject({ ok: true, value: [{ id: runIds[0], status: 'failed', failure: { code: 'interrupted' } }] })
   after = await inspect()
   reopened = copy(await command('lifecycle-inspect', { documentId: seed.document.id }))
 })
 afterAll(() => {
-  if (native.isOpen) native.close()
-  compactDb.close()
+  closeStores()
   unlinkSync(file)
   rmdirSync(directory)
 })
 
-test('the acknowledged conversation and document survive a SQLite reopen with the complete launch text', () => {
+test('the conversation, document and continuation survive reopening both SQLite connections', () => {
   assertQualificationLifecycleSeed(launchId, seed)
-  expect(reopened.conversation).toEqual(seed.conversation)
-  expect(reopened.document).toEqual(seed.document)
+  assertQualificationLifecycleData(seed, reopened)
   expect(reopened.document.body).toBe(baseline.text)
+})
+
+test.each([
+  ['missing', value => { value.compactRows = [] }],
+  ['duplicated', value => { value.compactRows.push({ ...value.compactRows[0], id: 'duplicate' }) }],
+  ['another session', value => { value.compactRows[0].sessionId = 'other' }],
+  ['another provider', value => { value.compactRows[0].providerId = 'other' }],
+  ['another message', value => { value.compactRows[0].sourceMessageEndIndex++ }],
+  ['lost fragments', value => { value.compactRows[0].contextFragmentIdentitiesJson = '[]' }],
+])('a matching continuation projection cannot hide a changed SQLite row: %s', (_, mutate) => {
+  const value = copy(reopened)
+  mutate(value)
+  expect(() => assertQualificationLifecycleData(seed, value)).toThrow(/continuation/i)
 })
 
 test.each([
@@ -121,7 +142,11 @@ test('a failed continuation write cannot acknowledge an earlier launch, even if 
   mixed.compact.previousFragments = first.compact.previousFragments
   expect(() => assertQualificationLifecycleSeed('second-launch', mixed)).toThrow(/continuation/)
   NativeModules.Stage9.runId = 'after-restart'
-  expect(copy(await command('lifecycle-inspect', {})).compact).toEqual(second.compact)
+  closeStores()
+  openStores()
+  const snapshot = copy(await command('lifecycle-inspect', { documentId: second.document.id }))
+  expect(snapshot.compactRows.map(row => row.responseId)).toContain(first.compact.previousResponseId)
+  assertQualificationLifecycleData(second, snapshot)
 })
 
 test('the isolated Harness preserves cancellation and appends only one interruption on fresh recovery', async () => {
@@ -241,8 +266,8 @@ describe('isolated once schedule across lifecycle reads', () => {
     assertQualificationScheduleStarts(returned, [created.plan])
     for (let i = 0; i < 3; i++) {
       owner.stop()
-      native.close()
-      native.open()
+      closeStores()
+      openStores()
       NativeModules.Stage9.runId = randomUUID()
       await mount()
       const snapshot = await read()
@@ -359,8 +384,8 @@ describe('isolated once schedule across lifecycle reads', () => {
     await owner.setForeground(true)
     expect((await inspect()).backgroundSchedule).toEqual(value.backgroundSchedule)
     owner.stop()
-    native.close()
-    native.open()
+    closeStores()
+    openStores()
     NativeModules.Stage9.runId = randomUUID()
     await mount(false)
     const reopened = await inspect()
@@ -384,7 +409,7 @@ describe('isolated once schedule across lifecycle reads', () => {
     await owner.setForeground(false)
     owner.stop()
     expect(start).not.toHaveBeenCalled()
-    native.close()
+    closeStores()
     const hidden = { state: 'background', at: time + 100, runId: restartScheduleLaunchId }
     time += 1200
     const window = await waitForStoppedSchedule(restartScheduleLaunchId, armed, hidden, {
@@ -397,7 +422,7 @@ describe('isolated once schedule across lifecycle reads', () => {
     })
     expect(window.before + 999).toBeLessThan(armed.plan.firstDueAt)
     expect(window.after).toBeGreaterThanOrEqual(armed.plan.firstDueAt)
-    native.open()
+    openStores()
     expect(native.prepare('SELECT COUNT(*) AS n FROM agent_task_schedule_claims WHERE planId = ?').get(armed.plan.id).n).toBe(0)
     const launch = async previousResult => {
       const runId = NativeModules.Stage9.runId = randomUUID()
@@ -463,13 +488,13 @@ describe('isolated once schedule across lifecycle reads', () => {
     const recovered = await launch()
     for (let i = 0; i < 3; i++) {
       owner.stop()
-      native.close()
-      native.open()
+      closeStores()
+      openStores()
       expect(await launch(recovered)).toEqual(recovered)
     }
     owner.stop()
-    native.close()
-    native.open()
+    closeStores()
+    openStores()
     NativeModules.Stage9.runId = randomUUID()
     const failure = new Error('Synthetic startup read failure')
     const get = jest.fn(provider.get).mockRejectedValueOnce(failure)
@@ -522,8 +547,8 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       async launchApp(name, previous) {
         expect(previous?.pid).toBe(pid === 42 ? undefined : pid)
         owner?.stop()
-        native.close()
-        native.open()
+        closeStores()
+        openStores()
         Object.assign(stage, { runId: randomUUID(), mode: 'app' })
         const ids = { next: kind => kind + '-' + randomUUID() }
         const instance = createAssistantRuntime({ persistence: createSqliteAssistantRunPersistence(provider), clock: { now: Date.now },

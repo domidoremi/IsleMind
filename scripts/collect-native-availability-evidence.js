@@ -10,7 +10,7 @@ const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQua
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule, assertQualificationScheduleStarts,
   collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
-  assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline,
+  assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleData, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
 const cli = process.argv.slice(2)
 const option = (name, fallback) => cli.includes(name) ? cli[cli.indexOf(name) + 1] : fallback
@@ -430,16 +430,6 @@ async function lifecycleQualification() {
   const identity = installedIdentity()
   const events = []
   const record = (name, value) => { events.push({ name, value, at: new Date().toISOString() }); save('lifecycle-progress.json', events); return value }
-  const assertData = (seed, value) => {
-    assert.deepEqual(value.conversation, seed.conversation, 'Acknowledged conversation changed')
-    assert.deepEqual(value.document, seed.document, 'Acknowledged document changed')
-    assert.deepEqual(value.compact, seed.compact, 'Acknowledged continuation changed')
-    assert.deepEqual(value.integrity, [{ integrity_check: 'ok' }])
-    assert.deepEqual(value.foreignKeyViolations, [])
-    assert.equal(value.journal.journal_mode, 'wal')
-    assert.equal(value.synchronous.synchronous, 2)
-    assert.equal(value.foreignKeys.foreign_keys, 1)
-  }
   try {
     const { ready: bench } = await launch()
     if (!profile.internet) {
@@ -467,7 +457,7 @@ async function lifecycleQualification() {
       const snapshot = await command('lifecycle-inspect', { ...input, restartScheduleLaunchId: armed ? startup.runId : undefined })
       const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
       assertQualificationLifecycleRead(owner, value, cancelledAdmission)
-      assertData(seed, value)
+      assertQualificationLifecycleData(seed, value)
       if (!profile.internet) assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
       if (armed) assertQualificationRestartSchedule(startup.runId, armed, value, previousResult)
       return value

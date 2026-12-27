@@ -259,6 +259,28 @@ function assertQualificationLifecycleSeed(runId, seed) {
     && document.body === text, 'Missing or stale document for this launch')
 }
 
+function assertQualificationLifecycleData(seed, value) {
+  assert.deepEqual(value.conversation, seed.conversation, 'Acknowledged conversation changed')
+  assert.deepEqual(value.document, seed.document, 'Acknowledged document changed')
+  assert.deepEqual(value.compact, seed.compact, 'Acknowledged continuation changed')
+  // The resolver selects one usable response. Check the stored binding too,
+  // without rejecting other launches retained in the same qualification sandbox.
+  assert(Array.isArray(value.compactRows), 'Missing continuation rows')
+  const rows = value.compactRows.filter(row => row.responseId === seed.compact.previousResponseId)
+  assert.equal(rows.length, 1, 'Expected exactly one active continuation for this launch')
+  const [row] = rows
+  assert(row.status === 'active' && row.conversationId === seed.conversation.id && row.sessionId === seed.conversation.id
+    && row.providerId === 'local-qualification-provider' && row.model === 'qualification/model'
+    && row.sourceMessageStartIndex === 0 && row.sourceMessageEndIndex === seed.conversation.messages.length - 1,
+    'Stored continuation does not belong to the acknowledged conversation and message range')
+  assert.deepEqual(JSON.parse(row.contextFragmentIdentitiesJson), seed.compact.previousFragments, 'Stored continuation fragments changed')
+  assert.deepEqual(value.integrity, [{ integrity_check: 'ok' }])
+  assert.deepEqual(value.foreignKeyViolations, [])
+  assert.equal(value.journal.journal_mode, 'wal')
+  assert.equal(value.synchronous.synchronous, 2)
+  assert.equal(value.foreignKeys.foreign_keys, 1)
+}
+
 function assertSchedulePlan(runId, created, scenario) {
   const prefix = scenario === 'foreground' ? 'local-qualification-' : `local-qualification-${scenario}-`
   assert(Number.isSafeInteger(created?.requestedAt) && created.requestedAt > 0, 'Missing schedule creation time')
@@ -702,7 +724,8 @@ module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qual
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule, assertQualificationScheduleStarts,
   assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
-  assertQualificationLifecycleSeed, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery, assertQualificationAppStateTransition,
+  assertQualificationLifecycleSeed, assertQualificationLifecycleData, assertQualificationLifecycleBaseline, assertQualificationLifecycleRecovery,
+  assertQualificationAppStateTransition,
   assertInterruptedActivityRecovery,
   instrumentQualificationUsageScreen, instrumentQualificationUsageRoute, instrumentQualificationStreamText,
   instrumentQualificationHistoryHome, instrumentQualificationHistoryStreamList, qualificationInputFingerprint,
