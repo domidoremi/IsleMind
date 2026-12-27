@@ -18,6 +18,8 @@ import { createAssistantExecutionHost } from './assistantExecutionHost'
 jest.mock('./agentTaskRuntime', () => ({ agentTaskRuntime: {} }))
 jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: { prepareUserResume: jest.fn() } }))
 jest.mock('./agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
+jest.mock('./portableDataPayload', () => ({ portableDataPayloadRuntime: {} }))
+jest.mock('@/platform/native/expoPortableDataTransfer', () => ({ createExpoPortableDataTransferPort: () => ({}) }))
 
 const firstDueAt = Date.UTC(2027, 0, 30, 12, 15)
 const plan: AgentTaskExecutionPlanInput = {
@@ -703,6 +705,10 @@ test('the foreground root can reload after an import failure when the task page 
   try {
     AppState.currentState = 'active'
     jest.doMock('./agentTaskScheduling', load)
+    // Bootstrap binds data commands before the hydrated root can offer a retry.
+    const { initializePortableDataApplication } = await import('./portableDataApplication')
+    initializePortableDataApplication()
+    expect(load).not.toHaveBeenCalled()
     const root = await renderHook(() => useAgentTaskScheduling(true))
     await flush()
     expect(report.mock.calls).toEqual([[failure]])
