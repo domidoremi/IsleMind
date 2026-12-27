@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.401",
-  "sourceAndroidVersionCode": 526,
-  "includedThroughCommit": "155f446757822e83966af9f1e764ce89ba06d6b5",
+  "sourceVersion": "1.1.402",
+  "sourceAndroidVersionCode": 527,
+  "includedThroughCommit": "4941ae31f03fefc1b06c7847e9a2be0534d2ef0b",
   "lastUpdate": {
     "date": "2026-12-27",
-    "previousVersion": "1.1.400",
-    "previousVersionCommit": "ab4eeeea72a48d9da7e9e38787d083e389d57acc",
-    "previousIncludedThroughCommit": "9976df48edd4d1691f97700a588e1c399ef6a657",
+    "previousVersion": "1.1.401",
+    "previousVersionCommit": "435e32b48d477a70b043b954d4ee72971d961bda",
+    "previousIncludedThroughCommit": "155f446757822e83966af9f1e764ce89ba06d6b5",
     "verifiedLatestPushes": [
-      "155f446757822e83966af9f1e764ce89ba06d6b5"
+      "c237395aff3ceed6ee1a216fbc3431cd8129d5b6",
+      "dfae0c50785242f56a796b47633fa59e25e3a1d3",
+      "4941ae31f03fefc1b06c7847e9a2be0534d2ef0b"
     ],
-    "checkpointReason": "修复模型参数和部署上限中的极小数重开后阻断供应商保存的问题，模型已从列表移除时也保留原值。"
+    "checkpointReason": "修复消息多选导出重复确认和分享，纳入定时任务终态未确认时保留防重与重启验证修正。"
   },
   "lastPublication": {
     "date": "2026-12-27",
