@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react-native'
-import { Platform } from 'react-native'
+import { AppState, Platform } from 'react-native'
 import { ApplicationDataRecordPersistenceError } from '@/bootstrap/applicationDataRecordRuntime'
 import { recoverInterruptedPortableImport, type InterruptedPortableImportRecoveryResult } from '@/bootstrap/portableImportRecovery'
 import { SettingsPersistenceValidationError } from '@/modules/settings'
@@ -10,13 +10,17 @@ import { clearStagedApkDownloads } from '@/services/apkInstallCache'
 // Reuse the repository's CommonJS test transform for dynamic imports. Jest 29's
 // Expo preset leaves import() untransformed, and VM modules conflict with its
 // Reanimated setup. The hook source itself is executed unchanged.
-const filename = require('node:path').join(__dirname, 'useBootstrap.ts')
 const { transformTypeScriptModule } = require('../../scripts/node-ts-support')
-const hookModule = { exports: {} as typeof import('./useBootstrap') }
-new Function('require', 'module', 'exports', transformTypeScriptModule(
-  require('node:fs').readFileSync(filename, 'utf8'), filename,
-))(require, hookModule, hookModule.exports)
-const { useBootstrap } = hookModule.exports
+function loadHook<T>(file: string): T {
+  const filename = require('node:path').join(__dirname, file)
+  const hookModule = { exports: {} as T }
+  new Function('require', 'module', 'exports', transformTypeScriptModule(
+    require('node:fs').readFileSync(filename, 'utf8'), filename,
+  ))(require, hookModule, hookModule.exports)
+  return hookModule.exports
+}
+const { useBootstrap } = loadHook<typeof import('./useBootstrap')>('useBootstrap.ts')
+const { useAgentTaskScheduling } = loadHook<typeof import('./useAgentTaskScheduling')>('useAgentTaskScheduling.ts')
 
 const mockLoadChats = jest.fn().mockResolvedValue(undefined)
 const mockLoadSettings = jest.fn().mockResolvedValue(undefined)
@@ -25,6 +29,8 @@ const mockRunRecovery = jest.fn()
 const mockCheckpointRecovery = jest.fn()
 const mockWorkspaceReceiptRecovery = jest.fn()
 const mockTaskRecovery = jest.fn()
+const mockStartScheduling = jest.fn().mockResolvedValue(undefined)
+const mockStopScheduling = jest.fn()
 const mockAutomaticCheck = jest.fn()
 const mockSettings = { language: 'en', autoUpdateCheckEnabled: false }
 
@@ -54,6 +60,10 @@ jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({ canc
 jest.mock('@/presentation/features/conversations/plainChatCommand', () => ({ recoverChatRuns: (...args: unknown[]) => mockRunRecovery(...args) }))
 jest.mock('@/bootstrap/conversationRuntime', () => ({ createConversationRuntime: jest.fn() }))
 jest.mock('@/bootstrap/taskRuntime', () => ({ recoverInterruptedTasks: (...args: unknown[]) => mockTaskRecovery(...args) }))
+jest.mock('@/bootstrap/agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
+jest.mock('@/bootstrap/agentTaskScheduling', () => ({ agentTaskScheduling: {
+  hasFailedReset: () => false, start: mockStartScheduling, stop: mockStopScheduling,
+} }))
 jest.mock('@/bootstrap/workflowCheckpointRecovery', () => ({ recoverWorkflowCheckpoints: (...args: unknown[]) => mockCheckpointRecovery(...args) }))
 jest.mock('@/bootstrap/conversationWorkspaceWritebackRecoveryRuntime', () => ({ recoverConversationWorkspaceWritebackReceipts: (...args: unknown[]) => mockWorkspaceReceiptRecovery(...args) }))
 jest.mock('@/services/apkInstallCache', () => ({ clearStagedApkDownloads: jest.fn() }))
@@ -196,6 +206,45 @@ it('checks workspace receipts before admitting Chat work even when no run change
   expect(result.current.ready).toBe(false)
   await act(async () => tasks.resolve({ ok: true, value: [] }))
   await waitFor(() => expect(result.current.ready).toBe(true))
+})
+
+it('keeps scheduling closed after Harness recovery fails and starts once after the complete retry', async () => {
+  const runs = deferred<{ id: string }[]>()
+  const tasks = deferred<unknown>()
+  mockRunRecovery.mockRejectedValueOnce(new Error('Interrupted runs unavailable')).mockReturnValueOnce(runs.promise)
+  mockTaskRecovery.mockReturnValueOnce(tasks.promise)
+  const initialState = AppState.currentState
+  AppState.currentState = 'active'
+  try {
+    const hook = await renderHook(() => {
+      const boot = useBootstrap()
+      useAgentTaskScheduling(boot.ready)
+      return boot
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('blocked'))
+    expect(hook.result.current.ready).toBe(false)
+    expect(mockCheckpointRecovery).not.toHaveBeenCalled()
+    expect(mockWorkspaceReceiptRecovery).not.toHaveBeenCalled()
+    expect(mockTaskRecovery).not.toHaveBeenCalled()
+    expect(mockStartScheduling).not.toHaveBeenCalled()
+
+    await act(async () => { hook.result.current.retry(); hook.result.current.retry() })
+    await waitFor(() => expect(mockRunRecovery).toHaveBeenCalledTimes(2))
+    expect(mockStartScheduling).not.toHaveBeenCalled()
+    await act(async () => runs.resolve([{ id: 'recovered-run' }]))
+    await waitFor(() => expect(mockTaskRecovery).toHaveBeenCalledTimes(1))
+    expect(mockCheckpointRecovery).toHaveBeenCalledWith(['recovered-run'], { signal: expect.any(AbortSignal) })
+    expect(mockWorkspaceReceiptRecovery).toHaveBeenCalledTimes(1)
+    expect(mockStartScheduling).not.toHaveBeenCalled()
+
+    await act(async () => tasks.resolve({ ok: true, value: [] }))
+    await waitFor(() => expect(mockStartScheduling).toHaveBeenCalledWith(true, expect.any(Function)))
+    expect(hook.result.current.ready).toBe(true)
+    expect(hook.result.current.failure).toBeNull()
+    expect(mockStartScheduling).toHaveBeenCalledTimes(1)
+    await hook.unmount()
+    expect(mockStopScheduling).toHaveBeenCalledTimes(1)
+  } finally { AppState.currentState = initialState }
 })
 
 it('keeps admission closed on recovery failure and allows an explicit startup retry', async () => {
