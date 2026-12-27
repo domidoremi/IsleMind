@@ -17,22 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.418",
-  "sourceAndroidVersionCode": 543,
-  "includedThroughCommit": "8174afe242d7bc14a308719aea782268977fbc7a",
+  "sourceVersion": "1.1.419",
+  "sourceAndroidVersionCode": 544,
+  "includedThroughCommit": "325af389b72b656ff48838860b8fa4a0f4353e84",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.417",
-    "previousVersionCommit": "4f6fc58b3587c605c30b7277cad4d60a2b3fa543",
-    "previousIncludedThroughCommit": "8dfd500dfb7370ad7e298e9fdc88e26fb884aa1e",
+    "previousVersion": "1.1.418",
+    "previousVersionCommit": "f2ff5a20523d745d9fb2331beba37eb22545948f",
+    "previousIncludedThroughCommit": "8174afe242d7bc14a308719aea782268977fbc7a",
     "verifiedLatestPushes": [
-      "3c508db1aa9808954f16b4a108e5af33b2a2f188",
-      "be16fffbdedf46095e9f31d0569b8ab0e99217ab",
-      "58de6c7a83780f11141ed02e5e1a69480b4eaaa3",
-      "e3f9b8c6a8ab35c62cd9b46cbdce2d581a389072",
-      "8174afe242d7bc14a308719aea782268977fbc7a"
+      "24dbf747f645cdc7e8e76fc4940fc7b1d15475a9",
+      "6d5a9a39e15ba6a43667a50ef2049018f47d1a56",
+      "dc50fadbb21214b74d4537eb49c8fe21375f75eb",
+      "f47fa6ffca3b44d106f0cde69d9d9a4008f25da8",
+      "d3b4dc85f84de86410685ed3d3a399da280a1c8a",
+      "325af389b72b656ff48838860b8fa4a0f4353e84"
     ],
-    "checkpointReason": "导入会话与新建页可能共用草稿和附件，直接影响发送内容，单独发版。已复现并回归草稿、队列、来源和编辑器归属；在离线宿主通过备份解析、SQLite 会话及文档重开、消息写入、回执及删除重建验证。并入的清除数据调度、夏令时与串流观测校验通过相关测试，类型、架构及布局检查通过。历史共享键无法判断原始归属，按新建草稿保留；真机、真实多标签页、在线模型及设备性能还没验证。"
+    "checkpointReason": "分支和新场景共用新建页的输入会导致误发文档，首条消息保存失败后切换页面还可能丢稿，单独发版。已复现并回归编辑器隔离、临时稿丢弃、写入重试和路由聚焦，离线 SQLite 覆盖首发、离页、失败恢复及清空回滚。并入定时任务领取、改期展示及原生观测校验，相关调度、SQLite、界面与观测脚本测试通过，类型、架构及布局检查通过。真机、实际多标签页、在线模型及设备性能还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
