@@ -8,7 +8,7 @@ import { AppIcon } from '@/components/ui/AppIcon'
 import { useAccessibilityFocus } from '@/hooks/useAccessibilityFocus'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { MessageCitation } from '@/types/contextContracts'
-import { buildSourceCitationNavigation } from './sourceCitationSelection'
+import { buildSourceCitationNavigation, capturedSourceLabels } from './sourceCitationSelection'
 
 export function SourceCitationNavigation({ citations, selectedId, wide, onSelect }: {
   citations: readonly MessageCitation[]
@@ -25,6 +25,7 @@ export function SourceCitationNavigation({ citations, selectedId, wide, onSelect
   const positions = useRef(new Map<number, LayoutRectangle>())
   const [focused, setFocused] = useState<number | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const labels = useMemo(() => capturedSourceLabels(citations, t), [citations, t])
   const { selected, selectedIndex, selectable, previous, next } = useMemo(() => buildSourceCitationNavigation(citations, selectedId), [citations, selectedId])
   const listVisible = wide || pickerOpen
   const scrollToSelected = () => {
@@ -92,8 +93,9 @@ export function SourceCitationNavigation({ citations, selectedId, wide, onSelect
     {citations.map((citation, index) => {
       const active = selected === citation
       const disabled = !selectable.has(citation.id)
+      const { title, section } = labels[index]
       return <IslePressable key={`${citation.id}:${index}`} testID={`source-citation-${index}`}
-        accessibilityRole="button" accessibilityLabel={`${index + 1}. ${citation.title}`} accessibilityState={{ selected: active, disabled }}
+        accessibilityRole="button" accessibilityLabel={`${index + 1}. ${title}${section ? ' · ' + section : ''}`} accessibilityState={{ selected: active, disabled }}
         disabled={disabled} haptic onFocus={() => setFocused(index)} onBlur={() => setFocused(null)}
         onLayout={event => { positions.current.set(index, event.nativeEvent.layout); if (index === selectedIndex) scrollToSelected() }}
         onPress={event => { if (!disabled) chooseFromList(citation.id, event) }}
@@ -102,8 +104,10 @@ export function SourceCitationNavigation({ citations, selectedId, wide, onSelect
           backgroundColor: active ? colors.ui.icon.accentBackground : 'transparent' }]}>
         <Text accessible={false} importantForAccessibility="no" style={[colors.design!.semantic.typography.caption, { color: active ? colors.ui.icon.accentForeground : colors.textTertiary }]}>{String(index + 1).padStart(2, '0')}</Text>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-          <Text numberOfLines={2} style={[colors.design!.semantic.typography.label, { color: active ? colors.text : colors.textSecondary }]}>{citation.title}</Text>
-          <Text style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>{t(`source.${citation.type}`)}</Text>
+          <Text numberOfLines={2} style={[colors.design!.semantic.typography.label, { color: active ? colors.text : colors.textSecondary }]}>{title}</Text>
+          <Text style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>
+            {t(`source.${citation.type}`)}{section ? ' · ' + section : null}
+          </Text>
         </View>
       </IslePressable>
     })}

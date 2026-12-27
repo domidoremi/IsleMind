@@ -1,4 +1,29 @@
+import type { TFunction } from 'i18next'
 import type { MessageCitation } from '@/types/contextContracts'
+
+// Compare the full capture, including rows hidden behind “show more”. These
+// labels explain a choice; they never identify a source for navigation.
+export function capturedSourceLabels(citations: readonly MessageCitation[], t: TFunction) {
+  const groups = new Map<string, { count: number; sections: Map<number, number> }>()
+  const rows = citations.map(({ title, type, chunkIndex }) => {
+    const name = title.trim() || t('source.source')
+    const key = type + ':' + name.normalize('NFC')
+    const group = groups.get(key) ?? { count: 0, sections: new Map<number, number>() }
+    group.count++
+    groups.set(key, group)
+    const section = type === 'knowledge' && chunkIndex !== undefined && Number.isInteger(chunkIndex)
+      && chunkIndex >= 0 && chunkIndex < Number.MAX_SAFE_INTEGER
+      ? chunkIndex + 1 : undefined
+    if (section !== undefined) group.sections.set(section, (group.sections.get(section) ?? 0) + 1)
+    return { name, group, section }
+  })
+  return rows.map(({ name, group, section }) => ({
+    title: name,
+    sameTitle: group.count > 1,
+    section: group.count > 1 && section !== undefined && group.sections.get(section) === 1
+      ? t('source.citation', { index: section }) : undefined,
+  }))
+}
 
 // Captured-list position is not an inline citation label. Only an unambiguous
 // exact identity can select a source; missing/duplicate IDs never select a peer.

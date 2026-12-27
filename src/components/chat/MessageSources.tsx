@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useRouter } from 'expo-router'
@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
-import { resolveCapturedCitation } from '@/presentation/features/conversations/sourceCitationSelection'
+import { capturedSourceLabels, resolveCapturedCitation } from '@/presentation/features/conversations/sourceCitationSelection'
 import type { MessageCitation } from '@/types/contextContracts'
 
 const SOURCE_PAGE_SIZE = 3
@@ -21,6 +21,7 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
   const { colors, isLiquidGlass } = useAppTheme()
   const { t } = useTranslation()
   const [visibleCount, setVisibleCount] = useState(SOURCE_PAGE_SIZE)
+  const labels = useMemo(() => capturedSourceLabels(citations, t), [citations, t])
   const visible = citations.slice(0, visibleCount)
   const remaining = citations.length - visible.length
   const moreControl = useRef<View>(null)
@@ -63,7 +64,8 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
       </Text>
       {visible.map((citation, index) => {
         const canOpen = resolveCapturedCitation(citations, citation.id) === citation
-        const title = citation.title.trim() || t('source.source')
+        const { title, sameTitle, section } = labels[index]
+        const detail = sameTitle ? section ?? t('taskWorkspace.source.position', { index: index + 1, count: citations.length }) : undefined
         const kind = t(citation.type === 'knowledge' ? 'source.knowledge' : citation.type === 'memory' ? 'source.memory' : 'source.web')
         return (
           <IslePressable
@@ -72,7 +74,7 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
             haptic
             disabled={!canOpen}
             accessibilityRole="button"
-            accessibilityLabel={t('messageBubble.openCapturedSource', { title, type: kind })}
+            accessibilityLabel={t('messageBubble.openCapturedSource', { title: detail ? title + ' · ' + detail : title, type: kind })}
             accessibilityState={{ disabled: !canOpen }}
             onPress={() => {
               if (canOpen) router.push({
@@ -97,6 +99,7 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
               <Text numberOfLines={2} style={{ color: canOpen ? colors.text : colors.textTertiary, fontSize: 12, lineHeight: 17, fontWeight: '600' }}>{title}</Text>
               <Text style={{ color: colors.textTertiary, fontSize: 11, lineHeight: 16 }}>
                 {canOpen ? kind : t('messageBubble.capturedSourceUnavailable')}
+                {detail ? ' · ' + detail : null}
               </Text>
             </View>
           </IslePressable>
