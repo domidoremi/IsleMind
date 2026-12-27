@@ -16,7 +16,6 @@ import { captureConversationRestartCancellation, isSupersededConversationStop } 
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { getPausedConversationResponseAction } from '@/presentation/features/conversations/pausedConversationResponseAction'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
-import { speakText } from '@/services/speech'
 import type { Attachment, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -24,6 +23,7 @@ import { useChatStore } from '@/store/chatStore'
 import { contentReporting } from '@/bootstrap/contentReporting'
 
 import { MessageBubble } from './MessageBubble'
+import { useChatMessageSpeech } from './useChatMessageSpeech'
 import { AnswerVersionNavigator } from './AnswerVersionNavigator'
 import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
 import {
@@ -122,6 +122,14 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     if (preview && !previewAttempt) setPreview(undefined)
   }, [preview, previewAttempt])
   const isDraftConversation = useChatStore(state => state.draftConversationIds.has(conversationId))
+  const { onSpeak, onStopSpeaking } = useChatMessageSpeech(conversationId, message.id, getMessageActionSignal, provider, () => {
+    dialog.toast({
+      title: t('speech.readAloudFailed'),
+      message: t('speech.readAloudFailedMessage'),
+      tone: 'danger',
+      dedupeKey: 'chat-read-aloud-failed',
+    })
+  })
   const capturedProvider = useSettingsStore((state) => message.providerId
     ? state.providers.find((item) => item.id === message.providerId)
     : undefined)
@@ -378,20 +386,8 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
             })
           }
         }}
-        onSpeak={(text) => {
-          const signal = getMessageActionSignal()
-          if (signal.aborted) return
-          const showSpeechFailure = () => {
-            if (signal.aborted) return
-            dialog.toast({
-              title: t('speech.readAloudFailed'),
-              message: t('speech.readAloudFailedMessage'),
-              tone: 'danger',
-              dedupeKey: 'chat-read-aloud-failed',
-            })
-          }
-          void speakText(text, provider, signal, showSpeechFailure).catch(showSpeechFailure)
-        }}
+        onSpeak={onSpeak}
+        onStopSpeaking={onStopSpeaking}
         onQuote={quoteMessage}
         onBranch={isDraftConversation ? undefined : (item) => {
           runMessageAction(action => confirmBranch(item, action), () => {

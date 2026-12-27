@@ -95,6 +95,7 @@ export interface MessageBubbleProps {
   onResumePaused?: (message: Message) => Promise<void>
   onRegenerate?: () => void
   onSpeak?: (text: string) => void
+  onStopSpeaking?: () => void
   onDelete?: (message: Message) => void
   onQuote?: (message: Message) => void
   onBranch?: (message: Message) => void
@@ -134,6 +135,7 @@ function MessageBubbleComponent({
   onResumePaused,
   onRegenerate,
   onSpeak,
+  onStopSpeaking,
   onDelete,
   onQuote,
   onBranch,
@@ -173,7 +175,8 @@ function MessageBubbleComponent({
     [liveStreamingTraceSnapshot, message]
   )
   const displayText = readVisibleChatMessageText(message, t, liveStreamingText)
-  const speakDisplayedText = !isUser && onSpeak && displayText.trim() ? () => onSpeak(displayText) : undefined
+  const stopReading = !isUser && !multiSelectActive ? onStopSpeaking : undefined
+  const speakDisplayedText = !isUser && !stopReading && onSpeak && displayText.trim() ? () => onSpeak(displayText) : undefined
   const renderedDisplayText = useThrottledStreamingText(displayText, isStreamingContent)
   const replyStarted = Boolean(renderedDisplayText.trim())
   const displayFormulaLayout = useMemo(
@@ -265,7 +268,7 @@ function MessageBubbleComponent({
     canStartMessageMultiSelect,
     onRetry,
     onRegenerate,
-    onSpeak: speakDisplayedText,
+    onSpeak: stopReading ?? speakDisplayedText,
     onConfigure,
   })) && !multiSelectActive
   const messageTimestamp = useMemo(
@@ -452,6 +455,7 @@ function MessageBubbleComponent({
             canSaveWorkflowSkill={canSaveWorkflowSkill}
             onSaveWorkflowSkill={onSaveWorkflowSkill ? () => onSaveWorkflowSkill(message) : undefined}
             onSpeak={speakDisplayedText}
+            onStopSpeaking={stopReading}
             onConfigure={onConfigure ? () => onConfigure(message) : undefined}
             onRetry={onRetry ? () => onRetry(message) : undefined}
             onRegenerate={onRegenerate}
@@ -479,13 +483,14 @@ function MessageBubbleComponent({
             {messageTimestamp}
           </Text>
         ) : null}
-        {showCompletedQuickActions || canOpenActions ? (
+        {showCompletedQuickActions || stopReading || canOpenActions ? (
           <MessageCompletedQuickActions
             motion={motion}
             isUser={isUser}
             onCopy={showCompletedQuickActions && onCopy ? copyWithFeedback : undefined}
             copyPhase={copyFeedback.phase}
             onSpeak={showCompletedQuickActions ? speakDisplayedText : undefined}
+            onStopSpeaking={stopReading}
             onRegenerate={showCompletedQuickActions && isLastAssistant ? onRegenerate : undefined}
             onActions={canOpenActions ? () => setActionBarOpen(true) : undefined}
             actionsOpen={actionBarOpen}
@@ -558,6 +563,7 @@ function MessageCompletedQuickActions({
   onCopy,
   copyPhase = 'idle',
   onSpeak,
+  onStopSpeaking,
   onRegenerate,
   onActions,
   actionsOpen,
@@ -567,6 +573,7 @@ function MessageCompletedQuickActions({
   onCopy?: () => void
   copyPhase?: ActionFeedbackPhase
   onSpeak?: () => void
+  onStopSpeaking?: () => void
   onRegenerate?: () => void
   onActions?: () => void
   actionsOpen: boolean
@@ -575,7 +582,8 @@ function MessageCompletedQuickActions({
   const { t } = useTranslation()
   const actions: Array<{ id: string; label: string; icon: AppIconName; onPress: () => void }> = []
   if (onCopy) actions.push({ id: 'copy', label: t(copyPhase === 'success' ? 'common.copied' : 'common.copy'), icon: copyPhase === 'success' ? 'check' : 'copy', onPress: onCopy })
-  if (onSpeak) actions.push({ id: 'speak', label: t('messageBubble.speak'), icon: 'voice', onPress: onSpeak })
+  if (onStopSpeaking) actions.push({ id: 'speak', label: t('messageBubble.stopSpeaking'), icon: 'stop', onPress: onStopSpeaking })
+  else if (onSpeak) actions.push({ id: 'speak', label: t('messageBubble.speak'), icon: 'voice', onPress: onSpeak })
   if (onRegenerate) actions.push({ id: 'regenerate', label: t('messageBubble.regenerate'), icon: 'regenerate', onPress: onRegenerate })
 
   return (
@@ -1075,6 +1083,7 @@ function MessageActionSheet({
   canSaveWorkflowSkill,
   onSaveWorkflowSkill,
   onSpeak,
+  onStopSpeaking,
   onConfigure,
   onRetry,
   onRegenerate,
@@ -1113,6 +1122,7 @@ function MessageActionSheet({
   canSaveWorkflowSkill: boolean
   onSaveWorkflowSkill?: () => void
   onSpeak?: () => void
+  onStopSpeaking?: () => void
   onConfigure?: () => void
   onRetry?: () => void
   onRegenerate?: () => void
@@ -1199,7 +1209,8 @@ function MessageActionSheet({
     return onPress ? { id, label, icon, onPress, ...options } : null
   }
 
-  const workflowActions = [
+  const priorityActions = [
+    action('stop-speaking', t('messageBubble.stopSpeaking'), 'stop', onStopSpeaking),
     !isUser && canConfirmAction ? action('confirm', t('messageBubble.confirmAgentAction'), 'shield', onConfirmAction, { emphasized: true }) : null,
     !isUser && canContinueAgentWorkflow ? action('continue-workflow', continueAgentWorkflowLabel, 'back-next', onContinueAgentWorkflow, { emphasized: true }) : null,
     !isUser && canRepairAgentEvidence ? action('repair-evidence', t('messageBubble.repairAgentEvidence'), 'search', onRepairAgentEvidence, { emphasized: true }) : null,
@@ -1227,7 +1238,7 @@ function MessageActionSheet({
     !isUser && message.status === 'error' ? action('configure', t('messageBubble.configure'), 'settings-sliders', onConfigure) : null,
     action('delete', t('common.delete'), 'delete', onDelete, { danger: true }),
   ].filter((item): item is MessageActionSheetAction => item !== null)
-  const prioritizedActions = [...workflowActions, ...commonActions]
+  const prioritizedActions = [...priorityActions, ...commonActions]
   if (!prioritizedActions.length) prioritizedActions.push(...secondaryActions.splice(0, MESSAGE_ACTION_PRIMARY_LIMIT))
   const primaryActions = prioritizedActions.slice(0, MESSAGE_ACTION_PRIMARY_LIMIT)
   const overflowActions = [...prioritizedActions.slice(MESSAGE_ACTION_PRIMARY_LIMIT), ...secondaryActions]
@@ -1702,6 +1713,7 @@ const areMessagesEqual = (
   if (Boolean(prevProps.onReport) !== Boolean(nextProps.onReport)) return false
   if (prevProps.reportingAvailable !== nextProps.reportingAvailable) return false
   if (prevProps.onResumePaused !== nextProps.onResumePaused) return false
+  if (prevProps.onSpeak !== nextProps.onSpeak || prevProps.onStopSpeaking !== nextProps.onStopSpeaking) return false
 
   return true
 }

@@ -2178,6 +2178,7 @@
     "continueWorkArtifactPrompt": "请根据这段对话中已展示的结果继续这项工作。如果下一步不明确，请先提出建议并向我确认。",
     "continueWorkArtifactInserted": "已插入继续执行提示。",
     "speak": "朗读",
+    "stopSpeaking": "停止朗读",
     "regenerate": "重新生成",
     "quote": "引用",
     "branchChat": "在新对话中继续",

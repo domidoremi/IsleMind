@@ -2171,6 +2171,7 @@
     "continueWorkArtifactPrompt": "Continue this work using the visible results in this conversation. If the next step is unclear, propose one and ask me before acting.",
     "continueWorkArtifactInserted": "Continuation prompt inserted.",
     "speak": "Speak",
+    "stopSpeaking": "Stop reading aloud",
     "regenerate": "Regenerate",
     "quote": "Quote",
     "branchChat": "Continue in new chat",

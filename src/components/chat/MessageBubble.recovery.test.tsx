@@ -11,7 +11,7 @@ import { summarizeUsageRecords } from '@/modules/diagnostics/application/usageSu
 import type { DocumentRepository, SavedDocument } from '@/modules/documents'
 import { getWorkflowContinuationActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { useDocumentEditorController } from '@/presentation/features/documents/useDocumentEditorController'
-import { speakText } from '@/services/speech'
+import { speakText, stopSpeaking } from '@/services/speech'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import { writeClipboardText } from '@/platform/native/clipboard'
 import type { Attachment, Conversation, Message } from '@/types/chatContracts'
@@ -122,7 +122,7 @@ jest.mock('./tracePresentation', () => ({
   ...jest.requireActual('./tracePresentation'),
   collectVisibleProcessTraces: jest.fn(() => []),
 }))
-jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}) }))
+jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}), stopSpeaking: jest.fn() }))
 jest.mock('@/bootstrap/contentReporting', () => ({ get contentReporting() { return mockReporting } }))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
   loadRecord: jest.fn(async () => { throw new Error('Unexpected report storage read') }),
@@ -400,12 +400,14 @@ it('keeps recorded activity open but drops the generation row when live text bec
   }
 })
 
-function ActiveMessageFixture({ answer, conversationId = props.conversationId, navigation }: {
+function ActiveMessageFixture({ answer, conversationId = props.conversationId, navigation, owner }: {
   answer: Message
   conversationId?: string
+  owner?: AbortSignal
   navigation?: Partial<Pick<ChatActiveMessageItemProps, 'answerGroup' | 'linkedMessage' | 'onDismissLink' | 'multiSelectActive' | 'selectedMessageIds' | 'answerBusy'>>
 }) {
   const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
+  const [signal] = useState(() => new AbortController().signal)
   const noop = () => undefined
   return <ChatActiveMessageItem {...props} conversationId={conversationId} message={answer} provider={undefined} modelId="synthetic"
     activeActionMessageId={activeActionMessageId} onActionMessageChange={setActiveActionMessageId}
@@ -413,7 +415,7 @@ function ActiveMessageFixture({ answer, conversationId = props.conversationId, n
     dialog={{ confirm: async () => false, notice: noop, toast: noop, banner: () => '', dismissBanner: noop,
       hasPendingDialogs: () => false, subscribeDialogs: () => noop }}
     onApplyStarter={noop} refreshSkills={async () => {}} deleteMessage={noop} openAgentWorkflowSettings={noop}
-    getMessageActionSignal={() => new AbortController().signal}
+    getMessageActionSignal={() => owner ?? signal}
     repairAgentEvidenceFromMessage={noop} confirmActionFromMessage={noop} quoteMessage={noop} editUserMessage={noop}
     startMessageMultiSelect={noop} {...navigation} />
 }
@@ -528,6 +530,71 @@ it.each(['quick action', 'menu action'] as const)('reads only the displayed repl
   await fireEvent.press(view.getByRole(action === 'menu action' ? 'menuitem' : 'button', { name: 'messageBubble.speak' }))
   expect(speakText).toHaveBeenCalledTimes(1)
   expect(jest.mocked(speakText).mock.calls[0]?.[0]).toBe(visible)
+  await act(() => { jest.mocked(speakText).mock.calls[0][4]?.() })
+})
+
+it.each(['quick action', 'menu action'] as const)('stops the pending reading from the %s and lets the user retry', async action => {
+  const speech = jest.mocked(speakText).mockClear()
+  jest.mocked(stopSpeaking).mockClear()
+  let started!: () => void
+  speech.mockReturnValueOnce(new Promise(resolve => { started = resolve }))
+  const answer: Message = { ...message, status: 'done', content: 'Read this message.' }
+  const view = await render(<ActiveMessageFixture answer={answer} />)
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.speak' }))
+  expect(view.queryByRole('button', { name: 'messageBubble.speak' })).toBeNull()
+  const stop = view.getByRole('button', { name: 'messageBubble.stopSpeaking' })
+  if (action === 'menu action') {
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.stopSpeaking' }))
+  } else await fireEvent.press(stop)
+  expect(stopSpeaking).toHaveBeenCalledTimes(1)
+  expect(speech).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.speak' }))
+  await act(() => { started(); speech.mock.calls[0][4]?.() })
+  expect(speech).toHaveBeenCalledTimes(2)
+  expect(view.getByRole('button', { name: 'messageBubble.stopSpeaking' })).toBeTruthy()
+  await act(() => { speech.mock.calls[1][4]?.() })
+  expect(view.getByRole('button', { name: 'messageBubble.speak' })).toBeTruthy()
+})
+
+it('restores the active reading after row recycling and ignores its old stop when another message takes over', async () => {
+  const speech = jest.mocked(speakText).mockClear()
+  jest.mocked(stopSpeaking).mockClear()
+  const owner = new AbortController().signal
+  const first: Message = { ...message, status: 'done', content: 'First answer' }
+  const next: Message = { ...first, id: 'next', content: 'Second answer' }
+  const row = (answer: Message) => <ActiveMessageFixture key={answer.id} answer={answer} owner={owner} />
+  const view = await render(row(first))
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.speak' }))
+  const oldStop = copyPressHandler(view, 'messageBubble.stopSpeaking')
+  await view.rerender(row(next))
+  expect(view.queryByRole('button', { name: 'messageBubble.stopSpeaking' })).toBeNull()
+  await view.rerender(row(first))
+  expect(view.getByRole('button', { name: 'messageBubble.stopSpeaking' })).toBeTruthy()
+  expect(stopSpeaking).not.toHaveBeenCalled()
+  await view.rerender(row(next))
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.speak' }))
+  expect(stopSpeaking).toHaveBeenCalledTimes(1)
+  expect(speech.mock.calls.map(call => call[0])).toEqual([first.content, next.content])
+  await act(() => { oldStop(); speech.mock.calls[0][4]?.() })
+  expect(stopSpeaking).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.stopSpeaking' }))
+  expect(stopSpeaking).toHaveBeenCalledTimes(2)
+  expect(owner.aborted).toBe(false)
+})
+
+it('exposes quick stop for a partial reply read from the menu', async () => {
+  const speech = jest.mocked(speakText).mockClear()
+  const view = await render(<ActiveMessageFixture answer={{ ...message, content: 'Partial reply.' }} />)
+  expect(view.queryByRole('button', { name: 'messageBubble.speak' })).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  if (!view.queryByRole('menuitem', { name: 'messageBubble.speak' })) {
+    await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.moreActions' }))
+  }
+  await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.speak' }))
+  expect(view.getByRole('button', { name: 'messageBubble.stopSpeaking' })).toBeTruthy()
+  await act(() => { speech.mock.calls[0][4]?.() })
+  expect(view.queryByRole('button', { name: 'messageBubble.stopSpeaking' })).toBeNull()
 })
 
 it('does not offer read-aloud for a reply with no visible text', async () => {

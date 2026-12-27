@@ -39,8 +39,9 @@ let activeProviderAudioStatusSubscription: { remove?: () => void } | null = null
 let speechRequestId = 0
 interface SpeechRequest {
   id: number
-  signal?: AbortSignal
+  controller: AbortController
   onPlaybackError?: (error: unknown) => void
+  onFinish?: () => void
   removeAbortListener?: () => void
 }
 let pendingSpeechRequest: SpeechRequest | null = null
@@ -218,19 +219,27 @@ export async function transcribeLocalAudio(uri: string, provider?: AIProvider | 
   return transcript
 }
 
-export async function speakText(text: string, provider?: AIProvider | null, signal?: AbortSignal, onPlaybackError?: (error: unknown) => void): Promise<void> {
-  if (!text.trim() || signal?.aborted) return
-  releaseSpeechRequest(pendingSpeechRequest)
-  const request: SpeechRequest = { id: ++speechRequestId, signal, onPlaybackError }
+// The promise covers startup; onFinish also covers playback and any local fallback.
+export async function speakText(
+  text: string, provider?: AIProvider | null, owner?: AbortSignal,
+  onPlaybackError?: (error: unknown) => void, onFinish?: () => void,
+): Promise<void> {
+  if (!text.trim() || owner?.aborted) return
+  cancelPendingSpeech()
+  // Each reading can be stopped independently of the conversation's other actions.
+  const controller = new AbortController()
+  const { signal } = controller
+  const request: SpeechRequest = { id: ++speechRequestId, controller, onPlaybackError, onFinish }
   pendingSpeechRequest = request
-  if (signal) {
+  if (owner) {
     const cancel = () => {
       if (request.id === speechRequestId) speechRequestId += 1
+      controller.abort()
       if (activeSpeechRequest === request) stopActiveSpeech()
       releaseSpeechRequest(request)
     }
-    request.removeAbortListener = () => signal.removeEventListener('abort', cancel)
-    signal.addEventListener('abort', cancel, { once: true })
+    request.removeAbortListener = () => owner.removeEventListener('abort', cancel)
+    owner.addEventListener('abort', cancel, { once: true })
   }
   try {
     const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider({ signal }).catch(() => null)
@@ -261,6 +270,8 @@ async function startLocalSpeech(text: string, request: SpeechRequest): Promise<v
   let started = false
   try {
     if (isSpeechRequestCurrent(request)) {
+      // Playback setup can fail after the remote player already claimed this request.
+      pendingSpeechRequest = request
       if (Platform.OS === 'android') {
         // Android's pre-initialization utterance queue survives Speech.stop().
         try { await Speech.getAvailableVoicesAsync() } catch (error) {
@@ -356,7 +367,7 @@ function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
 }
 
 function isSpeechRequestCurrent(request: SpeechRequest): boolean {
-  return request.id === speechRequestId && !request.signal?.aborted
+  return request.id === speechRequestId && !request.controller.signal.aborted
 }
 
 function reportSpeechPlaybackError(request: SpeechRequest, error: unknown): void {
@@ -368,11 +379,20 @@ function releaseSpeechRequest(request: SpeechRequest | null): void {
   request.removeAbortListener?.()
   request.removeAbortListener = undefined
   if (pendingSpeechRequest === request) pendingSpeechRequest = null
+  const finish = request.onFinish
+  request.onFinish = undefined
+  finish?.()
+}
+
+function cancelPendingSpeech(): void {
+  const request = pendingSpeechRequest
+  request?.controller.abort()
+  releaseSpeechRequest(request)
 }
 
 export function stopSpeaking(): void {
   speechRequestId += 1
-  releaseSpeechRequest(pendingSpeechRequest)
+  cancelPendingSpeech()
   stopActiveSpeech()
 }
 
@@ -410,8 +430,6 @@ async function playProviderSpeechBase64(base64: string, cacheDirectory: string, 
       activeProviderAudioPlayer = null
       void clearActiveProviderAudioFile()
       if (status.error && isSpeechRequestCurrent(request)) {
-        // Keep the owner cancellable while Android initializes the fallback voice.
-        pendingSpeechRequest = request
         void startLocalSpeech(text, request).catch(error => reportSpeechPlaybackError(request, error))
       } else {
         activeSpeechRequest = null

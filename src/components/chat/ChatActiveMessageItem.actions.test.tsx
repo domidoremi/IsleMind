@@ -26,7 +26,7 @@ jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign(
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: (state: object) => unknown) => select({ providers: [] }) }))
 jest.mock('@/components/ui/ProviderBrandIcon', () => ({ resolveProviderBrand: () => undefined }))
 jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
-jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}) }))
+jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}), stopSpeaking: jest.fn() }))
 jest.mock('@/modules/conversations', () => ({
   ...jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'),
   ...jest.requireActual('@/modules/conversations/application/conversationAttachmentPolicy'),
@@ -151,7 +151,7 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
   try {
     const oldSpeak = mockSpeakAnswer
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
-    expect(speakText).toHaveBeenCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function))
+    expect(speakText).toHaveBeenCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function), expect.any(Function))
 
     controller.abort()
     const current = new AbortController()
@@ -160,7 +160,7 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
     expect(speakText).toHaveBeenCalledTimes(1)
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function))
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function), expect.any(Function))
   } finally { await view.unmount() }
 })
 
@@ -182,7 +182,7 @@ it('shows a current speech failure and allows another reading attempt', async ()
     })
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function))
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function), expect.any(Function))
     expect(props.dialog.toast).toHaveBeenCalledTimes(1)
   } finally { await view.unmount() }
 })
@@ -207,7 +207,7 @@ it('ignores an old speech failure after returning and permits the new owner to r
     expect(speakText).toHaveBeenCalledTimes(1)
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function))
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function), expect.any(Function))
     expect(props.dialog.toast).not.toHaveBeenCalled()
   } finally { await view.unmount() }
 })

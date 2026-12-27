@@ -2161,6 +2161,7 @@
     "continueWorkArtifactPrompt": "この会話に表示されている結果をもとに、作業を続けてください。次の手順が明確でない場合は、案を示して実行前に確認してください。",
     "continueWorkArtifactInserted": "継続用プロンプトを入力欄に入れました。",
     "speak": "読み上げ",
+    "stopSpeaking": "読み上げを停止",
     "regenerate": "再生成",
     "quote": "引用",
     "branchChat": "新しい会話で続ける",
