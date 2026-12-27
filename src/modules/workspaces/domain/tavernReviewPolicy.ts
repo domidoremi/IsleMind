@@ -24,6 +24,7 @@ import type {
   TavernRelationshipStateReport,
   TavernScene,
   TavernSceneChangeProposal,
+  TavernSceneRefSlot,
   TavernSnapshot,
 } from './tavernContracts'
 
@@ -850,18 +851,7 @@ export function applyTavernSceneChangeProposal(
   const branchFromScene = proposal.branchFromSceneId
     ? snapshot.scenes.find((scene) => scene.id === proposal.branchFromSceneId)
     : undefined
-  const activeCharacterResolution = resolveTavernSceneCharacterRefs(
-    snapshot,
-    proposal.activeCharacterIds,
-    proposal.unresolvedCharacterRefs,
-  )
-  const activeCharacterIds = activeCharacterResolution.resolved
-  const speakingOrderResolution = resolveTavernSceneCharacterRefs(
-    snapshot,
-    proposal.speakingOrder,
-    proposal.unresolvedSpeakingOrderRefs,
-  )
-  const speakingOrder = speakingOrderResolution.resolved
+  const { activeCharacterIds = [], speakingOrder = [] } = proposal
   return upsertTavernScene(
     snapshot,
     {
@@ -911,14 +901,16 @@ export function resolveTavernSceneChangeProposalForApproval(
     snapshot.scenes,
   )
   const activeCharacterResolution = resolveTavernSceneCharacterRefs(
-    snapshot,
+    snapshot.characters,
     proposal.activeCharacterIds,
     proposal.unresolvedCharacterRefs,
+    proposal.unresolvedCharacterSlots,
   )
   const speakingOrderResolution = resolveTavernSceneCharacterRefs(
-    snapshot,
+    snapshot.characters,
     proposal.speakingOrder,
     proposal.unresolvedSpeakingOrderRefs,
+    proposal.unresolvedSpeakingOrderSlots,
   )
   return {
     ...proposal,
@@ -933,12 +925,14 @@ export function resolveTavernSceneChangeProposalForApproval(
     unresolvedCharacterRefs: activeCharacterResolution.unresolved.length
       ? activeCharacterResolution.unresolved
       : undefined,
+    unresolvedCharacterSlots: activeCharacterResolution.slots,
     speakingOrder: speakingOrderResolution.resolved.length
       ? speakingOrderResolution.resolved
       : undefined,
     unresolvedSpeakingOrderRefs: speakingOrderResolution.unresolved.length
       ? speakingOrderResolution.unresolved
       : undefined,
+    unresolvedSpeakingOrderSlots: speakingOrderResolution.slots,
   }
 }
 
@@ -1344,86 +1338,54 @@ function normalizeTavernShapingEvidenceId(value: string | undefined): string | u
   return text && !/[\u0000-\u001F]/.test(text) ? text : undefined
 }
 
+export function resolveTavernSceneCharacterList(value: string | undefined, characters: TavernCharacterCard[]) {
+  // Only split generated text. Separators inside Name (ID) belong to the ID.
+  const refs = (value ?? '')
+    .split(/(?:->|[→＞>,，、|/；;])(?![^()]*\))/)
+    .map((item) => normalizeTavernSceneReviewText(item, 180))
+    .filter(isTavernSceneReviewString)
+  return resolveTavernSceneCharacterRefs(characters, [], refs)
+}
+
 function resolveTavernSceneCharacterRefs(
-  snapshot: TavernSnapshot,
-  candidateRefs: string[] | undefined,
-  unresolvedRefs: string[] | undefined,
-): { resolved: string[]; unresolved: string[] } {
-  const candidateResolution = resolveTavernSceneCharacterRefResolution(
-    candidateRefs?.join(', '),
-    snapshot.characters,
-  )
-  const unresolvedResolution = resolveTavernSceneCharacterRefResolution(
-    [...candidateResolution.unresolved, ...(unresolvedRefs ?? [])].join(', '),
-    snapshot.characters,
-  )
-  return {
-    resolved: uniqueTavernSceneReviewStrings([
-      ...candidateResolution.resolved,
-      ...unresolvedResolution.resolved,
-    ]),
-    unresolved: uniqueTavernSceneReviewStrings(unresolvedResolution.unresolved),
-  }
-}
-
-function resolveTavernSceneCharacterRefResolution(
-  value: string | undefined,
   characters: TavernCharacterCard[],
-): { resolved: string[]; unresolved: string[] } {
-  if (!value) return { resolved: [], unresolved: [] }
-  const byComparableId = new Map<string, string>()
-  const byComparableName = new Map<string, string[]>()
+  boundIds: string[] = [],
+  unresolvedRefs: string[] = [],
+  slots?: TavernSceneRefSlot[],
+) {
+  if (!boundIds.length && !unresolvedRefs.length) return { resolved: [], unresolved: [], slots: undefined }
+  const refs = boundIds.map(value => ({ value, idOnly: true }))
+  unresolvedRefs.forEach((value, i) => {
+    // Older snapshots only distinguish bound IDs from trailing unresolved names.
+    const slot = slots?.[i]
+    refs.splice(slot?.index ?? refs.length, 0, { value, idOnly: slot?.idOnly === true })
+  })
+  const ids = new Set(characters.map(character => character.id))
+  const names = new Map<string, string | undefined>()
   for (const character of characters) {
-    byComparableId.set(
-      normalizeTavernSceneReviewComparableText(character.id),
-      character.id,
-    )
-    const nameKey = normalizeTavernSceneReviewComparableText(character.name)
-    byComparableName.set(nameKey, [...(byComparableName.get(nameKey) ?? []), character.id])
+    const key = normalizeTavernCharacterComparableText(character.name)
+    if (key) names.set(key, names.has(key) ? undefined : character.id)
   }
-  const resolved: string[] = []
-  const unresolved: string[] = []
-  for (const item of splitTavernSceneReviewStructuredList(
-    value.replace(/(?:->|→|＞|>)/g, ','),
-  )) {
-    const parenthetical = /\(([^)]+)\)/.exec(item)?.[1]
-    const bareName = item.replace(/\s*\([^)]*\)\s*$/, '')
-    const candidates = [item, parenthetical, bareName]
-      .map((candidate) => normalizeTavernSceneReviewText(candidate, 180))
-      .filter(isTavernSceneReviewString)
-    let matched: string | undefined
-    for (const candidate of candidates) {
-      const key = normalizeTavernSceneReviewComparableText(candidate)
-      const resolvedById = byComparableId.get(key)
-      const nameMatches = byComparableName.get(key) ?? []
-      const resolvedCandidate = resolvedById ??
-        (nameMatches.length === 1 ? nameMatches[0] : undefined)
-      if (resolvedCandidate) {
-        matched = resolvedCandidate
-        break
-      }
+  const resolved = new Set<string>()
+  const pending = new Map<string, TavernSceneRefSlot>()
+  for (const { value, idOnly } of refs) {
+    let id = ids.has(value) ? value : undefined
+    if (!id && !idOnly) {
+      const annotated = /\(([^()]*)\)$/.exec(value)
+      id = annotated ? annotated[1]!.trim() : names.get(normalizeTavernCharacterComparableText(value))
     }
-    if (matched) {
-      resolved.push(matched)
-    } else {
-      const unresolvedRef = normalizeTavernSceneReviewText(bareName || item, 180)
-      if (unresolvedRef) unresolved.push(unresolvedRef)
+    if (id && ids.has(id)) {
+      resolved.add(id)
+    } else if (!pending.has(value)) {
+      pending.set(value, { index: resolved.size + pending.size, idOnly: idOnly || undefined })
     }
   }
+  const positions = Array.from(pending.values())
   return {
-    resolved: uniqueTavernSceneReviewStrings(resolved),
-    unresolved: uniqueTavernSceneReviewStrings(unresolved),
+    resolved: Array.from(resolved),
+    unresolved: Array.from(pending.keys()),
+    slots: positions.some((slot, i) => slot.idOnly || slot.index !== resolved.size + i) ? positions : undefined,
   }
-}
-
-function splitTavernSceneReviewStructuredList(value?: string): string[] {
-  if (!value) return []
-  return uniqueTavernSceneReviewStrings(
-    value
-      .split(/[,，、|/；;]/)
-      .map((item) => normalizeTavernSceneReviewText(item, 180))
-      .filter(isTavernSceneReviewString),
-  )
 }
 
 function normalizeTavernSceneReviewText(

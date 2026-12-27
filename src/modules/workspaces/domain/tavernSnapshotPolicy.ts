@@ -13,6 +13,7 @@ import type {
   TavernRelationshipMemoryReviewStatus,
   TavernScene,
   TavernSceneChangeProposal,
+  TavernSceneRefSlot,
   TavernSnapshot,
   TavernTurnWritebackSummaryDraft,
 } from './tavernContracts'
@@ -169,9 +170,9 @@ function normalizeScene(value: Partial<TavernScene> | undefined, now: number): T
     timeOfDay: normalizeText(value?.timeOfDay, SHORT_TEXT_LIMIT),
     mood: normalizeText(value?.mood, SHORT_TEXT_LIMIT),
     narrativeGoal: normalizeText(value?.narrativeGoal, TEXT_LIMIT),
-    activeCharacterIds: normalizeTextList(value?.activeCharacterIds).map((item) => normalizeId(item)).filter(isString),
+    activeCharacterIds: normalizeTextList(value?.activeCharacterIds, 'id'),
     narratorStyle: normalizeText(value?.narratorStyle, SHORT_TEXT_LIMIT),
-    speakingOrder: normalizeTextList(value?.speakingOrder).map((item) => normalizeId(item) ?? item).filter(isString),
+    speakingOrder: normalizeTextList(value?.speakingOrder, 'id'),
     createdAt: finiteTimestamp(value?.createdAt) ?? now,
     updatedAt: finiteTimestamp(value?.updatedAt) ?? now,
   }
@@ -288,16 +289,18 @@ function normalizeSceneChangeProposal(value: Partial<TavernSceneChangeProposal> 
   const location = normalizeText(value.location, SHORT_TEXT_LIMIT)
   const timeOfDay = normalizeText(value.timeOfDay, SHORT_TEXT_LIMIT)
   const mood = normalizeText(value.mood, SHORT_TEXT_LIMIT)
-  const activeCharacterIds = normalizeTextList(value.activeCharacterIds).map((item) => normalizeId(item)).filter(isString)
-  const unresolvedCharacterRefs = normalizeTextList(value.unresolvedCharacterRefs)
+  const activeCharacterIds = normalizeTextList(value.activeCharacterIds, 'id')
+  const unresolvedCharacterRefs = normalizeTextList(value.unresolvedCharacterRefs, 'ref')
   const narratorStyle = normalizeText(value.narratorStyle, SHORT_TEXT_LIMIT)
-  const speakingOrder = normalizeTextList(value.speakingOrder).map((item) => normalizeId(item) ?? item).filter(isString)
-  const unresolvedSpeakingOrderRefs = normalizeTextList(value.unresolvedSpeakingOrderRefs)
+  const speakingOrder = normalizeTextList(value.speakingOrder, 'id')
+  const unresolvedSpeakingOrderRefs = normalizeTextList(value.unresolvedSpeakingOrderRefs, 'ref')
   const createNewScene = value.createNewScene === true
   const branchFromSceneId = normalizeId(value.branchFromSceneId)
   const unresolvedSceneRef = normalizeText(value.unresolvedSceneRef, SHORT_TEXT_LIMIT)
   const unresolvedBranchFromSceneRef = normalizeText(value.unresolvedBranchFromSceneRef, SHORT_TEXT_LIMIT)
-  if (!narrativeGoal && !title && !location && !timeOfDay && !mood && !activeCharacterIds.length && !narratorStyle && !speakingOrder.length && !unresolvedSceneRef && !unresolvedBranchFromSceneRef) return undefined
+  if (!narrativeGoal && !title && !location && !timeOfDay && !mood && !narratorStyle
+    && !activeCharacterIds.length && !unresolvedCharacterRefs.length && !speakingOrder.length && !unresolvedSpeakingOrderRefs.length
+    && !unresolvedSceneRef && !unresolvedBranchFromSceneRef) return undefined
   return {
     sceneId: createNewScene ? undefined : normalizeId(value.sceneId),
     requiresExactTarget: !createNewScene && value.requiresExactTarget === true ? true : undefined,
@@ -312,9 +315,11 @@ function normalizeSceneChangeProposal(value: Partial<TavernSceneChangeProposal> 
     narrativeGoal,
     activeCharacterIds: activeCharacterIds.length ? activeCharacterIds : undefined,
     unresolvedCharacterRefs: unresolvedCharacterRefs.length ? unresolvedCharacterRefs : undefined,
+    unresolvedCharacterSlots: normalizeSceneRefSlots(value.unresolvedCharacterSlots, activeCharacterIds.length, unresolvedCharacterRefs.length),
     narratorStyle,
     speakingOrder: speakingOrder.length ? speakingOrder : undefined,
     unresolvedSpeakingOrderRefs: unresolvedSpeakingOrderRefs.length ? unresolvedSpeakingOrderRefs : undefined,
+    unresolvedSpeakingOrderSlots: normalizeSceneRefSlots(value.unresolvedSpeakingOrderSlots, speakingOrder.length, unresolvedSpeakingOrderRefs.length),
     reason: normalizeText(value.reason, TEXT_LIMIT) ?? 'User confirmation is required before changing scene state.',
     requiresUserConfirmation: true,
   }
@@ -384,13 +389,26 @@ function normalizeText(value: unknown, limit: number): string | undefined {
   return text ? text.slice(0, limit) : undefined
 }
 
-function normalizeTextList(value: unknown): string[] {
+function normalizeSceneRefSlots(value: unknown, boundCount: number, pendingCount: number): TavernSceneRefSlot[] | undefined {
+  if (!pendingCount || !Array.isArray(value) || value.length !== pendingCount) return undefined
+  const slots: TavernSceneRefSlot[] = []
+  let previous = -1
+  for (const slot of value) {
+    const index = slot?.index
+    if (!Number.isInteger(index) || index <= previous || index > boundCount + slots.length) return undefined
+    slots.push({ index, idOnly: slot.idOnly === true ? true : undefined })
+    previous = index
+  }
+  return slots
+}
+
+function normalizeTextList(value: unknown, kind: 'text' | 'id' | 'ref' = 'text'): string[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
   const items: string[] = []
   for (const item of value) {
-    const text = normalizeText(item, SHORT_TEXT_LIMIT)
-    const key = text?.toLowerCase()
+    const text = kind === 'id' ? normalizeId(item) : normalizeText(item, SHORT_TEXT_LIMIT)
+    const key = kind === 'text' ? text?.toLowerCase() : text
     if (!text || !key || seen.has(key)) continue
     seen.add(key)
     items.push(text)
@@ -445,10 +463,6 @@ function hashString(value: string): number {
     hash = Math.imul(hash, 16777619)
   }
   return hash | 0
-}
-
-function isString(value: string | undefined): value is string {
-  return typeof value === 'string' && value.length > 0
 }
 
 export const tavernSnapshotCodec = Object.freeze({

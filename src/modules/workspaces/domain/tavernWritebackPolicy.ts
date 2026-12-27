@@ -15,6 +15,7 @@ import {
   resolveTavernLorebookDraftTargetDecision,
   resolveTavernRelationshipMemoryCandidateForApproval,
   resolveTavernSceneChangeProposalForApproval,
+  resolveTavernSceneCharacterList,
   resolveTavernSceneRefResolution,
   tavernSceneChangeProposalEvidenceId,
 } from './tavernReviewPolicy'
@@ -890,12 +891,12 @@ function buildSceneChangeProposalFromSource(input: {
   const narrativeGoal = extractTavernLabeledField(source, ['goal', 'narrative goal', 'scene goal', 'first beat', 'what happens first', '目标', '目標', '场景目标', '場景目標', '先发生', '先發生', '最先发生', '最先發生', '目的', '狙い'])
     ?? (hasTransition ? selectSceneChangeCandidateText(normalizedSource, destination ?? explicitLocation ?? explicitTitle) : undefined)
     ?? (hasAmbientSceneShaping ? 'Atmosphere-first scene shaping; ask before adding plot, fixed cast, or major events.' : undefined)
-  const activeCharacterRefs = resolveTavernCharacterRefResolution(
+  const activeCharacterRefs = resolveTavernSceneCharacterList(
     extractTavernLabeledListField(source, ['active characters', 'characters', 'cast', 'present characters', '在场角色', '在場角色', '登场角色', '登場角色', '出场角色', '出場角色', '角色', '人物', '登場人物', 'キャラクター', 'キャラ']),
     input.characters ?? []
   )
   const activeCharacterIds = activeCharacterRefs.resolved
-  const speakingOrderRefs = resolveTavernCharacterRefResolution(
+  const speakingOrderRefs = resolveTavernSceneCharacterList(
     extractTavernLabeledListField(source, ['speaking order', 'turn order', 'order', '发言顺序', '發言順序', '轮次顺序', '輪次順序', '顺序', '順序', '話す順番', '発話順']),
     input.characters ?? []
   )
@@ -918,9 +919,11 @@ function buildSceneChangeProposalFromSource(input: {
     narrativeGoal,
     activeCharacterIds: activeCharacterIds.length ? activeCharacterIds : undefined,
     unresolvedCharacterRefs: activeCharacterRefs.unresolved.length ? activeCharacterRefs.unresolved : undefined,
+    unresolvedCharacterSlots: activeCharacterRefs.slots,
     narratorStyle,
     speakingOrder: speakingOrder.length ? speakingOrder : undefined,
     unresolvedSpeakingOrderRefs: speakingOrderRefs.unresolved.length ? speakingOrderRefs.unresolved : undefined,
+    unresolvedSpeakingOrderSlots: speakingOrderRefs.slots,
     reason: sceneBranch.createNewScene
       ? 'Detected an explicit new-scene or branch summary in the Tavern turn. User confirmation is required before adding scene state.'
       : hasExplicitSceneSummary
@@ -1061,50 +1064,6 @@ function inferAmbientSceneMood(source: string): string | undefined {
     .replace(/(?:雰囲気だけ|空気感だけ|ムードだけ|筋書きなし|筋書きはいらない|物語なし)/g, '')
     .replace(/^[\s:：,，;；。.!?？]+|[\s:：,，;；。.!?？]+$/g, '')
   return cleaned || normalizeText(selected, SHORT_TEXT_LIMIT)
-}
-
-function resolveTavernCharacterRefResolution(
-  value: string | undefined,
-  characters: TavernCharacterCard[]
-): { resolved: string[]; unresolved: string[] } {
-  if (!value) return { resolved: [], unresolved: [] }
-  const byComparableId = new Map<string, string>()
-  const byComparableName = new Map<string, string[]>()
-  for (const character of characters) {
-    byComparableId.set(normalizeComparableText(character.id), character.id)
-    const nameKey = normalizeComparableText(character.name)
-    byComparableName.set(nameKey, [...(byComparableName.get(nameKey) ?? []), character.id])
-  }
-  const resolved: string[] = []
-  const unresolved: string[] = []
-  for (const item of splitTavernStructuredList(value.replace(/(?:->|→|＞|>)/g, ','))) {
-    const parenthetical = /\(([^)]+)\)/.exec(item)?.[1]
-    const bareName = item.replace(/\s*\([^)]*\)\s*$/, '')
-    const candidates = [item, parenthetical, bareName]
-      .map((candidate) => normalizeText(candidate, SHORT_TEXT_LIMIT))
-      .filter(isString)
-    let matched: string | undefined
-    for (const candidate of candidates) {
-      const key = normalizeComparableText(candidate)
-      const resolvedById = byComparableId.get(key)
-      const nameMatches = byComparableName.get(key) ?? []
-      const resolved = resolvedById ?? (nameMatches.length === 1 ? nameMatches[0] : undefined)
-      if (resolved) {
-        matched = resolved
-        break
-      }
-    }
-    if (matched) {
-      resolved.push(matched)
-    } else {
-      const unresolvedRef = normalizeText(bareName || item, SHORT_TEXT_LIMIT)
-      if (unresolvedRef) unresolved.push(unresolvedRef)
-    }
-  }
-  return {
-    resolved: uniqueStrings(resolved),
-    unresolved: uniqueStrings(unresolved),
-  }
 }
 
 function selectSceneChangeCandidateText(source: string, destination?: string): string | undefined {

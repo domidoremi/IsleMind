@@ -214,6 +214,94 @@ it('keeps adjacent scene targets paired with their own titles for direct approva
   expect(saved.scenes.find(scene => scene.id === 'moon_dock')?.title).toBe('Mist')
 })
 
+function sceneWithCast(characters: { id: string; name: string }[], cast: string, order = cast) {
+  const snapshot = normalizeTavernSnapshot({ characters, scenes: [{ id: 'room', title: 'Room' }] }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, {
+    sceneId: 'room', assistantOutput: 'Scene: Room\nCast: ' + cast + '\nSpeaking order: ' + order,
+  }, 101)
+  const queued = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 102).snapshot
+  return { snapshot, proposal, queued: normalizeTavernSnapshot(JSON.parse(JSON.stringify(queued)), 103) }
+}
+
+it.each([
+  ['Cast_A', 'cast_a', 'Aria, Mira, Aria', 'Mira -> Aria', false],
+  ['Cast_A', 'cast_a', 'Aria (Cast_A), Mira (cast_a)', 'Mira (cast_a) → Aria (Cast_A)', true],
+  ['cast.a', 'cast_a', 'cast.a, cast_a', 'cast_a > cast.a', false],
+  ['unit/sub', 'unit,sub', 'Aria, Mira', 'Mira (unit,sub) -> Aria (unit/sub)', true],
+] as const)('preserves scene cast and speaking order for %s / %s from %s', async (first, second, cast, order, reversed) => {
+  const cards = [{ id: first, name: 'Aria' }, { id: second, name: 'Mira' }, { id: 'unit', name: 'X' }, { id: 'sub', name: 'Y' }]
+  const { snapshot, proposal, queued } = sceneWithCast(reversed ? cards.reverse() : cards, cast, order)
+  const expected = { activeCharacterIds: [first, second], speakingOrder: [second, first] }
+  expect(proposal.sceneChangeProposal).toMatchObject(expected)
+  const pending = queued.pendingWritebacks[0]!
+  expect(pending.sceneChangeProposal).toMatchObject(expected)
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  const direct = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSceneChange: true }, 104).snapshot
+  for (const state of [saved, direct]) {
+    expect(state.scenes[0]).toMatchObject(expected)
+    const prompt = buildTavernContextPack(state, { sceneId: 'room' }).promptSections.join('\n')
+    expect(prompt).toContain(`Active characters: Aria (${first}), Mira (${second})`)
+    expect(prompt).toContain(`Speaking order: Mira (${second}) -> Aria (${first})`)
+  }
+})
+
+it('keeps a missing annotated scene cast ID pending instead of using a similar ID or the name', async () => {
+  const { snapshot, proposal, queued } = sceneWithCast([{ id: 'cast_a', name: 'Aria' }], 'Aria (Cast_A)')
+  expect(applyTavernTurnWritebackProposal(snapshot, proposal, { commitSceneChange: true }, 103).committedSceneChange).toBe(false)
+  const pending = queued.pendingWritebacks[0]!
+  expect(pending.sceneChangeProposal?.unresolvedCharacterRefs).toEqual(['Aria (Cast_A)'])
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ operation: 'still_pending', changed: false })
+  expect(compareAndSwap).not.toHaveBeenCalled()
+})
+
+it('keeps a deleted scene cast ID bound across review retries even if another card uses it as a name', async () => {
+  const { queued } = sceneWithCast([{ id: 'Cast_A', name: 'Aria' }], 'Aria')
+  const removed = normalizeTavernSnapshot({ ...queued, characters: [{ id: 'other', name: 'Cast_A' }] }, 104)
+  const pendingId = removed.pendingWritebacks[0]!.id
+  const first = await approveSnapshot(removed, pendingId)
+  expect(first.result).toMatchObject({ operation: 'still_pending', changed: true })
+  const pending = normalizeTavernSnapshot(first.compareAndSwap.mock.calls[0]![0].snapshot, 105)
+  expect(pending.pendingWritebacks[0]?.sceneChangeProposal?.unresolvedCharacterRefs).toEqual(['Cast_A'])
+  const retry = await approveSnapshot(pending, pendingId)
+  expect(retry.result).toMatchObject({ operation: 'still_pending', changed: false })
+  expect(retry.compareAndSwap).not.toHaveBeenCalled()
+  const restored = normalizeTavernSnapshot({ ...pending, characters: [...pending.characters, { id: 'Cast_A', name: 'Renamed' }] }, 106)
+  const confirmed = await approveSnapshot(restored, pendingId)
+  const saved = confirmed.compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.scenes[0]).toMatchObject({ activeCharacterIds: ['Cast_A'], speakingOrder: ['Cast_A'] })
+})
+
+it('restores delayed scene cast names in their original positions after partial review', async () => {
+  const { queued } = sceneWithCast([{ id: 'aria', name: 'Aria' }], 'Mira, Aria, Sol', 'Sol -> Mira -> Aria')
+  const pendingId = queued.pendingWritebacks[0]!.id
+  const partial = normalizeTavernSnapshot({ ...queued, characters: [...queued.characters, { id: 'sol', name: 'Sol' }] }, 104)
+  const first = await approveSnapshot(partial, pendingId)
+  expect(first.result).toMatchObject({ operation: 'still_pending', changed: true })
+  const remaining = normalizeTavernSnapshot(first.compareAndSwap.mock.calls[0]![0].snapshot, 105)
+  expect(remaining.pendingWritebacks[0]?.sceneChangeProposal?.unresolvedSpeakingOrderRefs).toEqual(['Mira'])
+  const ready = normalizeTavernSnapshot({ ...remaining, characters: [...remaining.characters, { id: 'mira', name: 'Mira' }] }, 106)
+  const confirmed = await approveSnapshot(ready, pendingId)
+  const saved = confirmed.compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.scenes[0]).toMatchObject({ activeCharacterIds: ['mira', 'aria', 'sol'], speakingOrder: ['sol', 'mira', 'aria'] })
+})
+
+it.each(['unresolvedCharacterRefs', 'unresolvedSpeakingOrderRefs'] as const)('retains a scene cast change containing only %s', async field => {
+  const snapshot = normalizeTavernSnapshot({
+    scenes: [{ id: 'room', title: 'Room' }],
+    pendingWritebacks: [{ id: 'pending', sceneChangeProposal: { sceneId: 'room', [field]: ['Aria'] } }],
+  }, 100)
+  expect(snapshot.pendingWritebacks[0]?.sceneChangeProposal?.[field]).toEqual(['Aria'])
+  const blocked = await approveSnapshot(snapshot, 'pending')
+  expect(blocked.result).toMatchObject({ operation: 'still_pending', changed: false })
+  const ready = normalizeTavernSnapshot({ ...snapshot, characters: [{ id: 'aria', name: 'Aria' }] }, 101)
+  const { compareAndSwap } = await approveSnapshot(ready, 'pending')
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.scenes[0]?.speakingOrder).toEqual(['aria'])
+})
+
 it('never redirects a scene edit to a similar ID when the original scene is deleted before approval', async () => {
   const { queued, pending } = queueSceneEdit('Scene ID: moon.dock\nScene: After rain')
   const removed = normalizeTavernSnapshot({ ...queued, scenes: queued.scenes.filter(scene => scene.id !== 'moon.dock') }, 103)

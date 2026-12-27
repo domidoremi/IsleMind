@@ -155,6 +155,12 @@ export interface TavernRelationshipMemoryCandidate {
   requiresUserConfirmation: true
 }
 
+// Parallel to unresolved refs when their original position or an exact ID must survive review.
+export interface TavernSceneRefSlot {
+  index: number
+  idOnly?: true
+}
+
 export interface TavernSceneChangeProposal {
   sceneId?: string
   requiresExactTarget?: true
@@ -169,9 +175,11 @@ export interface TavernSceneChangeProposal {
   narrativeGoal?: string
   activeCharacterIds?: string[]
   unresolvedCharacterRefs?: string[]
+  unresolvedCharacterSlots?: TavernSceneRefSlot[]
   narratorStyle?: string
   speakingOrder?: string[]
   unresolvedSpeakingOrderRefs?: string[]
+  unresolvedSpeakingOrderSlots?: TavernSceneRefSlot[]
   reason: string
   requiresUserConfirmation: true
 }
