@@ -4,6 +4,7 @@ import { AppState, type AppStateStatus } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
+import { createPortableDataResetRuntime, PortableUsagePreservationError } from '@/modules/data-management'
 import { createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
@@ -710,6 +711,50 @@ test('the mounted root retries a failed post-clear restart on foreground return 
     runtime.restore()
     await f.close()
   }
+})
+
+test.each(['usage', 'providers'] as const)('a failed %s reset preflight leaves an enabled deadline armed exactly once', async source => {
+  const f = fixture(), failure = source === 'usage' ? new PortableUsagePreservationError() : new Error('Unreadable provider inventory')
+  const clear = jest.fn(async () => {}), reportFailure = jest.fn()
+  const reset = createPortableDataResetRuntime({ runGuarded: f.runtime.withSuspended,
+    async prepare() { throw failure }, participants: [{ id: 'plans', clear }], reportFailure })
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    const result = reset.clearAllData()
+    if (source === 'usage') await expect(result).rejects.toBe(failure)
+    else await expect(result).rejects.toThrow('Application data could not be cleared completely.')
+    expect(reportFailure).toHaveBeenCalledWith(failure)
+    expect(clear).not.toHaveBeenCalled()
+    expect(f.runtime.hasFailedReset()).toBe(false)
+    expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual([60_000])
+    await f.wake()
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(await f.rows()).toMatchObject([{ state: 'running' }])
+  } finally { await f.close() }
+})
+
+test('a failed reset preflight cannot lift an earlier partial-clear fence', async () => {
+  const f = fixture(), failure = new PortableUsagePreservationError()
+  const reset = createPortableDataResetRuntime({ runGuarded: f.runtime.withSuspended,
+    prepare: jest.fn<Promise<void>, []>().mockResolvedValueOnce(undefined).mockRejectedValue(failure),
+    participants: [{ id: 'records', async clear() { throw failure } }], reportFailure: jest.fn() })
+  try {
+    await f.runtime.plans.save(plan, undefined, { now: f.time.now })
+    await f.runtime.start(true)
+    // A participant raising the same error must never be mistaken for a preflight failure.
+    await expect(reset.clearAllData()).rejects.toThrow('Application data could not be cleared completely.')
+    expect(f.runtime.hasFailedReset()).toBe(true)
+    await expect(reset.clearAllData()).rejects.toBe(failure)
+    f.time.now = firstDueAt
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(f.runtime.hasFailedReset()).toBe(true)
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.timers.every(timer => timer.cancelled)).toBe(true)
+  } finally { await f.close() }
 })
 
 test.each([

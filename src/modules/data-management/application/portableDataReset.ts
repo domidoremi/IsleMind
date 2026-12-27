@@ -1,5 +1,7 @@
 /** Reset stopped before deleting drafts or starting any destructive participant. */
-export class PortableUsagePreservationError extends Error {
+export class PortableDataResetPreparationError extends Error {}
+
+export class PortableUsagePreservationError extends PortableDataResetPreparationError {
   constructor() {
     super('Could not preserve usage history before clearing local data.')
     this.name = 'PortableUsagePreservationError'
@@ -38,8 +40,10 @@ export function createPortableDataResetRuntime<Snapshot>(
   let inFlight: Promise<void> | undefined
 
   async function clear(): Promise<void> {
+    let prepared = false
     try {
       const snapshot = await dependencies.prepare()
+      prepared = true
       await dependencies.beforeClear?.(snapshot)
       // Settle every participant before surfacing a failure, including synchronous throws.
       const failures: unknown[] = []
@@ -54,8 +58,11 @@ export function createPortableDataResetRuntime<Snapshot>(
       } catch {
         // Diagnostics cannot replace the reset failure.
       }
+      const message = 'Application data could not be cleared completely.'
+      // Once beforeClear starts, even a preservation error may follow a deletion.
+      if (prepared) throw new Error(message)
       if (error instanceof PortableUsagePreservationError) throw error
-      throw new Error('Application data could not be cleared completely.')
+      throw new PortableDataResetPreparationError(message)
     }
   }
 

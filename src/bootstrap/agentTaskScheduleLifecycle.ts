@@ -160,7 +160,8 @@ export function createAgentTaskScheduleLifecycle(
     suspended = true
     const pendingInitialization = initialization
     const pendingMutations = [...mutations]
-    let succeeded = false
+    const previouslyFailed = resetFailed
+    let canResume = false
     try {
       const drainDriver = async () => {
         const ready = pendingInitialization ? await pendingInitialization : driver
@@ -173,13 +174,21 @@ export function createAgentTaskScheduleLifecycle(
         Promise.allSettled(pendingMutations),
       ])
       if (drain.status === 'rejected') throw drain.reason
-      const value = await work()
-      succeeded = true
-      return value
+      try {
+        const value = await work()
+        canResume = true
+        return value
+      } catch (error) {
+        // A rejected preflight leaves existing schedules intact, but cannot
+        // repair an earlier partial reset. Drain failures always stay fenced.
+        const { PortableDataResetPreparationError } = require('@/modules/data-management') as typeof import('@/modules/data-management')
+        canResume = !previouslyFailed && error instanceof PortableDataResetPreparationError
+        throw error
+      }
     } finally {
       suspended = false
-      resetFailed = !succeeded
-      if (!succeeded) {
+      resetFailed = !canResume
+      if (resetFailed) {
         generation += 1
       } else if (status === 'active') {
         try { await arm(generation) }
