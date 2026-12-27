@@ -73,7 +73,7 @@ export interface ChatSetupWorkspaceState {
   setupSystemPrompt: string
   setSetupReasoningEffort: Dispatch<SetStateAction<Conversation['reasoningEffort']>>
   setSetupSystemPrompt: Dispatch<SetStateAction<string>>
-  submitSetup: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult>
+  submitSetup: (content: string, attachments: Attachment[], draftSubmissionId?: string, onCommitted?: () => void) => Promise<ComposerSendResult>
   supportsSetupReasoningQuick: boolean
   switchSetupModel: (nextModel: string) => boolean
   switchSetupProviderModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: ModelRoutingPlan, intent?: 'routing-preference') => boolean
@@ -222,7 +222,7 @@ export function useChatSetupWorkspaceState({
     dedupeKey: 'chat-setup-provider-required',
   })
 
-  async function submitSetup(content: string, attachments: Attachment[], draftSubmissionId?: string): Promise<ComposerSendResult> {
+  async function submitSetup(content: string, attachments: Attachment[], draftSubmissionId?: string, onCommitted?: () => void): Promise<ComposerSendResult> {
     const restoreBlockedDraft = () => {
       // The Composer keeps the saved snapshot until its exact submission is accepted.
       if (draftSubmissionId) return
@@ -310,8 +310,10 @@ export function useChatSetupWorkspaceState({
         conversation: { ...nextConversation, ...nextSetupConversation, id: nextConversation.id, title: nextConversation.title, messages: nextConversation.messages, createdAt: nextConversation.createdAt, updatedAt: nextConversation.updatedAt },
         content, attachments, requestedOutput: composerOutputMode, draftSubmissionId,
         onUserMessageCommitted(messageId) {
-          committed = !draftSubmissionId || messageId === draftSubmissionId
-          if (committed && pendingSetupId.current === id) clearSetup()
+          if (committed || (draftSubmissionId && messageId !== draftSubmissionId)) return
+          committed = true
+          onCommitted?.()
+          if (pendingSetupId.current === id) clearSetup()
         },
       })
     } catch (error) {

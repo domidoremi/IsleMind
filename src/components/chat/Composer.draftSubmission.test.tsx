@@ -4638,6 +4638,83 @@ it.each([
   },
 )
 
+it.each(['blocked', 'rejected after leaving', 'committed after leaving', 'accepted', 'reset'] as const)(
+  'keeps a later Home draft separate while the first send is %s', async outcome => {
+    const key = '__setup__'
+    const text = 'Read the sign.'
+    const photo: Attachment = { id: 'sign', type: 'image', uri: 'file:///sign.png', name: 'Sign.png', mimeType: 'image/png', size: 4, base64: 'iVBORw==' }
+    const { restart, storage, finishRead } = delayDraftRead(key, text, [])
+    const persistence = restart()
+    const writing = Promise.withResolvers<void>()
+    const write = storage.write.getMockImplementation()!
+    storage.write.mockImplementationOnce(async value => { await writing.promise; await write(value) })
+    const dispatch = Promise.withResolvers<false | void>()
+    const onSend = jest.fn<Promise<false | void>, [string, Attachment[], string?, (() => void)?]>().mockResolvedValue(undefined)
+      .mockReturnValueOnce(dispatch.promise)
+    const workspace = createRef<ReturnType<typeof useChatWorkspaceDraftSession>>()
+    function Home() {
+      const session = useChatWorkspaceDraftSession(null)
+      useImperativeHandle(workspace, () => session)
+      return <ChatWorkspaceDraftContext.Provider value={session}>
+        <Composer draftPersistenceKey={key} onSend={onSend} utilitiesOpen initialDraft={session.quickStartDraft?.content}
+          initialAttachments={session.quickStartDraft?.attachments} initialDraftKey={session.quickStartDraft?.key}
+          restoreInitialDraftIfEmpty={session.quickStartDraft?.restoreIfEmpty} viewportHeight={800} horizontalPadding={12}
+          safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+      </ChatWorkspaceDraftContext.Provider>
+    }
+    bindConversationComposerDraftPersistence(persistence)
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      let screen = view = await render(<Home />)
+      await act(finishRead)
+      const input = () => screen.getByLabelText('chat.inputAccessibility')
+      const send = () => fireEvent.press(screen.getByRole('button', { name: 'chat.sendMessage' }))
+      jest.mocked(pickImage).mockResolvedValueOnce(photo)
+      await fireEvent.press(screen.getByRole('button', { name: 'chat.attachImage' }))
+      await send()
+      expect(onSend).not.toHaveBeenCalled()
+      await fireEvent.changeText(input(), 'Next question')
+      await act(() => writing.resolve())
+      expect(onSend.mock.calls[0]?.slice(0, 3)).toEqual([text, [photo], expect.stringMatching(/^composer-/)])
+      const leaving = outcome.endsWith('after leaving')
+      if (leaving) {
+        await screen.unmount()
+        view = undefined
+        await expect(restart().load(key)).resolves.toMatchObject({ content: 'Next question' })
+        expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+        if (outcome === 'committed after leaving') {
+          await act(() => onSend.mock.calls[0][3]?.())
+          expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+        }
+      }
+      if (outcome === 'reset') await act(async () => { await persistence.clear(); notifyConversationComposerDraftReset() })
+      await act(async () => {
+        if (leaving) dispatch.reject(new Error('fixture: failed to send or start reply'))
+        else dispatch.resolve(outcome === 'accepted' ? undefined : false)
+        await dispatch.promise.catch(() => {})
+      })
+      if (leaving) screen = view = await render(<Home />)
+      expect(input()).toHaveProp('value', outcome === 'reset' ? '' : 'Next question')
+      expect(screen.queryByText(photo.name)).toBeNull()
+      const recover = outcome === 'blocked' || outcome === 'rejected after leaving'
+      expect(workspace.current?.drafts).toHaveLength(recover ? 1 : 0)
+      if (recover) {
+        expect(screen.getByTestId('composer-waiting-draft')).toBeVisible()
+        await fireEvent.changeText(input(), '')
+        expect(input()).toHaveProp('value', text)
+        expect(screen.getByText(photo.name)).toBeVisible()
+        expect(workspace.current?.drafts).toHaveLength(0)
+      }
+      expect(onSend).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(() => { writing.resolve(); dispatch.resolve(false) })
+      await act(finishRead)
+      await view?.unmount()
+      notifyConversationComposerDraftReset()
+      releaseConversationComposerDraftPersistence(persistence)
+    }
+  })
+
 it.each(['configuration block', 'send rejection', 'navigation before cancellation'] as const)(
   'preserves the saved Home draft until its send is admitted: %s', async outcome => {
     const key = '__setup__'

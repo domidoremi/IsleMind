@@ -250,9 +250,9 @@ export function ChatSetupWorkspace({
           disabled={false}
           onStop={() => undefined}
           onReferenceSelected={() => undefined}
-          onSend={(content, attachments, draftSubmissionId) => {
+          onSend={(content, attachments, draftSubmissionId, onCommitted) => {
             collapseQuickTools()
-            return setupState.submitSetup(content, attachments, draftSubmissionId)
+            return setupState.submitSetup(content, attachments, draftSubmissionId, onCommitted)
           }}
           onSendWhileStreaming={(content, attachments) => {
             collapseQuickTools()

@@ -521,6 +521,7 @@ it.each(['not admitted', 'navigated away', 'rejected', 'admitted'] as const)('re
   const state = useChatStore.getState()
   const id = 'first-turn'
   const draftSubmissionId = 'composer-first-turn'
+  const onCommitted = jest.fn()
   const rejection = new Error('fixture: attachment capture rejected')
   const select = jest.fn()
   let currentState = state
@@ -532,6 +533,8 @@ it.each(['not admitted', 'navigated away', 'rejected', 'admitted'] as const)('re
     return id
   })
   jest.mocked(sendConversationMessage).mockImplementationOnce(async message => {
+    message.onUserMessageCommitted?.('not-this-submission')
+    expect(onCommitted).not.toHaveBeenCalled()
     if (outcome === 'rejected') throw rejection
     if (outcome === 'navigated away') {
       currentState = { ...currentState, currentId: 'other-conversation', conversations: [], draftConversationIds: new Set() }
@@ -540,15 +543,19 @@ it.each(['not admitted', 'navigated away', 'rejected', 'admitted'] as const)('re
         id: draftSubmissionId, role: 'user', content: setupText, timestamp: 100, status: 'done',
       }] }] }
       message.onUserMessageCommitted?.(draftSubmissionId)
+      expect(onCommitted).toHaveBeenCalledTimes(1)
+      message.onUserMessageCommitted?.(draftSubmissionId)
+      message.onUserMessageCommitted?.('not-this-submission')
     }
   })
 
   await act(async () => {
-    const sending = screen.result.current.submitSetup(setupText, [setupDocument], draftSubmissionId)
+    const sending = screen.result.current.submitSetup(setupText, [setupDocument], draftSubmissionId, onCommitted)
     if (outcome === 'rejected') await expect(sending).rejects.toBe(rejection)
     else await expect(sending).resolves.toBe(outcome === 'admitted' ? undefined : false)
   })
 
+  expect(onCommitted).toHaveBeenCalledTimes(outcome === 'admitted' ? 1 : 0)
   expect(sendConversationMessage).toHaveBeenCalledWith(expect.objectContaining({ content: setupText,
     attachments: [setupDocument], draftSubmissionId }))
   expect(select.mock.calls).toEqual(outcome === 'not admitted' || outcome === 'rejected' ? [[null]] : [])

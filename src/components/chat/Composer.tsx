@@ -699,7 +699,7 @@ export function Composer({
     setMissingDocument(undefined)
     const recovery = retainDraft ? null : editor.captureSendRecovery()
     const submission = beginDraftSubmission(text, files, retainDraft)
-    const directWorkspace = !retainDraft && !setupDraft ? workspace : null
+    const directWorkspace = !retainDraft ? workspace : null
     const releaseSubmission = directWorkspace?.holdDirectSubmission?.()
     let committed = false
     const confirmSubmission = () => {
