@@ -1355,17 +1355,30 @@ test('allocation and recovery remain indexed with retained terminal history', as
         })
       }
     })
-    await f.seed('current-plan', 1_000, null)
+    await f.seed('plan-c', 1_002)
+    await f.seed('plan-a', 1_000)
+    await f.seed('plan-b', 1_001)
     const queries: { sql: string; values: readonly SqliteValue[] }[] = []
     f.failRead((sql, values) => { queries.push({ sql, values: [...values] }); return undefined })
-    const [claim] = await store.claimDue({ now: 1_000, limit: 1 })
-    expect(await f.database.getFirst('SELECT recoveryOrder FROM agent_task_schedule_claims WHERE id = ?', [claim.id]))
-      .toEqual({ recoveryOrder: 1_001 })
-    expect(await store.readRecoveryClaimIds({ now: 1_000 })).toEqual([claim.id])
-    expect((await store.claimUnsettled({ now: 1_100, limit: 1 })).map(row => row.id)).toEqual([claim.id])
+    const allocations = () => queries.filter(query => query.sql.includes('COALESCE(MAX(recoveryOrder)'))
+    const orders = async () => (await f.database.getAll<{ recoveryOrder: number }>(
+      'SELECT recoveryOrder FROM agent_task_schedule_claims WHERE dueAt >= 1000 ORDER BY dueAt',
+    )).map(row => row.recoveryOrder)
+    const claims = await store.claimDue({ now: 1_002, limit: 8 })
+    expect(claims.map(row => row.planId)).toEqual(['plan-a', 'plan-b', 'plan-c'])
+    expect(await orders()).toEqual([1_001, 1_002, 1_003])
+    const ids = claims.map(row => row.id)
+    expect(new Set(await store.readRecoveryClaimIds({ now: 1_002 }))).toEqual(new Set(ids))
+    expect(allocations()).toHaveLength(1)
+    expect(await store.claimDue({ now: 1_003, limit: 8 })).toEqual([])
+    expect(await store.claimUnsettled({ now: 1_101, limit: 8 })).toEqual([])
+    expect(allocations()).toHaveLength(1)
+    expect((await store.claimUnsettled({ now: 1_102, limit: 8 })).map(row => row.id)).toEqual(ids)
+    expect(await orders()).toEqual([1_004, 1_005, 1_006])
+    expect(allocations()).toHaveLength(2)
     f.failRead()
 
-    const allocation = queries.find(query => query.sql.includes('COALESCE(MAX(recoveryOrder)'))
+    const [allocation] = allocations()
     const recovery = queries.find(query => /SELECT \* FROM agent_task_schedule_claims\s+WHERE state NOT IN/.test(query.sql)
       && !query.sql.includes('ORDER BY'))
     const reclaim = queries.find(query => query.sql.includes('ORDER BY recoveryOrder LIMIT'))
@@ -1383,6 +1396,28 @@ test('allocation and recovery remain indexed with retained terminal history', as
       expect(partialIndexes.some(name => details.includes(`USING INDEX ${name}`))).toBe(true)
       expect(details).not.toContain('USE TEMP B-TREE')
     }
+  } finally { f.dispose() }
+})
+
+test.each(['claimDue', 'claimUnsettled'] as const)('%s rolls back the whole batch when the second recovery order is unsafe', async method => {
+  const f = fixture()
+  try {
+    const store = f.store()
+    await store.readOccurrence('initialize')
+    await f.seed('plan-a', 1_000)
+    await f.seed('plan-b', 1_001)
+    if (method === 'claimUnsettled') await store.claimDue({ now: 1_001, limit: 2 })
+    await insertLatestOccurrenceFixture(f.database, {
+      id: 'terminal', planId: 'history', dueAt: 900, recoveryOrder: Number.MAX_SAFE_INTEGER - 1,
+    })
+    const before = await f.rows()
+    const cursors = [await f.dueAt('plan-a'), await f.dueAt('plan-b')]
+    await expect(store[method]({ now: 1_101, limit: 2 })).rejects.toThrow()
+    expect(await f.rows()).toEqual(before)
+    expect([await f.dueAt('plan-a'), await f.dueAt('plan-b')]).toEqual(cursors)
+    const [claim] = await store[method]({ now: 1_101, limit: 1 })
+    expect(claim.planId).toBe('plan-a')
+    expect((await f.rows()).find(row => row.id === claim.id)?.recoveryOrder).toBe(Number.MAX_SAFE_INTEGER)
   } finally { f.dispose() }
 })
 

@@ -276,6 +276,8 @@ export function createSqliteAgentTaskScheduleStore(
         const input = transactionInput(request), expiresAt = leaseUntil(input.now)
         const candidates = await plans.listDue(transaction, input)
         const claimed: AgentTaskSchedulerClaim[] = []
+        // The transaction serializes writers. Only successful claims consume an order.
+        let firstRecoveryOrder: number | undefined
         for (const candidate of candidates.slice(0, input.limit)) {
           throwIfAborted(input.signal)
           if (candidate.dueAt > input.now) continue
@@ -288,9 +290,10 @@ export function createSqliteAgentTaskScheduleStore(
           throwIfAborted(input.signal)
           if (!await plans.advance(transaction, candidate, input)) continue
           throwIfAborted(input.signal)
+          firstRecoveryOrder ??= await nextRecoveryOrder(transaction)
           const row = parseRow({ ...candidate, id: options.ids.next('schedule-claim'),
             runId: options.ids.next('scheduled-run'), revision: 1, state: 'claimed',
-            recoveryOrder: await nextRecoveryOrder(transaction),
+            recoveryOrder: firstRecoveryOrder + claimed.length,
             leaseOwner: options.ownerId, leaseExpiresAt: expiresAt, reason: null })
           await transaction.run(`
             INSERT INTO agent_task_schedule_claims
@@ -324,6 +327,7 @@ export function createSqliteAgentTaskScheduleStore(
         `, [input.now, input.now, input.limit, input.now, input.now, latestExpiry, MAX_AGENT_TASK_EXECUTION_PLANS + 1])
         if (rows.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskSchedulePersistenceDataError()
         const claimed: AgentTaskSchedulerClaim[] = []
+        let firstRecoveryOrder: number | undefined
         for (const raw of rows) {
           const row = parseRow(raw)
           throwIfAborted(input.signal)
@@ -368,7 +372,8 @@ export function createSqliteAgentTaskScheduleStore(
             }
             continue
           }
-          const recoveryOrder = await nextRecoveryOrder(transaction)
+          firstRecoveryOrder ??= await nextRecoveryOrder(transaction)
+          const recoveryOrder = v.parse(positiveInteger, firstRecoveryOrder + claimed.length)
           const updated = await transaction.run(`
             UPDATE agent_task_schedule_claims SET revision = revision + 1, recoveryOrder = ?, leaseOwner = ?, leaseExpiresAt = ?
             WHERE id = ? AND revision = ? AND (leaseOwner IS NULL OR leaseExpiresAt <= ?)
