@@ -232,6 +232,28 @@ it.each([
   if (reason) expect(view.getByText(`agentSchedules.reason.${reason}`)).toBeTruthy()
 })
 
+it.each(['daily', 'weekly'] as const)('marks the next %s date on hold across toggles until the missing run settles', async repeat => {
+  const nextDueAt = DUE + (repeat === 'daily' ? 1 : 7) * 86_400_000
+  const value = plan({ repeat, nextDueAt }), open = jest.fn()
+  const fx = fixture([value], [snapshot(value, { state: 'needs-review', reason: 'missing-run' })])
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  const deadline = 'agentSchedules.nextDue: ' + localTime(nextDueAt)
+  await view.findByText('agentSchedules.reason.missing-run')
+  for (const [index, state] of ['enabled', 'disabled', 'enabled'].entries()) {
+    if (index) await fireEvent.press(view.getByTestId('agent-task-schedule-toggle-plan-a'))
+    await view.findByText('agentSchedules.' + state)
+    expect(view.getByText(deadline + ' · agentTasks.status.paused')).toBeTruthy()
+    expect(view.getByText('agentSchedules.state.needs-review')).toBeTruthy()
+    expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
+  }
+  fx.replace([{ ...value, revision: 3 }], [snapshot(value, { state: 'succeeded' })])
+  await act(async () => fx.emit())
+  await view.findByText('agentTasks.status.succeeded')
+  expect(view.getByText(deadline)).toBeTruthy()
+  expect(view.queryByText('agentSchedules.state.needs-review')).toBeNull()
+  expect(open).not.toHaveBeenCalled()
+})
+
 it('shows an unconfirmed execution instead of claiming it is still running, without losing its history link', async () => {
   const row = snapshot(plan(), { state: 'running' }), open = jest.fn()
   const fx = fixture([plan()], [row])
@@ -240,6 +262,7 @@ it('shows an unconfirmed execution instead of claiming it is still running, with
   fx.replace([plan()], [{ ...row, executionUnconfirmed: true }])
   await act(async () => fx.emit())
   expect(view.getByText('agentSchedules.state.needs-review')).toBeTruthy()
+  expect(view.getByText('agentSchedules.nextDue: ' + localTime() + ' · agentTasks.status.paused')).toBeTruthy()
   expect(view.queryByText('agentTasks.status.running')).toBeNull()
   expect(view.queryByText('agentTasks.status.failed')).toBeNull()
   await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))

@@ -200,6 +200,9 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
     {read.plans.map(plan => {
       const latest = latestForPlan(plan, read.latest.get(plan.id))
       const consumedOnce = plan.repeat === 'once' && plan.nextDueAt === null
+      // The calendar advances on claim, not settlement. A missing or uncertain
+      // run holds the next occurrence even when the plan itself is still on.
+      const onHold = plan.repeat !== 'once' && (latest?.claim.state === 'needs-review' || latest?.executionUnconfirmed)
       const previous = latest?.previousResult
       const history = previous && [t('agentTasks.history'), date(previous.occurrence.dueAt, plan.timeZone),
         t(`agentTasks.status.${previous.claim.state}`), previous.reason && reasonText(previous.reason)].filter(Boolean).join(' · ')
@@ -207,7 +210,9 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         <Text numberOfLines={3} style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{plan.text}</Text>
         <Text style={caption}>{[t(`agentSchedules.repeat.${plan.repeat}`), plan.analysisOnly ? t('agentSchedules.analysisOnly') : undefined].filter(Boolean).join(' · ')}</Text>
         <Text style={caption}>{t(consumedOnce ? 'agentSchedules.onceConsumed' : plan.enabled ? 'agentSchedules.enabled' : 'agentSchedules.disabled')}</Text>
-        {plan.nextDueAt !== null ? <Text style={caption}>{t('agentSchedules.nextDue', { time: date(plan.nextDueAt, plan.timeZone) })}</Text> : null}
+        {plan.nextDueAt !== null ? <Text style={[caption, onHold ? { color: colors.ui.tone.danger.foreground } : undefined]}>
+          {t('agentSchedules.nextDue', { time: date(plan.nextDueAt, plan.timeZone) })}{onHold ? ' · ' + t('agentTasks.status.paused') : null}
+        </Text> : null}
         <Text style={caption}>{t('agentSchedules.timeZone', { zone: plan.timeZone })}</Text>
         {latest ? <View testID={`agent-task-schedule-latest-${plan.id}`} style={{ gap: 4 }}>
           <Text style={caption}>{t('agentSchedules.latestOccurrence')}</Text>

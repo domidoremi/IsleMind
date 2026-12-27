@@ -582,6 +582,32 @@ test.each([false, true])('a dispatch write error during final preparation surfac
   } finally { await f.dispose() }
 }, 10_000)
 
+test.each(['daily', 'weekly'] as const)('a missing %s run after a dispatch crash holds later occurrences even after re-enabling', async repeat => {
+  const f = await fixture('succeeded', false, repeat)
+  const nextDueAt = dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+  try {
+    const first = await f.coordinator('before-dispatch-crash')
+    const [original] = await first.claims.claimDue({ now: dueAt, limit: 1 })
+    expect(await first.claims.compareAndSet(original, { state: 'dispatching' }, { now: dueAt })).toBeDefined()
+    await f.reopen()
+    expect(await mockRuntime.recoverInterruptedRuns()).toEqual({ ok: true, value: [] })
+    f.setNow(nextDueAt)
+    const resumed = await f.coordinator('after-dispatch-crash')
+    expect(await resumed.scheduler.tick()).toMatchObject({ needsReview: 1, claimed: 0, dispatched: 0 })
+    await f.plans().setEnabled(plan.id, 1, false, { now: f.now() })
+    expect(await f.plans().setEnabled(plan.id, 2, true, { now: f.now() })).toMatchObject({ enabled: true, nextDueAt })
+    expect(await resumed.scheduler.tick()).toMatchObject({ needsReview: 1, claimed: 0, dispatched: 0 })
+    expect(await resumed.claims.readNextWakeAt({ now: f.now() })).toBeNull()
+    expect(await resumed.claims.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' })).toMatchObject([{
+      claim: { id: original.id, runId: original.runId, state: 'needs-review' }, reason: 'missing-run',
+      occurrence: { dueAt, planRevision: 1 },
+    }])
+    expect(await f.claims()).toHaveLength(1)
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.stream).not.toHaveBeenCalled()
+  } finally { await f.dispose() }
+}, 10_000)
+
 test('background loss of a real admission reply remains uncertain and never restores or replays its running Harness', async () => {
   const f = await fixture(), admitted = deferred<void>(), reply = deferred<void>()
   const state = { active: true, foreground: true }, controller = new AbortController()
