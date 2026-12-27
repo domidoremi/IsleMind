@@ -68,6 +68,7 @@ jest.mock('./applicationAssistantRuntime', () => ({
 }))
 jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {
   backgroundEnabled: () => false,
+  requestAgentStatusCheck: jest.fn(),
   enableBackground: jest.fn(async () => { throw new Error('Unexpected background side effect') }),
   prepareUserResume: jest.fn(() => { throw new Error('Unexpected resume side effect') }),
 } }))
@@ -979,6 +980,10 @@ test.each([
   } finally { await f.dispose() }
 }, 10_000)
 
+// Load the real session alongside the other suite dependencies, outside the
+// individual confirmation scenarios' execution deadlines.
+const realOperations = jest.requireActual<typeof import('./conversationModelOperationRuntime')>('./conversationModelOperationRuntime')
+
 // Recreate the production operation session for start and approval, including
 // the frozen Agent scope, pending identity and confirmation lifetime. Only the
 // catalog and the final operation are synthetic; nothing reaches a device.
@@ -1006,8 +1011,7 @@ function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, inclu
     summary: 'Confirmed', observation: { ok: true, status: 'done', output: 'Confirmed', blocks: [],
       diagnostic: { id: 'note', type: 'tool', title: 'Synthetic note', status: 'done' } },
   })
-  const actual = jest.requireActual<typeof import('./conversationModelOperationRuntime')>('./conversationModelOperationRuntime')
-  jest.mocked(createConversationModelOperationSession).mockImplementation(input => actual.createConversationModelOperationSession({
+  jest.mocked(createConversationModelOperationSession).mockImplementation(input => realOperations.createConversationModelOperationSession({
     ...input, provider: { ...input.provider, capabilities: { ...DEFAULT_PROVIDER_CAPABILITIES, nativeTools: true } },
     settings: { ...input.settings, agentWorkflowAllowReadWriteTools: true },
   }, {
@@ -1028,6 +1032,72 @@ function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, inclu
   })
   return execute
 }
+
+test.each([
+  { repeat: 'daily', state: 'paused', committed: true },
+  { repeat: 'weekly', state: 'awaiting-confirmation', committed: true },
+  { repeat: 'daily', state: 'awaiting-confirmation', committed: false },
+] as const)('a failed $state cancellation receipt rechecks the $repeat run without replay (committed: $committed)', async ({ repeat, state, committed }) => {
+  const executionHost = createAssistantExecutionHost({ resources: createExecutionResources(), pause: jest.fn(async () => {}),
+    port: createExpoAndroidAgentExecutionPort({ platform: { os: 'test', version: 0 } }) })
+  const governance: AssistantRunGovernance = { created: async () => {}, beforeAttempt: async () => {},
+    executionStarted: executionHost.executionStarted, lifecycle: run => executionHost.persisted(projectRunSnapshot(run)) }
+  const f = await fixture('succeeded', false, repeat, { analysisOnly: false, governance })
+  const timers = new Map<() => void, number>(), onError = jest.fn()
+  let sequence = 0
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: f.now }, ids: { next: prefix => prefix + '-cancel-' + ++sequence }, onError,
+    setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
+  try {
+    const execute = state === 'awaiting-confirmation' ? bindConfirmationOperation(f) : undefined
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
+    if (state === 'paused') {
+      await f.entered.promise
+      await f.reopen('running-checkpoint', governance)
+      expect(await mockRuntime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ status: state }] })
+    } else {
+      expect(await f.waitForExecution(0)).toMatchObject({ ok: true, value: { status: state } })
+    }
+    await application.start(true)
+    const [original] = await f.claims()
+    const runId = asAssistantRunId(original.runId)
+    expect(original.state).toBe(state)
+    expect(timers.size).toBe(0)
+
+    // The cancel command runs outside the original execution scope. Fail only
+    // its terminal receipt, leaving the preceding cancellation request intact.
+    const append = f.persistence().appendAndSave
+    const write = jest.spyOn(f.persistence(), 'appendAndSave').mockImplementation(async (...args) => {
+      if (args[0].type !== 'run.cancelled') return append(...args)
+      if (committed) await append(...args)
+      throw new Error('Synthetic cancellation write failure')
+    })
+    jest.mocked(assistantExecutionHost.requestAgentStatusCheck).mockReset().mockImplementationOnce(executionHost.requestAgentStatusCheck)
+    expect(await agentTaskRuntime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+    write.mockRestore()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect((await agentTaskRuntime.get(runId))?.status).toBe(committed ? 'cancelled' : state)
+    expect(await f.claims()).toEqual([{ ...original, state: committed ? 'cancelled' : state }])
+    const nextDueAt = dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+    expect((await f.plans().get(plan.id))?.nextDueAt).toBe(nextDueAt)
+    expect([...timers.values()]).toEqual(committed ? [60_000] : [])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    if (committed) {
+      f.setNow(nextDueAt)
+      const [wake] = timers.keys()
+      wake()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const claims = await f.claims()
+      expect(claims).toHaveLength(2)
+      expect(claims[1].runId).not.toBe(runId)
+      expect(f.start.mock.calls.map(([, scheduled]) => scheduled?.runId)).toEqual(claims.map(claim => claim.runId))
+    }
+    if (execute) expect(execute).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
 
 test.each([true, false])('manual resume after restart keeps original scheduled declarations (analysisOnly: %s)', async analysisOnly => {
   const f = await fixture('succeeded', false, 'once', { analysisOnly })

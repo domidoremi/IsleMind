@@ -160,6 +160,7 @@ export function createAssistantExecutionHost(input: {
       return () => { activityListeners.delete(listener) }
     },
     hasUnconfirmedExecution,
+    requestAgentStatusCheck: publishAgentStatus,
     subscribeAgentStatus(listener: () => void) {
       agentStatusListeners.add(listener)
       return () => { agentStatusListeners.delete(listener) }

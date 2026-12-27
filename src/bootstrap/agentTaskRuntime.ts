@@ -158,7 +158,13 @@ export const agentTaskRuntime = {
     return result.value
   },
   pause: (id: string) => applicationAssistantRuntime.pause(asAssistantRunId(id)),
-  cancel: (id: string) => applicationAssistantRuntime.cancel(asAssistantRunId(id)),
+  async cancel(id: string) {
+    const result = await applicationAssistantRuntime.cancel(asAssistantRunId(id))
+    // A stopped run has no execution scope left to signal a lost terminal
+    // receipt. Ask observers to read durable state, without retrying cancellation.
+    if (!result.ok && result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck()
+    return result
+  },
   steer: (id: string, text: string) => applicationAssistantRuntime.steer(asAssistantRunId(id), text),
   async saveDocument(id: string, title: string) {
     const run = await applicationAssistantRuntime.getRun(asAssistantRunId(id))
