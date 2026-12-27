@@ -178,6 +178,7 @@ export interface TavernSceneChangeProposal {
 export interface TavernCharacterDraftProposal {
   id: string
   characterId?: string
+  requiresExactTarget?: true
   name: string
   persona?: string
   speechStyle?: string

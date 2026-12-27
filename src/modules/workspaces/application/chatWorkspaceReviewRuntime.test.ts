@@ -33,6 +33,53 @@ async function approveSnapshot(snapshot: TavernSnapshot, pendingWritebackId: str
 }
 
 it.each([
+  ['角色 ID：lin.b', 'lin.b', 'lin_b', false],
+  ['Character ID: lin.b', 'lin.b', 'lin_b', true],
+  ['キャラクターID：Lin', 'Lin', 'lin', false],
+  ['Target character: lin.b', 'lin.b', 'lin_b', false],
+  ['Character: Lin', 'speaker', 'lin', false],
+] as const)('updates only the intended card for %s (target %s, other %s, reversed %s)', async (reference, target, other, reversed) => {
+  const characters = [{ id: other, name: 'Other', persona: 'Original' }, { id: target, name: 'Lin' }]
+  const snapshot = normalizeTavernSnapshot({ characters: reversed ? characters.reverse() : characters }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { assistantOutput: reference + '\n人设：沉着' }, 101)
+  const queued = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 101).snapshot
+  const pending = queued.pendingWritebacks[0]!
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  const saved = compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.characters.find(card => card.id === target)).toMatchObject({ name: 'Lin', persona: '沉着' })
+  expect(saved.characters.find(card => card.id === other)).toEqual(snapshot.characters.find(card => card.id === other))
+  expect(saved.characters).toHaveLength(2)
+  expect(saved.pendingWritebacks).toHaveLength(0)
+  expect(pending.characterDraftProposal?.characterId).toBe(target)
+})
+
+it.each(['Character ID: lin.b', 'Character ID: lin.b\nCharacter: Lin', 'Character ID: lin_b\nTarget ID: another'])(
+  'keeps a missing or conflicting character target pending instead of updating namesakes or adding a card: %s', async reference => {
+    const snapshot = normalizeTavernSnapshot({ characters: [{ id: 'lin_b', name: 'Lin' }, { id: 'second', name: 'lin.b' }] }, 100)
+    const proposal = buildTavernTurnWritebackProposal(snapshot, { assistantOutput: reference + '\nPersona: Calm' }, 101)
+    const applied = applyTavernTurnWritebackProposal(snapshot, proposal, { commitCharacterDraft: true, commitSummary: true }, 101)
+    expect(applied.committedCharacterDraft).toBe(false)
+    expect(applied.snapshot.characters).toEqual(snapshot.characters)
+    const pending = applied.snapshot.pendingWritebacks[0]!
+    expect(pending.characterDraftProposal?.persona).toBe('Calm')
+    const { result, compareAndSwap } = await approveSnapshot(applied.snapshot, pending.id)
+    expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+    expect(compareAndSwap).not.toHaveBeenCalled()
+  },
+)
+
+it('does not redirect an explicit card edit to a namesake after the targeted card disappears', async () => {
+  const snapshot = normalizeTavernSnapshot({ characters: [{ id: 'first', name: 'Lin' }, { id: 'second', name: 'Lin' }] }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { assistantOutput: 'Character ID: second\nPersona: Calm' }, 101)
+  const queued = applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 101).snapshot
+  const reopened = normalizeTavernSnapshot({ ...queued, characters: queued.characters.slice(0, 1) }, 102)
+  const { result, compareAndSwap } = await approveSnapshot(reopened, reopened.pendingWritebacks[0]!.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'still_pending', changed: false })
+  expect(compareAndSwap).not.toHaveBeenCalled()
+})
+
+it.each([
   ['character', { characterDraftProposal: { name: 'Lin', persona: 'Calm' } }],
   ['lorebook', { lorebookDraftProposal: { title: 'New entry', content: 'Lore' } }],
   ['scene', { sceneChangeProposal: { createNewScene: true, title: 'New scene', branchFromSceneId: 's1' } }],

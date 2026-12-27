@@ -115,6 +115,25 @@ it.each([['duplicate', 'Duplicate'], ['conflict', 'Conflict']] as const)(
   },
 )
 
+it('allows the summary but not an ambiguous character edit, then offers dismissal without changing any cards', async () => {
+  const { view, row, original, read, revision } = await renderReview(normalizeTavernSnapshot({
+    characters: [{ id: 'first', name: 'Lin' }, { id: 'second', name: 'Lin' }],
+    pendingWritebacks: [{ id: 'pending', summaryDraft: { id: 'turn', summary: 'New turn' },
+      characterDraftProposal: { name: 'Lin', persona: 'Calm' } }],
+  }, 100))
+  expect(row.getByText('Needs attention')).toBeTruthy()
+  await fireEvent.press(row.getByRole('button', { name: 'Approve' }))
+  expect(read().narrativeSummaries).toMatchObject([{ id: 'turn' }])
+  expect(read().characters).toEqual(original.characters)
+  expect(row.getByText('Blocked')).toBeTruthy()
+  expect(row.getByRole('button', { name: 'Approve' })).toBeDisabled()
+  await fireEvent.press(row.getByRole('button', { name: 'Dismiss' }))
+  await fireEvent.press(view.getByRole('button', { name: 'Confirm' }))
+  expect(read().pendingWritebacks).toHaveLength(0)
+  expect(read().characters).toEqual(original.characters)
+  expect(revision()).toBe(3)
+})
+
 it('confirms the new private memory once and keeps the duplicate pending without a second approval', async () => {
   const { view, row, original, read, revision } = await setupReviewedMemory('duplicate', true)
   expect(row.getByText('Needs attention')).toBeTruthy()

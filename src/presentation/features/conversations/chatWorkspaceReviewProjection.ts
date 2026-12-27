@@ -36,9 +36,10 @@ export function projectChatWorkspaceReview(
 function resolveApproval(
   counts: ChatWorkspacePendingReviewCounts,
 ): Pick<ChatWorkspaceReviewWritebackProjection, 'status' | 'canApprove'> {
-  const blockedCount = counts.duplicateRelationshipMemoryCandidateCount + counts.conflictingRelationshipMemoryCandidateCount
+  const blockedCount = counts.blockedDraftCount + counts.duplicateRelationshipMemoryCandidateCount + counts.conflictingRelationshipMemoryCandidateCount
   const canApprove = counts.reviewUnitCount > blockedCount
   if (!canApprove && blockedCount > 0) {
+    if (counts.blockedDraftCount > 0) return { canApprove, status: 'blocked' }
     return { canApprove, status: counts.conflictingRelationshipMemoryCandidateCount > 0 ? 'conflict' : 'duplicate' }
   }
   return {

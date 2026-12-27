@@ -10,6 +10,7 @@ import {
   applyTavernSceneChangeProposal,
   buildTavernLorebookDraftReviewEvidence,
   hasUnresolvedTavernSceneRefs,
+  resolveTavernCharacterDraftTargetDecision,
   resolveTavernExistingLorebookForDraft,
   resolveTavernRelationshipMemoryCandidateForApproval,
   resolveTavernSceneChangeProposalForApproval,
@@ -413,10 +414,17 @@ function buildCharacterDraftProposalFromSource(input: {
   if (!source || !hasCharacterDraftCue(source)) return undefined
   const explicitName = extractTavernCharacterHeaderName(source)
     ?? extractTavernLabeledField(source, ['name', 'character name', 'character', 'person', 'virtual person', 'virtual character', '角色名', '角色', '人物', '虚拟人物', '虛擬人物', '名前', 'キャラクター', 'キャラ', '仮想人物'])
-  const explicitTargetRef = extractTavernLabeledField(source, ['target character', 'target person', 'update character', 'update target', 'character id', 'character ID', 'target id', 'target ID', 'target', '目标角色', '目標角色', '目标人物', '目標人物', '更新角色', '更新目標', '更新目标', '角色ID', '角色 ID', '対象キャラクター', '対象人物', '更新対象', '対象ID', 'キャラクターID'])
-  const targetExisting = resolveTavernExistingCharacterForDraft(explicitTargetRef, input.allCharacters ?? input.characters)
-  const matchedExisting = resolveTavernExistingCharacterForDraft(explicitName, input.characters)
-  const existing = targetExisting ?? matchedExisting ?? (!explicitName && !explicitTargetRef ? input.fallbackExisting : undefined)
+  const targetIds = extractTavernLabeledFields(source, ['character id', 'target id', '角色ID', '角色 ID', '対象ID', 'キャラクターID'])
+  const targetRef = targetIds[0] ?? extractTavernLabeledField(source, ['target character', 'target person', 'update character', 'update target', 'target', '目标角色', '目標角色', '目标人物', '目標人物', '更新角色', '更新目標', '更新目标', '対象キャラクター', '対象人物', '更新対象'])
+  const existing = targetRef
+    ? resolveTavernCharacterDraftTargetDecision({
+        characterId: targetIds.length > 1 ? undefined : targetRef,
+        requiresExactTarget: targetIds.length ? true : undefined,
+        name: targetRef,
+      }, input.allCharacters ?? input.characters).target
+    : explicitName
+      ? resolveTavernCharacterDraftTargetDecision({ name: explicitName }, input.characters).target
+      : input.fallbackExisting
   const name = explicitName
     ?? existing?.name
     ?? 'Tavern character'
@@ -450,6 +458,7 @@ function buildCharacterDraftProposalFromSource(input: {
   return {
     id: generateTavernId('character-draft', `${existing?.id ?? name}:${input.blockIndex}:${persona ?? ''}:${speechStyle ?? ''}:${background ?? ''}:${openingMessage ?? ''}`, input.now),
     characterId: existing?.id,
+    requiresExactTarget: targetRef ? true : undefined,
     name,
     persona,
     speechStyle,
@@ -490,15 +499,6 @@ function splitTavernCharacterDraftBlocks(source: string): string[] {
 function extractTavernCharacterHeaderName(source: string): string | undefined {
   const match = /(?:^|[\n;；])\s*(?:character|person|virtual person|virtual character|角色|人物|虚拟人物|虛擬人物|キャラクター|キャラ|仮想人物)(?:\s*(?:[#№]?\s*[\d０-９一二三四五六七八九十]+|第\s*[\d０-９一二三四五六七八九十]+|[\d０-９一二三四五六七八九十]+\s*(?:人目|番目)))?\s*[:：=]\s*([^\n;；]+)/i.exec(source)
   return normalizeText(match?.[1], SHORT_TEXT_LIMIT)
-}
-
-function resolveTavernExistingCharacterForDraft(name: string | undefined, characters: TavernCharacterCard[]): TavernCharacterCard | undefined {
-  if (!name) return undefined
-  const key = normalizeComparableText(name)
-  const idMatch = characters.find((character) => normalizeComparableText(character.id) === key)
-  if (idMatch) return idMatch
-  const nameMatches = characters.filter((character) => normalizeComparableText(character.name) === key)
-  return nameMatches.length === 1 ? nameMatches[0] : undefined
 }
 
 function buildLorebookDraftProposals(input: {

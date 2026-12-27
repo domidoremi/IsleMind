@@ -1206,14 +1206,16 @@ interface TavernCharacterDraftTargetDecision {
   ambiguous: boolean
 }
 
-function resolveTavernCharacterDraftTargetDecision(
-  proposal: TavernCharacterDraftProposal,
+export function resolveTavernCharacterDraftTargetDecision(
+  proposal: Pick<TavernCharacterDraftProposal, 'characterId' | 'name' | 'requiresExactTarget'>,
   characters: TavernCharacterCard[],
 ): TavernCharacterDraftTargetDecision {
   if (proposal.characterId) {
     const idMatch = characters.find((character) => character.id === proposal.characterId)
     if (idMatch) return { target: idMatch, ambiguous: false }
   }
+  // Only legacy and untargeted drafts may recover by name or create a card.
+  if (proposal.requiresExactTarget) return { ambiguous: true }
   const nameKey = normalizeTavernCharacterComparableText(proposal.name)
   if (!nameKey) return { ambiguous: false }
   const nameMatches = characters.filter(

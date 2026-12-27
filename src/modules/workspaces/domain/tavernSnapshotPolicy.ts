@@ -244,6 +244,7 @@ function normalizeCharacterDraftProposal(value: Partial<TavernCharacterDraftProp
   return {
     id: normalizeId(value.id) ?? generateTavernId('character-draft', `${name}:${persona ?? speechStyle ?? background ?? openingMessage}`, now),
     characterId: normalizeId(value.characterId),
+    requiresExactTarget: value.requiresExactTarget === true ? true : undefined,
     name,
     persona,
     speechStyle,
