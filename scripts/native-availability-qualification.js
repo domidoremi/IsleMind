@@ -321,6 +321,11 @@ function assertQualificationRestartSchedule(runId, armed, value, previousResult)
   const launch = value.lifecycle?.[0]
   assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
     'Restart did not begin after the schedule was due')
+  // AppState can be unset at launch. A later foreground return could retry a
+  // failed startup or wake the scheduler, masking a missed restart catch-up.
+  const firstActive = value.lifecycle.findIndex(event => event.state === 'active')
+  assert(firstActive >= 0 && value.lifecycle.slice(firstActive).every(event => event.state === 'active'),
+    'Restart reconciliation requires an uninterrupted foreground after first activation')
   assert.deepEqual(value.restartScheduleObservation, { runId: launch.runId, phase: 'idle' },
     'Expected this launch to finish root scheduler reconciliation without another deadline')
   if (previousResult) {

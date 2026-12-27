@@ -404,6 +404,16 @@ describe('isolated once schedule across lifecycle reads', () => {
       expect(snapshot.schedule).toEqual(receipt)
       const value = { ...snapshot, lifecycle: [event], restartScheduleBoundary }
       assertQualificationRestartSchedule(restartScheduleLaunchId, armed, value, previousResult)
+      const initial = { ...event, state: null }
+      assertQualificationRestartSchedule(restartScheduleLaunchId, armed, {
+        ...value, lifecycle: [initial, event, event],
+        restartScheduleBoundary: restartScheduleBoundary && { ...restartScheduleBoundary, launch: initial },
+      }, previousResult)
+      for (const state of ['background', 'inactive']) {
+        const lifecycle = [event, { ...event, state, at: time + 1 }, { ...event, at: time + 2 }]
+        expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
+          { ...value, lifecycle }, previousResult)).toThrow(/uninterrupted foreground/)
+      }
       for (const observation of [undefined, { runId: restartScheduleLaunchId, phase: 'idle' }, { runId, phase: 'scheduled' }]) {
         expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
           { ...value, restartScheduleObservation: observation }, previousResult)).toThrow(/root scheduler/)
