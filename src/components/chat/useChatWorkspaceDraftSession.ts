@@ -11,6 +11,7 @@ export interface ComposerDraftPayload {
   key: string
   attachments?: Attachment[]
   restoreIfEmpty?: boolean
+  insertedTitle?: string
 }
 
 interface WorkspaceDraftSession {
@@ -92,8 +93,8 @@ function write(key: WorkspaceId, value: WorkspaceDraftSession) {
   storeSession(key, value)
   notify()
 }
-function appendDraft(drafts: WorkspaceDraftSession['drafts'], content: string, attachments: Attachment[], restoreIfEmpty: boolean) {
-  return [...drafts, { content, attachments: [...attachments], restoreIfEmpty: restoreIfEmpty || drafts.length > 0,
+function appendDraft(drafts: WorkspaceDraftSession['drafts'], content: string, attachments: Attachment[], restoreIfEmpty: boolean, insertedTitle?: string) {
+  return [...drafts, { content, attachments: [...attachments], restoreIfEmpty: restoreIfEmpty || drafts.length > 0, insertedTitle,
     key: `composer-draft-${++sequence}` }]
 }
 subscribeConversationComposerDraftReset(() => {
@@ -130,7 +131,7 @@ subscribeConversationEditorInvalidation((ids, reason) => {
 
 export const ChatWorkspaceDraftContext = createContext<ReturnType<typeof useChatWorkspaceDraftSession> | null>(null)
 
-export function useChatWorkspaceDraftSession(conversationId: WorkspaceId) {
+export function useChatWorkspaceDraftSession(conversationId: WorkspaceId, onInserted?: (title: string) => void) {
   const snapshot = useSyncExternalStore(subscribe, useCallback(() => read(conversationId), [conversationId]))
   const epoch = useSyncExternalStore(subscribe, useCallback(() => epochFor(conversationId), [conversationId]))
 
@@ -161,7 +162,7 @@ export function useChatWorkspaceDraftSession(conversationId: WorkspaceId) {
         holdForCommit: !value.releaseDraft ? () => holdForCommit(conversationId, epoch, value) : undefined,
       } })
     },
-    applyQuickStartDraft(content: string, attachments: Attachment[] = [], restoreIfEmpty = false) {
+    applyQuickStartDraft(content: string, attachments: Attachment[] = [], restoreIfEmpty = false, insertedTitle?: string) {
       if (!content.trim() && !attachments.length) return
       // A failed, already dispatched turn may have no other copy. Only allow recovery until its claim settles.
       if (epoch !== epochFor(conversationId)) {
@@ -169,15 +170,20 @@ export function useChatWorkspaceDraftSession(conversationId: WorkspaceId) {
           !queued || (queued.content === content && queued.attachments === attachments))) return
       }
       const current = read(conversationId)
-      write(conversationId, { ...current, drafts: appendDraft(current.drafts, content, attachments, restoreIfEmpty) })
+      write(conversationId, { ...current, drafts: appendDraft(current.drafts, content, attachments, restoreIfEmpty, insertedTitle) })
     },
     consumeQuickStartDraft(key: string | number) {
       if (epoch !== epochFor(conversationId)) return
       const current = read(conversationId)
-      if (!current.drafts.some(draft => draft.key === key)) return
+      const consumed = current.drafts.find(draft => draft.key === key)
+      if (!consumed) return
       write(conversationId, { ...current, drafts: current.drafts.filter(draft => draft.key !== key) })
+      // Only the consuming editor can acknowledge insertion, never the route that queued it.
+      if (consumed.insertedTitle) onInserted?.(consumed.insertedTitle)
     },
-  }), [conversationId, epoch])
+  }), [conversationId, epoch, onInserted])
 
   return { ...snapshot, quickStartDraft: snapshot.drafts[0] ?? null, ...actions }
 }
+
+export type ApplyWorkspaceDraft = ReturnType<typeof useChatWorkspaceDraftSession>['applyQuickStartDraft']

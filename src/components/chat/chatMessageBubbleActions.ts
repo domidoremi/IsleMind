@@ -25,6 +25,7 @@ import {
   buildWorkflowSkillSaveConfirmOptions,
 } from './workflowPresentation'
 import { WorkflowSkillSaveReview } from './WorkflowSkillSaveReview'
+import type { ApplyWorkspaceDraft } from './useChatWorkspaceDraftSession'
 import { collectVisibleProcessTraces, formatProcessTraceForCopy } from './tracePresentation'
 
 type ChatMessageActionDialog = {
@@ -41,7 +42,18 @@ type ChatMessageActionDialog = {
   }) => Promise<boolean>
 }
 
-type ApplyStarterDraft = (draft: string) => void
+interface MessageDraftAction {
+  dialog: ChatMessageActionDialog
+  message: Message
+  onApplyStarter: ApplyWorkspaceDraft
+  t: TFunction
+}
+
+// Follow-ups are standalone prompts. Do not merge them with an unrelated attachment or replace text.
+function messageDraftStarter(action: MessageDraftAction, insertedTitle: string) {
+  return (prompt: string) => action.onApplyStarter(prompt, [], true, insertedTitle)
+}
+
 const reviewingActions = new Map<string, () => boolean>()
 
 export function copyChatMessageText({
@@ -83,72 +95,36 @@ export async function copyChatMessageWorkArtifact({
   try { return await writeClipboardText(workArtifact.handoffText) === true } catch { return false }
 }
 
-export function continueChatMessageWorkArtifact({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function continueChatMessageWorkArtifact(action: MessageDraftAction) {
+  const { dialog, message, t } = action
   const continuePrompt = buildWorkArtifactContinuationPrompt(message, t)
   if (!continuePrompt) {
     dialog.toast({ title: t('messageBubble.copyWorkArtifactEmpty'), tone: 'amber' })
     return
   }
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.continueWorkArtifactInserted'))
   onApplyStarter(continuePrompt)
-  dialog.toast({ title: t('messageBubble.continueWorkArtifactInserted'), tone: 'mint' })
 }
 
-export function continueChatAgentWorkflow({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function continueChatAgentWorkflow(action: MessageDraftAction) {
+  const { message, t } = action
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.continueAgentWorkflowInserted'))
   onApplyStarter(buildWorkflowContinuationPrompt(message, t))
-  dialog.toast({ title: t('messageBubble.continueAgentWorkflowInserted'), tone: 'mint' })
 }
 
-export function prepareAndroidUndoDraft({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function prepareAndroidUndoDraft(action: MessageDraftAction) {
+  const { message, t } = action
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.prepareAndroidUndoInserted'))
   const undoPrompt = t('messageBubble.prepareAndroidUndoPrompt', {
     context: buildAndroidUndoPromptContext(message, t('messageBubble.emptyResponse')),
   })
   onApplyStarter(undoPrompt)
-  dialog.toast({ title: t('messageBubble.prepareAndroidUndoInserted'), tone: 'mint' })
 }
 
-export function repairAgentEvidenceDraft({
-  dialog,
-  message,
-  onApplyStarter,
-  t,
-}: {
-  dialog: ChatMessageActionDialog
-  message: Message
-  onApplyStarter: ApplyStarterDraft
-  t: TFunction
-}) {
+export function repairAgentEvidenceDraft(action: MessageDraftAction) {
+  const { message, t } = action
+  const onApplyStarter = messageDraftStarter(action, t('messageBubble.repairAgentEvidenceInserted'))
   onApplyStarter(buildWorkflowEvidenceRepairPrompt(message, t))
-  dialog.toast({ title: t('messageBubble.repairAgentEvidenceInserted'), tone: 'mint' })
 }
 
 export function confirmActionForMessage({

@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { useTranslation } from 'react-i18next'
 import { AccessibilityInfo, Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native'
 import { WorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import * as Clipboard from 'expo-clipboard'
@@ -6,6 +7,8 @@ import { useIsleDialog } from '@/components/ui/isle'
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { Composer } from './Composer'
 import { MessageContent } from './MessageContent'
+import { quoteChatMessageDraft } from './chatMessageDraftActions'
+import { ChatWorkspaceDraftContext, useChatWorkspaceDraftSession } from './useChatWorkspaceDraftSession'
 
 let mockMode: 'light' | 'dark' = 'light'
 let mockFamily = 'minimal'
@@ -192,6 +195,38 @@ it('reports only draft presence to the entry workspace, not private text or ever
   await fireEvent.changeText(input, '')
   expect(presence).toHaveBeenLastCalledWith('empty')
   expect(presence.mock.calls.every(args => args.length === 1 && ['loading', 'empty', 'draft'].includes(args[0]))).toBe(true)
+  expect(onSend).not.toHaveBeenCalled()
+})
+
+it('keeps unsent text until the editor can insert and acknowledge the quoted reply', async () => {
+  const onSend = jest.fn(), inserted = jest.fn()
+  function Workspace() {
+    const { t } = useTranslation()
+    const session = useChatWorkspaceDraftSession('quoted-reply', inserted)
+    const draft = session.quickStartDraft
+    return <ChatWorkspaceDraftContext.Provider value={session}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Quote" onPress={() => quoteChatMessageDraft({
+        message: { id: 'reply', role: 'assistant', status: 'done', timestamp: 1, content: 'Quoted reply' },
+        dialog: { toast }, onApplyStarter: session.applyQuickStartDraft, t,
+        setActiveActionMessageId: jest.fn(), setMultiSelectActive: jest.fn(), setSelectedMessageIds: jest.fn(),
+      })} />
+      <Composer initialDraft={draft?.content} initialAttachments={draft?.attachments} initialDraftKey={draft?.key}
+        restoreInitialDraftIfEmpty={draft?.restoreIfEmpty} onSend={onSend} viewportHeight={844}
+        horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+    </ChatWorkspaceDraftContext.Provider>
+  }
+  const view = await render(<Workspace />)
+  const input = view.getByLabelText('chat.inputAccessibility')
+  await fireEvent.changeText(input, 'Unsent text  ')
+  await fireEvent.press(view.getByRole('button', { name: 'Quote' }))
+  expect(input.props.value).toBe('Unsent text  ')
+  expect(view.getByTestId('composer-waiting-draft')).toBeVisible()
+  expect(toast).not.toHaveBeenCalled()
+  expect(inserted).not.toHaveBeenCalled()
+  await fireEvent.changeText(input, '')
+  expect(input.props.value).toBe('messageBubble.quoteDraftHeader\n> Quoted reply\n\n')
+  expect(view.queryByTestId('composer-waiting-draft')).toBeNull()
+  expect(inserted.mock.calls).toEqual([['messageBubble.quoteInserted']])
   expect(onSend).not.toHaveBeenCalled()
 })
 

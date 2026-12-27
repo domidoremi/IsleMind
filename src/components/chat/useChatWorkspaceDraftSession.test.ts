@@ -282,6 +282,38 @@ it('discards a temporary branch including unsent handoffs and late recovery from
   release()
 })
 
+it('announces a queued prompt only once in the editor that actually inserts it', async () => {
+  const original = jest.fn(), inserted = jest.fn()
+  const home = await renderHook(() => useChatWorkspaceDraftSession(conversation.id, original))
+  await act(() => {
+    home.result.current.applyQuickStartDraft('Continue', [], true, 'Continuation inserted')
+    home.result.current.applyQuickStartDraft('Quote', [], true, 'Quote inserted')
+  })
+  const [first, second] = home.result.current.drafts
+  const expired = home.result.current
+  await home.unmount()
+  const detail = await renderHook(() => useChatWorkspaceDraftSession(conversation.id, inserted))
+  const other = await renderHook(() => useChatWorkspaceDraftSession('other', inserted))
+  await act(() => notifyConversationEditorInvalidation(new Set([conversation.id])))
+  await act(() => {
+    expired.consumeQuickStartDraft(first.key)
+    other.result.current.consumeQuickStartDraft(first.key)
+  })
+  expect(original).not.toHaveBeenCalled()
+  expect(inserted).not.toHaveBeenCalled()
+  expect(detail.result.current.quickStartDraft?.content).toBe('Continue')
+  await act(() => {
+    detail.result.current.consumeQuickStartDraft(first.key)
+    detail.result.current.consumeQuickStartDraft(first.key)
+  })
+  expect(inserted.mock.calls).toEqual([['Continuation inserted']])
+  expect(detail.result.current.quickStartDraft?.content).toBe('Quote')
+  await act(() => discardChatWorkspaceDraftSession(conversation.id))
+  await act(() => detail.result.current.consumeQuickStartDraft(second.key))
+  expect(inserted).toHaveBeenCalledTimes(1)
+  expect(original).not.toHaveBeenCalled()
+})
+
 it('keeps an unconsumed handoff behind restored text and ignores the old editor consuming it', async () => {
   const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
   await act(() => owner.result.current.applyQuickStartDraft('Skill prompt'))

@@ -11,7 +11,12 @@ import { withConversationStoreRestore } from '@/presentation/features/conversati
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
-import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation, saveWorkflowSkillFromMessage } from './chatMessageBubbleActions'
+import {
+  confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace,
+  copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation, prepareAndroidUndoDraft,
+  repairAgentEvidenceDraft, saveWorkflowSkillFromMessage,
+} from './chatMessageBubbleActions'
+import { resolveComposerInitialDraft } from './composerDraftState'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -280,6 +285,27 @@ const legacyArtifactTrace: NonNullable<Message['toolCalls']>[number] = {
   },
 }
 
+it.each([
+  ['continueWorkArtifact', continueChatMessageWorkArtifact],
+  ['continueAgentWorkflow', continueChatAgentWorkflow],
+  ['prepareAndroidUndo', prepareAndroidUndoDraft],
+  ['repairAgentEvidence', repairAgentEvidenceDraft],
+] as const)('keeps %s separate from current text or files and defers its insertion receipt', (action, prepare) => {
+  const onApplyStarter = jest.fn()
+  prepare({ dialog, message: { ...message, responseText: visibleArtifact + '\n' + visibleEvidence }, onApplyStarter, t })
+  expect(onApplyStarter).toHaveBeenCalledTimes(1)
+  const [initialDraft, initialAttachments, restoreInitialDraftIfEmpty = false, insertedTitle] = onApplyStarter.mock.calls[0]
+  const restore = (currentContent: string, currentAttachmentCount: number) => resolveComposerInitialDraft({
+    initialDraft, initialAttachments, restoreInitialDraftIfEmpty, currentContent, currentAttachmentCount,
+  })
+  expect(restore('Unsent paragraph  ', 0).kind).toBe('preserve-current')
+  expect(restore('', 1).kind).toBe('preserve-current')
+  expect(restore('   ', 0)).toMatchObject({ kind: 'apply', content: initialDraft, attachments: [] })
+  expect(insertedTitle).toBe('messageBubble.' + action + 'Inserted')
+  expect(dialog.toast).not.toHaveBeenCalled()
+  expect(confirmConversationAction).not.toHaveBeenCalled()
+})
+
 describe.each([
   ['work artifact', continueChatMessageWorkArtifact],
   ['workflow', continueChatAgentWorkflow],
@@ -293,7 +319,7 @@ describe.each([
     continueWork({ dialog, message: assistantReply, onApplyStarter, t })
 
     expect(onApplyStarter).toHaveBeenCalledTimes(1)
-    expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Review the final draft'))
+    expect(onApplyStarter.mock.calls[0][0]).toContain('Review the final draft')
     expect(onApplyStarter.mock.calls[0]?.[0]).not.toContain('INTERNAL ARTIFACT FIXTURE')
   })
 
@@ -304,7 +330,7 @@ describe.each([
     continueWork({ dialog, message: assistantReply, onApplyStarter, t })
 
     expect(onApplyStarter).toHaveBeenCalledTimes(1)
-    expect(onApplyStarter).toHaveBeenCalledWith('messageBubble.continueWorkArtifactPrompt')
+    expect(onApplyStarter.mock.calls[0][0]).toBe('messageBubble.continueWorkArtifactPrompt')
   })
 })
 
@@ -326,7 +352,7 @@ it('keeps the recorded recovery step for a failed workflow', () => {
 
   continueChatAgentWorkflow({ dialog, message: assistantReply, onApplyStarter, t })
 
-  expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Retry verifying the review notes.'))
+  expect(onApplyStarter.mock.calls[0][0]).toContain('Retry verifying the review notes.')
   expect(onApplyStarter.mock.calls[0]?.[0]).toContain('Step: 2/3')
 })
 
@@ -344,7 +370,7 @@ it('copies and continues a complete artifact with only its displayed next step',
   expect(handoff).toContain('Review the final draft.')
   expect(handoff).toContain('The review notes are saved.')
   expect(handoff).not.toContain('INTERNAL ARTIFACT FIXTURE')
-  expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Review the final draft'))
+  expect(onApplyStarter.mock.calls[0][0]).toContain('Review the final draft')
   expect(onApplyStarter.mock.calls[0]?.[0]).not.toContain('INTERNAL ARTIFACT FIXTURE')
 })
 

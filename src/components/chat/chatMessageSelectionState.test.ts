@@ -574,14 +574,15 @@ it.each(['user', 'assistant'] as const)('inserts a well-formed long %s quote wit
     expect(view.result.current.selectedMessages).toEqual([message])
     await act(() => view.result.current.quoteMessage(message))
     expect(onApplyStarter).toHaveBeenCalledTimes(1)
-    const [draft, attachments, restoreIfEmpty] = onApplyStarter.mock.calls[0]
+    const [draft, attachments, restoreIfEmpty, insertedTitle] = onApplyStarter.mock.calls[0]
     const expected = `messageBubble.quoteDraftHeader\n> ${prefix}\n> \n> …\n\n`
     expect({ matches: draft === expected, length: draft.length, tail: draft.slice(-18), attachments, restoreIfEmpty })
-      .toEqual({ matches: true, length: expected.length, tail: expected.slice(-18), attachments: undefined, restoreIfEmpty: false })
+      .toEqual({ matches: true, length: expected.length, tail: expected.slice(-18), attachments: undefined, restoreIfEmpty: true })
     expect(view.result.current.multiSelectActive).toBe(false)
     expect(view.result.current.selectedMessages).toEqual([])
     expect(setActiveActionMessageId).toHaveBeenLastCalledWith(null)
-    expect(toast).toHaveBeenCalledWith({ title: 'messageBubble.quoteInserted', tone: 'mint' })
+    expect(insertedTitle).toBe('messageBubble.quoteInserted')
+    expect(toast).not.toHaveBeenCalled()
     expect(updateConversation).not.toHaveBeenCalled()
     expect(safeStopMessage).not.toHaveBeenCalled()
     expect(JSON.stringify(conversation)).toBe(original)
