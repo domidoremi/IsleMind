@@ -101,6 +101,22 @@ test('captured zones remain independent of a changing host default zone', () => 
   } finally { formatter.mockRestore() }
 })
 
+test('a mixed due batch shares one zone formatter but resolves the offset for each date', () => {
+  const original = Intl.DateTimeFormat
+  const formatter = jest.spyOn(Intl, 'DateTimeFormat').mockImplementation((locales, options) => new original(locales, options))
+  try {
+    const value = schedule('2027-03-13T07:30:00Z', 'daily', 'America/Toronto')
+    const gap = next(value)!
+    expect(gap).toBe(instant('2027-03-14T07:30:00Z'))
+    expect(next({ ...value, repeat: 'once' })).toBeNull()
+    expect(next({ ...value, dueAt: gap })).toBe(instant('2027-03-15T06:30:00Z'))
+    expect(next({ ...value, repeat: 'weekly' })).toBe(instant('2027-03-20T06:30:00Z'))
+    expect(formatter.mock.calls.filter(([, options]) => options?.timeZone === value.timeZone)).toHaveLength(1)
+    expect(next({ ...value, dueAt: gap, timeZone: 'UTC' })).toBe(instant('2027-03-15T07:30:00Z'))
+    expect(next({ ...value, dueAt: gap })).toBe(instant('2027-03-15T06:30:00Z'))
+  } finally { formatter.mockRestore() }
+})
+
 test('a century of missed daily dates uses bounded Intl work instead of scanning each occurrence', () => {
   const formatter = jest.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts')
   try {

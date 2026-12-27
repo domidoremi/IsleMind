@@ -17,11 +17,16 @@ function assertTime(value: number, name: string, allowZero = false): void {
   }
 }
 
+// Adjacent plans usually share a zone. Keep just one formatter, never a UTC
+// offset: dates in the same batch can fall on opposite sides of a DST change.
+let lastZone: { timeZone: string; wallClock: WallClock } | undefined
+
 /** Express the captured zone's Gregorian fields on a UTC calendar, not the host calendar. */
-function createWallClock(timeZone: string): WallClock {
+function wallClockFor(timeZone: string): WallClock {
   if (typeof timeZone !== 'string' || !timeZone || timeZone !== timeZone.trim() || /^[+-]/.test(timeZone)) {
     throw new RangeError('A supported IANA time zone is required.')
   }
+  if (lastZone?.timeZone === timeZone) return lastZone.wallClock
   let formatter: Intl.DateTimeFormat
   try {
     formatter = new Intl.DateTimeFormat('en-US', {
@@ -32,7 +37,7 @@ function createWallClock(timeZone: string): WallClock {
   } catch {
     throw new RangeError('A supported IANA time zone is required.')
   }
-  return instant => {
+  const wallClock: WallClock = instant => {
     const fields: Record<string, string> = {}
     for (const part of formatter.formatToParts(instant)) fields[part.type] = part.value
     const hour = Number(fields.hour)
@@ -43,6 +48,8 @@ function createWallClock(timeZone: string): WallClock {
     }
     return wall
   }
+  lastZone = { timeZone, wallClock }
+  return wallClock
 }
 
 /** Earlier instant for overlaps; move forward by the gap for nonexistent local times. */
@@ -81,7 +88,7 @@ export function nextAgentTaskScheduleTime(schedule: AgentTaskScheduleCalendar, n
   assertTime(now, 'now', true)
   if (schedule.dueAt < schedule.firstDueAt) throw new RangeError('dueAt cannot precede firstDueAt.')
   if (!['once', 'daily', 'weekly'].includes(schedule.repeat)) throw new TypeError('Unsupported scheduled task repeat.')
-  const wallClock = createWallClock(schedule.timeZone)
+  const wallClock = wallClockFor(schedule.timeZone)
   if (schedule.repeat === 'once') return null
 
   const anchor = wallClock(schedule.firstDueAt)

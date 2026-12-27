@@ -13,6 +13,7 @@ const inputFiles = ['package.json', 'bun.lock', 'scripts/agent-task-schedule-hos
   'scripts/provider-performance-baseline.js', 'scripts/offline-provider-test-guard.js',
   'src/bootstrap/agentTaskScheduleRunPort.integration.test.ts', 'src/bootstrap/agentTaskRuntime.ts',
   'src/bootstrap/agentTaskScheduleRunPort.ts', 'src/modules/tasks/application/agentTaskScheduler.ts',
+  'src/modules/tasks/application/agentTaskScheduleCalendar.ts',
   'src/modules/tasks/adapters/sqliteAgentTaskExecutionPlanRepository.ts',
   'src/modules/tasks/adapters/sqliteAgentTaskScheduleStore.ts', 'src/modules/assistant-runtime/runtime.ts',
   'src/modules/assistant-runtime/agentDefinition.ts', 'src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts',
