@@ -693,9 +693,64 @@ it.each(['finish', 'cancel', 'existing chat'] as const)('protects voice input du
   }
 })
 
-it('does not start a recording while the first send is being saved and allows it after rejection', async () => {
-  const key = '__setup__'
-  const { restart, finishRead } = delayDraftRead(key, 'Retry this message', [])
+it.each(['saved document', 'streaming choice'] as const)('keeps a completed transcript when leaving a draft after trying to send with a %s', async mode => {
+  const key = 'voice-before-retained-send'
+  const streaming = mode === 'streaming choice'
+  const documents = streaming ? [] : [{ id: 'saved-document:note', documentId: 'note', name: 'Saved note.txt' }]
+  const { restart, finishRead } = delayDraftRead(key, 'Typed first', documents)
+  const persistence = restart()
+  let finishTranscript!: (text: string) => void
+  const transcript = new Promise<string>(resolve => { finishTranscript = resolve })
+  let accept!: () => void
+  const admission = new Promise<void>(resolve => { accept = resolve })
+  const send = jest.fn(() => admission)
+  mockUseActualVoiceInput = true
+  mockTranscribeLocalAudio.mockReset().mockReturnValueOnce(transcript)
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={send} streaming={streaming}
+      onSendWhileStreaming={streaming ? send : undefined} onStop={jest.fn()} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(finishRead)
+    const submit = () => screen.getByRole('button', { name: 'chat.sendMessage' })
+    const sendClick = submit().props.onClick
+    const recordClick = screen.getByRole('button', { name: 'chat.voiceInput' }).props.onClick
+    await act(() => {
+      recordClick({ nativeEvent: {} })
+      sendClick({ nativeEvent: {} })
+    })
+    expect(submit()).toBeDisabled()
+    expect(submit()).toHaveProp('accessibilityHint', 'chat.finishVoiceInputBeforeSend')
+    await fireEvent.press(screen.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+    await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+    expect(submit()).toBeDisabled()
+    await fireEvent.press(submit())
+    await act(async () => { finishTranscript('Spoken next'); await transcript })
+    expect(screen.getByText('chat.voiceAddedToDraft')).toBeTruthy()
+    expect(submit()).toBeEnabled()
+    await screen.unmount()
+    view = undefined
+    await act(async () => { accept(); await admission })
+    await persistence.load(key)
+    expect(await restart().load(key)).toMatchObject({ content: 'Typed first\nSpoken next', ...(streaming ? {} : { documents }) })
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    await act(finishRead)
+    await act(async () => { finishTranscript(''); accept(); await Promise.all([transcript, admission]) })
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    mockTranscribeLocalAudio.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
+it.each(['first send', 'saved document', 'streaming choice'] as const)('blocks new recordings during a pending %s and allows them after rejection', async mode => {
+  const key = mode === 'first send' ? '__setup__' : 'record-after-rejection'
+  const streaming = mode === 'streaming choice'
+  const documents = mode === 'saved document' ? [{ id: 'saved-document:note', documentId: 'note', name: 'Saved note.txt' }] : []
+  const { restart, finishRead } = delayDraftRead(key, 'Retry this message', documents)
   const persistence = restart()
   let rejectSend!: () => void
   const pending = new Promise<false>(resolve => { rejectSend = () => resolve(false) })
@@ -704,7 +759,8 @@ it('does not start a recording while the first send is being saved and allows it
   bindConversationComposerDraftPersistence(persistence)
   let view: Awaited<ReturnType<typeof render>> | undefined
   try {
-    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend}
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend} streaming={streaming}
+      onSendWhileStreaming={streaming ? onSend : undefined}
       viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
     await act(finishRead)
     const record = () => screen.getByRole('button', { name: 'chat.voiceInput' })
