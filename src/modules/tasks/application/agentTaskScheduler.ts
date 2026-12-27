@@ -142,6 +142,9 @@ export interface AgentTaskSchedulerDependencies {
   readonly runs: AgentTaskSchedulerRunsPort
   readonly isActive: () => boolean
   readonly isForeground: () => boolean
+  /** Read-only refresh between persisted recovery and a new batch's preparation.
+   * This is not a completed tick and must not request another scheduling pass. */
+  readonly onReconciledBeforeDispatch?: () => void
   readonly batchSize?: number
 }
 
@@ -339,6 +342,12 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           let next = 0
           let stop = blocked(signal)
           try {
+            // The next occurrence can already be due when its predecessor
+            // settles. Publish both together before a slow start hides the result.
+            if (!recovery && !stop && limit > 0 && counts.reconciled > 0) {
+              dependencies.onReconciledBeforeDispatch?.()
+              stop = blocked(signal)
+            }
             while (!stop && next < limit) {
               const claim = batch[next]
               // A recovered reservation needs authoritative absence before its

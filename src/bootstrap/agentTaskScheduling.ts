@@ -59,7 +59,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     async createDriver(state) {
       const store = await claims()
       const runs = createAgentTaskScheduleRunPort({ clock: dependencies.clock, plans: repository, claims: store, tasks: dependencies.tasks, ...state })
-      const scheduler = createAgentTaskScheduler({ clock: dependencies.clock, claims: store, runs, ...state })
+      const scheduler = createAgentTaskScheduler({ clock: dependencies.clock, claims: store, runs, ...state,
+        onReconciledBeforeDispatch: publish })
       return createAgentTaskScheduleDriver({ clock: dependencies.clock, scheduler, wakeups: store,
         onError: report, onTick: publish, setTimer: dependencies.setTimer })
     },

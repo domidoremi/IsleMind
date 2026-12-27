@@ -631,6 +631,60 @@ test.each(['once', 'daily', 'weekly'] as const)(
   }, 10_000,
 )
 
+test.each([
+  { repeat: 'daily', outcome: 'failed' }, { repeat: 'weekly', outcome: 'succeeded' },
+] as const)('returning to foreground publishes the $repeat $outcome result before the next preparation finishes', async ({ repeat, outcome }) => {
+  const f = await fixture(outcome, false, repeat)
+  const preparing = deferred<void>(), prepare = deferred<void>(), onError = jest.fn()
+  let sequence = 0, returning: Promise<void> | undefined
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: f.now }, ids: { next: prefix => `${prefix}-feedback-${++sequence}` }, onError,
+    setTimer: () => ({ cancel() {} }) })
+  const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' }))[0]
+  try {
+    await application.start(true)
+    await f.entered.promise
+    await application.refresh()
+    const initial = await latest()
+    expect(initial.claim.state).toBe('running')
+    const page: Awaited<ReturnType<typeof latest>>[] = []
+    const unsubscribe = application.subscribe(async () => { page.push(await latest()) })
+    await application.setForeground(false)
+    f.release.resolve(undefined)
+    await f.waitForExecution(0)
+    expect((await f.persistence().get(asAssistantRunId(initial.claim.runId)))?.status).toBe(outcome)
+    expect(page).toHaveLength(0)
+
+    f.setNow(dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000)
+    mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
+    returning = application.setForeground(true)
+    await preparing.promise
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const current = await latest()
+    expect(current).toMatchObject({ claim: { state: 'claimed' }, observationPending: true,
+      previousResult: { claim: { runId: initial.claim.runId, state: outcome } } })
+    expect(current.claim.runId).not.toBe(initial.claim.runId)
+    expect(page).toEqual([current])
+    expect(application.getSettledForegroundPhase()).toBeUndefined()
+    expect(f.stream).toHaveBeenCalledTimes(1)
+
+    prepare.resolve(undefined)
+    await returning
+    await f.waitForExecution(1)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(page.at(-1)?.claim).toMatchObject({ runId: current.claim.runId, state: outcome })
+    expect(f.start).toHaveBeenCalledTimes(2)
+    expect(f.stream).toHaveBeenCalledTimes(2)
+    expect(onError).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally {
+    application.stop()
+    prepare.resolve(undefined)
+    try { await returning } finally { await f.dispose() }
+  }
+}, 10_000)
+
 const terminalFailures = ['none', 'rollback', 'background rollback', 'lost reply', 'budget sync'] as const
 test.each(terminalFailures)('the execution host rechecks the admitted run without replay (terminal failure: %s)', async failure => {
   const committed = failure !== 'rollback' && failure !== 'background rollback'

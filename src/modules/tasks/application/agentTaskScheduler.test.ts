@@ -99,11 +99,12 @@ function harness(batchSize?: number) {
     snapshots.set(input.runId, { runId: input.runId, status: 'queued' })
     return { runId: input.runId }
   })
+  const onReconciledBeforeDispatch = jest.fn(() => {})
   const dependencies = {
-    clock: { now: () => environment.now }, claims, runs: { read, launch },
+    clock: { now: () => environment.now }, claims, runs: { read, launch }, onReconciledBeforeDispatch,
     isActive: () => environment.active, isForeground: () => environment.foreground, batchSize,
   }
-  return { environment, claims, snapshots, read, launch, scheduler: createAgentTaskScheduler(dependencies),
+  return { environment, claims, snapshots, read, launch, onReconciledBeforeDispatch, scheduler: createAgentTaskScheduler(dependencies),
     another: () => createAgentTaskScheduler(dependencies) }
 }
 
@@ -446,6 +447,22 @@ describe('agent task scheduler failure and recovery', () => {
 })
 
 describe('agent task scheduler foreground and late results', () => {
+  it('releases the newly claimed batch if the recovery notification retires its foreground owner', async () => {
+    const h = harness()
+    h.claims.seed('running')
+    h.snapshots.set(occurrence.runId, { runId: occurrence.runId, status: 'succeeded' })
+    h.claims.planned.push({ ...occurrence, id: 'next', occurrenceId: 'next', runId: 'next-run' })
+    h.onReconciledBeforeDispatch.mockImplementationOnce(() => { h.environment.foreground = false })
+    expect(await h.scheduler.tick()).toMatchObject({ kind: 'background', reconciled: 1, claimed: 1, dispatched: 0 })
+    expect(h.claims.current().state).toBe('succeeded')
+    expect(h.claims.current('next')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+    expect(h.launch).not.toHaveBeenCalled()
+    h.environment.foreground = true
+    expect(await h.scheduler.tick()).toMatchObject({ kind: 'processed', dispatched: 1, accepted: 1 })
+    expect(h.onReconciledBeforeDispatch).toHaveBeenCalledTimes(1)
+    expect(h.launch.mock.calls[0][0].runId).toBe('next-run')
+  })
+
   it.each((['recovery', 'claim', 'dispatch'] as const).flatMap(stage =>
     (['inactive', 'background', 'cancelled'] as const).map(kind => [stage, kind] as const),
   ))('does not start after %s loses %s admission', async (stage, kind) => {
