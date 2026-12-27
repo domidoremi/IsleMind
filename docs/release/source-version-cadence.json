@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.424",
-  "sourceAndroidVersionCode": 549,
-  "includedThroughCommit": "a7e6b528c05f408ee5fe118687338ac443c11047",
+  "sourceVersion": "1.1.425",
+  "sourceAndroidVersionCode": 550,
+  "includedThroughCommit": "c4828709b90701664c68671fa5da350cb5279ea4",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.423",
-    "previousVersionCommit": "1e6caef969901ac6238e330d107a38bcc7c03021",
-    "previousIncludedThroughCommit": "78413d09117fc909e01d5583e2f0370b2bcc0ebb",
+    "previousVersion": "1.1.424",
+    "previousVersionCommit": "f503bac8b7ed193b6a5099936e66a88f3f2daa74",
+    "previousIncludedThroughCommit": "a7e6b528c05f408ee5fe118687338ac443c11047",
     "verifiedLatestPushes": [
-      "15020aa125c4974c1c7a1f03044acc17b7e6c253",
-      "09f18f08debeee60aad24485a965b98820559883",
-      "a7e6b528c05f408ee5fe118687338ac443c11047"
+      "1a4654baae635eae6da979e9c6e85b3198168824",
+      "20d0648d782290eb0e4865b384d8b84f23d62bd4",
+      "18ca14a2a50667bfdb2e65a67b3454e0297f0f12",
+      "c4828709b90701664c68671fa5da350cb5279ea4"
     ],
-    "checkpointReason": "编辑中的路由方案在别处被改动或删除后，原草稿反复保存也无法恢复，影响用户保留配置，单独发版。已复现并验证冲突另存、容量上限、重复点击与写入失败重试；路由、存储与设置边界 7 套 108 项通过，另验成员编辑及凭据计数。同步核对主线调度 SQLite 179 项、原生生命周期证据 70 项、启动脚本及调度测量契约，类型、布局和架构门禁通过。真机、真实浏览器和原生重启还没验证。"
+    "checkpointReason": "导入文件选择或预览返回较晚，用户离开后仍可能被旧确认打断。失焦仅撤销本次页面的确认和焦点回退，保留已批准写入及占用状态。已复现并验证迟到预览、记忆回执和 Web 焦点；系统设置及引用来源 3 套 261 项、恢复预览及操作和载荷 3 套 183 项通过。同步核对调度存储 113 项和原生启动检查脚本，类型、布局与架构门禁通过。真机、真实文件选择器和浏览器焦点还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

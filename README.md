@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.424.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.425.md)
 
 ### What’s new in the source
 
+- When you check an answer’s sources, passage numbers or list positions help you tell citations with the same title apart.
+- Claiming or recovering a batch of scheduled tasks now looks up the scheduling sequence just once per batch.
+- After you leave the import page, late backup previews and memory import results no longer reopen prompts or redirect you. On the web, focus stays off the previous button.
 - If a routing plan changes or is deleted elsewhere while you edit it, save your draft as a new plan. Member order and routing strategy are preserved without overwriting other changes.
 - When an older app encounters a newer scheduled task database, it stops scheduling and leaves plans and pending runs untouched.
-- Before saving a workflow from a chat message, you can review its tools, retrieval requirements and acceptance criteria one by one.
-- Scheduled tasks in the same time zone can share a calendar formatter while still accounting for daylight saving time on each run date.
-- Return to History during the same app session to finish editing an unsaved title, even after a failed save. Delayed input from the closed page no longer overwrites new edits.
 
 ## Documentation
 
