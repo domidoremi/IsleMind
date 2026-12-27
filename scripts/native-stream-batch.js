@@ -78,6 +78,8 @@ function checkStreamObservation(receipt, { sampleId, startupReference, activityS
     && presented.activityElapsedMs <= presented.processElapsedMs && observation.scenario === streamProfile.scenario
     && observation.pidBefore === pid && observation.start?.clock === presented.clock
     && Number.isSafeInteger(observation.start.atMs) && observation.start.atMs >= previousEnd
+    // The fixture plays 25 timed batches before the final native presentation.
+    && observation.start.atMs < presented.uptimeMs
     && observation.end?.atMs === presented.uptimeMs && observation.memorySampler === streamProfile.memorySampler
     && observation.memorySampleIntervalMs === streamProfile.memorySampleIntervalMs, 'Wrong or overlapping native stream observation')
   const presentedActivityStart = presented.uptimeMs - presented.activityElapsedMs

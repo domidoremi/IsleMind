@@ -385,6 +385,16 @@ describe('isolated once schedule across lifecycle reads', () => {
     assertQualificationBackgroundSchedule(startup, armed, hidden, value)
     assertQualificationScheduleStarts(value, [armed.plan])
     expect(value.missingAgentStarts[0].at).toBe(active.at)
+    // The same process can have already served the foreground control plan.
+    const control = { ...value.missingAgentStarts[0], agentId: created.plan.agentId, at: created.observedAt,
+      runId: receipt.latest.claim.runId }
+    const combined = { ...value, schedule: receipt, missingAgentStarts: [control, ...value.missingAgentStarts] }
+    assertQualificationScheduleStarts(combined, [created.plan, armed.plan])
+    assertQualificationBackgroundSchedule(startup, armed, hidden, combined)
+    const early = copy(combined)
+    early.missingAgentStarts[1].at = active.at - 1
+    expect(early.missingAgentStarts[1].at).toBeGreaterThanOrEqual(window.dueAt)
+    expect(() => assertQualificationBackgroundSchedule(startup, armed, hidden, early)).toThrow(/before.*foreground/i)
     for (const change of [v => { v.scheduleReturn.row.claimCount++ }, v => { v.scheduleReturn.row.nextDueAt = null },
       v => { delete v.scheduleReturn.startAttempts }, v => { v.scheduleReturn.startAttempts = 1 },
       v => { v.scheduleReturn.row.revision++ }, v => { v.scheduleReturn.event.processStartUptimeMs++ },
@@ -486,6 +496,9 @@ describe('isolated once schedule across lifecycle reads', () => {
       await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/unclaimed/)
       if (!previousResult) {
         expect(attempts[0].at).toBe(restartScheduleBoundary.observedAt)
+        const early = copy(value)
+        early.restartScheduleBoundary.observedAt++
+        expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed, early)).toThrow(/before.*mount/i)
         expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed,
           { ...value, missingAgentStarts: [] })).toThrow(/start attempts/)
         for (const change of [v => { delete v.restartScheduleBoundary }, v => { v.restartScheduleBoundary.row.claimCount++ },

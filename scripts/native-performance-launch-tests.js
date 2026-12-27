@@ -258,6 +258,14 @@ test('the exclusive Usage upper bound must include the newest seeded request on 
   assert.doesNotThrow(() => validatePerformanceLaunch(raw))
 })
 
+test('replay rejects a zero-duration stream even when the PSS reading is inside the interval', async () => {
+  const raw = await host().collect()
+  const { start, end, memorySamples } = raw.stream.androidObservation
+  start.atMs = end.atMs
+  memorySamples[0].atMs = end.atMs
+  assert.throws(() => validatePerformanceLaunch(raw), /stream observation/i)
+})
+
 test('replay rejects mismatched launches, UI, fixture provenance, sampling, and changed installed state', async () => {
   const h = host()
   await h.collect()

@@ -377,6 +377,15 @@ async function waitForBackgroundSchedule(startup, armed, previous, hidden, devic
   return window
 }
 
+// Both timestamps come from Date.now() in the same launch. A clock rollback
+// makes the timing evidence inconclusive; equal millisecond readings are valid.
+function assertScheduleStartBoundary(value, plan, boundaryAt, boundary) {
+  const attempts = value.missingAgentStarts
+  const attempt = Array.isArray(attempts) && attempts.find(start => start?.agentId === plan.agentId)
+  assert(Number.isSafeInteger(attempt?.at) && attempt.at >= boundaryAt,
+    `Agent preparation missing or timestamped before the ${boundary}`)
+}
+
 function assertQualificationBackgroundSchedule(startup, armed, hidden, value) {
   const dueAt = assertSchedulePlan(startup.runId, armed, 'background')
   assertQualificationLifecycleRead(startup, value)
@@ -386,6 +395,7 @@ function assertQualificationBackgroundSchedule(startup, armed, hidden, value) {
   assert.deepEqual(value.scheduleReturn, { event, startAttempts: 0, row: {
     id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
   } }, 'Expected an overdue plan with no claim or start attempt at the foreground boundary')
+  assertScheduleStartBoundary(value, armed.plan, event.at, 'foreground return')
   assertScheduleResult(armed.plan, value.backgroundSchedule)
 }
 
@@ -527,6 +537,7 @@ function assertQualificationRestartSchedule(runId, armed, value, previousResult)
     assert.deepEqual(value.restartScheduleBoundary, { launch, observedAt, startAttempts: 0, row: {
       id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
     } }, 'Expected an overdue plan with no claim or start attempt in this process before root mount')
+    assertScheduleStartBoundary(value, armed.plan, observedAt, 'pre-mount observation')
   }
   assertScheduleResult(armed.plan, value.restartSchedule)
 }
