@@ -3654,6 +3654,44 @@ it('keeps the draft and recovery choices when reload cannot clear the recovery r
   await view.unmount()
 })
 
+it.each(['first save', 'save copy'] as const)('keeps only the unsent revision instruction while adopting a %s ID', async kind => {
+  if (kind === 'first save') delete mockRoute.id
+  const f = fixture()
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await fireEvent.changeText(view.getByTestId('document-title'), 'Edited report')
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Edited body')
+  await openRevision(view)
+  expect(view.getByTestId('document-revision-destination')).toBeTruthy()
+  if (kind === 'save copy') {
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    f.save.mockRejectedValueOnce(new DocumentConflictError())
+    await fireEvent.press(view.getByTestId('document-save-action'))
+  }
+  const oldChange = view.getByTestId('document-revision-instruction').props.onChangeText
+  f.create.mockImplementationOnce(async draft => ({ ...f.durable(), ...draft, origin: draft.origin, id: 'promoted', revision: 'copy-r1' }))
+  await fireEvent.press(kind === 'first save' ? view.getByTestId('document-save-action') : view.getByRole('button', { name: 'documents.saveCopy' }))
+  expect(mockSetEditorParams).toHaveBeenCalledWith({ id: 'promoted' })
+  mockRoute.id = 'promoted'
+  await view.rerender(element())
+  await act(() => oldChange('Late input for the old ID'))
+  expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', revisionInstruction)
+  expect(view.queryByTestId('document-revision-destination')).toBeNull()
+  expect(view.getByRole('button', { name: 'documents.revision.generate' })).toBeDisabled()
+  expect(f.port.propose).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByRole('button', { name: 'Provider · model' }))
+  await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+  expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({
+    draft: expect.objectContaining({ title: 'Edited report', body: 'Edited body' }), instruction: revisionInstruction, sources: [],
+  }), expect.any(AbortSignal))
+
+  mockRoute.id = 'saved'
+  await view.rerender(element())
+  await fireEvent.press(view.getByRole('button', { name: 'documents.revision.open' }))
+  expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', '')
+})
+
 it('keeps the recovery controls present until saving a copy completes', async () => {
   const f = fixture()
   const pendingCopy = deferred<SavedDocument>()

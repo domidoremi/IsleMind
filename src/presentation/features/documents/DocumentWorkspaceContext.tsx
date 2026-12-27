@@ -1,4 +1,4 @@
-import { useRef, type Dispatch } from 'react'
+import { useRef, useState, type Dispatch } from 'react'
 import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -31,6 +31,8 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
   const toolRefs = useRef<Record<string, View | null>>({})
+  // This workspace survives adoption of its saved ID, but unmounts on a different document.
+  const [revisionInstruction, setRevisionInstruction] = useState('')
   const originOpen = view.panel === 'sources' && view.sourceTab === 'origin'
   const reviewOpen = view.panel === 'sources' && view.sourceTab === 'review'
   const selectSource = (tab: 'origin' | 'review') => dispatch(
@@ -73,6 +75,7 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
       {view.panel === 'sources' ? <DocumentSourceContext key={view.sourceTab} draft={draft} tab={view.sourceTab}
         busy={busy} onRemoveReview={onRemoveReview} /> : null}
       <DocumentRevisionPanel key={routeKey} draft={draft} saved={saved} port={revision} disabled={busy}
+        instruction={revisionInstruction} onInstructionChange={setRevisionInstruction}
         open={view.panel === 'revision'} embedded onAccept={onAccept}
         onInputFocus={onInputFocus} onInputBlur={onInputBlur} onInputLayout={onInputLayout} />
       <View style={view.panel === 'details' ? { gap: 16 } : styles.hidden}

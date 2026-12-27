@@ -17,14 +17,16 @@ export interface DocumentRevisionBase { draft: DocumentDraft; saved: SavedDocume
 interface RevisionInputs {
   targets: readonly DocumentRevisionTarget[]
   selectedTarget?: DocumentRevisionTarget
-  instruction: string
   sources: ReadonlyMap<string, DocumentRevisionSource>
   selected: readonly string[]
 }
 
-export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, open: controlledOpen, embedded = false, onInputFocus, onInputBlur, onInputLayout }: DocumentRevisionBase & {
+export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, instruction, onInstructionChange,
+  open: controlledOpen, embedded = false, onInputFocus, onInputBlur, onInputLayout }: DocumentRevisionBase & {
   port: DocumentRevisionPort
   disabled: boolean
+  instruction: string
+  onInstructionChange: (instruction: string) => void
   onAccept(base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]): Promise<boolean>
   open?: boolean
   embedded?: boolean
@@ -37,7 +39,9 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const navigation = useNavigation()
   const [localOpen, setOpen] = useState(false)
   const open = controlledOpen ?? localOpen
-  const [inputs, setInputs] = useState<RevisionInputs>(() => ({ targets: [], instruction: '', sources: new Map(), selected: [] }))
+  const [inputs, setInputs] = useState<RevisionInputs>(() => ({ targets: [], sources: new Map(), selected: [] }))
+  const instructionRef = useRef(instruction)
+  useLayoutEffect(() => { instructionRef.current = instruction }, [instruction])
   const inputsRef = useRef(inputs)
   const updateInputs = useCallback((update: (current: RevisionInputs) => RevisionInputs) => {
     const next = update(inputsRef.current)
@@ -45,7 +49,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     inputsRef.current = next
     setInputs(next)
   }, [])
-  const { targets, selectedTarget, instruction, sources, selected } = inputs
+  const { targets, selectedTarget, sources, selected } = inputs
   const [reading, setReading] = useState<string>()
   const [running, setRunning] = useState(false)
   useAppUpdateBlocker(open || running || reading !== undefined, 'document-revision')
@@ -160,11 +164,12 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
 
   async function propose() {
     const current = inputsRef.current
+    const instruction = instructionRef.current
     const selectedTarget = current.selectedTarget
     const target = selectedTarget && current.targets.find((item) => sameDocumentRevisionTarget(item, selectedTarget))
     if (activeRequestVisit.current !== requestVisit || !navigation.isFocused() || latest.current.disabled
       || latest.current.draft !== draft || latest.current.saved !== saved
-      || operation.current || sourceRead.current || !target || !current.instruction.trim()) return
+      || operation.current || sourceRead.current || !target || !instruction.trim()) return
     const controller = new AbortController()
     operation.current = controller
     const base = { draft, saved }
@@ -174,7 +179,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     })
     setRunning(true); setError(undefined); setProposal(undefined)
     try {
-      const body = await port.propose({ draft, instruction: current.instruction, sources: chosen, target }, controller.signal)
+      const body = await port.propose({ draft, instruction, sources: chosen, target }, controller.signal)
       if (!controller.signal.aborted && operation.current === controller && latest.current.draft === draft && latest.current.saved === saved && latest.current.port === port) {
         setProposal({ generation: ++proposalSequence.current, base, body, target, sources: chosen })
       }
@@ -222,7 +227,12 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
       <IsleInput label={t('documents.revision.instruction')} accessibilityLabel={t('documents.revision.instruction')} testID="document-revision-instruction"
         value={instruction} multiline maxLength={DOCUMENT_REVISION_INSTRUCTION_LIMIT} editable={!disabled && !running}
         onFocus={onInputFocus} onBlur={onInputBlur} onLayout={onInputLayout}
-        onChangeText={(value) => { invalidate(); updateInputs((current) => ({ ...current, instruction: value })) }} />
+        onChangeText={(value) => {
+          if (activeRequestVisit.current !== requestVisit) return
+          invalidate()
+          instructionRef.current = value
+          onInstructionChange(value)
+        }} />
       <Text selectable style={{ color: colors.textSecondary }}>{t('documents.revision.sourceNotice')}</Text>
       {citations.map((citation) => {
         const source = sources.get(citation.id)
