@@ -146,6 +146,7 @@ export interface KnowledgeAgenticJobStatus {
 }
 
 export interface KnowledgeAgenticIndex {
+  prepareDocumentDeletion(options?: KnowledgeRepositoryOperationOptions): Promise<void>
   synchronize(
     chunks: readonly KnowledgeChunkRecord[],
     options?: KnowledgeRepositoryOperationOptions,
@@ -474,7 +475,18 @@ export function createSqliteKnowledgeAgenticIndex(
     throwIfAborted(options.signal)
   }
 
-  return { synchronize, search, listJobs, deleteDocument, clear }
+  async function prepareDocumentDeletion({ signal }: KnowledgeRepositoryOperationOptions = {}): Promise<void> {
+    const value = await database(signal)
+    const row = await value.getFirst<{ count: number }>(
+      `SELECT count(*) AS count FROM sqlite_master WHERE type = 'trigger' AND (
+        (name = 'knowledge_agentic_chunk_delete' AND tbl_name = 'knowledge_chunks') OR
+        (name = 'knowledge_agentic_document_delete' AND tbl_name = 'knowledge_documents'))`,
+    )
+    throwIfAborted(signal)
+    if (row?.count !== 2) throw new KnowledgeAgenticIndexDataError('Missing agentic index deletion triggers.')
+  }
+
+  return { prepareDocumentDeletion, synchronize, search, listJobs, deleteDocument, clear }
 }
 
 async function replaceAgenticSourceTriggers(transaction: SqliteExecutor): Promise<void> {

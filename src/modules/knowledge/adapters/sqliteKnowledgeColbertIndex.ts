@@ -76,6 +76,7 @@ export interface KnowledgeColbertSynchronizationResult {
 }
 
 export interface KnowledgeColbertIndex {
+  prepareDocumentDeletion(options?: KnowledgeRepositoryOperationOptions): Promise<void>
   synchronize(
     chunks: readonly KnowledgeChunkRecord[],
     options?: KnowledgeRepositoryOperationOptions,
@@ -383,7 +384,18 @@ export function createSqliteKnowledgeColbertIndex(
     throwIfAborted(options.signal)
   }
 
-  return { synchronize, search, deleteDocument, clear }
+  async function prepareDocumentDeletion({ signal }: KnowledgeRepositoryOperationOptions = {}): Promise<void> {
+    const value = await database(signal)
+    const row = await value.getFirst<{ count: number }>(
+      `SELECT count(*) AS count FROM sqlite_master WHERE type = 'trigger' AND (
+        (name = 'knowledge_colbert_chunk_delete' AND tbl_name = 'knowledge_chunks') OR
+        (name = 'knowledge_colbert_document_delete' AND tbl_name = 'knowledge_documents'))`,
+    )
+    throwIfAborted(signal)
+    if (row?.count !== 2) throw new KnowledgeColbertIndexDataError('Missing colbert index deletion triggers.')
+  }
+
+  return { prepareDocumentDeletion, synchronize, search, deleteDocument, clear }
 }
 
 async function readIndexRevision(database: SqliteExecutor, signal?: AbortSignal): Promise<string> {

@@ -15,7 +15,6 @@ import {
   KnowledgeRepositoryConflictError,
   KnowledgeSnapshotConflictError,
   type KnowledgeChunkRecord,
-  type KnowledgeDocumentMutationOptions,
   type KnowledgeDocumentRecord,
   type KnowledgeQueryEmbeddingUseCase,
   type KnowledgeQueryEmbeddingUseCaseDependencies,
@@ -37,9 +36,12 @@ jest.mock('@/modules/knowledge', () => {
     listDocuments: jest.fn(), listChunks: jest.fn(), loadSnapshot: jest.fn(), updateDocumentStatus: jest.fn(),
     deleteDocument: jest.fn(), clearDocuments: jest.fn(), replaceSnapshot: jest.fn(),
   }
-  const hybrid = { deleteDocumentEmbeddings: jest.fn(), clearEmbeddings: jest.fn(), clearCache: jest.fn(), synchronizeEmbeddings: jest.fn(), upgradeProviderEmbeddings: jest.fn() }
-  const colbert = { deleteDocument: jest.fn(), clear: jest.fn(), synchronize: jest.fn() }
-  const agentic = { deleteDocument: jest.fn(), clear: jest.fn(), synchronize: jest.fn() }
+  const hybrid = {
+    prepareDocumentDeletion: jest.fn(), deleteDocumentEmbeddings: jest.fn(), clearEmbeddings: jest.fn(),
+    clearCache: jest.fn(), synchronizeEmbeddings: jest.fn(), upgradeProviderEmbeddings: jest.fn(),
+  }
+  const colbert = { prepareDocumentDeletion: jest.fn(), deleteDocument: jest.fn(), clear: jest.fn(), synchronize: jest.fn() }
+  const agentic = { prepareDocumentDeletion: jest.fn(), deleteDocument: jest.fn(), clear: jest.fn(), synchronize: jest.fn() }
   return {
     ...jest.requireActual('@/modules/knowledge'),
     createKnowledgeQueryEmbeddingUseCase: jest.fn(jest.requireActual('@/modules/knowledge').createKnowledgeQueryEmbeddingUseCase),
@@ -73,6 +75,7 @@ beforeEach(() => {
   repository.loadSnapshot.mockResolvedValue({ memories: [], documents: [reviewed], chunks: durableChunks })
   for (const method of [
     repository.deleteDocument, repository.clearDocuments, repository.updateDocumentStatus, repository.replaceSnapshot,
+    hybrid.prepareDocumentDeletion, colbert.prepareDocumentDeletion, agentic.prepareDocumentDeletion,
     hybrid.deleteDocumentEmbeddings, hybrid.clearEmbeddings, hybrid.clearCache, hybrid.synchronizeEmbeddings, hybrid.upgradeProviderEmbeddings,
     colbert.deleteDocument, colbert.clear, colbert.synchronize,
     agentic.deleteDocument, agentic.clear, agentic.synchronize,
@@ -543,6 +546,15 @@ it.each(['hybrid', 'colbert', 'agentic'] as const)(
   },
 )
 
+function expectNoSeparateIndexWrites() {
+  for (const method of [
+    hybrid.deleteDocumentEmbeddings, colbert.deleteDocument, agentic.deleteDocument,
+    hybrid.clearEmbeddings, colbert.clear, agentic.clear,
+    hybrid.synchronizeEmbeddings, colbert.synchronize, agentic.synchronize, hybrid.upgradeProviderEmbeddings,
+  ]) expect(method).not.toHaveBeenCalled()
+  expect(repository.listChunks).not.toHaveBeenCalled()
+}
+
 it('detaches the reviewed document before awaiting the canonical preflight read', async () => {
   const expected = { ...reviewed }
   let finish!: () => void
@@ -554,10 +566,11 @@ it('detaches the reviewed document before awaiting the canonical preflight read'
   finish()
   await expect(pending).rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
   expect(repository.deleteDocument).not.toHaveBeenCalled()
-  expect(hybrid.deleteDocumentEmbeddings).not.toHaveBeenCalled()
+  expect(hybrid.prepareDocumentDeletion).not.toHaveBeenCalled()
+  expectNoSeparateIndexWrites()
 })
 
-it('detaches a displayed document clear collection before awaiting preflight and index cleanup', async () => {
+it('detaches a displayed document clear collection before awaiting preflight and index preparation', async () => {
   const unseen = { ...reviewed, id: 'unseen', title: 'Unseen document' }
   let finish!: () => void
   repository.listDocuments.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([reviewed, unseen]) }))
@@ -566,28 +579,27 @@ it('detaches a displayed document clear collection before awaiting preflight and
   expectedDocuments.push(unseen)
   finish()
   await pending
-  expect(hybrid.deleteDocumentEmbeddings).toHaveBeenCalledTimes(1)
-  expect(hybrid.deleteDocumentEmbeddings.mock.calls[0][0]).toBe(reviewed.id)
+  expect(hybrid.prepareDocumentDeletion).toHaveBeenCalledTimes(1)
+  expectNoSeparateIndexWrites()
   expect(repository.clearDocuments).toHaveBeenCalledWith(expect.objectContaining({ expectedDocuments: [reviewed] }))
 })
 
-it('retains the original document cancellation signal after a caller replaces its options during index cleanup', async () => {
+it('retains the original cancellation signal when the caller replaces options during index preparation', async () => {
   const controller = new AbortController()
   const operation = { expectedDocument: { ...reviewed }, signal: controller.signal }
   let finish!: () => void
-  hybrid.deleteDocumentEmbeddings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  repository.deleteDocument.mockImplementation(async (_id: string, options: KnowledgeDocumentMutationOptions) => {
-    if (options.signal?.aborted) throw new Error('cancelled before canonical deletion')
-  })
+  hybrid.prepareDocumentDeletion.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
   const pending = deleteKnowledgeDocumentRecords(reviewed.id, operation)
   await Promise.resolve()
   await Promise.resolve()
-  expect(hybrid.deleteDocumentEmbeddings).toHaveBeenCalledTimes(1)
+  expect(hybrid.prepareDocumentDeletion).toHaveBeenCalledWith({ signal: controller.signal })
   controller.abort()
   operation.signal = new AbortController().signal
   finish()
-  await expect(pending).rejects.toThrow(/cancel/)
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(colbert.prepareDocumentDeletion).not.toHaveBeenCalled()
   expect(repository.deleteDocument).not.toHaveBeenCalled()
+  expectNoSeparateIndexWrites()
 })
 
 it.each(['delete', 'clear'])('rejects stale %s before any derived-index mutation', async action => {
@@ -596,28 +608,24 @@ it.each(['delete', 'clear'])('rejects stale %s before any derived-index mutation
     ? deleteKnowledgeDocumentRecords(reviewed.id, { expectedDocument: reviewed })
     : clearKnowledgeRecords({ expectedDocuments: [reviewed] })
   await expect(operation).rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
-  expect(hybrid.deleteDocumentEmbeddings).not.toHaveBeenCalled()
-  expect(colbert.deleteDocument).not.toHaveBeenCalled()
-  expect(agentic.deleteDocument).not.toHaveBeenCalled()
+  expect(hybrid.prepareDocumentDeletion).not.toHaveBeenCalled()
+  expectNoSeparateIndexWrites()
   expect(repository.deleteDocument).not.toHaveBeenCalled()
   expect(repository.clearDocuments).not.toHaveBeenCalled()
 })
 
-it('uses scoped cleanup for a confirmed clear and never clears unseen derived indexes', async () => {
+it('prepares each index once and delegates only the confirmed documents to a single clear', async () => {
   const unseen = { ...reviewed, id: 'unseen' }
-  repository.listDocuments.mockResolvedValue([reviewed, unseen])
-  await clearKnowledgeRecords({ expectedDocuments: [reviewed] })
-  expect(repository.clearDocuments).toHaveBeenCalledWith({ expectedDocuments: [reviewed] })
-  for (const method of [hybrid.deleteDocumentEmbeddings, colbert.deleteDocument, agentic.deleteDocument]) {
-    expect(method).toHaveBeenCalledTimes(1)
-    expect(method).toHaveBeenCalledWith(reviewed.id, { expectedDocuments: [reviewed] })
-  }
-  expect(hybrid.clearEmbeddings).not.toHaveBeenCalled()
-  expect(colbert.clear).not.toHaveBeenCalled()
-  expect(agentic.clear).not.toHaveBeenCalled()
+  const other = { ...reviewed, id: 'other' }
+  repository.listDocuments.mockResolvedValue([reviewed, unseen, other])
+  await clearKnowledgeRecords({ expectedDocuments: [reviewed, other] })
+  expect(repository.clearDocuments).toHaveBeenCalledTimes(1)
+  expect(repository.clearDocuments).toHaveBeenCalledWith({ expectedDocuments: [reviewed, other] })
+  for (const index of [hybrid, colbert, agentic]) expect(index.prepareDocumentDeletion).toHaveBeenCalledTimes(1)
+  expectNoSeparateIndexWrites()
 })
 
-it.each(['delete', 'clear'])('rebuilds current retained indexes after a late canonical %s conflict without contacting a provider', async action => {
+it.each(['delete', 'clear'])('preserves a late %s conflict without rewriting retained indexes', async action => {
   const failure = new KnowledgeRepositoryConflictError()
   const method = action === 'delete' ? repository.deleteDocument : repository.clearDocuments
   method.mockRejectedValueOnce(failure)
@@ -625,88 +633,75 @@ it.each(['delete', 'clear'])('rebuilds current retained indexes after a late can
     ? deleteKnowledgeDocumentRecords(reviewed.id, { expectedDocument: reviewed })
     : clearKnowledgeRecords({ expectedDocuments: [reviewed] })
   await expect(operation).rejects.toBe(failure)
-  expect(repository.listChunks).toHaveBeenCalledWith(reviewed.id, { signal: expect.any(AbortSignal) })
-  expect(hybrid.synchronizeEmbeddings).toHaveBeenCalledWith(durableChunks, { signal: expect.any(AbortSignal) })
-  expect(colbert.synchronize).toHaveBeenCalledWith(durableChunks, { signal: expect.any(AbortSignal) })
-  expect(agentic.synchronize).toHaveBeenCalledWith(durableChunks, { signal: expect.any(AbortSignal) })
-  expect(hybrid.synchronizeEmbeddings.mock.calls[0][1].provider).toBeUndefined()
+  expect(method).toHaveBeenCalledTimes(1)
+  expectNoSeparateIndexWrites()
 })
 
-it('repairs a cancelled partial index deletion with a fresh signal and retains the canonical source', async () => {
+it('stops a cancelled preparation before deleting the document or touching later indexes', async () => {
   const controller = new AbortController()
-  const failure = new Error('index deletion cancelled')
-  colbert.deleteDocument.mockImplementationOnce(async () => {
+  const failure = new Error('index preparation cancelled')
+  colbert.prepareDocumentDeletion.mockImplementationOnce(async () => {
     controller.abort()
     throw failure
   })
   await expect(deleteKnowledgeDocumentRecords(reviewed.id, {
     expectedDocument: reviewed, signal: controller.signal,
   })).rejects.toBe(failure)
+  expect(agentic.prepareDocumentDeletion).not.toHaveBeenCalled()
   expect(repository.deleteDocument).not.toHaveBeenCalled()
-  const recoverySignal = repository.listChunks.mock.calls[0][1].signal as AbortSignal
-  expect(recoverySignal).not.toBe(controller.signal)
-  expect(recoverySignal.aborted).toBe(false)
-  expect(hybrid.synchronizeEmbeddings).toHaveBeenCalledWith(durableChunks, { signal: recoverySignal })
+  expectNoSeparateIndexWrites()
 })
 
-it('retains both failures when deletion and derived-index repair fail', async () => {
-  const original = new KnowledgeRepositoryConflictError()
-  const recovery = new Error('repair storage failed')
-  repository.deleteDocument.mockRejectedValueOnce(original)
-  hybrid.synchronizeEmbeddings.mockRejectedValueOnce(recovery)
-  let caught: unknown
-  try { await deleteKnowledgeDocumentRecords(reviewed.id, { expectedDocument: reviewed }) }
-  catch (error) { caught = error }
-  expect(caught).toBeInstanceOf(AggregateError)
-  expect((caught as AggregateError).errors).toEqual([original, recovery])
+it('propagates a failed transaction without attempting index repair or retrying the write', async () => {
+  const failure = new Error('storage failed')
+  repository.deleteDocument.mockRejectedValueOnce(failure)
+  await expect(deleteKnowledgeDocumentRecords(reviewed.id, { expectedDocument: reviewed })).rejects.toBe(failure)
+  expect(repository.deleteDocument).toHaveBeenCalledTimes(1)
+  expectNoSeparateIndexWrites()
 })
 
-it('performs no index removal for an explicit empty confirmation', async () => {
+it('performs no index preparation or removal for an explicit empty confirmation', async () => {
   await clearKnowledgeRecords({ expectedDocuments: [] })
   expect(repository.clearDocuments).toHaveBeenCalledWith({ expectedDocuments: [] })
-  expect(hybrid.deleteDocumentEmbeddings).not.toHaveBeenCalled()
-  expect(hybrid.clearEmbeddings).not.toHaveBeenCalled()
+  expect(hybrid.prepareDocumentDeletion).not.toHaveBeenCalled()
+  expectNoSeparateIndexWrites()
 })
 
 it('rejects an already-cancelled full clear before any canonical or derived-index work', async () => {
   const controller = new AbortController()
   controller.abort()
-  repository.clearDocuments.mockImplementationOnce(async (options: { signal: AbortSignal }) => {
-    if (options.signal.aborted) {
-      const error = new Error('cancelled')
-      error.name = 'AbortError'
-      throw error
-    }
-  })
   await expect(clearKnowledgeRecords({ signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
-  expect(hybrid.clearEmbeddings).not.toHaveBeenCalled()
-  expect(colbert.clear).not.toHaveBeenCalled()
-  expect(agentic.clear).not.toHaveBeenCalled()
+  expect(hybrid.prepareDocumentDeletion).not.toHaveBeenCalled()
   expect(repository.clearDocuments).not.toHaveBeenCalled()
+  expectNoSeparateIndexWrites()
 })
 
-it('repairs a partially cancelled full index clear with current retained chunks before reporting failure', async () => {
-  const controller = new AbortController()
-  const failure = new Error('full index clear cancelled')
-  colbert.clear.mockImplementationOnce(async () => { controller.abort(); throw failure })
-  await expect(clearKnowledgeRecords({ signal: controller.signal })).rejects.toBe(failure)
+it('leaves a full clear retryable when an index cannot prepare its deletion triggers', async () => {
+  const failure = new Error('index migration failed')
+  colbert.prepareDocumentDeletion.mockRejectedValueOnce(failure)
+  await expect(clearKnowledgeRecords()).rejects.toBe(failure)
+  expect(agentic.prepareDocumentDeletion).not.toHaveBeenCalled()
   expect(repository.clearDocuments).not.toHaveBeenCalled()
-  expect(hybrid.clearEmbeddings).toHaveBeenCalledWith({ signal: controller.signal })
-  const recoverySignal = repository.listChunks.mock.calls[0][1].signal as AbortSignal
-  expect(recoverySignal.aborted).toBe(false)
-  expect(repository.listChunks).toHaveBeenCalledWith(undefined, { signal: recoverySignal })
-  expect(hybrid.synchronizeEmbeddings).toHaveBeenCalledWith(durableChunks, { signal: recoverySignal })
+  expectNoSeparateIndexWrites()
+  await clearKnowledgeRecords()
+  expect(colbert.prepareDocumentDeletion).toHaveBeenCalledTimes(2)
+  expect(agentic.prepareDocumentDeletion).toHaveBeenCalledTimes(1)
+  expect(repository.clearDocuments).toHaveBeenCalledTimes(1)
+  expectNoSeparateIndexWrites()
 })
 
-it('stops later derived-index clears when the first adapter returns successfully after cancellation', async () => {
+it.each(['first', 'last'])('stops a full clear when the %s adapter succeeds after cancellation', async stage => {
   const controller = new AbortController()
-  hybrid.clearEmbeddings.mockImplementationOnce(async () => { controller.abort() })
+  const index = stage === 'first' ? hybrid : agentic
+  index.prepareDocumentDeletion.mockImplementationOnce(async () => { controller.abort() })
   await expect(clearKnowledgeRecords({ signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
-  expect(colbert.clear).not.toHaveBeenCalled()
-  expect(agentic.clear).not.toHaveBeenCalled()
+  expect(index.prepareDocumentDeletion).toHaveBeenCalledWith({ signal: controller.signal })
+  if (stage === 'first') {
+    expect(colbert.prepareDocumentDeletion).not.toHaveBeenCalled()
+    expect(agentic.prepareDocumentDeletion).not.toHaveBeenCalled()
+  }
   expect(repository.clearDocuments).not.toHaveBeenCalled()
-  const recoverySignal = repository.listChunks.mock.calls[0][1].signal as AbortSignal
-  expect(recoverySignal.aborted).toBe(false)
+  expectNoSeparateIndexWrites()
 })
 
 it('exposes provider upgrade settlement to an import owner without blocking normal index acknowledgement', async () => {

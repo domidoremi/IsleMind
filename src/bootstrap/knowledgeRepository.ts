@@ -305,16 +305,8 @@ export async function deleteKnowledgeDocumentRecords(
     const current = (await knowledgeRepository.listDocuments(operation)).find(document => document.id === documentId)
     assertKnowledgeDocumentUnchanged(current, operation.expectedDocument)
   }
-  try {
-    // Recheck the guard in the canonical transaction and repair derived indexes
-    // if a late conflict wins after index cleanup.
-    await deleteKnowledgeDocumentIndexes(documentId, operation)
-    throwIfAborted(operation.signal)
-    await knowledgeRepository.deleteDocument(documentId, operation)
-  } catch (error) {
-    if (operation.expectedDocument !== undefined) await recoverKnowledgeDocumentIndexes([documentId], error)
-    throw error
-  }
+  await prepareKnowledgeDocumentDeletion(operation.signal)
+  await knowledgeRepository.deleteDocument(documentId, operation)
 }
 
 export async function clearKnowledgeIndexes(operation: KnowledgeRepositoryOperationOptions = {}): Promise<void> {
@@ -331,46 +323,26 @@ export async function clearKnowledgeIndexes(operation: KnowledgeRepositoryOperat
 export async function clearKnowledgeRecords(operation: KnowledgeDocumentClearOptions = {}): Promise<void> {
   operation = snapshotKnowledgeMutationOptions(operation)
   throwIfAborted(operation.signal)
-  if (operation.expectedDocuments === undefined) {
-    try {
-      await clearKnowledgeIndexes(operation)
-      throwIfAborted(operation.signal)
-      await knowledgeRepository.clearDocuments(operation)
-    } catch (error) {
-      await recoverKnowledgeDocumentIndexes(undefined, error)
-      throw error
+  if (operation.expectedDocuments?.length === 0) return knowledgeRepository.clearDocuments(operation)
+  if (operation.expectedDocuments !== undefined) {
+    const current = await knowledgeRepository.listDocuments(operation)
+    for (const expected of operation.expectedDocuments) {
+      assertKnowledgeDocumentUnchanged(current.find(document => document.id === expected.id), expected)
     }
-    return
   }
-  const current = await knowledgeRepository.listDocuments(operation)
-  for (const expected of operation.expectedDocuments) {
-    assertKnowledgeDocumentUnchanged(current.find(document => document.id === expected.id), expected)
-  }
-  const ids = operation.expectedDocuments.map(document => document.id)
-  try {
-    for (const id of ids) await deleteKnowledgeDocumentIndexes(id, operation)
-    throwIfAborted(operation.signal)
-    await knowledgeRepository.clearDocuments(operation)
-  } catch (error) {
-    await recoverKnowledgeDocumentIndexes(ids, error)
-    throw error
-  }
+  await prepareKnowledgeDocumentDeletion(operation.signal)
+  await knowledgeRepository.clearDocuments(operation)
 }
 
-async function recoverKnowledgeDocumentIndexes(documentIds: readonly string[] | undefined, originalError: unknown): Promise<void> {
-  try {
-    const signal = new AbortController().signal
-    if (documentIds === undefined) {
-      await synchronizeKnowledgeChunkIndexes(await knowledgeRepository.listChunks(undefined, { signal }), {}, signal)
-      return
-    }
-    for (const id of documentIds) {
-      const chunks = await knowledgeRepository.listChunks(id, { signal })
-      await synchronizeKnowledgeChunkIndexes(chunks, {}, signal)
-    }
-  } catch (recoveryError) {
-    throw new AggregateError([originalError, recoveryError], 'Knowledge deletion and derived-index recovery both failed.')
+// Install and verify the source triggers before writing. The repository rechecks
+// consent and deletes the sources, FTS and derived indexes in one transaction.
+// Removing indexes first would leave a ready but unsearchable document on exit.
+async function prepareKnowledgeDocumentDeletion(signal?: AbortSignal): Promise<void> {
+  for (const index of [knowledgeHybridIndex, knowledgeColbertIndex, knowledgeAgenticIndex]) {
+    throwIfAborted(signal)
+    await index.prepareDocumentDeletion({ signal })
   }
+  throwIfAborted(signal)
 }
 
 /** Replaces portable context records, rebuilding document indexes unless only memories are replaced. */

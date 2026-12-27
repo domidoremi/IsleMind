@@ -26,6 +26,7 @@ import {
   knowledgeColbertIndex,
   knowledgeHybridIndex,
   knowledgeRepository,
+  synchronizeKnowledgeChunkIndexes,
 } from './knowledgeRepository'
 import { loadRagDebugSnapshot, loadRagEmbeddingJobSummary } from './knowledgeRagEvaluation'
 import { loadCapabilityReferenceCatalog } from './settingsReferenceCatalog'
@@ -223,8 +224,10 @@ beforeEach(async () => {
   const tables: { name: string }[] = host.native.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
   ).all()
+  // The shared migration cache will not recreate singleton revision rows between tests.
+  const indexStates = ['knowledge_hybrid_cache_state', 'knowledge_colbert_index_state', 'knowledge_agentic_index_state']
   const roots = tables.filter(({ name }) =>
-    !name.startsWith('platform_') && !/_(?:data|idx|content|docsize|config)$/.test(name))
+    !name.startsWith('platform_') && !indexStates.includes(name) && !/_(?:data|idx|content|docsize|config)$/.test(name))
   for (const { name } of roots) await host.database.exec(`DELETE FROM "${name.replaceAll('"', '""')}"`)
   host.events.length = 0
   jest.clearAllMocks()
@@ -1562,30 +1565,39 @@ it('keeps actual cancelled-import readback debt after its adapter settles and re
   } finally { release.resolve(); await host.idle() }
 })
 
-it('repairs actual knowledge indexes when a late canonical deletion conflict wins after derived-index cleanup', async () => {
+it('preserves the new owner’s actual indexes on a late canonical knowledge deletion conflict', async () => {
   const saved = await seed()
   const screen = await managementScreen('knowledge')
   await ready(screen, saved.document.title)
   await deleteDialog(screen, saved.document.title)
-  let changed = false
-  host.hooks.afterSql = async (source, parameters) => {
-    if (!changed && source.includes("DELETE FROM indexing_jobs") && source.includes('raptor-lite') &&
-      parameters[0] === saved.document.id) {
-      changed = true
-      host.native.prepare('UPDATE knowledge_documents SET sourceUri = ? WHERE id = ?').run(
-        'Late canonical deletion owner', saved.document.id,
-      )
-    }
-  }
-  await confirmDelete(screen)
-  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
-  expect(changed).toBe(true)
-  expect(await freshRepository().listDocuments()).toEqual([{ ...saved.document, sourceUri: 'Late canonical deletion owner' }])
+  const changed = { ...saved.document, sourceUri: 'Late canonical deletion owner' }
+  const readRevision = () => host.native.prepare('SELECT revision FROM knowledge_hybrid_cache_state').get().revision
+  const remove = knowledgeRepository.deleteDocument
+  let replacementRevision: string | undefined
+  const deletion = jest.spyOn(knowledgeRepository, 'deleteDocument').mockImplementationOnce(async (...args) => {
+    // A competing import commits after the preflight, before the guarded delete transaction.
+    const writer = freshRepository()
+    const chunks = await writer.listChunks(changed.id)
+    await writer.saveDocument(changed, chunks)
+    await synchronizeKnowledgeChunkIndexes(chunks, { embeddingMode: 'local', localEmbeddingModelSource: 'none' })
+    replacementRevision = readRevision()
+    mockLocalEmbeddingResolution.mockClear()
+    return remove(...args)
+  })
+  try {
+    await confirmDelete(screen)
+    await waitFor(() => expect(deletion).toHaveBeenCalledTimes(1))
+    await expect(deletion.mock.results[0].value).rejects.toMatchObject({ name: 'KnowledgeRepositoryConflictError' })
+    await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
+  } finally { deletion.mockRestore() }
+  expect(replacementRevision).toBeDefined()
+  expect(readRevision()).toBe(replacementRevision)
+  expect(await freshRepository().listDocuments()).toEqual([changed])
   expect(await freshRepository().listChunks(saved.document.id)).toHaveLength(1)
   expect(indexedChunks(saved.document.id)).toHaveLength(1)
   expect(host.native.prepare('SELECT count(*) AS count FROM colbert_embeddings').get().count).toBeGreaterThan(0)
   expect(host.native.prepare('SELECT count(*) AS count FROM raptor_nodes WHERE documentId = ?').get(saved.document.id).count).toBeGreaterThan(0)
-  expect(mockLocalEmbeddingResolution).toHaveBeenCalled()
+  expect(mockLocalEmbeddingResolution).not.toHaveBeenCalled()
   expect(await persistedMemory(saved.pending.id)).toEqual(saved.pending)
 })
 

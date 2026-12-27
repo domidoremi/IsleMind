@@ -250,6 +250,7 @@ export interface SqliteKnowledgeHybridIndexDependencies<Provider> {
 }
 
 export interface KnowledgeHybridIndex<Provider> extends KnowledgeDocumentIndexPort {
+  prepareDocumentDeletion(options?: KnowledgeRepositoryOperationOptions): Promise<void>
   synchronizeEmbeddings(
     chunks: readonly KnowledgeChunkRecord[],
     options: KnowledgeEmbeddingOperationOptions<Provider>,
@@ -930,6 +931,16 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         await invalidateCache(transaction, options.signal)
       })
       throwIfAborted(options.signal)
+    },
+
+    async prepareDocumentDeletion({ signal } = {}) {
+      const value = await database(signal)
+      const row = await value.getFirst<{ count: number }>(
+        `SELECT count(*) AS count FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'knowledge_chunks'
+          AND name IN ('knowledge_hybrid_source_delete', 'knowledge_hybrid_cache_source_delete')`,
+      )
+      throwIfAborted(signal)
+      if (row?.count !== 2) throw new KnowledgeHybridIndexDataError('Missing hybrid index deletion triggers.')
     },
 
     async deleteDocumentEmbeddings(documentId, options = {}) {
