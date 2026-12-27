@@ -808,8 +808,8 @@ test('only the requested restart waits for its unclaimed SQLite snapshot before 
   assert.equal(ordinary.registeredRoot, vm.runInContext('Root', ordinary.context))
   for (const outcome of ['ok', 'failed', 'unmounted', 'interrupted']) {
     const f = fixture('active', 'app', false, 'original-launch')
-    let ready = false, effect, finish
-    f.imports.react.useState = () => [ready, value => { ready = value }]
+    let snapshotReady = false, effect, finish
+    f.imports.react.useState = () => [snapshotReady, value => { snapshotReady = value }]
     f.imports.react.useEffect = callback => { effect = callback }
     f.imports['react/jsx-runtime'].jsx = component => component
     const snapshot = { observedAt: Date.now(), row: { id: 'fixture', claimCount: 0 } }
@@ -821,7 +821,7 @@ test('only the requested restart waits for its unclaimed SQLite snapshot before 
     }
     assert.equal(f.registeredRoot(), null)
     const unmount = effect()
-    assert.equal(ready, false)
+    assert.equal(snapshotReady, false)
     if (outcome === 'unmounted') unmount()
     if (outcome === 'interrupted') f.transition('background')
     finish()
@@ -833,6 +833,11 @@ test('only the requested restart waits for its unclaimed SQLite snapshot before 
       continue
     }
     assert.equal(f.registeredRoot(), vm.runInContext('Root', f.context))
+    await assert.rejects(vm.runInContext("command('lifecycle-inspect', {})", f.context), /ready foreground app/)
+    f.context.__stage9BootstrapReady(ready.stage9Bootstrap)
+    f.context.__stage9AppReady(ready)
+    f.presentations[0].resolve(rendered)
+    await flush()
     const value = structuredClone(await vm.runInContext("command('lifecycle-inspect', {})", f.context))
     assert.deepEqual(value.restartScheduleBoundary, { launch: value.lifecycle[0], ...snapshot })
   }
@@ -873,10 +878,46 @@ test('lifecycle inspection belongs to the foreground process that presented star
     assert.throws(() => assertQualificationLifecycleRead(startup, { ...snapshot, lifecycle }), /AppState/)
   }
   f.transition('background')
-  const hidden = await read()
+  const hidden = { ...snapshot, lifecycle: f.writes.findLast(item => item.uri.endsWith('/stage9-lifecycle.json')).value }
   assert.throws(() => assertQualificationLifecycleRead(startup, hidden), /foreground/)
+  await assert.rejects(read(), /ready foreground app/)
   f.transition('active')
   assertQualificationLifecycleRead(startup, await read())
+})
+
+test('lifecycle inspection cannot inherit startup success from a previous root in the same process', async () => {
+  const f = await warmFixture()
+  f.dispose()
+  const boot = bootstrapReady(f, undefined, 1)
+  f.context.__stage9AppReady({ ...ready, stage9Bootstrap: boot.stage9Bootstrap })
+  let reads = 0
+  f.imports['./native-lifecycle-evidence'].nativeLifecycleEvidence = async () => { reads++; return {} }
+  await assert.rejects(vm.runInContext("command('lifecycle-inspect', {})", f.context), /ready foreground app/)
+  assert.equal(reads, 0)
+})
+
+test('recommitting the same bootstrap during a lifecycle read invalidates only the pending snapshot', async () => {
+  const f = await warmFixture()
+  const inspect = () => vm.runInContext("command('lifecycle-inspect', {})", f.context)
+  const pending = inspect()
+  f.dispose()
+  f.context.__stage9AppReady(ready)
+  await assert.rejects(pending, /Lifecycle inspection was interrupted/)
+  assert.deepEqual((await inspect()).runs, [])
+})
+
+test('lifecycle inspection must stay in the foreground until the return boundary resolves', async () => {
+  const f = await warmFixture()
+  let finish
+  f.imports['./native-lifecycle-evidence'].armBackgroundSchedule = async () => ({ armed: {},
+    readBoundary: () => new Promise(resolve => { finish = resolve }) })
+  await vm.runInContext("command('lifecycle-schedule-before-background', {})", f.context)
+  f.transition('background'); f.transition('active')
+  const pending = vm.runInContext("command('lifecycle-inspect', {})", f.context)
+  await flush()
+  f.transition('background'); f.transition('active')
+  finish({ claimCount: 0 })
+  await assert.rejects(pending, /Lifecycle inspection was interrupted/)
 })
 
 test('bootstrap completion cannot present or write startup while the root still waits for fonts', () => {

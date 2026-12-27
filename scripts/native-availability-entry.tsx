@@ -939,8 +939,14 @@ async function command(name: string, input: Input) {
       readScheduleOnReturn = probe.readBoundary
       return probe.armed
     }
+    if (name !== 'lifecycle-inspect') return evidence.nativeLifecycleEvidence(name, input)
+    // A replacement root can share the original PID and launch clock.
+    const startup = requireForegroundStartup('Lifecycle'), root = startupRoot, generation = foregroundGeneration
     const result = await evidence.nativeLifecycleEvidence(name, input)
-    return name === 'lifecycle-inspect' ? { ...result, lifecycle, scheduleReturn: await scheduleReturn, restartScheduleBoundary } : result
+    const boundary = await scheduleReturn
+    assert(root === startupRoot && generation === foregroundGeneration && startup === requireForegroundStartup('Lifecycle'),
+      'Lifecycle inspection was interrupted')
+    return { ...result, lifecycle, scheduleReturn: boundary, restartScheduleBoundary }
   }
   if (name === 'cold-admission-profile') return require('./native-embedding-evidence').collectNativeColdAdmissionProfile(input)
   switch (name) {
