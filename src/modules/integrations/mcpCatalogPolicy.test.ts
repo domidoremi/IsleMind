@@ -69,6 +69,34 @@ it('serializes read-modify-write mutations so concurrent additions preserve unre
   expect(f.saved().map(item => item.id).sort()).toEqual(['first', 'remote', 'second'])
 })
 
+it('allocates a fresh preset ID after queued edits without replacing customized connections or copying approvals', async () => {
+  const preset = server('mcp-preset-example')
+  const custom = { ...server('custom'), id: preset.id, approvedToolNames: ['custom-tool'] }
+  const another = { ...server('another'), id: preset.id + '-2' }
+  const f = fixture([custom])
+  const saving = f.catalog.upsertServer(another, { expectedServer: null })
+  const installing = f.catalog.upsertServer(preset, { expectedServer: null, installPreset: true })
+  const [, installed] = await Promise.all([saving, installing])
+  expect(installed).toEqual({ ...preset, id: preset.id + '-3' })
+  expect(f.saved()).toEqual([installed, another, custom])
+  expect(f.discover).not.toHaveBeenCalled()
+})
+
+it('rejects a preset whose endpoint was just saved under another ID but keeps manual shared endpoints available', async () => {
+  const f = fixture()
+  const custom = { ...server('custom'), approvedToolNames: ['custom-tool'] }
+  const preset = { ...server('mcp-preset-example'), url: custom.url }
+  const saving = f.catalog.upsertServer(custom, { expectedServer: null })
+  const installing = f.catalog.upsertServer(preset, { expectedServer: null, installPreset: true })
+  await Promise.all([saving, expect(installing).rejects.toThrow('mcp_catalog_conflict')])
+  expect(f.write).toHaveBeenCalledTimes(1)
+  expect(f.saved()).toEqual([custom, server()])
+  const manual = { ...server('another'), url: custom.url }
+  await f.catalog.upsertServer(manual, { expectedServer: null })
+  expect(f.saved()).toEqual([manual, custom, server()])
+  expect(f.discover).not.toHaveBeenCalled()
+})
+
 it('clears after an in-flight write and reconciles sessions only after durable deletion', async () => {
   const f = fixture()
   const writeEntered = deferred<void>()

@@ -49,7 +49,7 @@ jest.mock('@/components/ui/isle', () => {
     }, IsleListItem: ({ trailing }: any) => trailing ?? null,
     IsleButton: ({ label, ...props }: any) => {
       mockButtonPresses[label] = props.onPress
-      return <MockPressable testID={`mcp-button-${label}`} {...props} accessibilityLabel={label}><Text>{label}</Text></MockPressable>
+      return <MockPressable testID={`mcp-button-${label}`} {...props} accessibilityLabel={props.accessibilityLabel ?? label}><Text>{label}</Text></MockPressable>
     },
     IsleField: ({ label, inputProps }: any) => <TextInput accessibilityLabel={label} {...inputProps} />,
     useIsleDialog: () => ({ toast: mockToast, confirm: mockConfirm, notice: mockNotice }),
@@ -814,16 +814,16 @@ it.each([false, true])('installs presets locally (enabled=%s), reports persisten
   mockUpsert.mockRejectedValueOnce(new Error('write failed'))
   const screen = await render(<McpSettingsContent />)
   await fireEvent.press(screen.getByTestId('settings-task-mcp-presets'))
-  await fireEvent.press(screen.getByLabelText('mcp.installPreset'))
+  await fireEvent.press(screen.getByLabelText('mcp.installPreset · Fixture'))
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' }))
   expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
   expect(mockRefreshManifest).not.toHaveBeenCalled()
   mockUpsert.mockImplementationOnce(async value => { mockServers = [value]; return value })
-  await fireEvent.press(screen.getByLabelText('mcp.installPreset'))
+  await fireEvent.press(screen.getByLabelText('mcp.installPreset · Fixture'))
   expect(mockUpsert).toHaveBeenCalledTimes(2)
   expect(mockUpsert).toHaveBeenLastCalledWith(expect.objectContaining({
     enabled: enabledOnInstall, status: 'disconnected', tools: [], resources: [], prompts: [], approvedToolNames: [],
-  }), { expectedServer: null, signal: expect.any(AbortSignal) })
+  }), { expectedServer: null, installPreset: true, signal: expect.any(AbortSignal) })
   expect(mockRefreshManifest).not.toHaveBeenCalled()
   expect(screen.getByLabelText('settingsSubsystem.refreshManifest')).toBeTruthy()
 })
@@ -1034,6 +1034,21 @@ it('keeps a successfully saved server when an older initial catalog read finishe
   expect(mockRefreshManifest).not.toHaveBeenCalled()
 })
 
+it('ignores a retained preset install after returning to a new connection draft', async () => {
+  mockTarget = undefined
+  mockPresets = [{ id: 'fixture', name: 'Fixture', url: 'https://example.invalid/mcp', transport: 'streamable-http', enabledOnInstall: false }]
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByTestId('settings-task-mcp-presets'))
+  const retainedInstall = mockButtonPresses['mcp.installPreset']
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByTestId('settings-task-mcp-add'))
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Current draft')
+  await act(async () => { retainedInstall(); await Promise.resolve() })
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('mcp.name')).toHaveProp('value', 'Current draft')
+  expect(mockToast).not.toHaveBeenCalled()
+})
+
 it('shares mutation exclusion between connection saves and preset installation', async () => {
   mockPresets = [{ id: 'fixture', name: 'Fixture', url: 'https://example.invalid/mcp', transport: 'streamable-http', enabledOnInstall: false }]
   const install = deferred<any>()
@@ -1044,7 +1059,8 @@ it('shares mutation exclusion between connection saves and preset installation',
   await fireEvent.press(screen.getByLabelText('common.back'))
   await fireEvent.press(screen.getByTestId('settings-task-mcp-presets'))
   mockUpsert.mockReturnValueOnce(install.promise)
-  await fireEvent.press(screen.getByLabelText('mcp.installPreset'))
+  await fireEvent.press(screen.getByLabelText('mcp.installPreset · Fixture'))
+  expect(screen.getByLabelText('mcp.presetInstalling · Fixture')).toBeDisabled()
   await act(() => staleSave())
   const writes = mockUpsert.mock.calls.length
   await act(async () => { install.resolve({ ...remoteServer(), id: 'mcp-preset-fixture', enabled: false }) })
