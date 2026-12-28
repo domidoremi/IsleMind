@@ -17,20 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.442",
-  "sourceAndroidVersionCode": 567,
-  "includedThroughCommit": "2b1930553f15a36eae3f6fabb53076a625f3e55b",
+  "sourceVersion": "1.1.443",
+  "sourceAndroidVersionCode": 568,
+  "includedThroughCommit": "b3015e8f73656f87d5fd5b887d2b948f94e6aa16",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.441",
-    "previousVersionCommit": "21e6e4f1925e14df669fa29bd1be528e42fdfcbf",
-    "previousIncludedThroughCommit": "7fc3f90e2413c743a292b230252f59e8bbf326ee",
+    "previousVersion": "1.1.442",
+    "previousVersionCommit": "22fc8f9b527b90473cc00f2692660a09e6fbc7c3",
+    "previousIncludedThroughCommit": "2b1930553f15a36eae3f6fabb53076a625f3e55b",
     "verifiedLatestPushes": [
-      "89be9c26bd37b507f5850a95339cda88016c1151",
-      "79851a41f3156df2e0d2da94a9c289d4912f114d",
-      "2b1930553f15a36eae3f6fabb53076a625f3e55b"
+      "b4e783aa95421dffdd481f15a2ddb8a31b4e7031",
+      "afc2fe7f08d648f0a40bb23b3f77f2a6dfedc7c4",
+      "bed60642765e0e4d8b3d0fee6393c53685d6b4e9",
+      "ed7a4b644107965e096770f8c40ca07043b40b46",
+      "b3015e8f73656f87d5fd5b887d2b948f94e6aa16"
     ],
-    "checkpointReason": "录音失败后仍显示正在录音，停止时还可能提交中断或空的音频。按已安装的 Expo 原生事件形状复现并验证 Android 录音错误与大小限制、iOS 编码错误与媒体服务重置、清理、取消、重录和草稿保留。语音与输入框 381 项、定时任务 212 项、原生生命周期采样脚本宿主 70 项通过，覆盖超时拒绝回执的接管保护和重启前旧暂停记录的排除。类型及六项产品与架构检查通过。真机录音、中断和真实转写服务还没验证。"
+    "checkpointReason": "已有的五条记忆可能挤掉新偏好，并行回复会将同一条偏好重复加入待确认列表。复现后验证按作用域去重、取消与失败恢复、保留原有审阅结果，记忆抽取 20 项及宿主内存 SQLite 68 项通过。同期验证删除消息或切换回答后停止旧朗读、角色记忆的私密确认和长列表审阅，以及任务创建前资源拒绝与暂停启动期间的计划保留。聊天与语音 435 项、工作区 100 项、定时任务集成 118 项和 SQLite 114 项、类型及六项产品与架构检查通过。真实模型、真机朗读、跨进程并发和读屏还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

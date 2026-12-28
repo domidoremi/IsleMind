@@ -45,15 +45,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.442.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.443.md)
 
 ### What’s new in the source
 
-- When recording fails or the system resets audio services, voice input now lets you retry instead of staying in recording mode.
-- Interrupted or empty recordings are no longer sent for transcription. Your existing draft stays intact.
-- A confirmed failure before a scheduled run is created no longer blocks the next occurrence if the confirmation arrives late and no other worker has taken over.
-- Workflows now search local sources using the requested retrieval profile. Replays show the profile used and the reason for it.
-- Retrieval token budgets now include instructions and citation labels. With a zero budget, workflows include no documents or memories in the answer context.
+- Long character memory review lists now render fewer offscreen items as you scroll.
+- Existing memories no longer crowd out new preferences. When multiple chats mention the same preference at once, it appears only once in the review list.
+- Reading aloud stops when you delete the message, switch answer versions, or enter selection mode.
+- If a new character memory is marked as hidden or has unclear or conflicting visibility settings, you’re asked to confirm before saving it as private.
+- When a scheduled run is refused before creation due to insufficient resources, it’s marked as failed without blocking the next run.
 
 ## Documentation
 
