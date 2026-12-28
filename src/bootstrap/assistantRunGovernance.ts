@@ -39,8 +39,8 @@ export const assistantRunGovernance: AssistantRunGovernance = {
     const recovered = await assistantRunBudgetStore.recoverActiveTime(isActiveRoot)
     for (const rootRunId of recovered) if (!isActiveRoot(rootRunId)) deadlines.clear(rootRunId)
   },
+  assertCreationAdmission: assertExecutionResourcesAvailable,
   async created(run) {
-    assertExecutionResourcesAvailable()
     if (run.parentRunId) await assistantRunBudgetStore.attach(run.rootRunId!, run.id)
     else await assistantRunBudgetStore.create(run.rootRunId ?? run.id, run.agentDefinition?.budget)
   },

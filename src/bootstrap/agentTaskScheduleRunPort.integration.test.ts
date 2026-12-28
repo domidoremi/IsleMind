@@ -18,7 +18,7 @@ import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { createAgentTaskScheduling } from './agentTaskScheduling'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
-import { assertExecutionResourcesAvailable, executionResources, executionSqliteMaintenance } from './executionResources'
+import { executionResources, executionSqliteMaintenance, SqliteMaintenanceAdmissionError } from './executionResources'
 import { createConversationModelOperationSession, type ConversationModelOperationSessionDependencies } from './conversationModelOperationRuntime'
 
 let mockRuntime: AssistantRuntime
@@ -1610,13 +1610,18 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
 )
 
 test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
-  (['memory', 'checkpoint', 'pressure during dispatch', 'pressure after lookup', 'pressure after expired lookup'] as const)
+  (['memory', 'checkpoint', 'pressure during dispatch', 'pressure after lookup', 'pressure after expired lookup',
+    'pressure before journal', 'pressure at checkpoint gate'] as const)
     .map(block => ({ repeat, block }))))(
   'a $repeat resource refusal ($block) settles before creation and does not block the next period', async ({ repeat, block }) => {
+    const { assistantRunGovernance, assistantRunBudgetStore } = jest.requireActual<typeof import('./assistantRunGovernance')>('./assistantRunGovernance')
     const governance: AssistantRunGovernance = { reserveText: executionResources.reserveText,
-      reserveStopText: executionResources.reserveStopText, created: async () => assertExecutionResourcesAvailable(),
+      reserveStopText: executionResources.reserveStopText,
+      assertCreationAdmission: assistantRunGovernance.assertCreationAdmission, created: assistantRunGovernance.created,
+      admissionPauseReason: assistantRunGovernance.admissionPauseReason,
       beforeAttempt: async () => {}, lifecycle: async () => {} }
     const f = await fixture('succeeded', false, repeat, { governance })
+    const budget = jest.spyOn(assistantRunBudgetStore, 'create').mockResolvedValue(undefined)
     const snapshot = executionSqliteMaintenance.getSnapshot()
     const maintenance = jest.spyOn(executionSqliteMaintenance, 'getSnapshot')
     const request = jest.spyOn(executionSqliteMaintenance, 'request').mockResolvedValue(undefined)
@@ -1636,6 +1641,14 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
           executionResources.setPressure(true)
           return saved
         })
+      } else if (block === 'pressure before journal' || block === 'pressure at checkpoint gate') {
+        // The request is frozen. Text admission and the real budget guard
+        // still run before the first journal append.
+        governance.executionStarted = () => {
+          if (block === 'pressure before journal') executionResources.setPressure(true)
+          else maintenance.mockReturnValue({ ...snapshot, admissionBlocked: true, pressure: 'blocked' })
+          return () => {}
+        }
       } else writes.mockImplementationOnce(async (...args) => {
         const committed = await compare(...args)
         executionResources.setPressure(true)
@@ -1643,7 +1656,9 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       })
       const result = await first.scheduler.tick()
       const [failed] = await f.claims()
-      expect(harness).toHaveBeenCalledTimes(block.endsWith('lookup') ? 1 : 0)
+      expect(harness).toHaveBeenCalledTimes(['memory', 'checkpoint', 'pressure during dispatch'].includes(block) ? 0 : 1)
+      expect(executionResources.retainedTextBytes).toBe(0)
+      expect(budget).not.toHaveBeenCalled()
       expect(append).not.toHaveBeenCalled()
       expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
       expect(result).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0, conflicts: 0 })
@@ -1651,9 +1666,11 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       expect(f.stream).not.toHaveBeenCalled()
       expect(await f.persistence().get(asAssistantRunId(failed.runId))).toBeUndefined()
       expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
-      expect(request).toHaveBeenCalledTimes(block === 'checkpoint' ? 1 : 0)
-      if (block !== 'checkpoint') expect(executionResources.assertAdmission).toThrow('memory_pressure')
+      const checkpoint = block === 'checkpoint' || block === 'pressure at checkpoint gate'
+      expect(request).toHaveBeenCalledTimes(checkpoint ? 1 : 0)
+      if (!checkpoint) expect(executionResources.assertAdmission).toThrow('memory_pressure')
 
+      delete governance.executionStarted
       executionResources.setPressure(false)
       maintenance.mockReturnValue(snapshot)
       await f.reopen(undefined, governance)
@@ -1673,8 +1690,10 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       }
       expect((await f.claims())[0]).toEqual(failed)
       expect(f.stream).toHaveBeenCalledTimes(repeat === 'once' ? 0 : 1)
+      expect(budget).toHaveBeenCalledTimes(repeat === 'once' ? 0 : 1)
     } finally {
       executionResources.setPressure(false)
+      budget.mockRestore()
       maintenance.mockRestore()
       request.mockRestore()
       await f.dispose()
@@ -1728,13 +1747,17 @@ test.each(['background', 'takeover'] as const)('a confirmed pre-creation refusal
   }
 }, 10_000)
 
-test.each(['lookup', 'append'] as const)('an uncertain Harness %s failure does not authorize a later period even when the run is absent', async stage => {
-  const f = await fixture('succeeded', false, 'daily')
+test.each(['lookup', 'budget', 'budget under pressure', 'append', 'append under pressure'] as const)('an uncertain Harness %s failure does not authorize a later period even when the run is absent', async stage => {
+  const { assistantRunGovernance } = jest.requireActual<typeof import('./assistantRunGovernance')>('./assistantRunGovernance')
+  const error = stage.endsWith('under pressure') ? new SqliteMaintenanceAdmissionError() : new Error('Synthetic storage error')
+  const f = await fixture('succeeded', false, 'daily', { governance: {
+    async created() { if (stage.startsWith('budget')) throw error }, beforeAttempt: async () => {}, lifecycle: async () => {},
+    admissionPauseReason: assistantRunGovernance.admissionPauseReason,
+  } })
   try {
     const first = await f.coordinator()
-    const error = new Error('Synthetic storage error')
     if (stage === 'lookup') jest.spyOn(f.persistence(), 'get').mockRejectedValueOnce(error)
-    else jest.spyOn(f.persistence(), 'appendAndSave').mockRejectedValueOnce(error)
+    else if (stage.startsWith('append')) jest.spyOn(f.persistence(), 'appendAndSave').mockRejectedValueOnce(error)
     expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 1 })
     const [unconfirmed] = await f.claims()
     expect(unconfirmed).toMatchObject({ state: 'needs-review', reason: 'launch-unconfirmed' })

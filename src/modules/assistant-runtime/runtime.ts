@@ -81,6 +81,8 @@ class PersistenceFailure extends Error {
 
 interface ActiveRun {
   releaseExecution?: () => void
+  /** Only a new invocation, until its first budget or journal write. */
+  onPreparationRejected?: StartAssistantRunInput['onPreparationRejected']
   text: ManagedRunText
   agentResolver?: import('./contracts').AssistantAgentResolver
   pauseRequested?: boolean
@@ -243,9 +245,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       } catch {
         text.close()
         startingRuns.delete(runId)
-        // Only this branch knows the fixed ID was absent and no creation was
-        // attempted. A failed append or a missing projection is not proof.
-        try { input.onPreparationRejected?.(runId) } catch { /* Disposable observer. */ }
+        notifyPreparationRejected(input.onPreparationRejected, runId)
         return err('provider_failed', 'The provider-neutral request could not be frozen.', {
           retryable: true,
           details: { runId },
@@ -254,6 +254,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
 
       const active: ActiveRun = {
         text,
+        onPreparationRejected: input.onPreparationRejected,
         agentResolver: relation ? undefined : input.agentResolver,
         controller: new AbortController(),
         now: dependencies.clock.now,
@@ -1390,10 +1391,21 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     return err('cancelled', 'The assistant run was cancelled.', { retryable: true, details: { runId: cancelled.id } })
   }
 
+  function notifyPreparationRejected(observer: StartAssistantRunInput['onPreparationRejected'], id: AssistantRunId) {
+    try { observer?.(id) } catch { /* Disposable observer. */ }
+  }
+
   async function pauseForAdmission(active: ActiveRun, error: unknown) {
     if (active.cancellationRequested || isTerminal(active.run) || error instanceof PersistenceFailure) return undefined
     const reason = dependencies.governance?.admissionPauseReason?.(error)
-    return reason ? runtime.pause(active.run.id, reason) : undefined
+    if (!reason) return undefined
+    const result = await runtime.pause(active.run.id, reason)
+    // A resource refusal can arrive after request capture but before there
+    // is a run to pause. Only the original, not-yet-written invocation knows.
+    if (!result.ok && active.onPreparationRejected && (reason === 'memory_pressure' || reason === 'storage_pressure')) {
+      notifyPreparationRejected(active.onPreparationRejected, active.run.id)
+    }
+    return result
   }
 
   async function pausedResult(active: ActiveRun): ReturnType<AssistantRuntime['execute']> {
@@ -1784,7 +1796,13 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         const requestSnapshot = capturedRequest
           ? createCapturedRequestSnapshot(next.id, entry.occurredAt, capturedRequest, contextReceipt)
           : undefined
-        if (type === 'run.created') await dependencies.governance?.created(next)
+        if (type === 'run.created') {
+          dependencies.governance?.assertCreationAdmission?.()
+          // Either write may commit without a reply. The error type alone
+          // cannot establish rejection after accounting has started.
+          active.onPreparationRejected = undefined
+          await dependencies.governance?.created(next)
+        }
         await dependencies.persistence.appendAndSave(entry, next, requestSnapshot, previous)
         active.run = next
         const routeChanged = previous.providerId !== next.providerId || previous.model !== next.model
