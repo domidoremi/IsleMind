@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.434",
-  "sourceAndroidVersionCode": 559,
-  "includedThroughCommit": "6de256673054a70f9d3fbdbfe229d53553e0ac0f",
+  "sourceVersion": "1.1.435",
+  "sourceAndroidVersionCode": 560,
+  "includedThroughCommit": "ee54f94abd46ec9fdb5fddd2a28c2e0622c81941",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.433",
-    "previousVersionCommit": "5f16144de27e52ac01947dae7f9df0e5d0c9fb5d",
-    "previousIncludedThroughCommit": "652bb3d15a500c75ec98a1e34f16120b48894949",
+    "previousVersion": "1.1.434",
+    "previousVersionCommit": "951a0aa0dea1ada675e09bc86b6f51d80ef5fa17",
+    "previousIncludedThroughCommit": "6de256673054a70f9d3fbdbfe229d53553e0ac0f",
     "verifiedLatestPushes": [
-      "6de256673054a70f9d3fbdbfe229d53553e0ac0f"
+      "2bb9be29764b54b2a0cceaa90b27d27da2fdf30c",
+      "a3a7acd1ccda444c73964f1b97c2f6d2cc620ba7",
+      "ee54f94abd46ec9fdb5fddd2a28c2e0622c81941"
     ],
-    "checkpointReason": "酒馆角色仅含约束的草稿重开后仍可审批；更新角色时不再用场景目标覆盖背景。旧实现八项失败，修复后五套 114 项、酒馆核心与界面和运行时脚本、类型及六项门禁通过，含私密边界二次确认。真机、真实模型与跨设备同步还没验证。"
+    "checkpointReason": "收藏页支持搜索与逐条移除未列出或缺失连接的收藏，共用 24 项分页，存储失败可重试、不切模型或查询状态。旧实现三项失败，修复后五套 154 项、类型及六项门禁通过。真机触控与读屏还没验证。并行集成的来源摘录与记忆版本核对、文档修订恢复至草稿另验 127、42、243 项及合并后类型检查通过；真机恢复与撤销还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

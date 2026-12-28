@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.434.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.435.md)
 
 ### What’s new in the source
 
+- Restore a retained revision to your document draft and undo it before saving.
+- Favorites now keeps models that are missing from the current catalog. Search for them and remove individual entries to make room for new favorites.
+- After restoring settings, you can remove favorites even if their original connections are not configured on this device. A failed save can be retried without switching models.
+- Excerpt links now show the original citation first. When you open a saved memory, changes are checked against the version you excerpted.
 - Tavern character drafts that only set boundaries or list phrases to avoid now stay available for review after you reopen the workspace.
-- Changing a character’s personality, voice, or boundaries no longer replaces their background with the scene goal. You can still set a new background explicitly.
-- Tavern scenes now keep characters whose IDs differ only in case or punctuation separate. Confirming a scene also preserves IDs containing separators.
-- Missing cast members stay pending. Adding them in stages preserves the original speaking order, and a namesake cannot replace a character already identified by ID.
-- If the first send from Home is blocked, your next question stays separate. Clear the input to recover the original question and attachments without adding its images to the next message.
 
 ## Documentation
 
