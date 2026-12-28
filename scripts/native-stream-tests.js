@@ -126,6 +126,7 @@ function host(mode = 'bench') {
 
 const homeScript = compile('../src/components/main/HomeScreenContent.tsx', instrumentQualificationHistoryHome)
 const listScript = compile('../src/components/chat/ChatActiveMessageVirtualList.tsx', instrumentQualificationHistoryStreamList)
+const speechScript = compile('../src/components/chat/useChatMessageSpeech.ts')
 const streamScript = compile('native-history-stream.ts'), historyScript = compile('native-history-fixture.ts')
 const usageScript = compile('native-usage-fixture.ts')
 const React = require('react')
@@ -182,6 +183,7 @@ async function historyHost(t, { lateBodies = false } = {}) {
     '@/store/chatStore': { useChatStore: select => select(chat) },
     '@/store/settingsStore': { useSettingsStore: select => select({ settings: {} }) },
     '@/hooks/useAppScrollIndicatorStyle': { useAppScrollIndicatorStyle: () => 'default' },
+    './useChatMessageSpeech': {},
     './ChatActiveMessageItem': { ChatActiveMessageItem: 'Item' },
     './ChatReplyFallbackNotice': { ChatReplyFallbackNotice: 'Fallback' },
     './ChatActiveMessageEmptyState': { ChatActiveMessageEmptyState: 'Empty' },
@@ -190,7 +192,7 @@ async function historyHost(t, { lateBodies = false } = {}) {
     '@/components/chat/ChatWorkspace': { ChatWorkspace: props => React.createElement(list.ChatActiveMessageVirtualList,
       { ...props, display, listRef, messageListLayout: {}, feedState: { messageListAccessibility: {}, rewindingMessageIds: new Set() } }) },
   }
-  for (const [script, exports] of [[streamScript, stream], [listScript, list], [homeScript, home]]) {
+  for (const [script, exports] of [[streamScript, stream], [speechScript, mocks['./useChatMessageSpeech']], [listScript, list], [homeScript, home]]) {
     script.runInNewContext({ exports, require: name => mocks[name] ?? {} })
   }
   Object.assign(h.imports, {
