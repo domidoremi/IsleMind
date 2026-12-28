@@ -25,9 +25,10 @@ import { parseAgentTaskScheduleLocalTime } from './agentTaskScheduleTime'
 export type AgentTaskSource = { phase: 'loading' | 'missing' | 'failed' } | { phase: 'ready'; title: string }
 
 /** Task commands are injected; this screen never owns an executor or a polling loop. */
-export function AgentTasksScreen({ runtime, scheduling, conversationId, source, pageHeadingRef, onRetrySource, onNewTask, onOpenRun, onManageAgents, onOpenConversation, onOpenDesktop }: {
+export function AgentTasksScreen({ runtime, scheduling, conversationId, source, pageHeadingRef, onRetrySource, onNewTask, onOpenRun, onOpenScheduleSource, onManageAgents, onOpenConversation, onOpenDesktop }: {
   runtime: AgentTaskPort; conversationId?: string; source?: AgentTaskSource; onRetrySource?(): void; onNewTask?(): void;
   scheduling?: AgentTaskSchedulePort;
+  onOpenScheduleSource?(conversationId: string): void;
   pageHeadingRef?: RefObject<View | null>;
   onOpenRun(id: string): void; onManageAgents(): void; onOpenConversation?(): void; onOpenDesktop?(): void
 }) {
@@ -166,6 +167,11 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
         <AgentTaskSchedules port={scheduling} conversationId={conversationId} onOpenRun={onOpenRun} disabled={busy} />
       </AgentSection> : null}
     </View> : null}
+    {!conversationId && scheduling ? <AgentSection testID="agent-task-schedules" title={t('agentSchedules.allTitle')}
+      summary={t('agentSchedules.allSummary')}>
+      {!scheduling.newRunsEnabled ? <Text style={body}>{t('agentSchedules.runsSuspended')}</Text> : null}
+      <AgentTaskSchedules port={scheduling} onOpenRun={onOpenRun} onOpenSource={onOpenScheduleSource} disabled={busy} />
+    </AgentSection> : null}
     {conversationId ? <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('agentTasks.history')}</Text> : null}
     {historyError ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.historyLoadFailed')}</Text> : null}
     {showSearch ? <><IsleInput testID="agent-task-search" placeholder={t('taskExperience.search')} accessibilityLabel={t('taskExperience.search')}

@@ -35,6 +35,7 @@ const Content = createLazyComponent(async () => {
         onOpenConversation={conversationId ? () => router.push({ pathname: '/chat/[id]', params: { id: encodeDynamicRouteParam(conversationId), returnTo: 'tasks' } }) : undefined}
         onOpenDesktop={!conversationId ? () => router.push('/desktop-agent') : undefined}
         onOpenRun={runId => router.push({ pathname: '/agent/run/[runId]', params: { runId: encodeDynamicRouteParam(runId) } })}
+        onOpenScheduleSource={id => router.push({ pathname: '/agent', params: { conversationId: encodeURIComponent(id) } })}
         onManageAgents={() => router.push('/settings/agents')} />
       {!conversationId && choosingSource ? <AgentTaskSourcePicker repository={conversationPersistence}
         onClose={() => setChoosingSource(false)}

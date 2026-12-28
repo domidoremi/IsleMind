@@ -6,6 +6,7 @@ import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
 import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
+import type { AgentTaskExecutionPlan } from '@/modules/tasks'
 import { useAgentTaskLaunch } from './useAgentTaskLaunch'
 import AgentTasksRoute from '../../../../app/agent'
 import AgentRunRoute from '../../../../app/agent/run/[runId]'
@@ -44,13 +45,15 @@ const mockRuntime = {
   pause: jest.fn(writeCommand), cancel: jest.fn(writeCommand), steer: jest.fn(writeCommand),
   setBackground: jest.fn(writeCommand), saveDocument: jest.fn(writeCommand),
 } satisfies AgentTaskPort
+const mockPlans: AgentTaskExecutionPlan[] = []
 const mockScheduling = {
   newRunsEnabled: true,
   newPlanId: jest.fn(writeCommand), create: jest.fn(writeCommand), setEnabled: jest.fn(writeCommand),
   withdrawClaimedOnce: jest.fn(writeCommand),
   remove: jest.fn(writeCommand),
   findCreated: jest.fn(async () => null),
-  list: jest.fn(async () => []), listLatestOccurrences: jest.fn(async () => []), subscribe: () => () => {},
+  list: jest.fn(async () => []), listAll: jest.fn(async () => mockPlans),
+  listLatestOccurrences: jest.fn(async () => []), subscribe: () => () => {},
 } satisfies AgentTaskSchedulePort
 const mockLoadRecord = jest.fn(async (id: string) => mockConversations.find(item => item.id === id))
 const mockConfirm = jest.fn<Promise<boolean>, [{ title: string; signal?: AbortSignal }]>()
@@ -92,7 +95,7 @@ const routes = {
   _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
   'agent/index': AgentTasksRoute, 'agent/run/[runId]': AgentRunRoute, 'chat/[id]': ChatProbe,
 }
-beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockReset().mockResolvedValue(false) })
+beforeEach(() => { jest.clearAllMocks(); mockPlans.length = 0; mockConfirm.mockReset().mockResolvedValue(false) })
 afterEach(() => {
   jest.restoreAllMocks()
   for (const command of [mockRuntime.start, mockRuntime.resume, mockRuntime.approve, mockRuntime.pause,
@@ -190,6 +193,25 @@ it('uses the selected saved conversation when opening the task form and returnin
 
   await fireEvent.press(view.getByTestId('agent-tasks-open-chat'))
   expect(await view.findByTestId('resolved-chat')).toHaveTextContent(JSON.stringify([conversationId, null, 'tasks']))
+})
+
+it.each([conversationId, 'missing-chat%2F'])('opens a saved plan source %s exactly without restoring or executing it', async sourceId => {
+  mockPlans.push({ id: 'global-plan', agentId: 'agent-a', agentRevision: 1, conversationId: sourceId,
+    text: 'Synthetic saved plan', firstDueAt: Date.UTC(2099, 0, 1), repeat: 'weekly', timeZone: 'UTC',
+    analysisOnly: true, enabled: true, revision: 1, nextDueAt: Date.UTC(2099, 0, 1) })
+  const view = await renderRouter(routes, { initialUrl: '/agent' })
+  expect(mockLoadRecord).not.toHaveBeenCalled()
+  await fireEvent.press(await view.findByTestId('agent-task-schedules-toggle'))
+  await fireEvent.press(await view.findByTestId('agent-task-schedule-source-global-plan'))
+  await waitFor(() => expect(mockLoadRecord.mock.calls.map(([id]) => id)).toEqual([sourceId]))
+  expect(mockRuntime.listRuns).toHaveBeenLastCalledWith(sourceId, undefined)
+  if (sourceId === conversationId) expect(await view.findByTestId('agent-task-source-title')).toHaveTextContent(/^Selected source$/)
+  else {
+    await view.findByText('taskExperience.sourceMissing')
+    expect(view.queryByTestId('agent-tasks-open-chat')).toBeNull()
+    expect(view.queryByTestId('agent-task-source-title')).toBeNull()
+  }
+  expect(mockScheduling.list).not.toHaveBeenCalled() // The source-specific section remains collapsed.
 })
 
 it('reads the selected run from the list and preserves a dot-only parent run ID', async () => {

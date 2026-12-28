@@ -37,6 +37,13 @@ export interface AgentTaskExecutionPlansPort {
     readonly limit?: number
     readonly signal?: AbortSignal
   }): Promise<readonly AgentTaskExecutionPlan[]>
+  /** Explicit cross-source management, including plans whose source was removed.
+   * This does not admit execution or restore a source conversation. */
+  listAll(options: {
+    readonly afterId?: string
+    readonly limit?: number
+    readonly signal?: AbortSignal
+  }): Promise<readonly AgentTaskExecutionPlan[]>
   /** An edit resets the schedule to a future first occurrence and increments
    * revision. Undefined expectedRevision creates, never overwrites, a plan.
    * Revoked reservations settle atomically; dispatched runs are not cancelled. */

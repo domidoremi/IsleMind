@@ -83,6 +83,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     // The first UI read can initialize the schema. Reset must drain that
     // physical work before clearing records, just like a plan command.
     list: input => lifecycle.trackMutation(() => repository.list(input)),
+    listAll: input => lifecycle.trackMutation(() => repository.listAll(input)),
     save: (...args) => lifecycle.trackMutation(() => repository.save(...args)),
     setEnabled: (...args) => lifecycle.trackMutation(() => repository.setEnabled(...args)),
     remove: (...args) => lifecycle.trackMutation(() => repository.remove(...args)),
@@ -154,6 +155,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       })
     },
     list: plans.list,
+    listAll: plans.listAll,
     observationRecovery: {
       // Rows remain readable after a partial reset, but the fenced driver
       // cannot reconcile them. A page refresh must not lift that fence.

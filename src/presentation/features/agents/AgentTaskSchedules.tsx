@@ -12,7 +12,7 @@ import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
 const PAGE_SIZE = 20
 const OPENABLE_STATES = new Set(['accepted', 'running', 'paused', 'awaiting-confirmation', 'succeeded', 'failed', 'cancelled'])
 const SCHEDULE_STATES = new Set(['claimed', 'dispatching', 'accepted', 'needs-review'])
-type Scope = { port: AgentTaskSchedulePort; conversationId: string; afterId?: string }
+type Scope = { port: AgentTaskSchedulePort; conversationId?: string; afterId?: string }
 type Page = {
   scope: Scope
   plans: readonly AgentTaskExecutionPlan[]
@@ -67,10 +67,11 @@ function applyReceipt(page: Page, receipt: PlanReceipt): Page {
 }
 
 /** A disposable view of saved intent and persisted observations, never an executor. */
-export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled = false }: {
+export function AgentTaskSchedules({ port, conversationId, onOpenRun, onOpenSource, disabled = false }: {
   port: AgentTaskSchedulePort
-  conversationId: string
+  conversationId?: string
   onOpenRun(id: string): void
+  onOpenSource?(conversationId: string): void
   disabled?: boolean
 }) {
   const { t, i18n } = useTranslation()
@@ -110,8 +111,9 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         again = false
         const version = generation
         try {
-          const rows = await scope.port.list({ conversationId: scope.conversationId, afterId: scope.afterId,
-            limit: PAGE_SIZE + 1, signal: controller.signal })
+          const options = { afterId: scope.afterId, limit: PAGE_SIZE + 1, signal: controller.signal }
+          const rows = await (scope.conversationId === undefined ? scope.port.listAll(options)
+            : scope.port.list({ ...options, conversationId: scope.conversationId }))
           if (!current() || version !== generation) continue
           const plans = rows.slice(0, PAGE_SIZE)
           const snapshots = plans.length ? await scope.port.listLatestOccurrences({
@@ -243,7 +245,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
       {read.loaded ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
     </View> : null}
     {read.changeFailed ? <Text accessibilityRole="alert" style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.changeFailed')}</Text> : null}
-    {read.loaded && !read.plans.length && !read.loadFailed ? <Text style={caption}>{t('agentSchedules.empty')}</Text> : null}
+    {read.loaded && !read.plans.length && !read.loadFailed ? <Text style={caption}>{t(conversationId === undefined ? 'agentSchedules.emptyAll' : 'agentSchedules.empty')}</Text> : null}
     {read.plans.map(plan => {
       const latest = latestForPlan(plan, read.latest.get(plan.id))
       const observed = read.latest.get(plan.id)
@@ -283,6 +285,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
             ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
         </View> : <Text style={caption}>{t('agentSchedules.noOccurrence')}</Text>}
         <View style={styles.commands}>
+          {onOpenSource ? <IsleButton compact testID={`agent-task-schedule-source-${plan.id}`} label={t('agentSchedules.openSource')}
+            onPress={() => withOwner(() => onOpenSource(plan.conversationId))} disabled={disabled || pendingId !== undefined} /> : null}
           {!consumedOnce ? <IsleButton compact testID={`agent-task-schedule-toggle-${plan.id}`} label={t(plan.enabled ? 'agentSchedules.pause' : 'agentSchedules.enable')}
             onPress={() => { void changePlan(plan) }} busy={pendingId === plan.id} disabled={commandDisabled} /> : null}
           {withdrawable ? <IsleButton compact testID={`agent-task-schedule-withdraw-${plan.id}`} label={t('agentSchedules.withdraw')}

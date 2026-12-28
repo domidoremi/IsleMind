@@ -1309,24 +1309,25 @@ test('a read that initializes schedule storage is physically drained before rese
   } finally { release.resolve(); await f.close() }
 })
 
-test('the first UI plan list initializes within the reset barrier, without starting scheduling', async () => {
+test.each(['source', 'global'] as const)('the first %s UI plan list initializes within the reset barrier, without starting scheduling', async scope => {
   const f = fixture(), entered = deferred(), release = deferred()
   try {
+    const read = () => scope === 'source' ? f.runtime.list({ conversationId: plan.conversationId }) : f.runtime.listAll({})
     f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
-    const reading = f.runtime.list({ conversationId: plan.conversationId })
+    const reading = read()
     await entered.promise
     let clearing = false
     const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
     await flush()
     expect(clearing).toBe(false)
-    await expect(f.runtime.list({ conversationId: plan.conversationId })).rejects.toThrow('suspended')
+    await expect(read()).rejects.toThrow('suspended')
     const { enabled: _enabled, ...input } = plan
     await expect(f.runtime.findCreated(input)).rejects.toThrow('suspended')
     release.resolve()
     const [rows] = await Promise.all([reading, reset])
     expect(rows).toEqual([])
     expect(clearing).toBe(true)
-    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    expect(await read()).toEqual([])
     expect(f.start).not.toHaveBeenCalled(); expect(f.subscribe).not.toHaveBeenCalled()
   } finally { release.resolve(); await f.close() }
 })

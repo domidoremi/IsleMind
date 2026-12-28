@@ -639,6 +639,10 @@
   },
   "agentSchedules": {
     "title": "Scheduled tasks",
+    "allTitle": "All saved plans",
+    "allSummary": "Check results, disable or remove plans, including those whose source conversation was deleted",
+    "emptyAll": "No saved scheduled tasks yet",
+    "openSource": "View source",
     "summary": "Create a plan or inspect its latest execution",
     "runsSuspended": "This version cannot start new scheduled tasks",
     "runsSuspendedHint": "You can save plans, check results or disable plans. This version cannot start new scheduled tasks. If you switch to a version that supports them, enabled plans that are due may run when the app is in the foreground. The background and review options above do not apply.",

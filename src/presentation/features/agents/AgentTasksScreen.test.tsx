@@ -91,14 +91,46 @@ function scheduleFixture() {
     findCreated: jest.fn(async (input: Parameters<AgentTaskSchedulePort['findCreated']>[0]) =>
       records.find(record => record.id === input.id) ?? null),
     list: jest.fn(async () => records),
+    listAll: jest.fn(async () => records),
     listLatestOccurrences: jest.fn(async () => []),
     setEnabled: jest.fn(async () => { throw new Error('Unexpected plan edit') }),
     withdrawClaimedOnce: jest.fn(async () => { throw new Error('Unexpected withdrawal') }),
-    remove: jest.fn(async () => { throw new Error('Unexpected removal') }),
+    remove: jest.fn(async (): Promise<void> => { throw new Error('Unexpected removal') }),
     subscribe: (listener: () => void | Promise<void>) => { listeners.add(listener); return () => { listeners.delete(listener) } },
   } satisfies AgentTaskSchedulePort
   return { port, records }
 }
+
+it.each([true, false])('manages a source-less saved plan from the task workspace without creating or running a task (new runs enabled: %s)', async newRunsEnabled => {
+  const fx = fixture(), schedules = scheduleFixture(), openSource = jest.fn()
+  schedules.port.newRunsEnabled = newRunsEnabled
+  schedules.records.push({ id: 'orphan-plan', agentId: 'agent', agentRevision: 1, conversationId: 'removed-source%2F',
+    text: 'Future plan whose source was removed', firstDueAt: Date.UTC(2099, 0, 3), repeat: 'weekly',
+    enabled: true, revision: 1, nextDueAt: Date.UTC(2099, 0, 3), timeZone: 'UTC', analysisOnly: true })
+  schedules.port.remove.mockImplementationOnce(async () => { schedules.records.splice(0, 1) })
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port}
+    onOpenRun={jest.fn()} onOpenScheduleSource={openSource} onManageAgents={jest.fn()} />)
+  expect(view.queryByTestId('agent-task-schedules-toggle')).not.toBeNull()
+  expect(schedules.port.listAll).not.toHaveBeenCalled()
+  expect(view.queryByTestId('agent-task-schedule-create')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await view.findByTestId('agent-task-schedule-orphan-plan')
+  expect(schedules.port.listAll).toHaveBeenCalledWith({ afterId: undefined, limit: 21, signal: expect.any(AbortSignal) })
+  expect(schedules.port.list).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-source-orphan-plan'))
+  expect(openSource).toHaveBeenCalledWith('removed-source%2F')
+  const remove = () => view.getByTestId('agent-task-schedule-remove-orphan-plan')
+  await fireEvent.press(remove())
+  expect(schedules.port.remove).not.toHaveBeenCalled()
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(remove())
+  await waitFor(() => expect(view.queryByTestId('agent-task-schedule-orphan-plan')).toBeNull())
+  expect(schedules.port.remove.mock.calls).toEqual([['orphan-plan', 1]])
+  expect(schedules.port.newPlanId).not.toHaveBeenCalled(); expect(schedules.port.create).not.toHaveBeenCalled()
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled(); expect(schedules.port.withdrawClaimedOnce).not.toHaveBeenCalled()
+  expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled()
+  await view.unmount()
+})
 
 it.each(['once', 'daily', 'weekly'] as const)('creates an explicit %s plan with the current saved Agent and read-only default, without starting a task', async repeat => {
   const fx = fixture(); const schedules = scheduleFixture(); const open = jest.fn()

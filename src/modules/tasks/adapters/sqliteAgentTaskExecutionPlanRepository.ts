@@ -336,6 +336,17 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       throwIfAborted(signal)
       return rows.map(decode)
     },
+    async listAll({ afterId = '', limit = 20, signal }) {
+      throwIfAborted(signal)
+      if (afterId) v.parse(identifier, afterId)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 51) throw new RangeError('Invalid scheduled task plan page.')
+      const value = await database()
+      throwIfAborted(signal)
+      const rows = await value.getAll<PlanRow>('SELECT * FROM agent_task_execution_plans WHERE id > ? ORDER BY id LIMIT ?',
+        [afterId, limit], signal)
+      throwIfAborted(signal)
+      return rows.map(decode)
+    },
     async save(input, expectedRevision, options: AgentTaskExecutionPlanWriteOptions) {
       checkOperation(options)
       const parsed = v.parse(inputSchema, input)

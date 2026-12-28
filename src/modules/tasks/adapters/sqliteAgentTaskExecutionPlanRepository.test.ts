@@ -104,6 +104,26 @@ test('persists explicit execution intent, pins Agent revision and restores the c
   } finally { f.dispose() }
 })
 
+test('global plan management reads bounded saved intent across sources after reopening without needing a conversation record', async () => {
+  const f = fixture()
+  try {
+    const saved = []
+    for (const [id, repeat, source] of [['plan-c', 'weekly', 'gone-source'], ['plan-a', 'once', 'other-source'],
+      ['plan-b', 'daily', 'gone-source']] as const) saved.push(await f.save({ ...input, id, repeat, conversationId: source }))
+    f.reopen()
+    const restored = f.repository()
+    expect(await restored.listAll({ limit: 2 })).toEqual([saved[1], saved[2]])
+    expect(await restored.listAll({ afterId: 'plan-b', limit: 2 })).toEqual([saved[0]])
+    expect(await restored.listAll({ afterId: 'plan-c', limit: 2 })).toEqual([])
+    expect(await restored.list({ conversationId: 'other-source' })).toEqual([saved[1]])
+    // @ts-expect-error A missing source must not silently widen the existing reader.
+    await expect(restored.list({ limit: 2 })).rejects.toThrow()
+    expect(await f.database.getFirst("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_task_schedule_claims'")).toBeNull()
+    await restored.remove('plan-b', 1, { now: firstDueAt - 1 })
+    expect(await restored.listAll({})).toEqual([saved[1], saved[0]])
+  } finally { f.dispose() }
+})
+
 test('does not promote legacy reminders, accept implicit permission fields, or create a past plan', async () => {
   const f = fixture()
   try {
@@ -775,8 +795,25 @@ test('an aborted read or invalid page fails rather than returning an empty succe
     controller.abort()
     await expect(f.plans.get(input.id, controller.signal)).rejects.toThrow()
     await expect(f.plans.list({ conversationId: input.conversationId, signal: controller.signal })).rejects.toThrow()
+    await expect(f.plans.listAll({ signal: controller.signal })).rejects.toThrow()
     await expect(f.plans.list({ conversationId: input.conversationId, limit: 52 })).rejects.toThrow()
+    for (const limit of [0, -1, 1.5, 52, NaN]) await expect(f.plans.listAll({ limit })).rejects.toThrow()
+    await expect(f.plans.listAll({ afterId: 'not a plan id' })).rejects.toThrow()
     expect(await f.plans.list({ conversationId: input.conversationId, afterId: input.id })).toEqual([])
+  } finally { f.dispose() }
+})
+
+test('a cancelled or failed global page read propagates the original error without hiding saved plans', async () => {
+  const controller = new AbortController(), failure = new Error('Synthetic global plan page failure')
+  const f = fixture(() => controller.abort(failure))
+  try {
+    const saved = await f.save()
+    await expect(f.plans.listAll({ signal: controller.signal })).rejects.toBe(failure)
+    f.failRead(sql => sql.includes('SELECT * FROM agent_task_execution_plans') ? failure : undefined)
+    await expect(f.plans.listAll({})).rejects.toBe(failure)
+    f.failRead()
+    expect(await f.plans.listAll({})).toEqual([saved])
+    expect(await f.database.getFirst("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_task_schedule_claims'")).toBeNull()
   } finally { f.dispose() }
 })
 
@@ -790,6 +827,7 @@ test('malformed or index-mismatched records cannot be read, advanced, or overwri
       ['conversationId', 'other'], ['nextDueAt', firstDueAt - 1]] as const) {
       await f.database.run(`UPDATE agent_task_execution_plans SET ${field} = ? WHERE id = ?`, [value, input.id])
       await expect(f.plans.get(input.id)).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
+      await expect(f.plans.listAll({})).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
       await expect(f.plans.save(input, 1, { now: firstDueAt - 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
       await expect(store.claimDue({ now: firstDueAt, limit: 1 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanPersistenceDataError)
       await f.database.run('UPDATE agent_task_execution_plans SET inputJson = ?, conversationId = ?, nextDueAt = ? WHERE id = ?',

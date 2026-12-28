@@ -71,6 +71,9 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
     list: jest.fn(async (options: Parameters<AgentTaskSchedulePort['list']>[0]): Promise<readonly AgentTaskExecutionPlan[]> => plans
       .filter(row => row.conversationId === options.conversationId && (!options.afterId || row.id > options.afterId))
       .slice().sort((a, b) => a.id.localeCompare(b.id)).slice(0, options.limit)),
+    listAll: jest.fn(async (options: Parameters<AgentTaskSchedulePort['listAll']>[0]): Promise<readonly AgentTaskExecutionPlan[]> => plans
+      .filter(row => !options.afterId || row.id > options.afterId)
+      .slice().sort((a, b) => a.id.localeCompare(b.id)).slice(0, options.limit)),
     setEnabled: jest.fn(async (id: string, revision: number, enabled: boolean): Promise<AgentTaskExecutionPlan> => {
       const existing = plans.find(row => row.id === id)
       if (!existing || existing.revision !== revision) throw new Error('Plan revision changed')
@@ -117,6 +120,60 @@ it('reads a bounded page and its latest persisted observation without creating o
   await view.unmount()
   expect(signal.aborted).toBe(true)
   expect(fx.unsubscribe).toHaveBeenCalledTimes(1)
+})
+
+it('pages across sources and keeps global pause and source navigation separate from execution', async () => {
+  const plans = Array.from({ length: 22 }, (_, i) => plan({ id: `plan-${String(i).padStart(2, '0')}`,
+    conversationId: i % 2 ? 'removed-source%2F' : 'chat-a' }))
+  const fx = fixture(plans, []), openSource = jest.fn()
+  const view = await render(<AgentTaskSchedules port={fx.port} onOpenRun={jest.fn()} onOpenSource={openSource} />)
+  await view.findByTestId('agent-task-schedule-plan-00')
+  expect(view.queryByTestId('agent-task-schedule-plan-20')).toBeNull()
+  expect(fx.mocks.list).not.toHaveBeenCalled()
+  expect(fx.mocks.listAll).toHaveBeenCalledWith({ afterId: undefined, limit: 21, signal: expect.any(AbortSignal) })
+  await fireEvent.press(view.getByTestId('agent-task-schedules-next'))
+  await view.findByTestId('agent-task-schedule-plan-21')
+  expect(fx.mocks.listAll).toHaveBeenLastCalledWith({ afterId: 'plan-19', limit: 21, signal: expect.any(AbortSignal) })
+  expect(fx.mocks.listLatestOccurrences).toHaveBeenLastCalledWith({ planIds: ['plan-20', 'plan-21'], order: 'plan-revision', signal: expect.any(AbortSignal) })
+  await fireEvent.press(view.getByTestId('agent-task-schedule-source-plan-21'))
+  expect(openSource).toHaveBeenCalledWith('removed-source%2F')
+  await fireEvent.press(view.getByTestId('agent-task-schedule-toggle-plan-21'))
+  await waitFor(() => expect(within(view.getByTestId('agent-task-schedule-plan-21')).getByText('agentSchedules.disabled')).toBeTruthy())
+  expect(fx.mocks.setEnabled.mock.calls).toEqual([['plan-21', 1, false]])
+  await fireEvent.press(view.getByTestId('agent-task-schedules-first'))
+  await view.findByTestId('agent-task-schedule-plan-00')
+  expect(fx.mocks.newPlanId).not.toHaveBeenCalled(); expect(fx.mocks.create).not.toHaveBeenCalled()
+})
+
+it('does not turn a failed global read into an empty scoped result and recovers only on refresh', async () => {
+  const fx = fixture([], [])
+  fx.mocks.listAll.mockRejectedValueOnce(new Error('Synthetic global read failure'))
+  const view = await render(<AgentTaskSchedules port={fx.port} onOpenRun={jest.fn()} />)
+  await view.findByText('agentSchedules.loadFailed')
+  expect(view.queryByText('agentSchedules.emptyAll')).toBeNull()
+  expect(fx.mocks.list).not.toHaveBeenCalled()
+  expect(fx.mocks.listLatestOccurrences).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  await view.findByText('agentSchedules.emptyAll')
+  expect(view.queryByText('agentSchedules.loadFailed')).toBeNull()
+  expect(fx.mocks.listAll).toHaveBeenCalledTimes(2)
+})
+
+it.each(['global-to-source', 'source-to-global'] as const)('fences a late plan read when switching %s', async direction => {
+  const fx = fixture([plan(), plan({ id: 'plan-b', conversationId: 'chat-b', text: 'Other source request' })], [])
+  const held = deferred<readonly AgentTaskExecutionPlan[]>()
+  const global = direction === 'global-to-source'
+  const oldReader = global ? fx.mocks.listAll : fx.mocks.list
+  oldReader.mockReturnValueOnce(held.promise)
+  const open = jest.fn()
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId={global ? undefined : 'chat-a'} onOpenRun={open} />)
+  const signal = oldReader.mock.calls[0][0].signal!
+  await view.rerender(<AgentTaskSchedules port={fx.port} conversationId={global ? 'chat-a' : undefined} onOpenRun={open} />)
+  await view.findByTestId('agent-task-schedule-plan-a')
+  expect(signal.aborted).toBe(true)
+  await act(async () => held.resolve([plan({ id: 'late-plan', text: 'Late old page' })]))
+  expect(view.queryByText('Late old page')).toBeNull()
+  expect(!!view.queryByText('Other source request')).toBe(!global)
 })
 
 it.each([

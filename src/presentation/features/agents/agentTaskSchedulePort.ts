@@ -18,6 +18,7 @@ export interface AgentTaskSchedulePort {
   /** Read only: null means this ID was not saved; a changed intent is a conflict. */
   findCreated(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>): Promise<AgentTaskExecutionPlan | null>
   list: AgentTaskExecutionPlansPort['list']
+  listAll: AgentTaskExecutionPlansPort['listAll']
   setEnabled(id: string, revision: number, enabled: boolean): Promise<AgentTaskExecutionPlan>
   /** Removes future intent only after all its occurrences have settled.
    * Existing run history and the retired creation identity remain durable. */
