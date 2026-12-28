@@ -1055,6 +1055,7 @@ function boundedObservationOutput(observation: {
 
 async function createModelOperationConversationRagRuntime(input: ConversationModelOperationRuntimeInput) {
   const [{ createConversationRagRuntime: createKnowledgeConversationRagRuntime, buildKnowledgeScope, buildExactKnowledgeScope, resolveKnowledgeScopeReferences }, {
+    filterCurrentKnowledgeFtsSources,
     searchKnowledgeWithFallback,
   }, { knowledgeRepository }] = await Promise.all([
     import('@/modules/knowledge'),
@@ -1074,6 +1075,7 @@ async function createModelOperationConversationRagRuntime(input: ConversationMod
     conversationTitle: input.conversation.title,
     systemPrompt: input.conversation.systemPrompt,
     memorySources: [],
+    filterCurrentKnowledge: filterCurrentKnowledgeFtsSources,
     retrieveKnowledge: (query, limit, options) => {
       if (options?.signal?.aborted || !input.settings.knowledgeEnabled || input.settings.ragMode === 'off' || selectedKnowledge?.length === 0) {
         return Promise.resolve([])

@@ -5,6 +5,7 @@ import {
   type KnowledgeDocumentRecord,
   type KnowledgeDocumentStatusMutationOptions,
   type KnowledgeChunkRecord,
+  type KnowledgeFtsSearchHit,
   type KnowledgeMemoryClearOptions,
   type KnowledgeMemoryMutationOptions,
   type KnowledgeMemoryRecord,
@@ -91,6 +92,20 @@ export function assertKnowledgeChunkSourcesUnchanged(
   expected: readonly KnowledgeChunkRecord[],
 ): void {
   if (!knowledgeChunkSourcesMatch(current, expected)) throw new KnowledgeRepositoryConflictError()
+}
+
+/** FTS scores vary by query; the source, including its document path, must still match. */
+export function knowledgeFtsSourceMatches(current: KnowledgeFtsSearchHit | undefined, hit: KnowledgeFtsSearchHit): boolean {
+  return current !== undefined
+    && current.id === hit.id
+    && current.retrievalRevision === hit.retrievalRevision
+    && current.documentId === hit.documentId
+    && current.title === hit.title
+    && current.content === hit.content
+    && current.ordinal === hit.ordinal
+    && current.chunkIndex === hit.chunkIndex
+    && current.sourceUri === hit.sourceUri
+    && current.rawPath === hit.rawPath
 }
 
 /** Derived index provenance and retrieval hit times can change during reindexing. */

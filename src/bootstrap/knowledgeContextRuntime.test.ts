@@ -19,6 +19,7 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
   },
 }))
 jest.mock('@/bootstrap/knowledgeRetrievalRuntime', () => ({
+  filterCurrentKnowledgeFtsSources: jest.fn(),
   searchKnowledgeWithFallback: (...args: unknown[]) => mockSearchKnowledge(...args),
 }))
 jest.mock('@/bootstrap/ragEvaluationRepository', () => ({
@@ -182,6 +183,7 @@ it('treats an explicit null provider as local retrieval without live credential 
   expect(mockHydrate).not.toHaveBeenCalled()
   expect(mockSearchKnowledge.mock.calls[0][0].provider).toBeUndefined()
   expect(mockSearchKnowledge.mock.calls[0][0].ragMode).toBe('fts')
+  expect(mockRag.mock.calls[0][0].filterCurrentKnowledge).toEqual(expect.any(Function))
 })
 
 it('passes the captured provider catalog and original signal to default credential admission', async () => {

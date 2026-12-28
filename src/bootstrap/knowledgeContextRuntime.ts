@@ -1,6 +1,7 @@
 import { ragEvaluationRepository } from '@/bootstrap/ragEvaluationRepository'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import {
+  filterCurrentKnowledgeFtsSources,
   searchKnowledgeWithFallback,
 } from '@/bootstrap/knowledgeRetrievalRuntime'
 import {
@@ -225,6 +226,7 @@ async function retrieveCapturedConversationKnowledgeContext(
         settings.memoryTopK ?? 4,
         MAX_CONTEXT_ITEMS,
       ),
+      filterCurrentKnowledge: filterCurrentKnowledgeFtsSources,
       retrieveKnowledge: (variant, limit, options) => searchKnowledgeWithFallback({
         query: variant,
         limit,

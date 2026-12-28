@@ -1,6 +1,7 @@
-import { searchAgenticKnowledgeWithScope, searchKnowledgeWithFallback } from './knowledgeRetrievalRuntime'
+import { filterCurrentKnowledgeFtsSources, searchAgenticKnowledgeWithScope, searchKnowledgeWithFallback } from './knowledgeRetrievalRuntime'
 import {
   buildExactKnowledgeScope,
+  runAgenticRag,
   type KnowledgeAgenticSearchHit,
   type KnowledgeColbertSearchHit,
   type KnowledgeColbertSearchInput,
@@ -12,6 +13,7 @@ import {
   type SqliteKnowledgeAgenticSearchInput,
 } from '@/modules/knowledge'
 import type { AIProvider } from '@/types/providerContracts'
+import type { Settings } from '@/types/settingsContracts'
 
 const mockColbertSearch = jest.fn<Promise<readonly KnowledgeColbertSearchHit[]>, [KnowledgeColbertSearchInput]>()
 const mockAgenticSearch = jest.fn<Promise<readonly KnowledgeAgenticSearchHit[]>, [SqliteKnowledgeAgenticSearchInput]>()
@@ -23,6 +25,8 @@ const mockMarkFtsHits = jest.fn(), mockLog = jest.fn()
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/adapters/indexedKnowledgeSearch'),
   ...jest.requireActual('@/modules/knowledge/application/knowledgeRetrievalUseCase'),
+  ...jest.requireActual('@/modules/knowledge/application/ragOrchestration'),
+  ...jest.requireActual('@/modules/knowledge/domain/knowledgeMutationGuard'),
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
   ...jest.requireActual('@/modules/knowledge/domain/retrievalReranking'),
 }))
@@ -100,6 +104,75 @@ it('retains FTS ranking, scores, and provenance while filtering revoked selected
   expect(results[0]).not.toHaveProperty('retrievalRevision')
   expect(mockMarkFtsHits).toHaveBeenCalledWith([weak, ftsHit], { signal: undefined })
   expect(mockFilterCurrentFtsHits).toHaveBeenCalledWith([weak, ftsHit], { signal: undefined })
+})
+
+function buildFtsPack(signal: AbortSignal, query = 'Ferry notes?') {
+  return runAgenticRag({
+    query, conversationTitle: 'Harbor', signal,
+    settings: { language: 'en', ragProfile: 'balanced', ragHydeEnabled: false } as Settings,
+    memorySources: [{ id: 'memory', type: 'memory', title: 'Preference', content: 'Prefer morning ferries.' }],
+    retrieveKnowledge: (variant, limit, options) => searchKnowledgeWithFallback({ ...ftsInput, query: variant, limit, signal: options?.signal }),
+    filterCurrentKnowledge: filterCurrentKnowledgeFtsSources,
+  })
+}
+
+it.each(['revision', 'path'] as const)('discards the old %s before deduplicating same-ID FTS hits', async change => {
+  const caller = new AbortController()
+  const newer = change === 'revision' ? { ...ftsHit, retrievalRevision: 'source-2' } : { ...ftsHit, rawPath: '/updated.txt' }
+  mockFtsSearch.mockResolvedValueOnce([ftsHit]).mockResolvedValueOnce([newer])
+  mockFilterCurrentFtsHits.mockImplementation(async hits => hits.length === 1 ? hits : [{ ...newer }])
+  const pack = await buildFtsPack(caller.signal)
+
+  expect(mockFilterCurrentFtsHits).toHaveBeenLastCalledWith([ftsHit, newer], { signal: caller.signal })
+  expect(mockMarkFtsHits).toHaveBeenCalledTimes(2)
+  expect(pack.sources.filter(source => source.type === 'knowledge')).toEqual([
+    expect.objectContaining({ id: ftsHit.id, sourceUri: newer.rawPath, queryVariant: 'Harbor: Ferry notes?' }),
+  ])
+  expect(JSON.stringify(pack)).not.toContain('retrievalRevision')
+})
+
+it.each(['revoked', 'read failure'] as const)('keeps memory but excludes unconfirmed knowledge after fan-in: %s', async change => {
+  mockFtsSearch.mockResolvedValueOnce([ftsHit])
+  mockFilterCurrentFtsHits.mockResolvedValueOnce([ftsHit]).mockResolvedValueOnce([])
+  if (change === 'read failure') {
+    mockFilterCurrentFtsHits.mockRejectedValueOnce(new Error('storage unavailable'))
+    mockLog.mockRejectedValueOnce(new Error('log unavailable'))
+  } else mockFilterCurrentFtsHits.mockResolvedValueOnce([])
+  const pack = await buildFtsPack(new AbortController().signal)
+
+  expect(pack.sources.map(source => source.id)).toEqual(['memory'])
+  expect(JSON.stringify(pack)).not.toContain(ftsHit.content)
+  expect(pack.retrievalStats).toMatchObject({ knowledgeCandidates: 0, memoryCandidates: 1 })
+  expect(pack.quality).toMatchObject({ sourceCount: 1, candidateCount: 1 })
+  expect(mockFtsSearch).toHaveBeenCalledTimes(2)
+  expect(mockLog).toHaveBeenCalledTimes(change === 'read failure' ? 1 : 0)
+})
+
+it('does not revalidate a single FTS branch or empty batches a second time', async () => {
+  mockFtsSearch.mockResolvedValueOnce([ftsHit])
+  const caller = new AbortController()
+  expect((await buildFtsPack(caller.signal, 'Ferry notes')).sources).toHaveLength(2)
+  expect(mockFilterCurrentFtsHits).toHaveBeenCalledTimes(1)
+  expect((await buildFtsPack(caller.signal)).sources).toHaveLength(1)
+  expect(mockFilterCurrentFtsHits).toHaveBeenCalledTimes(3)
+})
+
+it('waits for the combined FTS check and rejects late results after cancellation', async () => {
+  const caller = new AbortController(), gate = deferred<void>()
+  mockFtsSearch.mockResolvedValue([ftsHit])
+  mockFilterCurrentFtsHits.mockImplementation(async hits => {
+    if (hits.length > 1) await gate.promise
+    return hits
+  })
+  const pending = buildFtsPack(caller.signal)
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    expect(mockFilterCurrentFtsHits).toHaveBeenCalledTimes(3)
+    caller.abort()
+    gate.resolve()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(mockLog).not.toHaveBeenCalled()
+  } finally { gate.resolve(); await Promise.allSettled([pending]) }
 })
 
 it('attributes and validates only the FTS candidates selected by the ranker', async () => {

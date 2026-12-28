@@ -49,6 +49,8 @@ export interface AgenticRagOptions {
   profileReason?: string
   memorySources?: RetrievalSource[]
   retrieveKnowledge: (query: string, limit: number, options?: RagRetrievalOptions) => Promise<RetrievalSource[]>
+  /** Retain original source objects still current after waiting for other reads. */
+  filterCurrentKnowledge?: (sources: readonly RetrievalSource[], options: RagRetrievalOptions) => Promise<ReadonlySet<RetrievalSource>>
   retrieveAgentic?: (query: string, plan: RagQueryPlan, limit: number, options?: RagRetrievalOptions) => Promise<RetrievalSource[]>
   now?: () => number
   tokenBudget?: number
@@ -672,7 +674,7 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
     const hits = await options.retrieveKnowledge(variant, perQueryLimit, retrievalOptions)
     throwIfAgenticRagCancelled(options.signal)
     const origin: RagRetrievalOrigin = variant === plan.hydePrompt ? 'hyde' : variant === plan.query ? 'knowledge' : 'query-rewrite'
-    return hits.map((source, index) => toCandidate(source, origin, variant, index))
+    return { hits, origin, variant }
   })
   const batches = await Promise.all(pendingBatches).catch(async (error: unknown) => {
     // Keep the caller's local permit until every started read settles, even
@@ -683,15 +685,29 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
   throwIfAgenticRagCancelled(options.signal)
   const advancedHits = shouldRetrieveAgentic(plan) && options.retrieveAgentic
     ? await options.retrieveAgentic(plan.query, plan, Math.max(4, Math.ceil(plan.retrievalBudget / 3)), retrievalOptions)
-    : []
+    : undefined
   throwIfAgenticRagCancelled(options.signal)
-  const advancedCandidates = advancedHits.map((source, index) => toCandidate(
+  // Validate before deduplication: the same chunk ID can denote two versions,
+  // and a higher-scoring stale hit must not displace the current one.
+  let retained: ReadonlySet<RetrievalSource> | undefined
+  if (options.filterCurrentKnowledge && (batches.length > 1 || advancedHits)) {
+    const sources = batches.flatMap(batch => batch.hits)
+    if (sources.length) retained = await options.filterCurrentKnowledge(sources, retrievalOptions)
+    throwIfAgenticRagCancelled(options.signal)
+  }
+  const knowledgeCandidates: RagRetrievalCandidate[] = []
+  for (const { hits, origin, variant } of batches) {
+    hits.forEach((source, index) => {
+      if (!retained || retained.has(source)) knowledgeCandidates.push(toCandidate(source, origin, variant, index))
+    })
+  }
+  const advancedCandidates = (advancedHits ?? []).map((source, index) => toCandidate(
     source,
     inferAdvancedOrigin(source),
     plan.query,
     index
   ))
-  const candidates = dedupeCandidates([...memoryCandidates, ...batches.flat(), ...advancedCandidates])
+  const candidates = dedupeCandidates([...memoryCandidates, ...knowledgeCandidates, ...advancedCandidates])
   const byOrigin = candidates.reduce<NonNullable<RagContextPack['retrievalStats']>['byOrigin']>((acc, candidate) => {
     acc[candidate.origin] = (acc[candidate.origin] ?? 0) + 1
     return acc

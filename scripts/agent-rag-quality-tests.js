@@ -255,7 +255,8 @@ async function runModelOperationRagChecks() {
   const task = new AbortController()
   const retrieval = new AbortController()
   const scopeReads = [], searches = [], hitChecks = [], indexedCalls = []
-  const hit = { id: 'chunk', documentId: 'doc', title: 'Island notes', content: 'Island notes archive', ordinal: 0, score: -4 }
+  const hit = { id: 'chunk', documentId: 'doc', title: 'Island notes', content: 'Island notes archive', ordinal: 0, score: -4, retrievalRevision: 'old' }
+  const newer = { ...hit, content: 'Island notes revised', retrievalRevision: 'new' }
   const indexed = kind => async () => { indexedCalls.push(kind); return [] }
   let pack
   modelOperationPorts.set('@/bootstrap/conversationToolCatalog', {
@@ -270,9 +271,12 @@ async function runModelOperationRagChecks() {
   modelOperationPorts.set('./knowledgeRepository', {
     knowledgeRepository: {
       async listDocuments({ signal }) { scopeReads.push(signal); return [{ id: 'doc', title: hit.title }] },
-      async searchFts(input) { searches.push(input); return [hit] },
+      async searchFts(input) { searches.push(input); return [searches.length === 1 ? hit : newer] },
       async markFtsHits(_hits, { signal }) { hitChecks.push(signal) },
-      async filterCurrentFtsHits(hits, { signal }) { hitChecks.push(signal); return hits },
+      async filterCurrentFtsHits(hits, { signal }) {
+        hitChecks.push(signal)
+        return hits.length === 1 ? hits : hits.filter(row => row.retrievalRevision === newer.retrievalRevision).map(row => ({ ...row }))
+      },
     },
     knowledgeHybridIndex: { searchHybrid: indexed('hybrid') },
     knowledgeAgenticIndex: { search: indexed('agentic') },
@@ -299,11 +303,13 @@ async function runModelOperationRagChecks() {
     assert.equal(scopeReads.length, 1)
     assert.equal(scopeReads[0], task.signal, 'the selected-document read belongs to the active operation, not catalog discovery')
     assert.deepEqual(indexedCalls, [], 'model operations must not issue extra indexed or provider embedding requests')
-    assert.ok(searches.length > 0 && searches.every(input => input.signal === retrieval.signal))
+    assert.ok(searches.length > 1 && searches.every(input => input.signal === retrieval.signal))
     for (const search of searches) assert.deepEqual(search.knowledgeScope, { ids: new Set(['doc']), terms: [] })
-    assert.equal(hitChecks.length, searches.length * 2)
+    assert.equal(hitChecks.length, searches.length * 2 + 1, 'one combined check after the per-query attribution and validation')
     assert.ok(hitChecks.every(signal => signal === retrieval.signal))
     assert.deepEqual(pack.sources.map(source => source.id), ['chunk'])
+    assert.ok(pack.contextPrompt.includes(newer.content))
+    assert.ok(!JSON.stringify(pack).includes(hit.content))
   } finally {
     modelOperationPorts.clear()
   }

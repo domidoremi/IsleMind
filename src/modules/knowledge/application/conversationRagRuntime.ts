@@ -4,7 +4,7 @@ import type {
   RetrievalSource,
 } from '@/types/contextContracts'
 import type { RagProfile, Settings } from '@/types/settingsContracts'
-import { runAgenticRag } from './ragOrchestration'
+import { runAgenticRag, type AgenticRagOptions } from './ragOrchestration'
 
 export interface ConversationRagContextPackRequest {
   query: string
@@ -35,6 +35,7 @@ export interface CreateConversationRagRuntimeInput {
   conversationTitle?: string
   systemPrompt?: string
   memorySources?: RetrievalSource[]
+  filterCurrentKnowledge?: AgenticRagOptions['filterCurrentKnowledge']
   retrieveKnowledge(
     query: string,
     limit: number,
@@ -60,6 +61,7 @@ export function createConversationRagRuntime(input: CreateConversationRagRuntime
       profileReason: request.profileReason,
       memorySources: input.memorySources,
       retrieveKnowledge: input.retrieveKnowledge,
+      filterCurrentKnowledge: input.filterCurrentKnowledge,
       retrieveAgentic: input.retrieveAgentic,
       now: input.now,
       tokenBudget: request.tokenBudget,

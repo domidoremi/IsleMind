@@ -11,6 +11,7 @@ import {
   assertKnowledgeDocumentUnchanged,
   assertKnowledgeChunkSourcesUnchanged,
   assertKnowledgeMemoryUnchanged,
+  knowledgeFtsSourceMatches,
   knowledgeMemoryLogicalKey,
   snapshotKnowledgeMutationOptions,
 } from '../domain/knowledgeMutationGuard'
@@ -845,18 +846,7 @@ export function createSqliteKnowledgeRepository(
       return current
     })
     throwIfAborted(signal)
-    return candidates.filter(hit => {
-      const current = currentById.get(hit.id)
-      return current !== undefined
-        && current.retrievalRevision === hit.retrievalRevision
-        && current.documentId === hit.documentId
-        && current.title === hit.title
-        && current.content === hit.content
-        && current.ordinal === hit.ordinal
-        && current.chunkIndex === hit.chunkIndex
-        && current.sourceUri === hit.sourceUri
-        && current.rawPath === hit.rawPath
-    })
+    return candidates.filter(hit => knowledgeFtsSourceMatches(currentById.get(hit.id), hit))
   }
 
   async function deleteDocument(id: string, operation: KnowledgeDocumentMutationOptions = {}): Promise<void> {

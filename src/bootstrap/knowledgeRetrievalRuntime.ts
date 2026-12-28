@@ -1,9 +1,11 @@
 import {
   createIndexedKnowledgeSearchAdapter,
   createKnowledgeRetrievalUseCase,
+  knowledgeFtsSourceMatches,
   rerankKnowledgeSources,
   type IndexedKnowledgeSearchDriver,
   type KnowledgeAgenticSearchInput,
+  type KnowledgeFtsSearchHit,
   type KnowledgeHybridSearchHit,
   type KnowledgeScope,
   type KnowledgeSearchWithFallbackInput,
@@ -41,6 +43,9 @@ const knowledgeRetrieval = createKnowledgeRetrievalUseCase<
   },
 })
 
+// Keep the storage revision off prompts, citations and serialized retrieval sources.
+const ftsHitBySource = new WeakMap<RetrievalSource, KnowledgeFtsSearchHit>()
+
 /** Canonical bootstrap binding for the target-owned FTS read path. */
 export async function searchKnowledgeFts(
   query: string,
@@ -68,8 +73,42 @@ export async function searchKnowledgeFts(
     { signal: options?.signal },
   )
   const current = await knowledgeRepository.filterCurrentFtsHits(selectedCandidates, { signal: options?.signal })
-  const retainedChunkIds = new Set(current.map((candidate) => candidate.id))
-  return reranked.filter((source) => retainedChunkIds.has(source.id))
+  const currentById = new Map(current.map(hit => [hit.id, hit]))
+  return reranked.filter(source => {
+    const hit = currentById.get(source.id)
+    if (!hit) return false
+    ftsHitBySource.set(source, hit)
+    return true
+  })
+}
+
+/** Earlier variants may have completed before a document was replaced or removed. */
+export async function filterCurrentKnowledgeFtsSources(
+  sources: readonly RetrievalSource[],
+  { signal }: { signal?: AbortSignal },
+): Promise<ReadonlySet<RetrievalSource>> {
+  const hits = sources.map(source => ftsHitBySource.get(source)).filter(hit => hit !== undefined)
+  let current: readonly KnowledgeFtsSearchHit[]
+  try {
+    current = await knowledgeRepository.filterCurrentFtsHits(hits, { signal })
+  } catch (error) {
+    // The orchestrator checks cancellation immediately after this read. Never
+    // fall back to an unverified batch or repeat the attribution writes.
+    if (!signal?.aborted) {
+      try {
+        await logContextOperation({
+          phase: 'knowledge_retrieval', status: 'error', sourceType: 'text',
+          detail: 'fts_batch_validation_failed', reason: 'empty_result_fallback', error,
+        })
+      } catch { /* Diagnostics cannot change the retrieval result. */ }
+    }
+    return new Set()
+  }
+  const currentById = new Map(current.map(hit => [hit.id, hit]))
+  return new Set(sources.filter(source => {
+    const hit = ftsHitBySource.get(source)
+    return hit !== undefined && knowledgeFtsSourceMatches(currentById.get(hit.id), hit)
+  }))
 }
 
 type AppIndexedKnowledgeSearchDriver = IndexedKnowledgeSearchDriver<
