@@ -7,6 +7,7 @@ import {
   getWorkflowRecoveryActionFromMessage,
 } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
+import { captureConversationWorkflowSkillSaveReview } from '@/presentation/features/conversations/conversationWorkflowSkillSaveController'
 import { buildWorkflowSkillSavePreview } from '@/bootstrap/workflowSkills'
 import { boundedAndroidUndoResult, safeChatPromptText } from '@/services/chatAndroidUndoPrompt'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
@@ -78,13 +79,8 @@ export function buildWorkflowSettingsParams(message: Message): Record<string, st
 
 export function buildWorkflowSkillSaveConfirmOptions(message: Message, t: TFunction) {
   const suggestion = getWorkflowSkillSuggestionFromMessage(message)
-  if (!suggestion?.ok || !suggestion.skill) {
-    return {
-      message: t('messageBubble.saveAgentWorkflowMessage'),
-      chips: undefined,
-      sections: [],
-    }
-  }
+  const reviewed = captureConversationWorkflowSkillSaveReview(message, suggestion)
+  if (!reviewed || !suggestion?.ok || !suggestion.skill) return undefined
 
   const preview = buildWorkflowSkillSavePreview(suggestion)
   const chips: Array<{ label: string; tone?: WorkflowSaveDialogTone }> = [
@@ -99,10 +95,6 @@ export function buildWorkflowSkillSaveConfirmOptions(message: Message, t: TFunct
       tone: preview.enabled ? 'mint' : 'amber',
     },
     {
-      label: t('messageBubble.saveAgentWorkflowStepCount', { count: preview.stepCount }),
-      tone: 'default',
-    },
-    {
       label: t('messageBubble.saveAgentWorkflowToolCount', { count: preview.requiredTools.length }),
       tone: preview.requiredTools.length ? 'default' : 'amber',
     },
@@ -112,11 +104,18 @@ export function buildWorkflowSkillSaveConfirmOptions(message: Message, t: TFunct
   }
 
   return {
+    reviewed,
     message: t('messageBubble.saveAgentWorkflowMessage'),
     chips,
     sections: [
       { label: t('messageBubble.saveAgentWorkflowMetricName'), items: [preview.name] },
+      { label: t('skills.description'), items: suggestion.workflow.description ? [suggestion.workflow.description] : [] },
       { label: t('messageBubble.saveAgentWorkflowMetricOutput'), items: [t(`capabilityExperience.workflowOutputs.${preview.expectedOutput}`)] },
+      {
+        label: t('messageBubble.saveAgentWorkflowStepCount', { count: preview.stepCount }),
+        items: suggestion.workflow.steps.map((step, index) =>
+          [`${index + 1}. ${step.title}`, ...(step.acceptance ?? []).map(check => `• ${check}`)].join('\n')),
+      },
       {
         label: t('messageBubble.saveAgentWorkflowMetricTools'),
         items: preview.requiredTools.length ? preview.requiredTools : [t('messageBubble.saveAgentWorkflowNoTools')],

@@ -20,7 +20,7 @@ import type { Conversation, Message } from '@/types/chatContracts'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 
 import { createConversationActionConfirmationController } from './conversationActionConfirmationController'
-import { createConversationWorkflowSkillSaveController } from './conversationWorkflowSkillSaveController'
+import { createConversationWorkflowSkillSaveController, type ConversationWorkflowSkillSaveReview } from './conversationWorkflowSkillSaveController'
 import { createConversationMessageActionController } from './conversationMessageActionController'
 import { getConversationStoreRestoreRevision, isConversationStoreRevisionCurrent } from './conversationStorePersistenceCommand'
 import { formatWorkflowSaveBlockedReason, resolveConfirmedPendingActionTool } from './workflowActionPolicy'
@@ -182,5 +182,9 @@ export function saveConversationWorkflowSkillFromMessage(
   conversationId: string,
   assistantMessageId: string,
 ) {
-  return workflowSkillSaveController.saveFromMessage(conversationId, assistantMessageId)
+  return {
+    confirm(reviewed: ConversationWorkflowSkillSaveReview) {
+      return workflowSkillSaveController.saveFromMessage(conversationId, assistantMessageId, reviewed)
+    },
+  }
 }

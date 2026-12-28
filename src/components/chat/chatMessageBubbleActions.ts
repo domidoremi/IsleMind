@@ -55,6 +55,7 @@ function messageDraftStarter(action: MessageDraftAction, insertedTitle: string) 
 }
 
 const reviewingActions = new Map<string, () => boolean>()
+const reviewingSkillSaves = new Map<string, () => boolean>()
 
 export function copyChatMessageText({
   message,
@@ -221,7 +222,17 @@ export function saveWorkflowSkillFromMessage({
 }) {
   const isCurrent = captureConversationFeedbackGuard(conversationId, signal)
   if (!isCurrent()) return
-  const { message: description, chips, sections } = buildWorkflowSkillSaveConfirmOptions(message, t)
+  const key = JSON.stringify([conversationId, message.id])
+  if (reviewingSkillSaves.get(key)?.()) return
+  const options = buildWorkflowSkillSaveConfirmOptions(message, t)
+  if (!options) {
+    dialog.toast({ title: t('messageBubble.saveAgentWorkflowUnavailable'), tone: 'amber' })
+    return
+  }
+  const { message: description, chips, sections, reviewed } = options
+  let saving = false
+  const isOccupied = () => saving || isCurrent()
+  reviewingSkillSaves.set(key, isOccupied)
   void dialog.confirm({
     title: t('messageBubble.saveAgentWorkflowTitle'),
     message: description,
@@ -233,7 +244,8 @@ export function saveWorkflowSkillFromMessage({
     signal,
   }).then(async (confirmed) => {
     if (!confirmed || !isCurrent()) return
-    const result = await saveConversationWorkflowSkillFromMessage(conversationId, message.id)
+    saving = true
+    const result = await saveConversationWorkflowSkillFromMessage(conversationId, message.id).confirm(reviewed)
     if (!isCurrent()) return
     if (!result.ok) {
       dialog.toast({ title: t('messageBubble.saveAgentWorkflowUnavailable'), message: result.reason, tone: 'amber' })
@@ -260,6 +272,8 @@ export function saveWorkflowSkillFromMessage({
       message: userFacingErrorDetail(error) || t('messageBubble.saveAgentWorkflowFailedMessage'),
       tone: 'danger',
     })
+  }).finally(() => {
+    if (reviewingSkillSaves.get(key) === isOccupied) reviewingSkillSaves.delete(key)
   })
 }
 

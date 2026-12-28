@@ -1206,9 +1206,9 @@ async function testWorkflowSkillSaveAction(workflowSaveModule) {
   currentConversation = {
     id: 'conversation-save',
     messages: [
-      { id: 'assistant-missing-suggestion', role: 'assistant' },
-      { id: 'assistant-invalid-suggestion', role: 'assistant', suggestion: { ok: false, skill: { name: 'Invalid' } } },
-      { id: 'assistant-missing-skill', role: 'assistant', suggestion: { ok: true } },
+      { id: 'assistant-missing-suggestion', role: 'assistant', status: 'done' },
+      { id: 'assistant-invalid-suggestion', role: 'assistant', status: 'done', suggestion: { ok: false, skill: { name: 'Invalid' } } },
+      { id: 'assistant-missing-skill', role: 'assistant', status: 'done', suggestion: { ok: true } },
     ],
   }
   for (const messageId of [
@@ -1236,28 +1236,32 @@ async function testWorkflowSkillSaveAction(workflowSaveModule) {
   currentConversation = {
     id: 'conversation-save',
     messages: [
-      { id: 'assistant-save', role: 'assistant', suggestion: savedSuggestion },
-      { id: 'assistant-existing', role: 'assistant', suggestion: alreadySavedSuggestion },
-      { id: 'assistant-blocked', role: 'assistant', suggestion: blockedSuggestion },
-      { id: 'assistant-rejected', role: 'assistant', suggestion: rejectedSuggestion },
+      { id: 'assistant-save', role: 'assistant', status: 'done', timestamp: 1, suggestion: savedSuggestion },
+      { id: 'assistant-existing', role: 'assistant', status: 'done', timestamp: 2, suggestion: alreadySavedSuggestion },
+      { id: 'assistant-blocked', role: 'assistant', status: 'done', timestamp: 3, suggestion: blockedSuggestion },
+      { id: 'assistant-rejected', role: 'assistant', status: 'done', timestamp: 4, suggestion: rejectedSuggestion },
     ],
   }
   const conversationSnapshot = structuredClone(currentConversation)
   const suggestionSnapshots = [savedSuggestion, alreadySavedSuggestion, blockedSuggestion, rejectedSuggestion]
     .map((suggestion) => structuredClone(suggestion))
+  const review = messageId => {
+    const message = currentConversation.messages.find(item => item.id === messageId)
+    return workflowSaveModule.captureConversationWorkflowSkillSaveReview(message, message.suggestion)
+  }
 
   assert.deepEqual(
-    await controller.saveFromMessage('conversation-save', 'assistant-save'),
+    await controller.saveFromMessage('conversation-save', 'assistant-save', review('assistant-save')),
     { ok: true, status: 'saved', skillName: 'Persisted saved skill' },
     'a newly saved suggestion returns the persisted skill name',
   )
   assert.deepEqual(
-    await controller.saveFromMessage('conversation-save', 'assistant-existing'),
+    await controller.saveFromMessage('conversation-save', 'assistant-existing', review('assistant-existing')),
     { ok: true, status: 'already_saved', skillName: 'Persisted existing skill' },
     'an existing suggestion preserves the already-saved status and persisted skill name',
   )
   assert.deepEqual(
-    await controller.saveFromMessage('conversation-save', 'assistant-blocked'),
+    await controller.saveFromMessage('conversation-save', 'assistant-blocked', review('assistant-blocked')),
     { ok: false, status: 'blocked', reason: 'localized-block:payload_too_large' },
     'a blocked persistence result is localized through the injected formatter',
   )
@@ -1275,7 +1279,7 @@ async function testWorkflowSkillSaveAction(workflowSaveModule) {
   assert.deepEqual(saveCalls[2].approval, exactApproval)
 
   await assert.rejects(
-    controller.saveFromMessage('conversation-save', 'assistant-rejected'),
+    controller.saveFromMessage('conversation-save', 'assistant-rejected', review('assistant-rejected')),
     (error) => error === persistenceFailure,
     'workflow persistence rejection identity propagates unchanged',
   )
@@ -1293,6 +1297,45 @@ async function testWorkflowSkillSaveAction(workflowSaveModule) {
     'chatRunner.workflowSave.suggestionUnavailable',
     'chatRunner.workflowSave.suggestionUnavailable',
   ])
+
+  const reviewedMessage = {
+    id: 'assistant-review', role: 'assistant', status: 'done', timestamp: 5,
+    suggestion: { ...savedSuggestion, skill: { name: 'Suggested saved skill', systemPrompt: 'Retained synthetic instructions' },
+      workflow: { id: 'same-workflow', name: 'Same name', permissionCeiling: 'read-only',
+        steps: [{ id: 'same-step', title: 'Review retained notes', toolRequest: { arguments: { query: 'Retained query' } } }] } },
+  }
+  const reviewed = workflowSaveModule.captureConversationWorkflowSkillSaveReview(reviewedMessage, reviewedMessage.suggestion)
+  const mutations = [
+    ['step under the same workflow ID and name', message => { message.suggestion.workflow.steps[0].title = 'Compare revised notes' }],
+    ['permission', message => { message.suggestion.workflow.permissionCeiling = 'read-write' }],
+    ['undisplayed tool argument', message => { message.suggestion.workflow.steps[0].toolRequest.arguments.query = 'Revised query' }],
+    ['saved skill definition', message => { message.suggestion.skill.systemPrompt = 'Revised synthetic instructions' }],
+    ['message timestamp', message => { message.timestamp += 1 }],
+    ['unfinished message', message => { message.status = 'streaming' }],
+  ]
+  for (const [label, mutate] of mutations) {
+    const changed = structuredClone(reviewedMessage)
+    mutate(changed)
+    currentConversation = { id: 'conversation-save', messages: [changed] }
+    const writesBefore = saveCalls.length
+    assert.equal((await controller.saveFromMessage('conversation-save', changed.id, reviewed)).ok, false,
+      `a changed ${label} requires a new review`)
+    assert.equal(saveCalls.length, writesBefore, `a changed ${label} never reaches persistence with old approval`)
+  }
+  currentConversation = { id: 'conversation-save', messages: [structuredClone(reviewedMessage)] }
+  assert.equal((await controller.saveFromMessage('conversation-save', reviewedMessage.id)).ok, false,
+    'a missing review cannot approve even an unchanged valid suggestion')
+  assert.equal((await controller.saveFromMessage('conversation-save', reviewedMessage.id, { ...reviewed, messageId: 'another-message' })).ok, false,
+    'a review from a different message cannot be reused')
+  assert.equal((await controller.saveFromMessage('conversation-save', reviewedMessage.id, reviewed)).ok, true,
+    'an equivalent re-read of the exact reviewed suggestion can be saved')
+  const { suggestion: serializedSuggestion } = reviewed
+  reviewedMessage.suggestion.workflow.steps[0].title = 'Changed after capture'
+  assert.equal(reviewed.suggestion, serializedSuggestion, 'the review retains an immutable serialized snapshot, not a live suggestion reference')
+  for (const status of ['streaming', 'cancelled', 'error', undefined]) {
+    assert.equal(workflowSaveModule.captureConversationWorkflowSkillSaveReview({ ...reviewedMessage, status }, reviewedMessage.suggestion), undefined,
+      `an unfinished or unavailable message (${status}) cannot produce a review`)
+  }
 }
 
 function testStopFlushesBeforeTerminalProjectionAndKeepsConversationScope(controlModule) {

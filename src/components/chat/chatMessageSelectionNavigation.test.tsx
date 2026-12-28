@@ -994,9 +994,9 @@ it.each([
   }
 }, 15000)
 
-function setWorkflowSuggestion(message: Conversation['messages'][number], id: string, name: string) {
+function setWorkflowSuggestion(message: Conversation['messages'][number], id: string, name: string, step = 'Review retained text') {
   const workflow = workflowDefinitionPolicy.create({ id, name, enabled: false,
-    permissionCeiling: 'read-only', steps: [{ id: 'review', title: 'Review retained text' }], now: 1 })
+    permissionCeiling: 'read-only', steps: [{ id: 'review', title: step }], now: 1 })
   message.reasoning = [{ id: 'suggestion', type: 'system', title: 'Agent workflow skill', content: '',
     status: 'done', startedAt: 2, metadata: { workflowSkillSuggestion: createWorkflowSkillSuggestion({ workflow, manifests: [], now: 1 }) } }]
   expect(getWorkflowSkillSuggestionFromMessage(message)).toEqual(expect.objectContaining({ ok: true, skill: expect.any(Object) }))
@@ -1205,9 +1205,10 @@ it.each([
     const acceptanceChecks = ['Check sources', 'Check dates', 'Check conclusions', 'Check ' + 'each citation and its supporting source. '.repeat(3).trim()]
     const workflow = workflowDefinitionPolicy.create({
       id: 'review', name: 'Review all sources and their publication dates before writing the final report',
+      description: 'Compare the selected local notes before preparing a report.',
       enabled: true, permissionCeiling: 'read-only', expectedOutput: 'rag-evidence', acceptanceChecks, now: 1,
       steps: [...manifests, manifests[0]].map(({ id, name, source }, index) => ({
-        id: 'step-' + index, title: name, toolRequest: { toolId: id, name, source, arguments: {
+        id: 'step-' + index, title: name, acceptance: ['Verify the retained result for step ' + (index + 1)], toolRequest: { toolId: id, name, source, arguments: {
           query: 'Internal query not part of the preview',
           ...(source === 'rag' ? { profile: index ? 'offline' : 'fast', profileReason: index ? 'Reuse local sources' : 'Initial scan' } : {}),
         } },
@@ -1225,7 +1226,14 @@ it.each([
     expect(view.getByRole('header', { name: tools })).toBeVisible()
     expect(view.getByText(permission)).toBeVisible()
     expect(view.getByText(output)).toBeVisible()
-    for (const value of [workflow.name, 'RAG profile: fast', 'RAG profile reason: Initial scan',
+    expect(view.getByRole('header', { name: mockTranslationInstance.t('messageBubble.saveAgentWorkflowStepCount', { count: 5 }) })).toBeVisible()
+    expect(view.getAllByText(/^\d+\. /).map(item => item.props.children)).toEqual(workflow.steps.map((step, index) =>
+      `${index + 1}. ${step.title}\n• Verify the retained result for step ${index + 1}`))
+    for (const line of view.getAllByText(/^\d+\. /)) {
+      expect(line.props.numberOfLines).toBeUndefined()
+      expect(line.props.selectable).toBe(true)
+    }
+    for (const value of [workflow.name, workflow.description!, 'RAG profile: fast', 'RAG profile reason: Initial scan',
       'RAG profile: offline', 'RAG profile reason: Reuse local sources', ...acceptanceChecks]) {
       const line = view.getByText(value)
       expect(line).toBeVisible()
@@ -1242,6 +1250,39 @@ it.each([
     await view?.unmount()
     release()
     mockTranslationInstance = undefined
+  }
+}, 15000)
+
+it('requires a new review when a skill suggestion changes under the same message, workflow ID and name', async () => {
+  const { source, next, runtime, saveRecord, release } = singleMessageConfirmationFixture('save skill')
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    const open = () => fireEvent.press(view!.getByRole('button', { name: 'Save skill message source-answer' }))
+    const confirm = () => fireEvent.press(view!.getByRole('button', { name: 'messageBubble.saveAgentWorkflow' }))
+    await open()
+    expect(view.getByText('Synthetic review')).toBeVisible()
+    const replacement = { ...source.messages[1] }
+    setWorkflowSuggestion(replacement, 'synthetic-save', 'Synthetic review', 'Compare the revised notes')
+    const updated = { ...source, messages: [source.messages[0], replacement] }
+    await act(() => useChatStore.setState({ conversations: [updated, next] }))
+    await confirm()
+    expect(runtime.saveApprovedWorkflowSkillSuggestion).not.toHaveBeenCalled()
+    expect(view.getByText('messageBubble.saveAgentWorkflowUnavailable')).toBeVisible()
+    await open()
+    expect(view.getByText(/Compare the revised notes/)).toBeVisible()
+    expect(view.queryByText(/Review retained text/)).toBeNull()
+    await confirm()
+    await waitFor(() => expect(runtime.saveApprovedWorkflowSkillSuggestion).toHaveBeenCalledTimes(1))
+    expect(runtime.saveApprovedWorkflowSkillSuggestion).toHaveBeenCalledWith(expect.objectContaining({
+      suggestion: getWorkflowSkillSuggestionFromMessage(replacement),
+    }))
+    expect(runtime.startConfirmedWorkflowReply).not.toHaveBeenCalled()
+    expect(saveRecord).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    release()
   }
 }, 15000)
 
