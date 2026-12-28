@@ -48,6 +48,8 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
   const canStart = sourceReady && !busy && !catalogLoading && !catalogError && !!selectedAgent && !!text.trim()
   const scheduledDueAt = parseAgentTaskScheduleLocalTime(launch.draft.scheduleTime, Date.now())
   const scheduleRetryable = sourceReady && !busy && launch.scheduleRetryable
+  const savedMessage = launch.scheduledPlanId
+    ? t(scheduling?.newRunsEnabled ? 'agentSchedules.created' : 'agentSchedules.savedWhileSuspended') : undefined
   const scheduleFeedback = launch.scheduleUnconfirmed || launch.scheduleNotSaved
     ? <Text accessibilityRole="alert" style={body}>{t(launch.scheduleNotSaved ? 'agentSchedules.notSaved' : 'agentSchedules.unconfirmed')}</Text>
     : undefined
@@ -138,9 +140,9 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
       </View>
       {launch.startedRunId ? <IsleButton label={t('taskExperience.openStartedTask')} onPress={() => onOpenRun(launch.startedRunId!)} /> : null}
       {scheduling ? <AgentSection testID="agent-task-schedules" title={t('agentSchedules.title')}
-        summary={t(launch.scheduledPlanId ? 'agentSchedules.created' : 'agentSchedules.summary')}
+        summary={savedMessage ?? t(scheduling.newRunsEnabled ? 'agentSchedules.summary' : 'agentSchedules.runsSuspended')}
         collapsedFeedback={scheduleFeedback}>
-        <Text style={body}>{t('agentSchedules.foregroundOnly')}</Text>
+        <Text style={body}>{t(scheduling.newRunsEnabled ? 'agentSchedules.foregroundOnly' : 'agentSchedules.runsSuspendedHint')}</Text>
         <IsleInput testID="agent-task-schedule-time" label={t('agentSchedules.firstTime')} accessibilityLabel={t('agentSchedules.firstTime')}
           placeholder={t('agentSchedules.firstTimeHint')} value={launch.draft.scheduleTime} maxLength={16}
           editable={!busy} onChangeText={scheduleTime => launch.change({ scheduleTime })} />
@@ -156,9 +158,10 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
           description={t('agentSchedules.analysisOnlyHint')} active={launch.draft.scheduleAnalysisOnly} disabled={busy}
           onPress={() => launch.change({ scheduleAnalysisOnly: !launch.draft.scheduleAnalysisOnly })} />
         {scheduleFeedback}
-        <IsleButton testID="agent-task-schedule-create" label={t(launch.scheduleRetryable ? 'agentSchedules.retryCreate' : 'agentSchedules.create')}
+        <IsleButton testID="agent-task-schedule-create" label={t(launch.scheduleRetryable ? 'agentSchedules.retryCreate'
+          : scheduling.newRunsEnabled ? 'agentSchedules.create' : 'agentSchedules.savePlan')}
           onPress={createSchedule} busy={launch.schedulingBusy} disabled={!scheduleRetryable && (!canStart || scheduledDueAt === null)} />
-        {launch.scheduledPlanId ? <Text testID="agent-task-schedule-created" accessibilityLiveRegion="polite" style={body}>{t('agentSchedules.created')}</Text> : null}
+        {savedMessage ? <Text testID="agent-task-schedule-created" accessibilityLiveRegion="polite" style={body}>{savedMessage}</Text> : null}
         <AgentTaskSchedules port={scheduling} conversationId={conversationId} onOpenRun={onOpenRun} disabled={busy} />
       </AgentSection> : null}
     </View> : null}

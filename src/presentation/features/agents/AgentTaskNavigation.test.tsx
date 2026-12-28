@@ -45,6 +45,7 @@ const mockRuntime = {
   setBackground: jest.fn(writeCommand), saveDocument: jest.fn(writeCommand),
 } satisfies AgentTaskPort
 const mockScheduling = {
+  newRunsEnabled: true,
   newPlanId: jest.fn(writeCommand), create: jest.fn(writeCommand), setEnabled: jest.fn(writeCommand),
   findCreated: jest.fn(async () => null),
   list: jest.fn(async () => []), listLatestOccurrences: jest.fn(async () => []), subscribe: () => () => {},

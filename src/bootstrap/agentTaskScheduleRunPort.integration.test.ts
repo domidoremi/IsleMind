@@ -289,6 +289,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
         tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
         ids: { next: prefix => prefix + '-rollback' }, onError, setTimer })
+      expect(application.newRunsEnabled).toBe(false)
       await application.start(true)
       await application.setForeground(false)
       await application.setForeground(true)

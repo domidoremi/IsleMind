@@ -45,6 +45,7 @@ function fixture() {
   } satisfies AgentTaskPort
   let sequence = 0
   const port = {
+    newRunsEnabled: true,
     newPlanId: jest.fn(() => `synthetic-plan-${++sequence}`),
     create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]): Promise<AgentTaskExecutionPlan> =>
       ({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt })),

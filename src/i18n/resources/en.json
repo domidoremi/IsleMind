@@ -640,6 +640,10 @@
   "agentSchedules": {
     "title": "Scheduled tasks",
     "summary": "Create a plan or inspect its latest execution",
+    "runsSuspended": "This version cannot start new scheduled tasks",
+    "runsSuspendedHint": "You can save plans, check results or disable plans. This version cannot start new scheduled tasks. If you switch to a version that supports them, enabled plans that are due may run when the app is in the foreground. The background and review options above do not apply.",
+    "savePlan": "Save plan",
+    "savedWhileSuspended": "Plan saved · this version cannot start new scheduled tasks.",
     "foregroundOnly": "Plans start standard tasks only while IsleMind is in the foreground. They do not wake the app or use the background or review options above. Paused runs and requests for approval are not continued automatically.",
     "firstTime": "First run · local date and time",
     "firstTimeHint": "YYYY-MM-DD HH:mm",
@@ -673,6 +677,7 @@
     "noOccurrence": "No execution record yet",
     "state": {
       "claimed": "Awaiting dispatch",
+      "dispatchSuspended": "Not dispatched · this version cannot start new tasks",
       "dispatching": "Dispatching · awaiting acknowledgement",
       "accepted": "Started · outcome pending",
       "needs-review": "Execution needs review"

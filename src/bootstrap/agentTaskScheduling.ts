@@ -120,6 +120,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
 
   return {
     plans,
+    newRunsEnabled,
     newPlanId: () => dependencies.ids.next('plan'),
     /** Manual task preparation shares the reset admission barrier. This waits
      * only for the public launch reply, never an accepted Harness's completion. */

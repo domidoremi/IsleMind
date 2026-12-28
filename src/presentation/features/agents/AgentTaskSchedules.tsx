@@ -238,6 +238,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
             ? { color: colors.ui.tone.danger.foreground } : undefined]}>
             {latest.cancellationPending ? t('agentTasks.cancelling')
               : latest.executionUnconfirmed ? t('agentSchedules.state.needs-review')
+              : !port.newRunsEnabled && latest.claim.state === 'claimed' ? t('agentSchedules.state.dispatchSuspended')
               : t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
           </Text>
           {latest.reason ? <Text style={caption}>{reasonText(latest.reason)}</Text> : null}

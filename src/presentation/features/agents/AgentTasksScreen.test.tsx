@@ -80,6 +80,7 @@ function scheduleFixture() {
   const listeners = new Set<() => void | Promise<void>>()
   let sequence = 0
   const port = {
+    newRunsEnabled: true,
     newPlanId: jest.fn(() => `synthetic-plan-${++sequence}`),
     create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]) => {
       const saved: AgentTaskExecutionPlan = { ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt }
@@ -122,6 +123,37 @@ it.each(['once', 'daily', 'weekly'] as const)('creates an explicit %s plan with 
   expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled()
   expect(schedules.port.setEnabled).not.toHaveBeenCalled()
   await view.unmount()
+})
+
+it('explains the rollback build before saving a plan and keeps a lost receipt check read-only', async () => {
+  const fx = fixture(), schedules = scheduleFixture()
+  const port = { ...schedules.port, newRunsEnabled: false }
+  port.create.mockImplementationOnce(async input => {
+    schedules.records.push({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt })
+    throw new Error('Reply lost')
+  })
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await view.findByTestId('agent-task-agent')
+  const toggle = () => view.getByTestId('agent-task-schedules-toggle')
+  expect(toggle().props.accessibilityValue.text).toBe('agentSchedules.runsSuspended')
+  expect(port.list).not.toHaveBeenCalled()
+  await fireEvent.press(toggle())
+  await view.findByText('agentSchedules.empty')
+  expect(view.getByText('agentSchedules.runsSuspendedHint')).toBeTruthy()
+  expect(view.queryByText('agentSchedules.foregroundOnly')).toBeNull()
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Later analysis')
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3)))
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.savePlan' }))
+  await view.findByText('agentSchedules.unconfirmed')
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+  await view.findByText('agentSchedules.savedWhileSuspended')
+  await fireEvent.press(toggle())
+  expect(toggle().props.accessibilityValue.text).toBe('agentSchedules.savedWhileSuspended')
+  expect(port.create).toHaveBeenCalledTimes(1)
+  expect(port.findCreated).toHaveBeenCalledWith(port.create.mock.calls[0][0])
+  expect(port.setEnabled).not.toHaveBeenCalled()
+  expect(fx.mocks.start).not.toHaveBeenCalled()
 })
 
 it('keeps schedule timing source-local and refuses invalid dates or unavailable source/catalog without writing', async () => {

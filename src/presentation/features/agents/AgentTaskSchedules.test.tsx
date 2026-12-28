@@ -54,6 +54,7 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
   const listeners = new Set<() => void | Promise<void>>()
   const unsubscribe = jest.fn()
   const mocks = {
+    newRunsEnabled: true,
     newPlanId: jest.fn(() => 'must-not-create'),
     findCreated: jest.fn(async () => null),
     observationRecovery: { needed: jest.fn(() => false), retry: jest.fn(async () => {}) },
@@ -116,6 +117,26 @@ it.each([
   expect(view.queryByText('agentTasks.status.succeeded')).toBeNull()
   expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
   expect(view.getByText('agentSchedules.noOccurrence')).toBeTruthy()
+})
+
+it('only relabels undispatched claims in a rollback build and still allows inspection and stopping plans', async () => {
+  const once = plan({ repeat: 'once', nextDueAt: null })
+  const daily = plan({ id: 'plan-b', nextDueAt: DUE + 86_400_000 })
+  const weekly = plan({ id: 'plan-c', repeat: 'weekly', nextDueAt: DUE + 7 * 86_400_000 })
+  const fx = fixture([once, daily, weekly], [snapshot(once, { state: 'claimed' }),
+    snapshot(daily, { state: 'succeeded' }), snapshot(weekly, { state: 'needs-review', reason: 'missing-run' })])
+  const open = jest.fn()
+  const view = await render(<AgentTaskSchedules port={{ ...fx.port, newRunsEnabled: false }} conversationId="chat-a" onOpenRun={open} />)
+  await view.findByText('agentSchedules.onceConsumed')
+  expect(view.getByText('agentSchedules.state.dispatchSuspended')).toBeTruthy()
+  expect(view.queryByText('agentSchedules.state.claimed')).toBeNull()
+  expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
+  expect(view.getByText('agentTasks.status.succeeded')).toBeTruthy()
+  expect(view.getByText('agentSchedules.state.needs-review')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-b'))
+  expect(open).toHaveBeenCalledWith('run-plan-b')
+  await fireEvent.press(view.getByTestId('agent-task-schedule-toggle-plan-c'))
+  expect(fx.mocks.setEnabled).toHaveBeenCalledWith('plan-c', 1, false)
 })
 
 it('keeps the admitted run accessible after pausing and re-enabling an advanced schedule', async () => {

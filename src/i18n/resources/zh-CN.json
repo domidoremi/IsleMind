@@ -651,6 +651,10 @@
   "agentSchedules": {
     "title": "定时任务",
     "summary": "创建计划或查看最近执行结果",
+    "runsSuspended": "当前版本不会启动新的定时任务",
+    "runsSuspendedHint": "你可以保存计划、查看结果或停用计划。当前版本不会启动新的定时任务。换用支持执行的版本后，仍启用的到期计划可能在应用处于前台时执行。上方的后台和评审选项不适用于定时任务。",
+    "savePlan": "保存计划",
+    "savedWhileSuspended": "计划已保存 · 当前版本不会启动新的定时任务。",
     "foregroundOnly": "计划只在 IsleMind 前台启动普通任务，不唤醒应用，也不使用上方的后台或评审选项。已暂停或等待确认的任务不会自动继续。",
     "firstTime": "首次执行 · 本地日期与时间",
     "firstTimeHint": "YYYY-MM-DD HH:mm",
@@ -684,6 +688,7 @@
     "noOccurrence": "尚无执行记录",
     "state": {
       "claimed": "等待派发",
+      "dispatchSuspended": "尚未派发 · 当前版本不启动新任务",
       "dispatching": "正在派发 · 等待启动确认",
       "accepted": "已启动 · 等待结果",
       "needs-review": "执行情况待核实"

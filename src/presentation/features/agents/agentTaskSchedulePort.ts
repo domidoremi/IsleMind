@@ -11,6 +11,8 @@ export interface AgentTaskScheduleTiming {
 /** Explicit plan commands and disposable result views, not an executor.
  * Keep a generated ID with the captured intent until creation is acknowledged. */
 export interface AgentTaskSchedulePort {
+  /** Build capability only. Saving future intent and inspecting existing runs stay available. */
+  readonly newRunsEnabled: boolean
   newPlanId(): string
   create(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>): Promise<AgentTaskExecutionPlan>
   /** Read only: null means this ID was not saved; a changed intent is a conflict. */
