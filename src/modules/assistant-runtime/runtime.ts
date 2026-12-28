@@ -1919,6 +1919,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     active.cancellationRequested = true
     active.releaseExecution?.()
     active.controller.abort()
+    // A previous attempt may have committed the request but not the terminal entry.
+    if (active.run.cancellationRequestedAt !== undefined) return active.run
     return record(active, 'run.cancellation-requested', { reason }, {
       cancellationRequestedAt: active.now(),
     })

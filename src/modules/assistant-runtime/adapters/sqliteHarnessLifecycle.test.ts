@@ -1199,7 +1199,9 @@ describe('Harness lifecycle (real SQLite)', () => {
         return append(...args)
       }
       expect(await runtime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
-      expect(await fx.persistence.get(runId)).toMatchObject({ status: 'paused', cancellationRequestedAt: expect.any(Number) })
+      const stopping = await fx.persistence.get(runId)
+      expect(stopping?.status).toBe('paused')
+      expect(typeof stopping?.cancellationRequestedAt).toBe('number')
       const before = await fx.persistence.list(runId)
       expect(before.filter(entry => entry.type === 'run.cancellation-requested')).toHaveLength(1)
       expect(before.some(entry => entry.type === 'run.cancelled')).toBe(false)
@@ -1212,8 +1214,11 @@ describe('Harness lifecycle (real SQLite)', () => {
       expect(dispatched).toBe(0)
       const after = await fx.persistence.list(runId)
       expect(after.some(entry => entry.type === 'run.resumed' || entry.type === 'run.confirmation-resolved')).toBe(false)
+      fx.advance(1_000)
       expect(await restarted.cancel(runId)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
-      expect((await fx.persistence.list(runId)).at(-1)?.type).toBe('run.cancelled')
+      expect((await fx.persistence.list(runId)).slice(before.length).map(entry => entry.type)).toEqual(['run.cancelled'])
+      expect((await fx.persistence.get(runId))?.cancellationRequestedAt).toBe(stopping?.cancellationRequestedAt)
+      expect(dispatched).toBe(0)
     } finally {
       entered.resolve(); release.resolve(); settled.resolve()
       fx.persistence.appendAndSave = append
@@ -1534,7 +1539,7 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { fx.native.close() }
   })
 
-  it('does not approve a waiting run after its cancelled terminal write fails', async () => {
+  it.each(['cancel', 'recover'] as const)('does not approve a waiting run after its cancelled terminal write fails (%s)', async retry => {
     const fx = fixture()
     const finished = deferred()
     const runId = asAssistantRunId('cancelled-confirmation-write-fault')
@@ -1564,7 +1569,9 @@ describe('Harness lifecycle (real SQLite)', () => {
         return append(...args)
       }
       expect(await runtime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
-      expect(await fx.persistence.get(runId)).toMatchObject({ status: 'awaiting-confirmation', cancellationRequestedAt: expect.any(Number) })
+      const stopping = await fx.persistence.get(runId)
+      expect(stopping?.status).toBe('awaiting-confirmation')
+      expect(typeof stopping?.cancellationRequestedAt).toBe('number')
       const before = await fx.persistence.list(runId)
       expect(before.filter(entry => entry.type === 'run.cancellation-requested')).toHaveLength(1)
       expect(before.some(entry => entry.type === 'run.cancelled')).toBe(false)
@@ -1582,8 +1589,18 @@ describe('Harness lifecycle (real SQLite)', () => {
       expect(dispatched).toBe(0)
       const after = await fx.persistence.list(runId)
       expect(after.some(entry => entry.type === 'run.resumed' || entry.type === 'run.confirmation-resolved')).toBe(false)
-      expect(await restarted.cancel(runId)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
-      expect((await fx.persistence.list(runId)).at(-1)?.type).toBe('run.cancelled')
+      fx.advance(1_000)
+      if (retry === 'cancel') {
+        expect(await restarted.cancel(runId)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+      } else {
+        expect(await restarted.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ id: runId, status: 'cancelled' }] })
+      }
+      expect((await fx.persistence.list(runId)).slice(before.length).map(entry => entry.type)).toEqual(['run.cancelled'])
+      const cancelled = await fx.persistence.get(runId)
+      expect(cancelled?.cancellationRequestedAt).toBe(stopping?.cancellationRequestedAt)
+      expect(cancelled?.pendingModelOperation).toBeUndefined()
+      expect(effects).toBe(0)
+      expect(dispatched).toBe(0)
     } finally {
       finished.resolve(); unsubscribe?.()
       fx.persistence.appendAndSave = append
