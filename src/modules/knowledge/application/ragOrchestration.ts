@@ -160,7 +160,7 @@ export async function runAgenticRag(options: AgenticRagOptions): Promise<RagCont
     },
   }, options.now?.() ?? Date.now()))
 
-  const packed = packRagContext(plan, reranked.after, tokenBudget)
+  const packed = packRagContext(plan, reranked.after)
   throwIfAgenticRagCancelled(options.signal)
   trace.push(completeRagTrace({
     id: `${plan.id}-pack`,
@@ -198,9 +198,6 @@ export async function runAgenticRag(options: AgenticRagOptions): Promise<RagCont
       candidateCount: retrieved.candidates.length,
       fallbackReasons: collectFallbackReasons(plan, reranked.strategy, retrieved.embeddingFallbackReasons),
       latencyMs: Math.max(0, (options.now?.() ?? Date.now()) - planStarted),
-      tokenBudget: plan.tokenBudget,
-      estimatedContextTokens: estimateTextTokens(packed.contextPrompt),
-      tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
     },
   }
 }
@@ -307,9 +304,10 @@ export function rerankAgenticCandidates(plan: RagQueryPlan, candidates: RagRetri
   }
 }
 
-export function packRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidate[], tokenBudget = DEFAULT_CONTEXT_TOKEN_BUDGET): RagContextPack {
+export function packRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidate[], tokenBudget = plan.tokenBudget): RagContextPack {
   const selected: RagRetrievalCandidate[] = []
-  const budget = finiteNonNegativeInteger(tokenBudget) ?? 0
+  const budget = finiteNonNegativeInteger(Math.min(tokenBudget, plan.tokenBudget)) ?? 0
+  if (budget !== plan.tokenBudget) plan = { ...plan, tokenBudget: budget }
   for (const candidate of candidates) {
     if (selected.length >= plan.contextItemBudget) break
     const compressed = compressCandidate(candidate, plan, Math.max(180, Math.floor(budget / Math.max(1, plan.contextItemBudget)) * 4))
@@ -344,7 +342,7 @@ export function packRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandi
     label: `[${index + 1}]`,
   }))
   const contextPrompt = renderRagContextPrompt(plan, selected)
-  const quality = evaluateRagContext(plan, candidates, selected)
+  const quality = evaluateRagContext(plan, candidates, selected, contextPrompt)
   return {
     plan,
     sources: selected,
@@ -914,7 +912,9 @@ function compressCandidate(candidate: RagRetrievalCandidate, plan: RagQueryPlan,
   }
 }
 
-function evaluateRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidate[], selected: RagRetrievalCandidate[]): RagEvaluationResult {
+function evaluateRagContext(
+  plan: RagQueryPlan, candidates: RagRetrievalCandidate[], selected: RagRetrievalCandidate[], contextPrompt: string,
+): RagEvaluationResult {
   const sourceCount = selected.length
   const cited = selected.filter((source) => source.id && (source.excerpt || source.content)).length
   const citationCoverage = sourceCount ? cited / sourceCount : 0
@@ -944,7 +944,8 @@ function evaluateRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandidat
     warnings,
     fallbackReasons: collectFallbackReasons(plan, plan.enabledTechniques.includes('cross-encoder') ? 'cross-encoder-fallback' : plan.enabledTechniques.includes('colbert') ? 'colbert-lite' : 'local-statistical'),
     tokenBudget: plan.tokenBudget,
-    estimatedContextTokens: selected.reduce((sum, source) => sum + estimateTextTokens(source.content), 0),
+    estimatedContextTokens: estimateTextTokens(contextPrompt),
+    tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
   }
 }
 

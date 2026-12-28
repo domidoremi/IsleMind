@@ -589,9 +589,13 @@ function decodeToolRequest(
   const serverId = rawServerId === ABSENT_PROPERTY
     ? undefined
     : decodeToolIdentity(rawServerId, `${path}.serverId`, context)
+  const isRagPack = serverId === undefined && (source === undefined || source === 'rag')
+    && (toolId === undefined || toolId === 'rag:context_pack')
+    && (name === undefined || name === 'rag.context_pack')
+    && (toolId !== undefined || name !== undefined)
   const args = rawArguments === ABSENT_PROPERTY
     ? undefined
-    : decodeArgumentObject(rawArguments, `${path}.arguments`, context, 0)
+    : decodeArgumentObject(rawArguments, `${path}.arguments`, context, 0, isRagPack)
   return Object.freeze({
     ...(toolId !== undefined ? { toolId } : {}),
     ...(name !== undefined ? { name } : {}),
@@ -606,13 +610,16 @@ function decodeArgumentObject(
   path: string,
   context: DecodeContext,
   depth: number,
+  isRagPack = false,
 ): Readonly<Record<string, unknown>> {
   if (depth > ARGUMENT_MAX_DEPTH) throw new DecodeFailure(`${path} exceeds the argument depth limit.`)
   const record = inspectObject(value, path, undefined, context)
   const result: Record<string, unknown> = {}
   for (const [key, nestedValue] of record) {
     const decoded = decodeArgumentValue(nestedValue, `${path}.${key}`, context, depth + 1)
-    result[key] = SENSITIVE_ARGUMENT_KEY_PATTERN.test(key) ? '[redacted]' : decoded
+    // Only the built-in pack's top-level numeric limit is a size, not a credential.
+    const isBudget = isRagPack && key === 'tokenBudget' && typeof decoded === 'number' && decoded >= 0
+    result[key] = !isBudget && SENSITIVE_ARGUMENT_KEY_PATTERN.test(key) ? '[redacted]' : decoded
   }
   return Object.freeze(result)
 }

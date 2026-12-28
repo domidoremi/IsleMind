@@ -16,6 +16,29 @@ export function estimateTextTokens(text: string): number {
   return Math.max(1, Math.ceil(cjkCount * 0.85 + latinWords * 1.25 + nonCjkChars / 12))
 }
 
+/** Preserve rank, counting the complete rendered prompt (labels and instructions included). */
+export function fitContextPrompt<T>(
+  candidates: readonly T[],
+  itemLimit: number,
+  tokenBudget: number | undefined,
+  render: (sources: T[]) => string,
+): { sources: T[]; prompt: string } {
+  if (tokenBudget === undefined) {
+    const sources = candidates.slice(0, itemLimit)
+    return { sources, prompt: render(sources) }
+  }
+  const sources: T[] = []
+  let prompt = ''
+  for (const source of candidates) {
+    if (sources.length >= itemLimit || tokenBudget < 1) break
+    const next = render([...sources, source])
+    if (estimateTextTokens(next) > tokenBudget) continue
+    sources.push(source)
+    prompt = next
+  }
+  return { sources, prompt }
+}
+
 /** Estimate a JSON payload with the same accounting used for plain text. */
 export function estimateJsonTokens(value: unknown): number {
   try {

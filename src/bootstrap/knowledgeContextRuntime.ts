@@ -15,6 +15,7 @@ import {
   type KnowledgeMemorySearchHit,
   runAgenticRag,
 } from '@/modules/knowledge'
+import { fitContextPrompt } from '@/core'
 import { st } from '@/i18n/service'
 import { logContextOperation } from '@/services/runtimeHealthLog'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -24,7 +25,7 @@ import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { getModelConfig } from '@/types/modelCatalog'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
-import type { Settings } from '@/types/settingsContracts'
+import type { RagProfile, Settings } from '@/types/settingsContracts'
 import { executionResources } from './executionResources'
 import type {
   RagEvaluationResult,
@@ -66,6 +67,9 @@ export interface RetrievedConversationFlareContext {
 export interface ConversationKnowledgeContextOptions {
   settings?: Settings
   provider?: AIProvider | null
+  profile?: RagProfile
+  profileReason?: string
+  tokenBudget?: number
   maxContextItems?: number
   conversationMemoryOnly?: boolean
   recordRagEvaluation?: boolean
@@ -94,7 +98,10 @@ function captureConversationKnowledgeContext(
   const { title, systemPrompt, providerId, model, maxTokens } = conversation
   return {
     documents,
-    maxContextItems: Math.max(0, Math.min(options.maxContextItems ?? MAX_CONTEXT_ITEMS, MAX_CONTEXT_ITEMS)),
+    profile: options.profile,
+    profileReason: options.profileReason,
+    tokenBudget: options.tokenBudget,
+    maxContextItems: Math.floor(Math.max(0, Math.min(options.maxContextItems ?? MAX_CONTEXT_ITEMS, MAX_CONTEXT_ITEMS))),
     memoryScopes: conversationMemoryScopes(conversation.id, options.conversationMemoryOnly),
     recordRagEvaluation: options.recordRagEvaluation !== false,
     conversation: { title, systemPrompt, providerId, model, maxTokens },
@@ -192,11 +199,10 @@ async function retrieveCapturedConversationKnowledgeContext(
   if (!documents || selectedKnowledge?.length === 0) {
     const retained = await filterCurrentContext?.(memorySources, { signal })
     throwIfCancelled(signal)
-    const sources = memorySources.filter(source => retained?.has(source)).slice(0, captured.maxContextItems)
-    return {
-      sources,
-      prompt: formatConversationContextPrompt(sources),
-    }
+    return fitContextPrompt(
+      memorySources.filter(source => retained?.has(source)),
+      captured.maxContextItems, captured.tokenBudget, formatConversationContextPrompt,
+    )
   }
 
   const knowledgeScope = selectedKnowledge
@@ -223,6 +229,9 @@ async function retrieveCapturedConversationKnowledgeContext(
       modelContextWindow: modelConfig.contextWindow,
       maxOutputTokens: Math.min(conversation.maxTokens, modelConfig.maxOutputTokens),
       // Cap the final pack, not the candidate search, so quality and citations describe the visible evidence.
+      profile: captured.profile,
+      profileReason: captured.profileReason,
+      tokenBudget: captured.tokenBudget,
       maxContextItems: captured.maxContextItems,
       filterCurrentKnowledge: filterCurrentContext ? undefined : filterCurrentKnowledgeFtsSources,
       filterCurrentContext,

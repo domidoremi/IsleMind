@@ -1,4 +1,7 @@
-import { snapshotPlainData, type AssistantRunId, type Clock, type ProcessTrace } from '@/core'
+import {
+  estimateTextTokens, fitContextPrompt, snapshotPlainData, TOKEN_ESTIMATOR_VERSION,
+  type AssistantRunId, type Clock, type ProcessTrace,
+} from '@/core'
 import type { Attachment, Conversation, Message, MessageUsage } from '@/types/chatContracts'
 import type {
   RagCitation,
@@ -46,7 +49,14 @@ export type ConversationChatWorkflowContextRetriever = (
   conversation: Conversation,
   draftMessage: Message,
   signal?: AbortSignal,
-  configuration?: { readonly settings?: Settings; readonly provider?: null; readonly maxContextItems?: number },
+  configuration?: {
+    readonly settings?: Settings
+    readonly provider?: null
+    readonly profile?: RagProfile
+    readonly profileReason?: string
+    readonly tokenBudget?: number
+    readonly maxContextItems?: number
+  },
 ) => Promise<ConversationChatWorkflowRetrievedContext>
 
 export type ConversationChatWorkflowRuntimeToolRisk = 'low' | 'sensitive-read' | 'state-changing' | 'destructive'
@@ -812,6 +822,9 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
           settings: input.settings,
           // Workflow context remains local before any root model authorization.
           provider: null,
+          ...(request.profile !== undefined ? { profile: request.profile } : {}),
+          ...(request.profileReason !== undefined ? { profileReason: request.profileReason } : {}),
+          ...(request.tokenBudget !== undefined ? { tokenBudget: request.tokenBudget } : {}),
           ...(request.maxContextItems !== undefined ? { maxContextItems: request.maxContextItems } : {}),
         })
         throwIfRuntimeRagCancelled(signal)
@@ -870,15 +883,19 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     const sourceLimit = Math.max(0, Math.floor(Math.min(
       input.request.maxContextItems ?? retrievedPlan.contextItemBudget, retrievedPlan.contextItemBudget,
     )))
-    const plan = sourceLimit === retrievedPlan.contextItemBudget
-      ? retrievedPlan : { ...retrievedPlan, contextItemBudget: sourceLimit }
-    const sources = input.retrieved.sources
-      .slice(0, sourceLimit)
-      .map((source, index) => toRagRetrievalCandidate(source, plan, index))
+    const tokenBudget = Math.max(0, Math.floor(Math.min(
+      input.request.tokenBudget ?? retrievedPlan.tokenBudget, retrievedPlan.tokenBudget,
+    )))
+    const plan = sourceLimit === retrievedPlan.contextItemBudget && tokenBudget === retrievedPlan.tokenBudget
+      ? retrievedPlan : { ...retrievedPlan, contextItemBudget: sourceLimit, tokenBudget }
     // Older retrieval ports may have formatted more evidence than this request permits.
     // Never replay their full prompt or verification alongside a shorter citation list.
-    const narrowed = sources.length !== input.retrieved.sources.length || (sourceLimit === 0 && !!input.retrieved.prompt)
-    const contextPrompt = narrowed || !input.retrieved.prompt ? formatRetrievedContextPrompt(sources) : input.retrieved.prompt
+    const { sources: candidates, prompt } = input.retrieved
+    const refit = !prompt || !sourceLimit || candidates.length > sourceLimit || estimateTextTokens(prompt) > tokenBudget
+    const { sources: selected, prompt: contextPrompt } = refit
+      ? fitContextPrompt(candidates, sourceLimit, tokenBudget, formatRetrievedContextPrompt) : input.retrieved
+    const sources = selected.map((source, index) => toRagRetrievalCandidate(source, plan, index))
+    const narrowed = sources.length !== candidates.length || contextPrompt !== prompt || tokenBudget !== retrievedPlan.tokenBudget
     const retrieved = narrowed ? {
       ...input.retrieved,
       trace: input.retrieved.trace?.filter(step => ['plan', 'retrieve', 'rerank'].includes(step.stage)),
@@ -941,7 +958,7 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     }
   }
 
-  function formatRetrievedContextPrompt(sources: RagRetrievalCandidate[]): string {
+  function formatRetrievedContextPrompt(sources: RetrievalSource[]): string {
     return sources
       .map((source, index) => {
         const excerpt = source.excerpt ?? source.content.slice(0, 600)
@@ -1022,7 +1039,8 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
       fallbackReasons: warnings,
       latencyMs: Math.max(0, completedAt - startedAt),
       tokenBudget: plan.tokenBudget,
-      estimatedContextTokens: estimateRagContextTokens(contextPrompt),
+      estimatedContextTokens: estimateTextTokens(contextPrompt),
+      tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
     }
   }
 
@@ -1038,11 +1056,6 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
       advancedCandidates: sources.filter((source) => !['memory', 'knowledge', 'web'].includes(source.origin)).length,
       byOrigin,
     }
-  }
-
-  function estimateRagContextTokens(contextPrompt: string): number {
-    const trimmed = contextPrompt.trim()
-    return trimmed ? Math.max(1, Math.ceil(trimmed.length / 4)) : 0
   }
 
   function resolveRuntimeNow(input: ConversationChatWorkflowRuntimeInput): number {

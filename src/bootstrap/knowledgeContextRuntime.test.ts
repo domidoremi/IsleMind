@@ -6,6 +6,7 @@ import {
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
+import { estimateTextTokens } from '@/core'
 
 const mockListDocuments = jest.fn(), mockListMemories = jest.fn(), mockSearchMemories = jest.fn()
 const mockSearchKnowledge = jest.fn(), mockRag = jest.fn(), mockHydrate = jest.fn(), mockRunLocal = jest.fn()
@@ -182,17 +183,38 @@ it('detaches explicitly admitted settings and provider before local repository i
   const gate = deferred<[]>()
   mockListDocuments.mockReturnValueOnce(gate.promise)
   const settings = { ...mockSettings, localEmbeddingModelId: 'reviewed-local' }, admitted = provider()
-  const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, { settings, provider: admitted })
+  const options = { settings, provider: admitted, tokenBudget: 128 }
+  const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, options)
+  options.tokenBudget = 2048
   settings.knowledgeEnabled = false; settings.localEmbeddingModelId = 'changed-local'
   admitted.apiKey = 'synthetic-changed-key'; admitted.baseUrl = 'https://changed.invalid/v1'
   gate.resolve([])
   await pending
   expect(mockHydrate).not.toHaveBeenCalled()
+  expect(mockRag.mock.calls[0][0].tokenBudget).toBe(128)
   expect(mockRag.mock.calls[0][0].settings).toMatchObject({ knowledgeEnabled: true, localEmbeddingModelId: 'reviewed-local' })
   expect(mockSearchKnowledge.mock.calls[0][0]).toMatchObject({
     ragMode: 'fts', provider: { apiKey: 'synthetic-reviewed-key', baseUrl: 'https://reviewed.invalid/v1' },
   })
 })
+
+it.each([['fast', 'deep'], ['deep', 'offline']] as const)(
+  'uses the requested profile instead of %s for the actual local %s searches', async (configured, profile) => {
+    mockSettings.ragProfile = configured
+    mockSettings.ragHydeEnabled = true
+    mockRag.mockImplementationOnce(jest.requireActual('@/modules/knowledge/application/ragOrchestration').runAgenticRag)
+    const options = { provider: null, profile, profileReason: 'local schedule' }
+    const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, options)
+    options.profile = 'deep'
+    options.profileReason = 'changed'
+    const result = await pending
+    expect(result.plan).toMatchObject({ profile, profileSource: 'tool-request', profileReason: 'local schedule' })
+    if (profile === 'deep') expect(mockSearchKnowledge.mock.calls.length).toBeGreaterThan(1)
+    else expect(mockSearchKnowledge).toHaveBeenCalledTimes(1)
+    for (const [search] of mockSearchKnowledge.mock.calls) expect(search).toMatchObject({ ragMode: 'fts', provider: undefined })
+    expect(mockHydrate).not.toHaveBeenCalled()
+  },
+)
 
 it('treats an explicit null provider as local retrieval without live credential hydration', async () => {
   await retrieveConversationKnowledgeContext(conversation(), message(), undefined, { settings: mockSettings, provider: null })
@@ -271,6 +293,22 @@ it.each([0, 1])('keeps the captured %i-item limit for a memory-only prompt', asy
   expect(result.prompt).not.toContain('Airport schedule')
   if (maxContextItems) expect(result.prompt).toContain('Ferry schedule')
   else expect(result.prompt).toBe('')
+})
+
+it('counts the memory-only instructions and labels and skips a memory that cannot fit', async () => {
+  mockSettings.knowledgeEnabled = false
+  const retrieve = (tokenBudget?: number) => retrieveConversationKnowledgeContextInLocalJob(
+    conversation(), message(), undefined, { tokenBudget, maxContextItems: 1 },
+  )
+  const small = { id: 'small', status: 'active', content: '渡轮中午出发。', sourceKind: 'manual' }
+  mockSearchMemories.mockResolvedValueOnce([small])
+  const single = await retrieve()
+  expect(single.prompt).toContain(small.content)
+  const budget = estimateTextTokens(single.prompt)
+  mockSearchMemories.mockResolvedValue([{ ...small, id: 'large', content: '天气预报'.repeat(50) }, small])
+  await expect(retrieve(budget)).resolves.toEqual(single)
+  await expect(retrieve(budget - 1)).resolves.toEqual({ sources: [], prompt: '' })
+  await expect(retrieve(0)).resolves.toEqual({ sources: [], prompt: '' })
 })
 
 it('omits a revoked memory when it was the only source', async () => {

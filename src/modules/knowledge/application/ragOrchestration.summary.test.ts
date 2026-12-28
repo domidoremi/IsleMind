@@ -1,5 +1,6 @@
 import type { RagRetrievalCandidate } from '@/types/contextContracts'
 import type { Settings } from '@/types/settingsContracts'
+import { estimateTextTokens, TOKEN_ESTIMATOR_VERSION } from '@/core'
 import {
   buildCompressedContextPrompt,
   compressRagSource,
@@ -24,6 +25,27 @@ it('keeps zero-item contexts empty even when callers supply candidates directly'
     quality: { candidateCount: 1, sourceCount: 0, citationCoverage: 0, missingEvidence: true },
   })
   expect(rerankAgenticCandidates(plan, [source]).after).toEqual([])
+})
+
+it('honors the tighter of plan and caller budgets and reports the full rendered prompt', () => {
+  const plan = createRagQueryPlan({ query: 'Ferry', settings: { language: 'en' } as Settings })
+  const source: RagRetrievalCandidate = {
+    id: 'ferry', candidateId: 'ferry', type: 'knowledge', origin: 'knowledge', title: 'Ferry', content: 'Dock 1',
+  }
+  const zero = { ...plan, tokenBudget: 0 }
+  for (const empty of [packRagContext(zero, [source]), packRagContext(zero, [source], 512), packRagContext(plan, [source], 0)]) {
+    expect(empty).toMatchObject({
+      plan: { tokenBudget: 0 }, sources: [], citations: [], contextPrompt: '',
+      quality: { tokenBudget: 0, estimatedContextTokens: 0, missingEvidence: true },
+    })
+  }
+  const packed = packRagContext(plan, [source], 512)
+  expect(packed.contextPrompt).toContain('Dock 1')
+  expect(packed.quality).toMatchObject({
+    tokenBudget: 512, estimatedContextTokens: estimateTextTokens(packed.contextPrompt), tokenEstimatorVersion: TOKEN_ESTIMATOR_VERSION,
+  })
+  expect(packed.trace.find(step => step.stage === 'verify')?.metadata).toMatchObject(packed.quality)
+  expect(plan.tokenBudget).toBeGreaterThan(512)
 })
 
 afterEach(() => {

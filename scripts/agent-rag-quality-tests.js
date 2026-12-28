@@ -228,7 +228,38 @@ async function runConversationRagRuntimeAdapterChecks() {
   assert.equal(advancedCalls, 0, 'a late result after cancellation cannot launch advanced retrieval')
 }
 
+function runWorkflowRagArgumentCheck() {
+  const { createWorkflowDefinitionPolicy } = require('../src/modules/tasks/application/workflowDefinitionPolicy.ts')
+  const { resolveUniqueToolManifest } = require('../src/modules/integrations/toolIdentity.ts')
+  const { redactSensitiveText } = require('../src/core/index.ts')
+  const policy = createWorkflowDefinitionPolicy({
+    clock: { now: makeClock() }, generateIdSuffix: () => 'rag', redactSensitiveText, resolveUniqueManifest: resolveUniqueToolManifest,
+  })
+  const { id: toolId, name, source } = KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST
+  function savedRequest(identity, tokenBudget) {
+    const toolRequest = { ...identity, arguments: { query: 'ferry', tokenBudget, token: 'sample', nested: { tokenBudget: 128 } } }
+    const workflow = policy.create({ name: 'Notes', steps: [{ title: 'Read notes', toolRequest }] })
+    return JSON.parse(policy.serialize(workflow))
+  }
+  for (const identity of [{ toolId, name, source }, { toolId }, { source, name }, { name }]) {
+    for (const limit of [0, 128]) {
+      const validated = policy.validate(savedRequest(identity, limit), [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST])
+      assert.equal(validated.ok, true)
+      assert.deepEqual(validated.definition.steps[0].toolRequest.arguments, {
+        query: 'ferry', tokenBudget: limit, token: '[redacted]', nested: { tokenBudget: '[redacted]' },
+      })
+    }
+  }
+  for (const identity of [{ toolId: 'other', name }, { toolId, name: 'other' }, { name, source: 'mcp' }, { name, serverId: 'other' }]) {
+    assert.equal(savedRequest(identity, 128).steps[0].toolRequest.arguments.tokenBudget, '[redacted]')
+  }
+  for (const value of ['128', -1, { value: 128 }]) {
+    assert.equal(savedRequest({ toolId }, value).steps[0].toolRequest.arguments.tokenBudget, '[redacted]')
+  }
+}
+
 async function runWorkflowRagBindingCheck() {
+  const { estimateTextTokens, TOKEN_ESTIMATOR_VERSION } = require('../src/core/tokenEstimation.ts')
   const { createConversationChatWorkflowRuntimePolicy } = require('../src/modules/tasks/application/conversationChatWorkflowRuntimePolicy.ts')
   const controller = new AbortController()
   let runtime
@@ -291,6 +322,31 @@ async function runWorkflowRagBindingCheck() {
       assert.equal(received.maxContextItems, count)
       assert.equal(pack.plan.contextItemBudget, count)
     } else assert.equal(pack.contextPrompt, full.contextPrompt)
+  }
+  const one = estimateTextTokens('[1] Notes\nFerry schedule')
+  const both = estimateTextTokens(full.contextPrompt)
+  for (const [tokenBudget, count] of [[0, 0], [one, 1], [both, 2], [plan.tokenBudget + 1, 2]]) {
+    const request = { query, tokenBudget, profile: 'fast', profileReason: 'local schedule' }
+    const pending = runtime.buildContextPack(request)
+    request.tokenBudget = 9999
+    request.profile = 'deep'
+    request.profileReason = 'changed'
+    const pack = await pending
+    const snapshot = createKnowledgeRagReplaySnapshotFromContextPack(pack, 1, { outputCharLimit: 8000 })
+    assert.equal(received.tokenBudget, tokenBudget)
+    assert.equal(received.profile, 'fast')
+    assert.equal(received.profileReason, 'local schedule')
+    assert.equal(pack.plan.tokenBudget, Math.min(tokenBudget, plan.tokenBudget))
+    assert.equal(pack.quality.tokenBudget, pack.plan.tokenBudget)
+    assert.equal(pack.quality.estimatedContextTokens, estimateTextTokens(snapshot.contextPrompt))
+    assert.equal(pack.quality.tokenEstimatorVersion, TOKEN_ESTIMATOR_VERSION)
+    assert.ok(pack.quality.estimatedContextTokens <= pack.plan.tokenBudget)
+    assert.equal(snapshot.citationCount, count)
+    assert.equal(snapshot.visibleOutput.includes('Airport schedule'), count === 2)
+    assert.equal(snapshot.visibleOutput.includes('Ferry schedule'), count > 0)
+    assert.equal(snapshot.missingEvidence, count === 0)
+    assert.equal(pack.trace.some(step => step.stage === 'verify' && step.metadata.tokenBudget !== pack.plan.tokenBudget), false)
+    if (count === 2) assert.equal(pack.contextPrompt, full.contextPrompt)
   }
 }
 
@@ -362,6 +418,7 @@ async function runModelOperationRagChecks() {
 }
 
 async function run() {
+  runWorkflowRagArgumentCheck()
   await runWorkflowRagBindingCheck()
   await runModelOperationRagChecks()
   assert.ok(requiredRagCases.includes('rag:context_pack'), 'agent RAG contract covers context pack traces')
