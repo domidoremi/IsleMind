@@ -3,7 +3,7 @@ import { StyleSheet, View } from 'react-native'
 import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
-import { IsleButton } from '@/components/ui/isle'
+import { IsleButton, useIsleDialog } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { AgentTaskExecutionPlan, AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot,
   AgentTaskSchedulerClaim } from '@/modules/tasks'
@@ -24,7 +24,7 @@ type Page = {
   observationFailed: boolean
   changeFailed: boolean
 }
-type Owner = { scope: Scope; active: boolean; current(): boolean; refresh(): void
+type Owner = { scope: Scope; signal: AbortSignal; active: boolean; current(): boolean; refresh(): void
   retry(review: readonly AgentTaskSchedulerClaim[]): void; invalidate(): void }
 type Pending = { owner: Owner; id: string }
 function pageFor(page: Page | undefined, scope: Scope): Page {
@@ -48,6 +48,17 @@ function latestForPlan(plan: AgentTaskExecutionPlan, row?: AgentTaskScheduleLate
   if (row.occurrence.planRevision < plan.revision && plan.nextDueAt !== plan.firstDueAt) return row
 }
 
+function applyReceipt(page: Page, receipt: AgentTaskExecutionPlan | AgentTaskScheduleOccurrenceSnapshot): Page {
+  if ('claim' in receipt) {
+    const { planId, id, revision } = receipt.claim
+    const current = page.latest.get(planId)?.claim
+    if (current?.id !== id || current.revision > revision) return page
+    return { ...page, latest: new Map(page.latest).set(planId, receipt), changeFailed: false }
+  }
+  return { ...page, plans: page.plans.map(row => row.id === receipt.id && row.revision <= receipt.revision ? receipt : row),
+    changeFailed: false }
+}
+
 /** A disposable view of saved intent and persisted observations, never an executor. */
 export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled = false }: {
   port: AgentTaskSchedulePort
@@ -57,6 +68,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
 }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
+  const dialog = useIsleDialog()
   const [cursor, setCursor] = useState<Scope>()
   const afterId = cursor?.port === port && cursor.conversationId === conversationId ? cursor.afterId : undefined
   const scope = useMemo(() => ({ port, conversationId, afterId }), [port, conversationId, afterId])
@@ -131,7 +143,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
       } finally { recovering = false }
       refresh()
     }
-    const owner: Owner = { scope, active: true, current, refresh, retry, invalidate: () => { generation++ } }
+    const owner: Owner = { scope, signal: controller.signal, active: true, current, refresh, retry, invalidate: () => { generation++ } }
     ownerRef.current = owner
     void load()
     // Coalesce a notification emitted on return with the retry's final read.
@@ -152,21 +164,27 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
 
   const read = pageFor(page, scope)
   const pendingId = pending?.owner.scope === scope && pending.owner.active ? pending.id : undefined
-  const changeEnabled = async (plan: AgentTaskExecutionPlan) => {
+  const changePlan = async (plan: AgentTaskExecutionPlan, withdrawal?: AgentTaskSchedulerClaim) => {
     const owner = ownerRef.current
     if (!owner || owner.scope !== scope || !owner.current() || pendingRef.current
-      || read.loading || read.loadFailed || read.changeFailed || plan.repeat === 'once' && plan.nextDueAt === null) return
+      || read.loading || read.loadFailed || read.changeFailed) return
+    if (!withdrawal && plan.repeat === 'once' && plan.nextDueAt === null) return
     const command = { owner, id: plan.id }
     pendingRef.current = command
     setPending(command)
     try {
-      const receipt = await port.setEnabled(plan.id, plan.revision, !plan.enabled)
+      if (withdrawal) {
+        const confirmed = await dialog.confirm({ title: t('agentSchedules.withdrawTitle'),
+          message: t('agentSchedules.withdrawMessage', { time: date(plan.firstDueAt, plan.timeZone) }),
+          confirmLabel: t('agentSchedules.withdraw'), cancelLabel: t('common.cancel'), tone: 'danger', signal: owner.signal })
+        if (!confirmed || !owner.current() || pendingRef.current !== command) return
+      }
+      const receipt = withdrawal ? await port.withdrawClaimedOnce(withdrawal)
+        : await port.setEnabled(plan.id, plan.revision, !plan.enabled)
       if (owner.current() && pendingRef.current === command) {
         // A read begun before this receipt must not restore the old CAS revision.
         owner.invalidate()
-        setPage(previous => owner.current() && previous?.scope === scope ? { ...previous,
-          plans: previous.plans.map(row => row.id === receipt.id && row.revision <= receipt.revision ? receipt : row),
-          changeFailed: false } : previous)
+        setPage(previous => owner.current() && previous?.scope === scope ? applyReceipt(previous, receipt) : previous)
         owner.refresh()
       }
     } catch {
@@ -216,6 +234,10 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
     {read.plans.map(plan => {
       const latest = latestForPlan(plan, read.latest.get(plan.id))
       const consumedOnce = plan.repeat === 'once' && plan.nextDueAt === null
+      const currentOnce = consumedOnce && plan.enabled && latest?.occurrence.planRevision === plan.revision
+        && latest.occurrence.dueAt === plan.firstDueAt
+      const withdrawable = currentOnce && latest.claim.state === 'claimed'
+      const withdrawn = currentOnce && latest.claim.state === 'cancelled' && latest.reason === 'plan-unavailable'
       // The calendar advances on claim. A pending stop or waiting run still
       // blocks the next occurrence until the original run is settled.
       const onHold = plan.repeat !== 'once' && latest && (latest.cancellationPending || needsReview(latest)
@@ -241,13 +263,15 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
               : !port.newRunsEnabled && latest.claim.state === 'claimed' ? t('agentSchedules.state.dispatchSuspended')
               : t(`${SCHEDULE_STATES.has(latest.claim.state) ? 'agentSchedules.state' : 'agentTasks.status'}.${latest.claim.state}`)}
           </Text>
-          {latest.reason ? <Text style={caption}>{reasonText(latest.reason)}</Text> : null}
+          {latest.reason ? <Text style={caption}>{withdrawn ? t('agentSchedules.withdrawn') : reasonText(latest.reason)}</Text> : null}
           {latest.observationPending && !read.loadFailed && !read.observationFailed
             ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
         </View> : <Text style={caption}>{t('agentSchedules.noOccurrence')}</Text>}
         <View style={styles.commands}>
           {!consumedOnce ? <IsleButton compact testID={`agent-task-schedule-toggle-${plan.id}`} label={t(plan.enabled ? 'agentSchedules.pause' : 'agentSchedules.enable')}
-            onPress={() => { void changeEnabled(plan) }} busy={pendingId === plan.id} disabled={commandDisabled} /> : null}
+            onPress={() => { void changePlan(plan) }} busy={pendingId === plan.id} disabled={commandDisabled} /> : null}
+          {withdrawable ? <IsleButton compact testID={`agent-task-schedule-withdraw-${plan.id}`} label={t('agentSchedules.withdraw')}
+            onPress={() => { void changePlan(plan, latest.claim) }} busy={pendingId === plan.id} disabled={commandDisabled} /> : null}
           {latest && canOpen(latest) ? <IsleButton compact testID={`agent-task-schedule-open-${plan.id}`} label={t('agentTasks.openRun')}
             onPress={() => withOwner(() => onOpenRun(latest.claim.runId))} disabled={disabled || pendingId !== undefined} /> : null}
         </View>

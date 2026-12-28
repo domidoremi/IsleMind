@@ -259,7 +259,9 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       return true
     },
     async isAdmitted(transaction, occurrence, options) {
-      return !!await admittedPlan(transaction, occurrence, options)
+      const current = await admittedPlan(transaction, occurrence, options)
+      return !!current && (!options.requireConsumedOnce || (current.repeat === 'once'
+        && current.nextDueAt === null && current.firstDueAt === occurrence.dueAt))
     },
   }
 

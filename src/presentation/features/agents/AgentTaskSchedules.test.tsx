@@ -5,6 +5,7 @@ import { AgentTaskSchedules } from './AgentTaskSchedules'
 
 let mockFocused = true
 let mockLanguage = 'en'
+const mockConfirm = jest.fn<Promise<boolean>, [{ signal: AbortSignal }]>()
 jest.mock('expo-router', () => ({ useFocusEffect: (callback: () => void) =>
   require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({
@@ -17,7 +18,7 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: {
   design: { semantic: { typography: { label: {}, caption: {} } } },
   ui: { section: { divider: '#dddddd' }, tone: { danger: { foreground: '#aa0000' } } },
 } }) }))
-jest.mock('@/components/ui/isle', () => ({ IsleButton: (props: {
+jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => ({ confirm: mockConfirm }), IsleButton: (props: {
   label: string; testID: string; disabled?: boolean; busy?: boolean; onPress(): void
 }) => {
   const React = require('react')
@@ -29,7 +30,7 @@ jest.mock('@/components/ui/isle', () => ({ IsleButton: (props: {
   React.createElement(Text, null, props.label))
 } }))
 
-beforeEach(() => { mockFocused = true; mockLanguage = 'en' })
+beforeEach(() => { mockFocused = true; mockLanguage = 'en'; mockConfirm.mockReset().mockResolvedValue(false) })
 
 const DUE = Date.UTC(2027, 0, 8, 15, 30)
 function plan(patch: Partial<AgentTaskExecutionPlan> = {}): AgentTaskExecutionPlan {
@@ -59,6 +60,14 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
     findCreated: jest.fn(async () => null),
     observationRecovery: { needed: jest.fn(() => false), retry: jest.fn(async () => {}) },
     create: jest.fn(async (): Promise<AgentTaskExecutionPlan> => { throw new Error('Not a creation surface') }),
+    withdrawClaimedOnce: jest.fn(async (claim: AgentTaskScheduleOccurrenceSnapshot['claim']): Promise<AgentTaskScheduleOccurrenceSnapshot> => {
+      const visible = latest.find(row => row.claim === claim)
+      if (!visible) throw new Error('Claim changed')
+      const receipt = { occurrence: visible.occurrence, claim: { ...claim, revision: claim.revision + 1,
+        state: 'cancelled' as const }, reason: 'plan-unavailable' as const }
+      latest = latest.map(row => row === visible ? receipt : row)
+      return receipt
+    }),
     list: jest.fn(async (options: Parameters<AgentTaskSchedulePort['list']>[0]): Promise<readonly AgentTaskExecutionPlan[]> => plans
       .filter(row => row.conversationId === options.conversationId && (!options.afterId || row.id > options.afterId))
       .slice().sort((a, b) => a.id.localeCompare(b.id)).slice(0, options.limit)),
@@ -224,6 +233,71 @@ it.each([true, false])('shows consumed once intent separately from the actual ou
   expect(view.queryByText(`agentSchedules.nextDue: ${localTime()}`)).toBeNull()
   expect(view.getByTestId('agent-task-schedule-open-plan-a')).toBeTruthy()
   expect(fx.mocks.setEnabled).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('confirms withdrawal of the exact once claim even while leased (new runs: %s)', async enabled => {
+  const value = plan({ repeat: 'once', nextDueAt: null })
+  const latest = { ...snapshot(value, { state: 'claimed' }), observationPending: true as const }
+  const fx = fixture([value], [latest]), confirm = deferred<boolean>()
+  fx.mocks.newRunsEnabled = enabled
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  const button = await view.findByTestId('agent-task-schedule-withdraw-plan-a')
+  expect(view.queryByTestId('agent-task-schedule-toggle-plan-a')).toBeNull()
+  await fireEvent.press(button)
+  expect(fx.mocks.withdrawClaimedOnce).not.toHaveBeenCalled()
+  mockConfirm.mockClear().mockReturnValueOnce(confirm.promise)
+  const press = button.props.onPress
+  await act(async () => { press(); press() })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'agentSchedules.withdrawTitle',
+    message: 'agentSchedules.withdrawMessage: ' + localTime(), confirmLabel: 'agentSchedules.withdraw', cancelLabel: 'common.cancel', tone: 'danger' }))
+  expect(view.getByTestId('agent-task-schedules-refresh')).toBeDisabled()
+  await act(async () => confirm.resolve(true))
+  await view.findByText('agentSchedules.withdrawn')
+  expect(view.queryByTestId('agent-task-schedule-withdraw-plan-a')).toBeNull()
+  expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
+  expect(view.queryByText('agentSchedules.stale')).toBeNull()
+  expect(fx.mocks.withdrawClaimedOnce.mock.calls).toEqual([[latest.claim]])
+  expect(fx.mocks.setEnabled).not.toHaveBeenCalled()
+})
+
+it('dismisses withdrawal on a conversation change even if the dialog resolves late', async () => {
+  const value = plan({ repeat: 'once', nextDueAt: null })
+  const fx = fixture([value], [snapshot(value, { state: 'claimed' })]), confirm = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirm.promise)
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  await fireEvent.press(await view.findByTestId('agent-task-schedule-withdraw-plan-a'))
+  await view.rerender(<AgentTaskSchedules port={fx.port} conversationId="chat-b" onOpenRun={jest.fn()} />)
+  expect(mockConfirm.mock.calls[0][0].signal.aborted).toBe(true)
+  await act(async () => confirm.resolve(true))
+  expect(fx.mocks.withdrawClaimedOnce).not.toHaveBeenCalled()
+  await view.findByText('agentSchedules.empty')
+})
+
+it('requires a fresh read after an unconfirmed withdrawal and never targets an admitted run', async () => {
+  const value = plan({ repeat: 'once', nextDueAt: null })
+  const fx = fixture([value], [snapshot(value, { state: 'claimed' })])
+  mockConfirm.mockResolvedValueOnce(true)
+  fx.mocks.withdrawClaimedOnce.mockRejectedValueOnce(new Error('Unconfirmed withdrawal'))
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  await fireEvent.press(await view.findByTestId('agent-task-schedule-withdraw-plan-a'))
+  await view.findByText('agentSchedules.changeFailed')
+  expect(view.getByTestId('agent-task-schedule-withdraw-plan-a')).toBeDisabled()
+  fx.replace([value], [snapshot(value, { state: 'accepted' })])
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  await view.findByTestId('agent-task-schedule-open-plan-a')
+  expect(view.queryByTestId('agent-task-schedule-withdraw-plan-a')).toBeNull()
+  expect(fx.mocks.withdrawClaimedOnce).toHaveBeenCalledTimes(1)
+})
+
+it('does not offer withdrawal for repeating, replaced, unconsumed, or dispatching occurrences', async () => {
+  const once = plan({ repeat: 'once', nextDueAt: null })
+  const plans = [plan({ id: 'daily', nextDueAt: DUE + 86_400_000 }), { ...once, id: 'replaced', revision: 2 },
+    { ...once, id: 'pending', nextDueAt: DUE }, { ...once, id: 'dispatching' }]
+  const fx = fixture(plans, plans.map(row => snapshot({ ...row, revision: 1 }, { state: row.id === 'dispatching' ? 'dispatching' : 'claimed' })))
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  await view.findByText('agentSchedules.state.dispatching')
+  expect(view.queryByText('agentSchedules.withdraw')).toBeNull()
 })
 
 it('can explicitly re-enable a paused once plan only while its original occurrence is still pending', async () => {

@@ -50,7 +50,8 @@ function fixture() {
     create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]): Promise<AgentTaskExecutionPlan> =>
       ({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt })),
     findCreated: jest.fn(async (_input: Parameters<AgentTaskSchedulePort['findCreated']>[0]): Promise<AgentTaskExecutionPlan | null> => null),
-    list: async () => [], setEnabled: unexpected, listLatestOccurrences: async () => [], subscribe: () => () => {},
+    list: async () => [], setEnabled: unexpected, withdrawClaimedOnce: unexpected,
+    listLatestOccurrences: async () => [], subscribe: () => () => {},
   } satisfies AgentTaskSchedulePort
   return { run, runtime, port }
 }

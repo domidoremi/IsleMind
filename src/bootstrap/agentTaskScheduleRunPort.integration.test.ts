@@ -635,6 +635,67 @@ test.each([
   } finally { application.stop(); await f.dispose() }
 }, 10_000)
 
+test.each(['preparing', 'disabled build', 'disabled build, lost receipt'])(
+  'withdrawing a claimed once task prevents a Harness run after recovery (%s)', async stage => {
+    const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
+    const admission = jest.spyOn(harnessAdmission, 'agentHarnessNewRunsEnabled')
+    const onError = jest.fn(), changed = jest.fn<() => void>()
+    let application: ReturnType<typeof createAgentTaskScheduling> | undefined, starting: Promise<void> | undefined
+    try {
+      if (stage === 'preparing') {
+        mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
+      } else {
+        const first = await f.coordinator()
+        await first.claims.claimDue({ now: dueAt, limit: 1 })
+        admission.mockReturnValue(false)
+        await f.reopen()
+        f.setNow(dueAt + 101)
+      }
+      const app = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+        tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
+        ids: { next: prefix => prefix + '-viewer' }, onError, setTimer: () => ({ cancel() {} }) })
+      application = app
+      starting = app.start(true)
+      await (stage === 'preparing' ? preparing.promise : starting)
+      const [visible] = await app.listLatestOccurrences({ planIds: [plan.id] })
+      expect(visible.claim.state).toBe('claimed')
+      if (stage !== 'preparing') await app.withSuspended(async () => {
+        await expect(app.withdrawClaimedOnce(visible.claim)).rejects.toThrow('agent_task_schedule_mutation_suspended')
+      })
+      app.subscribe(changed)
+      if (stage === 'disabled build, lost receipt') {
+        const transaction = mockDatabase.transaction
+        mockDatabase.transaction = async work => {
+          mockDatabase.transaction = transaction
+          await transaction(work)
+          throw new Error('Synthetic missing commit reply')
+        }
+        await expect(app.withdrawClaimedOnce(visible.claim)).rejects.toThrow('Synthetic missing commit reply')
+      } else {
+        expect(await app.withdrawClaimedOnce(visible.claim)).toMatchObject({ claim: { state: 'cancelled' } })
+      }
+      expect(changed).toHaveBeenCalled()
+      prepare.resolve(undefined)
+      await starting
+      await app.setForeground(false)
+      await app.setForeground(true)
+      app.stop()
+      admission.mockReturnValue(true)
+      await f.reopen()
+      f.setNow(dueAt + 86_400_000)
+      const restored = await f.coordinator('restored')
+      expect(await restored.scheduler.tick()).toMatchObject({ dispatched: 0, accepted: 0 })
+      expect(await f.claims()).toEqual([{ id: visible.claim.id, runId: visible.claim.runId, state: 'cancelled', reason: 'plan-unavailable' }])
+      expect(await f.persistence().get(asAssistantRunId(visible.claim.runId))).toBeUndefined()
+      expect(f.start).toHaveBeenCalledTimes(stage === 'preparing' ? 1 : 0)
+      expect(f.stream).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+    } finally {
+      prepare.resolve(undefined)
+      try { await starting } finally { application?.stop(); admission.mockRestore(); await f.dispose() }
+    }
+  }, 10_000)
+
 test('a second owner taking the expired lease during preparation fences the late starter before Harness', async () => {
   const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
   mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }

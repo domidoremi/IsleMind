@@ -93,6 +93,7 @@ function scheduleFixture() {
     list: jest.fn(async () => records),
     listLatestOccurrences: jest.fn(async () => []),
     setEnabled: jest.fn(async () => { throw new Error('Unexpected plan edit') }),
+    withdrawClaimedOnce: jest.fn(async () => { throw new Error('Unexpected withdrawal') }),
     subscribe: (listener: () => void | Promise<void>) => { listeners.add(listener); return () => { listeners.delete(listener) } },
   } satisfies AgentTaskSchedulePort
   return { port, records }

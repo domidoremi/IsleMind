@@ -493,6 +493,83 @@ test('a list toggle can pause and resume a once plan only until the occurrence i
   } finally { f.dispose() }
 })
 
+test('withdrawing the observed once claim fences its live owner without resetting the cursor', async () => {
+  const f = fixture()
+  try {
+    await f.save()
+    const owner = await f.store(), viewer = await f.store('viewer')
+    const [claim] = await owner.claimDue({ now: firstDueAt, limit: 1 })
+    const options = { now: firstDueAt + 1 }
+    const [visible] = await viewer.listLatestOccurrences({ planIds: [input.id] })
+    expect(visible.observationPending).toBe(true)
+    for (const patch of [{ planId: 'other' }, { occurrenceId: 'other' }, { runId: 'other' }, { id: 'other' },
+      { revision: claim.revision + 1 }, { state: 'dispatching' as const }]) {
+      await expect(viewer.withdrawClaimedOnce({ ...visible.claim, ...patch }, options))
+        .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    }
+    const receipt = await viewer.withdrawClaimedOnce(visible.claim, options)
+    expect(receipt).toEqual({ claim: { ...claim, state: 'cancelled', revision: claim.revision + 1 },
+      occurrence: visible.occurrence, reason: 'plan-unavailable' })
+    expect(await f.claims()).toMatchObject([{ state: 'cancelled', leaseOwner: null, leaseExpiresAt: null }])
+    expect(await owner.compareAndSet(claim, { state: 'dispatching' }, options)).toBeUndefined()
+    expect(await owner.settlePreparationFailure(claim, options)).toBe(false)
+    await expect(viewer.withdrawClaimedOnce(visible.claim, options)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    f.reopen()
+    const restored = await f.store('restored')
+    expect(await restored.readOccurrence(claim.id)).toEqual(receipt)
+    expect(await f.plans.get(input.id)).toMatchObject({ revision: 1, nextDueAt: null })
+    expect(await restored.readNextWakeAt({ now: firstDueAt + 101 })).toBeNull()
+    expect(await restored.claimUnsettled({ now: firstDueAt + 101, limit: 1 })).toEqual([])
+    expect(await restored.claimDue({ now: firstDueAt + 101, limit: 1 })).toEqual([])
+  } finally { f.dispose() }
+})
+
+test('a stale withdrawal cannot cancel a takeover or a dispatch that won the transaction', async () => {
+  const f = fixture()
+  try {
+    await f.save()
+    const viewer = await f.store(), next = await f.store('next')
+    const [shown] = await viewer.claimDue({ now: firstDueAt, limit: 1 })
+    const options = { now: firstDueAt + 100 }
+    const [taken] = await next.claimUnsettled({ ...options, limit: 1 })
+    await expect(viewer.withdrawClaimedOnce(shown, options)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    const dispatch = await next.compareAndSet(taken, { state: 'dispatching' }, options)
+    expect(dispatch).toMatchObject({ state: 'dispatching' })
+    await expect(viewer.withdrawClaimedOnce(taken, options)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await expect(viewer.withdrawClaimedOnce(dispatch!, options)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    expect(await next.compareAndSet(dispatch!, { state: 'accepted' }, options)).toMatchObject({ state: 'accepted' })
+  } finally { f.dispose() }
+})
+
+test.each(['daily', 'weekly', 'replaced', 'remaining cursor', 'different date'] as const)(
+  'withdrawal requires the consumed one-time plan still bound to this occurrence (%s)', async scenario => {
+    const f = fixture()
+    try {
+      await f.save({ ...input, repeat: scenario === 'weekly' || scenario === 'daily' ? scenario : 'once' })
+      const store = await f.store()
+      const [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+      if (scenario === 'replaced') await f.plans.save({ ...input, firstDueAt: firstDueAt + 1 }, 1, { now: firstDueAt })
+      if (scenario === 'remaining cursor') await f.database.run('UPDATE agent_task_execution_plans SET nextDueAt = ?', [firstDueAt])
+      if (scenario === 'different date') await f.database.run('UPDATE agent_task_execution_plans SET inputJson = ?',
+        [JSON.stringify({ ...input, firstDueAt: firstDueAt + 1 })])
+      await expect(store.withdrawClaimedOnce(claim, { now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+      expect((await store.readOccurrence(claim.id))?.claim).toEqual(claim)
+    } finally { f.dispose() }
+  })
+
+test('a failed withdrawal leaves the original once dispatch authority intact', async () => {
+  const f = fixture(), failure = new Error('Synthetic withdrawal write failed')
+  try {
+    await f.save()
+    const store = await f.store()
+    const [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    f.failRun(sql => sql.includes('UPDATE agent_task_schedule_claims') ? failure : undefined)
+    await expect(store.withdrawClaimedOnce(claim, { now: firstDueAt })).rejects.toBe(failure)
+    f.failRun()
+    expect(await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt })).toMatchObject({ state: 'dispatching' })
+  } finally { f.dispose() }
+})
+
 test('a consumed once plan remains consumed after disable, re-enable and restart', async () => {
   const f = fixture()
   try {

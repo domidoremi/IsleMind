@@ -141,6 +141,14 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     setEnabled(id: string, revision: number, enabled: boolean) {
       return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now(), requireNextDueAt: true })
     },
+    withdrawClaimedOnce(expected: AgentTaskSchedulerClaim) {
+      return lifecycle.trackMutation(async () => {
+        const store = await claims()
+        try { return await store.withdrawClaimedOnce(expected, { now: dependencies.clock.now() }) }
+        // A lost receipt needs a fresh read, not another withdrawal or launch.
+        finally { publish() }
+      })
+    },
     list: plans.list,
     observationRecovery: {
       // Rows remain readable after a partial reset, but the fenced driver

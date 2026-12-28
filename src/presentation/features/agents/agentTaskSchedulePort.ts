@@ -1,5 +1,5 @@
 import type { AgentTaskExecutionPlan, AgentTaskExecutionPlanInput, AgentTaskExecutionPlansPort,
-  AgentTaskScheduleReadPort, AgentTaskScheduleRepeat, AgentTaskSchedulerClaim } from '@/modules/tasks'
+  AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort, AgentTaskScheduleRepeat, AgentTaskSchedulerClaim } from '@/modules/tasks'
 
 export interface AgentTaskScheduleTiming {
   readonly firstDueAt: number
@@ -19,6 +19,7 @@ export interface AgentTaskSchedulePort {
   findCreated(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>): Promise<AgentTaskExecutionPlan | null>
   list: AgentTaskExecutionPlansPort['list']
   setEnabled(id: string, revision: number, enabled: boolean): Promise<AgentTaskExecutionPlan>
+  withdrawClaimedOnce(expected: AgentTaskSchedulerClaim): Promise<AgentTaskScheduleOccurrenceSnapshot>
   listLatestOccurrences: AgentTaskScheduleReadPort['listLatestOccurrences']
   /** Explicit refresh only. The application owner revalidates visible uncertain
    * claims before requesting a new observation from its foreground driver. */

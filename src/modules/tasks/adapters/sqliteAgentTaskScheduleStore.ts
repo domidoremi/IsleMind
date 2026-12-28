@@ -1,7 +1,7 @@
 import { throwIfAborted, type Clock, type IdGenerator } from '@/core'
 import type { SqliteDatabaseProvider, SqliteExecutor } from '@/platform/storage'
 import * as v from 'valibot'
-import { MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
+import { AgentTaskExecutionPlanConflictError, MAX_AGENT_TASK_EXECUTION_PLANS } from '../application/agentTaskExecutionPlans'
 import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
 import { isTerminalScheduleClaim } from '../application/agentTaskScheduler'
 import type {
@@ -31,7 +31,8 @@ export interface SqliteAgentTaskSchedulePlansPort {
    * without replaying the claimed occurrence or postponing another due date.
    * Return whether the binding is still admitted, even if no correction was needed. */
   restoreSkippedDates(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
-  isAdmitted(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence, options: AgentTaskSchedulerOperationOptions): Promise<boolean>
+  isAdmitted(transaction: SqliteExecutor, occurrence: SqliteAgentTaskScheduleOccurrence,
+    options: AgentTaskSchedulerOperationOptions & { readonly requireConsumedOnce?: true }): Promise<boolean>
 }
 
 export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPort, AgentTaskScheduleReadPort {
@@ -47,6 +48,8 @@ export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPo
   readNextWakeAt(options: AgentTaskScheduleWakeupOptions): Promise<number | null>
   /** Inspection does not claim dispatch authority. */
   readOccurrence(id: string): Promise<AgentTaskScheduleOccurrenceSnapshot | null>
+  /** Explicit withdrawal of an observed reservation only. Never controls a dispatched run. */
+  withdrawClaimedOnce(expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions): Promise<AgentTaskScheduleOccurrenceSnapshot>
 }
 
 // All dispatchers sharing this database must respect the same upper bound.
@@ -184,14 +187,18 @@ export function createSqliteAgentTaskScheduleStore(
     if (rows.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskSchedulePersistenceDataError()
     return rows.map(parseRow)
   }
-  async function ownedClaim(transaction: SqliteExecutor, expected: AgentTaskSchedulerClaim) {
-    if (!newRunsEnabled && expected.state === 'claimed') return undefined
+  async function matchingClaim(transaction: SqliteExecutor, expected: AgentTaskSchedulerClaim) {
     const raw = await transaction.getFirst<ClaimRow>('SELECT * FROM agent_task_schedule_claims WHERE id = ?', [expected.id])
     if (!raw) return undefined
     const row = parseRow(raw)
     if (row.revision !== expected.revision || row.state !== expected.state || row.planId !== expected.planId
-      || row.occurrenceId !== expected.occurrenceId || row.runId !== expected.runId
-      || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || isTerminalScheduleClaim(row.state)) return undefined
+      || row.occurrenceId !== expected.occurrenceId || row.runId !== expected.runId) return undefined
+    return row
+  }
+  async function ownedClaim(transaction: SqliteExecutor, expected: AgentTaskSchedulerClaim) {
+    if (!newRunsEnabled && expected.state === 'claimed') return undefined
+    const row = await matchingClaim(transaction, expected)
+    if (!row || row.leaseOwner !== options.ownerId || row.leaseExpiresAt === null || isTerminalScheduleClaim(row.state)) return undefined
     return { row, expiresAt: row.leaseExpiresAt }
   }
   async function reclaimExpired(expected: AgentTaskSchedulerClaim, request: AgentTaskSchedulerOperationOptions) {
@@ -246,6 +253,26 @@ export function createSqliteAgentTaskScheduleStore(
   }
 
   return {
+    async withdrawClaimedOnce(expected, input) {
+      throwIfAborted(input.signal)
+      if (expected.state !== 'claimed') throw new AgentTaskExecutionPlanConflictError()
+      return (await database()).transaction(async transaction => {
+        // A user may revoke a live reservation, including one deferred by a
+        // rollback build. Only the exact revision can win against beginDispatch.
+        const row = await matchingClaim(transaction, expected)
+        if (!row || !await plans.isAdmitted(transaction, occurrence(row), { ...input, requireConsumedOnce: true })) {
+          throw new AgentTaskExecutionPlanConflictError()
+        }
+        const retired = parseRow({ ...row, revision: row.revision + 1, state: 'cancelled',
+          leaseOwner: null, leaseExpiresAt: null, reason: 'plan-unavailable' })
+        const result = await transaction.run(`UPDATE agent_task_schedule_claims
+          SET revision = ?, state = 'cancelled', reason = 'plan-unavailable', leaseOwner = NULL, leaseExpiresAt = NULL
+          WHERE id = ? AND revision = ? AND state = 'claimed'`, [retired.revision, row.id, row.revision])
+        throwIfAborted(input.signal)
+        if (result.changes !== 1) throw new AgentTaskExecutionPlanConflictError()
+        return snapshot(retired)
+      })
+    },
     async readRecoveryClaimIds(input) {
       throwIfAborted(input.signal)
       v.parse(timestamp, input.now)
