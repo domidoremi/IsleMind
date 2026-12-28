@@ -45,14 +45,12 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.448.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.449.md)
 
 ### 当前源码更新亮点
 
-- 聊天中保存工作流技能前，可以完整核对说明、每个步骤与验收要求。
-- 确认期间建议已更新时，旧确认不再保存替换后的内容。
-- 同名工作流的内容、配置或启用状态不一致时，不再误报“已保存”，并保留已有技能。
-- 重复点击或离开再返回，不会重复保存正在处理的建议。
+- 网页导出聊天消息时，剪贴板不可用也会继续尝试下载 Markdown 文件。
+- 未复制成功时不再显示“已复制”；下载与复制均失败时明确提示导出失败。
 
 ## 文档
 

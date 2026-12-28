@@ -45,14 +45,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.448.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.449.md)
 
 ### What’s new in the source
 
-- Before saving a workflow skill from chat, you can review its description, every step, and the acceptance criteria.
-- If a suggestion changes during confirmation, the old confirmation no longer saves the replacement content.
-- Workflows with different content, settings, or enabled state are no longer reported as already saved, and existing skills are kept unchanged.
-- Repeated clicks or leaving and returning no longer duplicate an in-progress save.
+- Exporting chat messages on the web still attempts a Markdown download when clipboard access is unavailable.
+- Export feedback no longer claims a copy if copying failed, and reports failure if both copying and downloading fail.
 
 ## Documentation
 

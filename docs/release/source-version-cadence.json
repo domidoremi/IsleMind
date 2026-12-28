@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.448",
-  "sourceAndroidVersionCode": 573,
-  "includedThroughCommit": "a86f60f72a3678a17415801c3bab6404af6c82f8",
+  "sourceVersion": "1.1.449",
+  "sourceAndroidVersionCode": 574,
+  "includedThroughCommit": "12c8f289c8b7a63d2a70dab296ee14733ca51fc7",
   "lastUpdate": {
     "date": "2026-12-29",
-    "previousVersion": "1.1.447",
-    "previousVersionCommit": "3c7317ed9ab2af63ed69ae0d8486fb0c226fc8ff",
-    "previousIncludedThroughCommit": "3a6bcde0b2ed2c59ee836e2447d666b7fe588e6a",
+    "previousVersion": "1.1.448",
+    "previousVersionCommit": "d5763cff23f4046148877bab8c5176a57e0b5f4f",
+    "previousIncludedThroughCommit": "a86f60f72a3678a17415801c3bab6404af6c82f8",
     "verifiedLatestPushes": [
-      "a86f60f72a3678a17415801c3bab6404af6c82f8"
+      "12c8f289c8b7a63d2a70dab296ee14733ca51fc7"
     ],
-    "checkpointReason": "复现并修复知识文档原文提交后取消或丢失保存回执，导致文档一直停留在处理中的问题；使用文档与分块源条件标记可恢复错误，不覆盖并行删除、完成或替换后的内容。真实SQLite回归覆盖已提交原文保留、失败事务回滚、显式重建恢复本地FTS和embedding检索且不重复插入原文；6组Jest 238项与4组Bun真实SQLite 95项通过，类型、产品体验兼容、模块边界与差异检查通过。Android真机和真实模型还没验证。按原文恢复与本地检索正确性价值更新补丁版本；不构建或发布安装包，不运行CI。"
+    "checkpointReason": "先复现剪贴板返回失败或拒绝时完全阻断网页Markdown下载的问题，再解耦复制与下载结果；复制成功与下载发起分开反馈，二者均失败才报告导出失败。回归覆盖来源同意、取消、完整公开文本、失败清理、剪贴板归属和显式重试且不自动重放，原生分享行为不变。聊天导出、格式化和选择导航回归、类型、产品体验兼容及模块边界通过；隔离Web集成使用生产动作和已安装Expo剪贴板实现，在真实浏览器拒绝AsyncClipboard并模拟旧接口失败时下载中英日Markdown并读回内容。完整应用、Android真机及读屏还没验证。按恢复用户主动导出成果的可靠性价值更新补丁版本；不构建或上传安装包，不运行CI。"
   },
   "lastPublication": {
     "date": "2026-12-29",
