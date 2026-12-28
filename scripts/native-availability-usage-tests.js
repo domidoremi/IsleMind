@@ -528,6 +528,10 @@ for (const [reason, mutate] of [
     result.androidObservation.end.atMs = end
   }],
   ['overlapping intervals', result => { result.androidObservation.start.atMs = 81 }],
+  ['zero-duration presentation', result => {
+    const { start, end, memorySamples } = result.androidObservation
+    start.atMs = memorySamples[0].atMs = end.atMs
+  }],
   ['missing memory', result => { result.androidObservation.memorySamples = [] }],
   ['invalid Hermes heap', result => { result.memoryAfter.usedJSHeapSize = '1024' }],
   ['changed sampler', result => { result.androidObservation.memorySampleIntervalMs++ }],
@@ -768,6 +772,7 @@ test('a new launch or process cannot take ownership of a pending Usage presentat
 test('Usage rejects cross-process, stale, mixed clock, out-of-interval and missing native observations', async () => {
   const point = { clock: 'android-uptime', atMs: 87, bytes: 1024 }
   for (const patch of [{ commandId: 'older' }, { pid: 50 }, { clock: 'hermes-performance-now' }, { uptimeMs: 80 },
+    { uptimeMs: 81, processElapsedMs: 11, activityElapsedMs: 6, memorySamples: [{ ...point, atMs: 81 }] },
     { processElapsedMs: 29 }, { activityElapsedMs: 31 }, { processElapsedMs: 30.1 },
     { memorySamples: [] }, { memorySamples: undefined }, { memorySamples: [point, { ...point, atMs: 83 }] },
     ...[{ clock: 'wall' }, { atMs: 80 }, { atMs: 101 }, { bytes: 0 }, { bytes: 1.5 }]

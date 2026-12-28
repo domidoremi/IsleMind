@@ -49,6 +49,7 @@ function checkUsageObservation(receipt, { sampleId, startupReference, activitySt
   assert.deepEqual(observation?.workload, workload, 'Unexpected Usage workload')
   assert(observation.scenario === 'usage-load'
     && observation.pidBefore === pid && observation.start?.clock === clock && observation.start.atMs >= previousEnd
+    && observation.start.atMs < presented.uptimeMs
     && observation.end?.atMs === presented.uptimeMs && presented.pid === pid && presented.clock === clock
     && presented.processElapsedMs === presented.uptimeMs - startupReference.processStartUptimeMs,
   'Wrong or overlapping Android Usage observation')

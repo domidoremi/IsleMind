@@ -266,6 +266,29 @@ test('replay rejects a zero-duration stream even when the PSS reading is inside 
   assert.throws(() => validatePerformanceLaunch(raw), /stream observation/i)
 })
 
+test('collection rejects a zero-duration Usage presentation before the final inspections', async () => {
+  const h = host()
+  await assert.rejects(h.collect({ command(name, args) {
+    const receipt = h.options.command(name, args)
+    if (name === 'usage-ui-observe') {
+      const { start, end, memorySamples } = receipt.androidObservation
+      start.atMs = memorySamples[0].atMs = end.atMs
+    }
+    return receipt
+  } }), /Usage observation/)
+  assert.equal(h.commands.at(-1), 'usage-ui-observe')
+})
+
+test('Usage replay requires positive elapsed time but permits an endpoint PSS reading', async () => {
+  const raw = await host().collect()
+  const { start, end, memorySamples } = raw.overview.androidObservation
+  memorySamples[0].atMs = end.atMs
+  start.atMs = end.atMs - 1
+  assert.doesNotThrow(() => validatePerformanceLaunch(raw))
+  start.atMs = end.atMs
+  assert.throws(() => validatePerformanceLaunch(raw), /Usage observation/)
+})
+
 test('replay rejects mismatched launches, UI, fixture provenance, sampling, and changed installed state', async () => {
   const h = host()
   await h.collect()

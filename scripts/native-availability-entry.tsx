@@ -289,8 +289,9 @@ function processObservation(start: SamplingStart, presented: Input, memorySample
   const { clock, uptimeMs, pid } = start
   const stream = 'streamEvents' in workload
   const operation = stream ? 'stream' : 'Usage'
+  // Native sampling begins before rendering and ends after two frame callbacks.
   assert(presented.commandId === start.commandId && presented.pid === pid && presented.clock === clock
-    && Number.isSafeInteger(presented.uptimeMs) && presented.uptimeMs >= uptimeMs, 'Mismatched native ' + operation + ' presentation')
+    && Number.isSafeInteger(presented.uptimeMs) && presented.uptimeMs > uptimeMs, 'Mismatched native ' + operation + ' presentation')
   checkMemorySamples(memorySamples, clock, uptimeMs, presented.uptimeMs, operation)
   return { scenario: stream ? 'stream-refresh' : 'usage-load', pidBefore: pid, pidAfter: presented.pid, workload,
     start: { clock, atMs: uptimeMs, phase: stream ? 'stream-refresh-start' : 'usage-load-start' },
