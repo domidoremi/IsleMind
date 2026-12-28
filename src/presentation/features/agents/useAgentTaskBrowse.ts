@@ -32,6 +32,7 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
   const historyScope = useMemo(() => ({ runtime, conversationId, before }), [runtime, conversationId, before])
   const catalogScope = useMemo(() => ({ runtime, conversationId, pageAfter }), [runtime, conversationId, pageAfter])
   const [historyRead, setHistoryRead] = useState<PageRead<AssistantRunSummary>>()
+  const lastPage = useRef<{ scope: object; rows: readonly AssistantRunSummary[] } | undefined>(undefined)
   const [catalogRead, setCatalogRead] = useState<PageRead<AgentDefinition>>()
   const [revision, setRevision] = useState(0)
   const committed = useRef<{ historyScope: typeof historyScope; catalogScope: typeof catalogScope; revision: number } | undefined>(undefined)
@@ -55,14 +56,23 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
     }
     let reading = false, again = false
     let lastHistoryReadFailed = false, retryOnFailure = false
+    // A failed refresh leaves the last successful page on screen. Never
+    // carry those IDs across a different conversation or history cursor.
+    let page = lastPage.current?.scope === historyScope ? lastPage.current.rows : []
+    const checksDuringRead = new Set<string>()
     const loadRuns = async () => {
       if (reading) { again = true; return }
       reading = true
       do {
         again = false
         retryOnFailure = false
+        checksDuringRead.clear()
         try {
           const rows = await runtime.listRuns(conversationId, before)
+          if (!current()) return
+          page = rows.slice(0, TASK_HISTORY_PAGE_SIZE)
+          lastPage.current = { scope: historyScope, rows: page }
+          again ||= page.some(run => checksDuringRead.has(run.id))
           lastHistoryReadFailed = false
           update({ rows, error: false })
         } catch {
@@ -86,7 +96,17 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
       }
       void loadRuns()
     })
-    return () => { active = false; unsubscribe() }
+    const unsubscribeChecks = runtime.subscribeExecutionCheck(id => {
+      if (!current()) return
+      if (page.some(run => run.id === id)) { void loadRuns(); return }
+      // A pending read may contain the row for the first time. Bound the
+      // queued IDs to one page, coalescing overflow into a single refresh.
+      if (reading && !again) {
+        if (checksDuringRead.size >= TASK_HISTORY_PAGE_SIZE) again = true
+        else checksDuringRead.add(id)
+      }
+    })
+    return () => { active = false; unsubscribe(); unsubscribeChecks() }
   }, [historyScope, revision]))
 
   useFocusEffect(useCallback(() => {

@@ -26,10 +26,12 @@ export function createAssistantExecutionHost(input: {
 }) {
   const entries = new Map<string, Entry>()
   const activityListeners = new Set<(busy: boolean) => void>()
-  const agentStatusListeners = new Set<() => void>()
-  function publishAgentStatus() {
+  type AgentStatusEvent = 'persisted' | 'check' | 'projection-missed'
+  type AgentStatusListener = (runId: string, reason: AgentStatusEvent) => void
+  const agentStatusListeners = new Set<AgentStatusListener>()
+  function publishAgentStatus(runId: string, reason: AgentStatusEvent) {
     for (const listener of [...agentStatusListeners]) {
-      try { listener() } catch { /* Observation cannot interrupt execution or cleanup. */ }
+      try { listener(runId, reason) } catch { /* Observation cannot interrupt execution or cleanup. */ }
     }
   }
   // A stop can precede its durable checkpoint, or that write can fail. This
@@ -163,8 +165,8 @@ export function createAssistantExecutionHost(input: {
       return () => { activityListeners.delete(listener) }
     },
     hasUnconfirmedExecution,
-    requestAgentStatusCheck: publishAgentStatus,
-    subscribeAgentStatus(listener: () => void) {
+    requestAgentStatusCheck(runId: string, reason: 'check' | 'projection-missed' = 'check') { publishAgentStatus(runId, reason) },
+    subscribeAgentStatus(listener: AgentStatusListener) {
       agentStatusListeners.add(listener)
       return () => { agentStatusListeners.delete(listener) }
     },
@@ -182,7 +184,7 @@ export function createAssistantExecutionHost(input: {
         if (entry.executions.size) return
         ++entry.generation
         release(entry, 'completed')
-        if (entries.get(rootRunId) === entry && hasUnconfirmedExecution(rootRunId)) publishAgentStatus()
+        if (entries.get(rootRunId) === entry && hasUnconfirmedExecution(rootRunId)) publishAgentStatus(rootRunId, 'check')
       }
     },
     start() {
@@ -261,7 +263,7 @@ export function createAssistantExecutionHost(input: {
       // The journal has committed. Later budget accounting can still fail
       // before Harness publishes the general projection. Ignore same-status
       // checkpoints so streaming output never drives schedule reads.
-      if (snapshot.agentId && !snapshot.parentRunId && snapshot.status !== previousStatus) publishAgentStatus()
+      if (snapshot.agentId && !snapshot.parentRunId && snapshot.status !== previousStatus) publishAgentStatus(snapshot.id, 'persisted')
       if (!runnable(entry)) {
         ++entry.generation
         release(entry, snapshot.waiting ? 'waiting' : snapshot.status === 'cancelled' ? 'cancelled' : 'completed')

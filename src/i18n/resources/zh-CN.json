@@ -698,6 +698,7 @@
     "commandRefused": "未执行",
     "commandDone": "已记录",
     "needsReview": "需核实",
+    "executionUnconfirmed": "无法确认任务是否仍在执行。请先刷新并核对操作回执，再决定是否发起新任务。",
     "recoveryTitle": "操作结果未知",
     "recoveryReconcile": "此运行无法继续。请先检查逐操作回执和目标文件，再停止此运行；如仍有工作，请创建新任务。",
     "runErrorHint": "不会自动重试。下方回执显示哪些操作实际执行过。",

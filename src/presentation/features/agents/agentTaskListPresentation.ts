@@ -4,12 +4,12 @@ export const AGENT_TASK_FILTERS = ['all', 'attention', 'active', 'completed', 'c
 export type AgentTaskFilter = typeof AGENT_TASK_FILTERS[number]
 
 /** A view of this bounded history page, never a claim about all persisted runs. */
-export function filterAgentTaskPage(runs: readonly AssistantRunSummary[], filter: AgentTaskFilter, query: string) {
+export function filterAgentTaskPage(runs: readonly AssistantRunSummary[], filter: AgentTaskFilter, query: string, unconfirmed: ReadonlySet<string>) {
   const terms = query.trim().normalize('NFC').toLocaleLowerCase().split(/\s+/).filter(Boolean)
   return runs.filter(run => {
     const matches = filter === 'all'
-      || filter === 'attention' && ['awaiting-confirmation', 'paused', 'failed'].includes(run.status)
-      || filter === 'active' && ['queued', 'running'].includes(run.status)
+      || filter === 'attention' && (unconfirmed.has(run.id) || ['awaiting-confirmation', 'paused', 'failed'].includes(run.status))
+      || filter === 'active' && !unconfirmed.has(run.id) && ['queued', 'running'].includes(run.status)
       || filter === 'completed' && run.status === 'succeeded'
       || filter === 'cancelled' && run.status === 'cancelled'
     if (!matches || !terms.length) return matches

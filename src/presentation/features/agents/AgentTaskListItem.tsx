@@ -7,14 +7,14 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import type { AssistantRunSummary } from '@/modules/assistant-runtime'
 import { agentRunDateLabel, agentRunStatusLabelKey, agentStateTone } from './agentRunPresentation'
 
-export function AgentTaskListItem({ run, onOpen }: { run: AssistantRunSummary; onOpen(): void }) {
+export function AgentTaskListItem({ run, executionUnconfirmed, onOpen }: { run: AssistantRunSummary; executionUnconfirmed: boolean; onOpen(): void }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const type = run.taskKind ? t(`agentTasks.kind.${run.taskKind}`) : t('taskExperience.conversationRun')
-  const status = t(agentRunStatusLabelKey(run))
+  const status = t(agentRunStatusLabelKey(run, executionUnconfirmed))
   const title = run.agentName ?? type
   const date = agentRunDateLabel(run.createdAt, i18n?.resolvedLanguage ?? i18n?.language, 'date')
-  const tone = agentStateTone(run.status)
+  const tone = executionUnconfirmed ? 'amber' : agentStateTone(run.status)
   return <IslePressable testID={`agent-task-${run.id}`} haptic accessibilityRole="button"
     accessibilityLabel={`${title} · ${status} · ${date}`} onPress={onOpen} style={[styles.row, { borderBottomColor: colors.ui.section.divider }]}>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>

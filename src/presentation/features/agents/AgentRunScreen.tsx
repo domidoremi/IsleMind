@@ -12,7 +12,7 @@ import type { AgentTaskPort } from './agentTaskPort'
 import type { AssistantRun, PendingModelOperation } from '@/modules/assistant-runtime'
 import { runBudgetTotals, type RunBudgetSnapshot } from '@/modules/assistant-runtime'
 import { sanitizeTraceDisplayText, stripPrivateProtocolText } from '@/core'
-import { agentConfirmationExpiry, agentConfirmationPreview, agentRecoveryMode, agentRunDateLabel, agentRunStatusLabelKey, agentRunTone } from './agentRunPresentation'
+import { agentConfirmationExpiry, agentConfirmationPreview, agentExecutionNeedsReview, agentRecoveryMode, agentRunDateLabel, agentRunStatusLabelKey, agentRunTone } from './agentRunPresentation'
 import { AgentNotice } from './AgentNotice'
 import { AgentOperationActivities } from './AgentOperationActivities'
 import { AgentTaskEffects } from './AgentTaskEffects'
@@ -47,7 +47,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const [background, setBackground] = useState(false)
   const refresh = useRef<(() => void) | undefined>(undefined)
   const latestSequence = useRef(-1)
-  const locked = useRef<symbol | undefined>(undefined); const lifetime = useRef(0)
+  const locked = useRef<{ recheck: boolean } | undefined>(undefined); const lifetime = useRef(0)
   useEffect(() => () => { locked.current = undefined }, [])
   const loadedRunId = useRef<string | undefined>(undefined)
   const cancelling = run?.cancellationRequestedAt !== undefined
@@ -129,9 +129,16 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       }).catch(readFailed)
       void loadDetails()
     }
+    const unsubscribeChecks = runtime.subscribeExecutionCheck(id => {
+      if (epoch !== lifetime.current || id !== runId) return
+      // A local command can lose its receipt and signal the same check. Read
+      // once after it settles, never replay the command or the original run.
+      if (locked.current) locked.current.recheck = true
+      else refresh.current?.()
+    })
     // Notification navigation does only reads, after the app's bootstrap recovery barrier.
     refresh.current()
-    return () => { ++lifetime.current; refresh.current = undefined; unsubscribe() }
+    return () => { ++lifetime.current; refresh.current = undefined; unsubscribe(); unsubscribeChecks() }
   }, [runtime, runId]))
   // A visible confirmation deadline must not rely on a stale first render.
   const pendingRequestedAt = run?.pendingModelOperation?.requestedAt
@@ -146,7 +153,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const row = { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8 }
   async function command(work: () => Promise<unknown>, success?: string, target: CommandFeedbackTarget = 'run', onSuccess?: () => void) {
     if (locked.current) return
-    const token = Symbol(runId)
+    const token = { recheck: false }
     locked.current = token; setBusy(true); setFeedback(undefined)
     try {
       const result = await work()
@@ -165,11 +172,14 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       if (locked.current === token) {
         setFeedback({ key: 'failed', target, detail: error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : undefined })
         // A failed receipt can follow a durable transition without a projection.
-        if (target === 'controls' || target === 'confirmation') refresh.current?.()
+        if (target === 'controls' || target === 'confirmation') token.recheck = true
       }
     } finally {
       // A result from a previously displayed run cannot unlock its successor.
-      if (locked.current === token) { locked.current = undefined; setBusy(false) }
+      if (locked.current === token) {
+        locked.current = undefined; setBusy(false)
+        if (token.recheck) refresh.current?.()
+      }
     }
   }
   const legacy = !!run && !run.engineVersion
@@ -188,7 +198,9 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const hasOutput = Boolean(output.trim())
   const canSaveOutput = run?.status === 'succeeded' && run.result !== undefined && hasOutput
   const controlsAvailable = !!run && !legacy && !terminal && !run.parentRunId
-  const canSteer = controlsAvailable && !cancelling
+  const executionUnconfirmed = !!run && agentExecutionNeedsReview(run, runtime.hasUnconfirmedExecution)
+  const canAdjust = controlsAvailable && !executionUnconfirmed
+  const canSteer = canAdjust && !cancelling
     && !run?.pendingModelOperation && recovery !== 'reconciliation'
   const needsConversation = !agentOwned && !!run && ['paused', 'awaiting-confirmation'].includes(run.status)
   const openConversation = run && onOpenConversation ? <IsleButton testID="agent-run-open-chat"
@@ -201,7 +213,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const outputPage = output.slice(outputPageBoundary(output, offset), outputPageBoundary(output, offset + PAGE))
   const feedbackTarget = feedback?.target === 'confirmation' && (!controlsAvailable || !pending)
     || feedback?.target === 'output' && !hasOutput
-    || ['controls', 'background', 'steering'].includes(feedback?.target ?? '') && !controlsAvailable ? 'run' : feedback?.target
+    || feedback?.target === 'controls' && !controlsAvailable
+    || (feedback?.target === 'background' || feedback?.target === 'steering') && !canAdjust ? 'run' : feedback?.target
   const feedbackDetail = feedback?.detail ? <Text selectable accessibilityLiveRegion="polite" style={body}>{feedback.detail}</Text> : null
   const feedbackNotice = feedback ? ['controls', 'background', 'steering'].includes(feedbackTarget ?? '') ? <View
     accessibilityRole={feedback.key === 'failed' ? 'alert' : 'summary'} accessibilityLiveRegion="polite" style={{ gap: 8 }}>
@@ -228,10 +241,12 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
     {!loading && !run && !failed ? <IsleEmptyState title={t('agentTasks.missing')} description={t('livelyUi.agentRunMissingHint')} icon="workflow" /> : null}
     {feedbackTarget === 'run' ? feedbackNotice : null}
     {run ? <>
-      <AgentNotice testID="agent-run-status" tone={legacy ? 'default' : agentRunTone(run)}
-        pending={run.status === 'running' && run.cancellationRequestedAt === undefined}
-        label={t(agentRunStatusLabelKey(run))}
+      <AgentNotice testID="agent-run-status" tone={legacy ? 'default' : executionUnconfirmed ? 'amber' : agentRunTone(run)}
+        pending={run.status === 'running' && !cancelling && !executionUnconfirmed}
+        label={t(agentRunStatusLabelKey(run, executionUnconfirmed))}
+        body={executionUnconfirmed ? t('agentTasks.executionUnconfirmed') : undefined}
         title={run.agentDefinition?.name ?? t(run.taskKind ? `agentTasks.kind.${run.taskKind}` : 'taskExperience.conversationRun')}>
+        {executionUnconfirmed && !failed && !detailsFailed ? <View style={row}>{refreshRun}</View> : null}
         {/* Only resumable runs may invite the user to continue after a restart. */}
         {run.lifecycleCheckpoint?.waitingReason && !(recovery !== 'resumable' && run.lifecycleCheckpoint.waitingReason === 'process_restart')
           ? <Text accessibilityLiveRegion="polite" style={body}>{t(`agentTasks.reason.${run.lifecycleCheckpoint.waitingReason}`)}</Text> : null}
@@ -275,12 +290,12 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
         </AgentNotice> : null}
         {feedbackTarget === 'controls' ? feedbackNotice : null}
         <View style={row}>
-          {run.status === 'running' && !cancelling ? <IsleButton label={t('agentTasks.pause')} disabled={busy} onPress={() => { void command(() => runtime.pause(runId), undefined, 'controls') }} /> : null}
+          {run.status === 'running' && !cancelling && !executionUnconfirmed ? <IsleButton label={t('agentTasks.pause')} disabled={busy} onPress={() => { void command(() => runtime.pause(runId), undefined, 'controls') }} /> : null}
           {recovery === 'resumable' && agentOwned && !cancelling ? <IsleButton label={t('agentTasks.resume')} disabled={needsCurrentRun}
             onPress={() => { void command(() => runtime.resume(runId), undefined, 'controls') }} /> : null}
           <IsleButton label={t('agentTasks.cancel')} disabled={busy} onPress={() => { void command(() => runtime.cancel(runId), undefined, 'controls') }} />
         </View>
-        <AgentSection title={t('taskExperience.adjustExecution')} testID="agent-run-adjust"
+        {canAdjust ? <AgentSection title={t('taskExperience.adjustExecution')} testID="agent-run-adjust"
           collapsedFeedback={feedbackTarget === 'background' || feedbackTarget === 'steering' ? feedbackNotice : null}>
           {feedbackTarget === 'background' || feedbackTarget === 'steering' && !canSteer ? feedbackNotice : null}
           <IsleToggle title={t('agentTasks.background')} description={t('agentTasks.backgroundHint')} active={background} disabled={needsCurrentRun}
@@ -292,7 +307,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
             void command(() => runtime.steer(runId, steering), 'steered', 'steering', () => setSteering(''))
           }} />
         </> : null}
-        </AgentSection>
+        </AgentSection> : null}
       </> : null}
       {hasOutput ? <WorkspaceSurface role="reading" testID="agent-run-output" style={{ gap: 12 }}>
         <Text style={[typography.label, { color: colors.text }]}>{t('agentTasks.output')}</Text>
@@ -313,7 +328,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
         {!needsConversation ? openConversation : null}
         <IsleButton label={t('agentTasks.newRun')} onPress={() => onFreshRun(run.conversationId)} disabled={busy} />
       </View>
-      <AgentOperationActivities key={run.id} runtime={runtime} run={run} />
+      <AgentOperationActivities key={run.id} runtime={runtime} run={run} executionUnconfirmed={executionUnconfirmed} />
       <AgentTaskEffects key={`effects:${run.id}`} runtime={runtime} runId={run.id} />
       {sources.length ? <AgentSection title={t('agentTasks.sources')} testID="agent-run-sources">
         {sources.map(source => <Text key={source.citationId} selectable style={body}>
@@ -338,7 +353,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
           {run.delegation.children.map(child => <IsleButton key={child.runId} label={`${child.agentId} · ${child.role}`}
             onPress={() => onOpenRun(child.runId)} />)}
         </View> : null}
-        {!failed && !detailsFailed ? <View style={row}>{refreshRun}</View> : null}
+        {!executionUnconfirmed && !failed && !detailsFailed ? <View style={row}>{refreshRun}</View> : null}
       </AgentSection>
     </> : null}
   </ScrollView>

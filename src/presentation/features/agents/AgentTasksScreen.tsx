@@ -14,6 +14,7 @@ import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { WORKSPACE_LIST_MAX_WIDTH } from '@/presentation/layout/workspaceLayout'
 import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import { AgentTaskListItem } from './AgentTaskListItem'
+import { agentExecutionNeedsReview } from './agentRunPresentation'
 import { AGENT_TASK_FILTERS, filterAgentTaskPage } from './agentTaskListPresentation'
 import { useAgentTaskLaunch } from './useAgentTaskLaunch'
 import { useAgentTaskBrowse } from './useAgentTaskBrowse'
@@ -60,7 +61,8 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, analysisOnly: launch.draft.scheduleAnalysisOnly })
   }
   const sourceTitle = source?.phase === 'ready' ? source.title.trim() || t('conversation.untitled') : undefined
-  const visibleRuns = filterAgentTaskPage(runs, filter, query)
+  const unconfirmed = new Set(runs.filter(run => agentExecutionNeedsReview(run, runtime.hasUnconfirmedExecution)).map(run => run.id))
+  const visibleRuns = filterAgentTaskPage(runs, filter, query, unconfirmed)
   const emptyMessage = t(runs.length || before ? 'taskExperience.noMatches' : 'agentTasks.empty')
   const resultMessage = historyLoading || historyError ? undefined : visibleRuns.length
     ? t('taskExperience.pageCount', { shown: visibleRuns.length, count: runs.length }) : emptyMessage
@@ -169,7 +171,7 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
     ListEmptyComponent={!historyError ? <Text accessibilityLiveRegion={historyLoading ? 'polite' : undefined} style={[body, styles.empty]}>
       {historyLoading ? t('agentTasks.loading') : emptyMessage}
     </Text> : null}
-    renderItem={({ item }) => <AgentTaskListItem run={item} onOpen={() => onOpenRun(item.id)} />}
+    renderItem={({ item }) => <AgentTaskListItem run={item} executionUnconfirmed={unconfirmed.has(item.id)} onOpen={() => onOpenRun(item.id)} />}
     ListFooterComponent={before || nextHistoryPageBefore ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 12 }}>
         {before ? <IsleButton testID="agent-tasks-latest" label={t('taskExperience.latest')} onPress={event => changePage(event)} /> : null}
         {nextHistoryPageBefore ? <IsleButton testID="agent-tasks-older" label={t('taskExperience.older')} disabled={historyLoading}

@@ -166,7 +166,11 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       retryStart = onRetryStart
       // The application host sees both committed statuses and unconfirmed
       // stops. Use one signal per owner; only a durable read can settle a run.
-      unsubscribe ??= dependencies.executionHost?.subscribeAgentStatus(lifecycle.notifyChange)
+      // A missed Harness projection follows a durable host notification.
+      // Only the UI needs to catch up; do not wake the driver twice.
+      unsubscribe ??= dependencies.executionHost?.subscribeAgentStatus((_id, reason) => {
+        if (reason !== 'projection-missed') lifecycle.notifyChange()
+      })
         ?? dependencies.tasks.subscribe(observeRun)
       try { await lifecycle.start(foreground) }
       catch (error) {

@@ -39,6 +39,7 @@ function fixture() {
     budget: async () => undefined, sources: async () => [], activities: async () => ({ entries: [] }),
     effects: { list: async () => ({ entries: [] }), subscribe: () => () => {} },
     subscribe: () => () => {}, backgroundEnabled: () => false, setBackground: unexpected,
+    subscribeExecutionCheck: () => () => {}, hasUnconfirmedExecution: () => false,
     start: jest.fn(async () => run), resume: unexpected, approve: unexpected,
     pause: unexpected, cancel: unexpected, steer: unexpected, saveDocument: unexpected,
   } satisfies AgentTaskPort

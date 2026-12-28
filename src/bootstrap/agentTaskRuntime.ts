@@ -97,11 +97,11 @@ async function prepareTask(conversationId: string, definition: AgentDefinition, 
   return { ...binding, request, context: assembled.value.snapshot }
 }
 
-function continuedRun(result: Awaited<ReturnType<AssistantRuntime['resume']>>) {
+function continuedRun(runId: string, result: Awaited<ReturnType<AssistantRuntime['resume']>>) {
   if (result.ok) return result.value
   // A continuation can commit before its running snapshot reaches the host.
   // Request observation of the original run, never a second continuation.
-  if (result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck()
+  if (result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck(runId)
   throw new Error(result.error.message)
 }
 
@@ -115,6 +115,11 @@ export const agentTaskRuntime = {
   activities: (id: string, before?: number) => assistantRunPersistence.listOperationActivities!(asAssistantRunId(id), before),
   effects: taskEffectHistory,
   subscribe: applicationAssistantRuntime.subscribe,
+  hasUnconfirmedExecution: assistantExecutionHost.hasUnconfirmedExecution,
+  subscribeExecutionCheck(listener: (runId: string) => void) {
+    // Ordinary lifecycle updates already reach the UI via the Harness projection.
+    return assistantExecutionHost.subscribeAgentStatus((id, reason) => { if (reason !== 'persisted') listener(id) })
+  },
   backgroundEnabled: assistantExecutionHost.backgroundEnabled,
   async setBackground(id: string, enabled: boolean) { await assistantExecutionHost.enableBackground(asAssistantRunId(id), enabled) },
   async start(input: { conversationId: string; agentId: string; text: string; background?: boolean; taskKind?: 'chat' | 'research' | 'artifact' }, scheduled?: AgentTaskScheduledStartOptions) {
@@ -152,7 +157,7 @@ export const agentTaskRuntime = {
     const { runtime, session } = await executionBinding(run.conversationId, run.agentDefinition as AgentDefinition)
     assistantExecutionHost.prepareUserResume(run.id)
     const result = await runtime.resume({ runId: run.id, modelOperationSession: session, agentResolver: agentResolver(run.conversationId) })
-    return continuedRun(result)
+    return continuedRun(run.id, result)
   },
   async approve(id: string, approved: boolean, identity: { continuationToken: string; continuationDigest: string }) {
     const run = await applicationAssistantRuntime.getRun(asAssistantRunId(id))
@@ -161,14 +166,14 @@ export const agentTaskRuntime = {
     if (!session) throw new Error('Current tool capabilities are unavailable')
     assistantExecutionHost.prepareUserResume(run.id)
     const result = await runtime.approve({ runId: run.id, approved, session, ...identity, agentResolver: agentResolver(run.conversationId) })
-    return continuedRun(result)
+    return continuedRun(run.id, result)
   },
   pause: (id: string) => applicationAssistantRuntime.pause(asAssistantRunId(id)),
   async cancel(id: string) {
     const result = await applicationAssistantRuntime.cancel(asAssistantRunId(id))
     // A stopped run has no execution scope left to signal a lost terminal
     // receipt. Ask observers to read durable state, without retrying cancellation.
-    if (!result.ok && result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck()
+    if (!result.ok && result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck(id)
     return result
   },
   steer: (id: string, text: string) => applicationAssistantRuntime.steer(asAssistantRunId(id), text),

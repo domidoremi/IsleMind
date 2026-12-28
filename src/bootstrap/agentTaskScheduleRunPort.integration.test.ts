@@ -68,6 +68,7 @@ jest.mock('./applicationAssistantRuntime', () => ({
 }))
 jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {
   backgroundEnabled: () => false,
+  persisted: jest.fn(), subscribeAgentStatus: jest.fn(), hasUnconfirmedExecution: jest.fn(),
   requestAgentStatusCheck: jest.fn(),
   enableBackground: jest.fn(async () => { throw new Error('Unexpected background side effect') }),
   prepareUserResume: jest.fn(() => { throw new Error('Unexpected resume side effect') }),
@@ -807,8 +808,13 @@ test.each(terminalFailures)('the execution host rechecks the admitted run withou
   const f = await fixture('failed', false, 'daily', { governance: {
     created: async () => {}, beforeAttempt: async () => {}, executionStarted: executionHost.executionStarted,
     async lifecycle(run) {
-      await executionHost.persisted(projectRunSnapshot(run))
-      if (failure === 'budget sync' && run.status === 'failed') throw new Error('Synthetic budget sync failure')
+      if (failure !== 'budget sync' || run.status !== 'failed') return executionHost.persisted(projectRunSnapshot(run))
+      // The journal committed but the real governance hook fails before the UI projection.
+      const { assistantRunGovernance, assistantRunBudgetStore } = jest.requireActual<typeof import('./assistantRunGovernance')>('./assistantRunGovernance')
+      const get = jest.spyOn(assistantRunBudgetStore, 'get').mockRejectedValueOnce(new Error('Synthetic budget sync failure'))
+      jest.mocked(assistantExecutionHost.persisted).mockImplementationOnce(executionHost.persisted)
+      jest.mocked(assistantExecutionHost.requestAgentStatusCheck).mockImplementationOnce(executionHost.requestAgentStatusCheck)
+      try { await assistantRunGovernance.lifecycle(run) } finally { get.mockRestore() }
     },
   } })
   const setTimer = jest.fn(() => ({ cancel() {} }))
@@ -816,6 +822,9 @@ test.each(terminalFailures)('the execution host rechecks the admitted run withou
     tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
     clock: { now: f.now }, ids: { next: prefix => prefix + '-write-gap' }, onError: jest.fn(), setTimer })
   const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+  const check = jest.fn<(runId: string) => void>()
+  jest.mocked(assistantExecutionHost.subscribeAgentStatus).mockImplementationOnce(executionHost.subscribeAgentStatus)
+  const stopChecks = agentTaskRuntime.subscribeExecutionCheck(check)
   try {
     await application.start(true)
     await f.entered.promise
@@ -849,6 +858,11 @@ test.each(terminalFailures)('the execution host rechecks the admitted run withou
     const row = await latest()
     expect(row.claim).toMatchObject({ runId: claim.runId, state: committed ? 'failed' : 'running' })
     expect(row.executionUnconfirmed).toBe(committed ? undefined : true)
+    expect(check.mock.calls).toEqual(failure === 'none' ? [] : [[claim.runId]])
+    const stored = await agentTaskRuntime.get(claim.runId)
+    expect(stored?.status).toBe(row.claim.state)
+    jest.mocked(assistantExecutionHost.hasUnconfirmedExecution).mockImplementationOnce(executionHost.hasUnconfirmedExecution)
+    expect(agentTaskRuntime.hasUnconfirmedExecution(claim.runId, stored!.status)).toBe(!committed)
     if (committed) expect(setTimer).toHaveBeenCalledWith(expect.any(Function), 60_000)
     else {
       expect(setTimer).not.toHaveBeenCalled()
@@ -867,7 +881,7 @@ test.each(terminalFailures)('the execution host rechecks the admitted run withou
     expect(await f.claims()).toEqual([expect.objectContaining({ runId: claim.runId, state: committed ? 'failed' : 'paused' })])
     expect(f.start).toHaveBeenCalledTimes(1)
     expect(f.stream).toHaveBeenCalledTimes(1)
-  } finally { application.stop(); await f.dispose() }
+  } finally { stopChecks(); application.stop(); await f.dispose() }
 }, 10_000)
 
 test('manual preparation drains before real SQLite reset without waiting for the accepted Harness completion', async () => {
@@ -1128,6 +1142,7 @@ test.each([
     })
     jest.mocked(assistantExecutionHost.requestAgentStatusCheck).mockReset().mockImplementationOnce(executionHost.requestAgentStatusCheck)
     expect(await agentTaskRuntime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+    expect(assistantExecutionHost.requestAgentStatusCheck).toHaveBeenCalledWith(runId)
     write.mockRestore()
     await new Promise<void>(resolve => setImmediate(resolve))
     expect((await agentTaskRuntime.get(runId))?.status).toBe(committed ? 'cancelled' : state)
@@ -1188,6 +1203,7 @@ test.each([
       await expect(agentTaskRuntime.approve(runId, true, { continuationToken: pending.continuationToken,
         continuationDigest: pending.continuationDigest })).rejects.toThrow('could not be checkpointed')
     }
+    expect(assistantExecutionHost.requestAgentStatusCheck).toHaveBeenCalledWith(runId)
     await observed.promise
     unsubscribe()
     write.mockRestore()

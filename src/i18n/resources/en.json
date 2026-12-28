@@ -687,6 +687,7 @@
     "commandRefused": "Not executed",
     "commandDone": "Recorded",
     "needsReview": "Review required",
+    "executionUnconfirmed": "We can’t confirm whether this task is still running. Refresh and check the operation receipts before starting a new task.",
     "recoveryTitle": "Operation outcome unknown",
     "recoveryReconcile": "This run cannot be resumed. Check the per-operation receipts and the target files, then stop this run and start a new task if work remains.",
     "runErrorHint": "Nothing is retried automatically. Receipts below show which operations actually ran.",

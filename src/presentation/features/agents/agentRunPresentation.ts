@@ -1,6 +1,7 @@
 import { measureJsonCharacters, sanitizeTraceMetadataValue, sanitizeTraceDisplayText, type ProcessTrace } from '@/core'
-import { decodeModelOperationBatch, isModelOperationConfirmationExpired, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantRun } from '@/modules/assistant-runtime'
+import { decodeModelOperationBatch, isModelOperationConfirmationExpired, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantRun, type AssistantRunSummary } from '@/modules/assistant-runtime'
 import type { TaskEffectActivity } from '@/modules/tasks'
+import type { AgentTaskPort } from './agentTaskPort'
 
 /** Preserve stored metadata even when its timestamp is outside the displayable date range. */
 export function agentRunDateLabel(timestamp: number, language?: string, format: 'date' | 'date-time' = 'date-time'): string {
@@ -34,11 +35,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** Only root Agents own the execution scope. A gap is not a durable status. */
+export function agentExecutionNeedsReview(run: AssistantRun | AssistantRunSummary, check: AgentTaskPort['hasUnconfirmedExecution']) {
+  const agentOwned = ('agentDefinition' in run && !!run.agentDefinition) || ('agentName' in run && !!run.agentName)
+  return agentOwned && !!run.engineVersion && !run.parentRunId && run.cancellationRequestedAt === undefined
+    && (run.status === 'running' || run.status === 'queued') && check(run.id, run.status)
+}
+
 /** A durable stop request is visible until a terminal status replaces it. */
-export function agentRunStatusLabelKey(run: Pick<AssistantRun, 'status' | 'engineVersion' | 'cancellationRequestedAt'>) {
+export function agentRunStatusLabelKey(run: Pick<AssistantRun, 'status' | 'engineVersion' | 'cancellationRequestedAt'>, executionUnconfirmed: boolean) {
   const terminal = run.status === 'succeeded' || run.status === 'failed' || run.status === 'cancelled'
   return !run.engineVersion ? 'agentTasks.legacy'
-    : run.cancellationRequestedAt !== undefined && !terminal ? 'agentTasks.cancelling' : `agentTasks.status.${run.status}`
+    : run.cancellationRequestedAt !== undefined && !terminal ? 'agentTasks.cancelling'
+    : executionUnconfirmed ? 'agentSchedules.state.needs-review' : `agentTasks.status.${run.status}`
 }
 
 /** Rejections recorded before any executor dispatch; the operation did not run. */
@@ -47,7 +56,7 @@ const NOT_EXECUTED_CODES = new Set(['confirmation_expired', 'authorization_denie
   'operation_unavailable', 'operation_identity_mismatch', 'schema_revision_mismatch', 'catalog_not_frozen', 'multiple_operations_requested'])
 
 /** A run's final answer is not evidence that an unfinished operation succeeded. */
-export function agentActivityState(trace: ProcessTrace, run: AssistantRun) {
+export function agentActivityState(trace: ProcessTrace, run: AssistantRun, executionUnconfirmed = false) {
   if (trace.status === 'pending') {
     if (run.status === 'cancelled') return 'cancelled'
     // A terminal run cannot approve it anymore; it never dispatched.
@@ -55,7 +64,7 @@ export function agentActivityState(trace: ProcessTrace, run: AssistantRun) {
   }
   if (trace.status === 'error' && NOT_EXECUTED_CODES.has(String(trace.metadata?.code ?? ''))) return 'notExecuted'
   if (trace.status !== 'running') return trace.status
-  if (run.status === 'running' && run.cancellationRequestedAt === undefined) return 'running'
+  if (run.status === 'running' && run.cancellationRequestedAt === undefined && !executionUnconfirmed) return 'running'
   if (run.lifecycleCheckpoint?.effectCertainty === 'uncertain') return 'uncertain'
   return 'incomplete'
 }
