@@ -23,6 +23,7 @@ Chats and settings stay on your device by default. When you use an online model,
 ## Capabilities at a glance
 
 - **Chat and files** – Keep separate conversations, attach documents, save drafts, and pick up where you left off.
+- **Hand off work** – Check structured artifacts against quality gates, then use copyable handoffs or continuation prompts to pick up the task.
 - **Find useful information** – Search imported documents and personal notes, and view the sources behind answers.
 - **Choose your AI** – Connect an AI service, pick a model, and check whether it is available.
 - **Get help with tasks** – Use web search, speech, and device tools. Sensitive actions ask for your approval.
@@ -44,15 +45,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.438.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.439.md)
 
 ### What’s new in the source
 
-- You can now download the Markdown text of your current draft in the web editor, including unsaved changes.
-- Chat and agents now exclude documents replaced, deleted, or made unavailable during a multi-query search so outdated content is not used in answers or citations.
-- Cancelling a knowledge base rebuild or encountering an error no longer clears vectors and job records for unchanged documents, keeping them searchable.
-- If a document was replaced during an interrupted rebuild, recovery repairs only the affected indexes locally using the latest content, without calling the model service again.
-- When the model name limit is reached, you can find and reset saved names, including those from removed connections, then save your draft.
+- Compare changes to the title and body of a document against the saved version before saving. The original stays available for comparison if saving fails or a conflict occurs.
+- The chat slash menu shows the model or connection assigned to each regular skill when multiple skills share a name.
+- Chat and agents now exclude memories disabled, deleted, replaced, or expired during retrieval from answers and citations.
+- If it’s unclear whether a schedule was created, checking looks up only the original record. If it’s missing, your draft and time are kept until you confirm creation again.
+- When a main assistant task’s outcome is uncertain, refresh its history or details to check the original result and receipts without rerunning the task.
 
 ## Documentation
 
