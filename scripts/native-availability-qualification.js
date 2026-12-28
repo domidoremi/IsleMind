@@ -413,6 +413,7 @@ function assertRestartReconciliation(value) {
     'Restart reconciliation requires an uninterrupted foreground after first activation')
   assert.deepEqual(value.restartScheduleObservation, { runId: value.lifecycle[0].runId, phase: 'idle' },
     'Expected this launch to finish root scheduler reconciliation without another deadline')
+  return value.lifecycle[firstActive]
 }
 
 function assertAdmittedSchedule(launchId, snapshot) {
@@ -533,7 +534,7 @@ function assertQualificationRestartSchedule(runId, armed, value, previousResult)
   const launch = value.lifecycle?.[0]
   assert(launch?.runId && launch.runId !== runId && Number.isSafeInteger(launch.at) && launch.at >= dueAt,
     'Restart did not begin after the schedule was due')
-  assertRestartReconciliation(value)
+  const firstActive = assertRestartReconciliation(value)
   assertQualificationScheduleStarts(value, previousResult ? [] : [armed.plan])
   if (previousResult) {
     assert.deepEqual(value.restartSchedule, previousResult, 'Restart replaced the overdue schedule result')
@@ -545,6 +546,8 @@ function assertQualificationRestartSchedule(runId, armed, value, previousResult)
       id: armed.plan.id, revision: 1, enabled: 1, nextDueAt: dueAt, claimCount: 0,
     } }, 'Expected an overdue plan with no claim or start attempt in this process before root mount')
     assertScheduleStartBoundary(value, armed.plan, observedAt, 'pre-mount observation')
+    assert(Number.isSafeInteger(firstActive.at) && firstActive.at >= launch.at, 'Invalid first activation time after restart')
+    assertScheduleStartBoundary(value, armed.plan, firstActive.at, 'first activation')
   }
   assertScheduleResult(armed.plan, value.restartSchedule)
 }

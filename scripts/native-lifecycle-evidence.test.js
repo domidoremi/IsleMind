@@ -506,6 +506,19 @@ describe('isolated once schedule across lifecycle reads', () => {
       await expect(readRestartScheduleBoundary(restartScheduleLaunchId)).rejects.toThrow(/unclaimed/)
       if (!previousResult) {
         expect(attempts[0].at).toBe(restartScheduleBoundary.observedAt)
+        const activation = { ...event, at: time + 100 }
+        const delayed = { ...value, lifecycle: [initial, activation, { ...event, at: activation.at + 1 }],
+          restartScheduleBoundary: { ...restartScheduleBoundary, launch: initial },
+          missingAgentStarts: [{ ...attempts[0], at: activation.at }] }
+        assertQualificationRestartSchedule(restartScheduleLaunchId, armed, delayed)
+        const beforeActive = copy(delayed)
+        beforeActive.missingAgentStarts[0].at--
+        expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed, beforeActive)).toThrow(/before.*activation/i)
+        for (const at of [undefined, null, String(activation.at), activation.at - 0.5, initial.at - 1]) {
+          const invalid = copy(delayed)
+          invalid.lifecycle[1].at = at
+          expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed, invalid)).toThrow(/activation/i)
+        }
         const early = copy(value)
         early.restartScheduleBoundary.observedAt++
         expect(() => assertQualificationRestartSchedule(restartScheduleLaunchId, armed, early)).toThrow(/before.*mount/i)
