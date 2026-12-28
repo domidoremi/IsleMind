@@ -16,6 +16,7 @@ import { useChatStore } from '@/store/chatStore'
 import type { DocumentRevisionBase } from './DocumentRevisionPanel'
 import { documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW } from './documentEditorViewState'
 import { resolveDocumentDraftState } from './documentDraftState'
+import { documentDateLabel } from './documentDatePresentation'
 import { captureDocumentCatalogSave, removeDeletedDocumentFromCatalog } from './useDocumentLibraryViewState'
 
 type WebEditorInput = TextInput & Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'setSelectionRange' | 'scrollTop'>
@@ -98,7 +99,7 @@ function parseEditorRouteParams({ id, conversationId, messageId }: EditorSearchP
 }
 
 export function useDocumentEditorController(repository: DocumentRepository) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
   const navigation = useNavigation<NavigationProp<ParamListBase & { 'documents/edit': EditorRouteParams }, 'documents/edit'>>()
   const params = parseEditorRouteParams(useLocalSearchParams<EditorSearchParams>())
@@ -128,6 +129,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
   const [view, dispatchView] = useReducer(documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW)
+  const activeView = useRef(view)
+  useLayoutEffect(() => { activeView.current = view }, [view])
   const preview = view.mode === 'preview'
   const [writingFocused, setWritingFocused] = useState(false)
   const bodyInput = useRef<TextInput>(null)
@@ -741,6 +744,27 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     return true
   }
 
+  async function restoreReview() {
+    const session = currentSession()
+    const review = draft?.reviewContext
+    if (!session || !draft || !review || view.panel !== 'sources' || view.sourceTab !== 'review' || activeView.current !== view) return false
+    const fields: string[] = []
+    if (review.title !== draft.title) fields.push(t('documents.documentTitle'))
+    if (review.body !== draft.body) fields.push(t('documents.body'))
+    if (!fields.length) return false
+    const accepted = t('documents.review.acceptedAt', { time: documentDateLabel(review.acceptedAt, i18n.language) })
+    if (!await confirmCurrent(session, {
+      title: `${t('taskWorkspace.review')} · ${t('messageFocus.useVersion')}`,
+      message: `${accepted}\n${t('maintenanceExperience.restoreActions.replace')}: ${fields.join(' · ')}`,
+      confirmLabel: t('documents.revision.accept'), cancelLabel: t('common.cancel'),
+    })) return false
+    if (activeView.current !== view || !navigation.isFocused() || latestState.current.operation || !matchesSnapshot(session, draft, saved)) return false
+    const { error } = latestState.current
+    update(session, { draft: { ...draft, title: review.title, body: review.body }, beforeRevision: draft,
+      error: error === 'saveFailed' ? null : error })
+    return true
+  }
+
   async function removeReview() {
     const session = currentSession()
     if (!session || !draft?.reviewContext) return
@@ -757,7 +781,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
-    save, reload, remove, copyText, acceptRevision, removeReview, returnFromEditor, retryRead,
+    save, reload, remove, copyText, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
     undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
     retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session, latestState.current, true) },
   }

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useImperativeHandle, useState, type ReactNode, type Ref } from 'react'
 import { AccessibilityInfo, AppState, Dimensions, Platform, type AppStateStatus } from 'react-native'
 import { act, fireEvent, render, renderHook, within } from '@testing-library/react-native'
 import { DocumentConflictError, DocumentRecoveryConflictError, DocumentRecoveryCursor, SAVED_DOCUMENT_SCHEMA, documentRecoveryKey, encodeDocumentRecoveryContent, parseDocumentRecoveryContent, parseSavedDocument, type DocumentDraft, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
@@ -2327,6 +2327,204 @@ it('compares a captured answer and a retained review independently without fetch
     expect(f.port.readSource).not.toHaveBeenCalled()
     expect(f.port.propose).not.toHaveBeenCalled()
     expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('restores the retained review into an unsaved draft, preserves evidence and allows undo before saving', async () => {
+  const f = fixture()
+  const review = { acceptedAt: 10, title: 'Report A', body: '改訂 A 📝  \n\n末尾\n',
+    sources: [{ ...f.source, citationId: 'second', documentId: 'other', text: 'Second citation, selected first' }, f.source] }
+  f.durable().reviewContext = review
+  const original = JSON.parse(JSON.stringify(f.durable()))
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    const title = view.getByTestId('document-title'), body = view.getByTestId('document-body')
+    const manual = 'Unpublished B  \n'
+    await fireEvent.changeText(title, 'Report B')
+    await fireEvent.changeText(body, manual)
+    await fireEvent.press(view.getByTestId('document-origin-toggle'))
+    expect(view.queryByRole('button', { name: 'messageFocus.useVersion' })).toBeNull()
+    await fireEvent.press(view.getByTestId('document-review-toggle'))
+    await fireEvent.press(view.getByTestId('document-compare'))
+    const useReview = () => view.getByRole('button', { name: 'messageFocus.useVersion' })
+    const oldAction = retainedPress(useReview())
+    await fireEvent.press(useReview())
+    expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: 'documents.revision.accept',
+      message: expect.stringMatching(/documents[.]documentTitle.*documents[.]body/), cancelLabel: 'common.cancel' }))
+    expect(title).toHaveProp('value', review.title)
+    expect(body).toHaveProp('value', review.body)
+    expect(view.queryByTestId('document-compare')).toBeNull()
+    expect(view.queryByRole('button', { name: 'messageFocus.useVersion' })).toBeNull()
+    expect(view.getByText('documents.review.matches')).toBeVisible()
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+    await fireEvent.press(view.getByTestId('document-undo-revision'))
+    expect(title).toHaveProp('value', 'Report B')
+    expect(body).toHaveProp('value', manual)
+    await act(async () => oldAction())
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    await fireEvent.press(useReview())
+    expect(f.durable()).toEqual(original)
+    expect(f.get).toHaveBeenCalledTimes(1)
+    expect(f.port.propose).not.toHaveBeenCalled()
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByTestId('document-save-action'))
+    expect(f.save).toHaveBeenCalledTimes(1)
+    expect(f.durable()).toMatchObject({ title: review.title, body: review.body, origin: original.origin, reviewContext: original.reviewContext })
+    expect(view.queryByTestId('document-undo-revision')).toBeNull()
+  } finally { await view.unmount() }
+  const reopened = await render(element())
+  try {
+    expect(reopened.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+    expect(reopened.getByTestId('document-title')).toHaveProp('value', review.title)
+    expect(reopened.getByTestId('document-body')).toHaveProp('value', review.body)
+    await fireEvent.press(reopened.getByTestId('document-review-toggle'))
+    expect(reopened.queryByRole('button', { name: 'messageFocus.useVersion' })).toBeNull()
+    expect(reopened.getByTestId('document-review-source-0').props.children).toBe(review.sources[0].text)
+    expect(reopened.getByTestId('document-review-source-1').props.children).toBe(review.sources[1].text)
+  } finally { await reopened.unmount() }
+})
+
+it.each(['cancel', 'edit', 'blur', 'switch', 'reopen'] as const)('ignores stale or cancelled retained review confirmation: %s', async scenario => {
+  const f = fixture(), confirmed = deferred<boolean>()
+  const first = f.durable()
+  first.reviewContext = { acceptedAt: 20, title: 'Historical', body: 'Historical body', sources: [f.source] }
+  const second = { ...first, id: 'other-document', title: 'Other document', body: 'Other body' }
+  f.get.mockImplementation(async id => id === second.id ? second : first)
+  mockConfirm.mockReturnValueOnce(confirmed.promise)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    await fireEvent.press(view.getByTestId('document-review-toggle'))
+    const apply = view.getByRole('button', { name: 'messageFocus.useVersion' })
+    await fireEvent.press(apply)
+    await fireEvent.press(apply)
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    if (scenario === 'edit') await fireEvent.changeText(view.getByTestId('document-body'), 'Newer input')
+    if (scenario === 'blur') {
+      mockEditorFocused = false
+      await view.rerender(element())
+      mockEditorFocused = true
+      await view.rerender(element())
+    }
+    if (scenario === 'reopen') {
+      await fireEvent.press(view.getByTestId('document-review-toggle'))
+      await fireEvent.press(view.getByTestId('document-review-toggle'))
+    }
+    if (scenario === 'switch') {
+      mockRoute.id = second.id
+      await view.rerender(element())
+    }
+    await act(async () => confirmed.resolve(scenario !== 'cancel'))
+    const current = scenario === 'switch' ? second : first
+    expect(view.getByTestId('document-title')).toHaveProp('value', current.title)
+    expect(view.getByTestId('document-body')).toHaveProp('value', scenario === 'edit' ? 'Newer input' : current.body)
+    expect(view.queryByTestId('document-undo-revision')).toBeNull()
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['keyboard', 'assistive click', 'moved focus', 'pointer', 'cancel', 'native'] as const)(
+  'hands off retained review confirmation focus only after keyboard restoration: %s', async mode => {
+    const native = require('react-native') as typeof import('react-native')
+    const platform = jest.replaceProperty(Platform, 'OS', mode === 'native' ? 'android' : 'web')
+    const browser = mode === 'native' ? undefined : installTestBrowser()
+    const body = {}, dialog = {}, other = {}
+    const ownerDocument = { body, activeElement: body }
+    const trigger = { ownerDocument, isConnected: true }
+    const status = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = status }) }
+    const OriginalText = native.Text
+    type TextProps = import('react-native').TextProps & { ref?: Ref<import('react-native').Text> }
+    function StatusHost({ ref, ...props }: TextProps) {
+      useImperativeHandle(ref, () => status as unknown as import('react-native').Text, [])
+      return <OriginalText {...props} />
+    }
+    const host = jest.spyOn(native, 'Text', 'get').mockReturnValue(function FocusHost(props: TextProps) {
+      return props.children === 'documents.review.matches' ? <StatusHost {...props} /> : <OriginalText {...props} />
+    } as unknown as typeof OriginalText)
+    const f = fixture(), confirmed = deferred<boolean>()
+    f.durable().reviewContext = { title: 'Earlier title', body: 'Earlier body', acceptedAt: 1, sources: [f.source] }
+    mockConfirm.mockImplementationOnce(() => { ownerDocument.activeElement = dialog; return confirmed.promise })
+    let view: View | undefined
+    try {
+      view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+      await fireEvent.press(view.getByTestId('document-review-toggle'))
+      ownerDocument.activeElement = trigger
+      const nativeEvent = mode === 'pointer' ? { type: 'click', pointerType: 'mouse', detail: 1 }
+        : mode === 'assistive click' ? { type: 'click', detail: 0 } : { type: 'keyup' }
+      await fireEvent(view.getByRole('button', { name: 'messageFocus.useVersion' }), 'press', { target: trigger, nativeEvent })
+      expect(ownerDocument.activeElement).toBe(dialog)
+      trigger.isConnected = mode === 'cancel'
+      const current = mode === 'moved focus' ? other : mode === 'cancel' ? trigger : body
+      ownerDocument.activeElement = current
+      await act(async () => confirmed.resolve(mode !== 'cancel'))
+      const handoff = mode === 'keyboard' || mode === 'assistive click'
+      expect(ownerDocument.activeElement).toBe(handoff ? status : current)
+      expect(status.focus).toHaveBeenCalledTimes(handoff ? 1 : 0)
+      if (mode === 'cancel') expect(view.getByText('documents.review.changed')).toBeVisible()
+      else {
+        const result = view.getByText('documents.review.matches')
+        expect(result).toHaveProp('accessibilityLiveRegion', 'polite')
+        if (mode !== 'native') expect(result).toHaveProp('tabIndex', -1)
+      }
+    } finally { await view?.unmount(); host.mockRestore(); browser?.restore(); platform.restore() }
+  },
+)
+
+it('keeps a body-only retained review restoration disabled during save and lets undo return to the saved version', async () => {
+  const f = fixture(), saved = deferred<SavedDocument>()
+  const review = { title: f.durable().title, body: 'Earlier body', sources: [f.source], acceptedAt: 20 }
+  f.durable().reviewContext = review
+  f.save.mockReturnValueOnce(saved.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    const body = view.getByTestId('document-body')
+    await fireEvent.changeText(body, 'Later body')
+    await fireEvent.press(view.getByTestId('document-review-toggle'))
+    const useReview = () => view.getByRole('button', { name: 'messageFocus.useVersion' })
+    const earlier = retainedPress(useReview())
+    await fireEvent.press(view.getByTestId('document-save-action'))
+    expect(useReview()).toBeDisabled()
+    await act(async () => earlier())
+    expect(mockConfirm).not.toHaveBeenCalled()
+    await act(async () => saved.resolve({ ...f.durable(), revision: 'r2', body: 'Later body' }))
+    expect(useReview()).toBeEnabled()
+    await fireEvent.press(useReview())
+    expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('documents.body') }))
+    expect(mockConfirm).not.toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('documents.documentTitle') }))
+    expect(body).toHaveProp('value', review.body)
+    await fireEvent.press(view.getByTestId('document-undo-revision'))
+    expect(body).toHaveProp('value', 'Later body')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+    expect(f.save).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('keeps a title-only retained review restoration available as a copy on save conflict', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const review = { title: 'Earlier title', body: f.durable().body, sources: [f.source], acceptedAt: 20 }
+  f.durable().reviewContext = review
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await fireEvent.press(view.getByTestId('document-review-toggle'))
+    await fireEvent.press(view.getByRole('button', { name: 'messageFocus.useVersion' }))
+    expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('documents.documentTitle') }))
+    expect(mockConfirm).not.toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('documents.body') }))
+    expect(view.getByTestId('document-title')).toHaveProp('value', review.title)
+    expect(f.save).not.toHaveBeenCalled()
+    expect((await recovery.read()).content?.draft).toMatchObject({ title: review.title, body: review.body, reviewContext: review })
+    f.replace()
+    f.save.mockRejectedValueOnce(new DocumentConflictError())
+    await fireEvent.press(view.getByTestId('document-save-action'))
+    expect(f.save).toHaveBeenCalledWith('saved', 'r1', { title: review.title, body: review.body, reviewContext: review }, expect.any(DocumentRecoveryCursor))
+    expect(view.getByRole('alert')).toHaveTextContent('documents.conflict')
+    expect(f.durable().body).toBe('Newer durable body')
+    expect(view.getByTestId('document-body')).toHaveProp('value', review.body)
+    expect(view.getByTestId('document-title')).toHaveProp('value', review.title)
+    expect(view.getByRole('button', { name: 'documents.saveCopy' })).toBeEnabled()
+    expect(f.create).not.toHaveBeenCalled()
   } finally { await view.unmount() }
 })
 

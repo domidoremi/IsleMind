@@ -11,7 +11,7 @@ import { DocumentRevisionPanel, type DocumentRevisionBase } from './DocumentRevi
 import { DocumentSourceContext } from './DocumentSourceContext'
 import type { DocumentEditorViewAction, DocumentEditorViewState } from './documentEditorViewState'
 
-export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, revision, routeKey, wide, onAccept, onDelete, onRemoveReview, onInputFocus, onInputBlur, onInputLayout }: {
+export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, revision, routeKey, wide, onAccept, onDelete, onRestoreReview, onRemoveReview, onInputFocus, onInputBlur, onInputLayout }: {
   draft: DocumentDraft
   saved: SavedDocument | null
   busy: boolean
@@ -22,6 +22,7 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
   wide: boolean
   onAccept: (base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]) => Promise<boolean>
   onDelete: () => void
+  onRestoreReview?: () => Promise<boolean>
   onRemoveReview: () => void
   onInputFocus?: () => void
   onInputBlur?: () => void
@@ -73,7 +74,7 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
         </IslePressable>
       </View>
       {view.panel === 'sources' ? <DocumentSourceContext key={view.sourceTab} draft={draft} tab={view.sourceTab}
-        busy={busy} onRemoveReview={onRemoveReview} /> : null}
+        busy={busy} onRestoreReview={onRestoreReview} onRemoveReview={onRemoveReview} /> : null}
       <DocumentRevisionPanel key={routeKey} draft={draft} saved={saved} port={revision} disabled={busy}
         instruction={revisionInstruction} onInstructionChange={setRevisionInstruction}
         open={view.panel === 'revision'} embedded onAccept={onAccept}

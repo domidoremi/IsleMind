@@ -146,7 +146,8 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
             <DocumentWorkspaceContext draft={draft} saved={saved} busy={busy} view={editor.view} dispatch={editor.dispatchView}
               revision={revision} routeKey={routeKey} wide={contextWide}
               onInputFocus={keyboardViewport.onInputFocus} onInputBlur={keyboardViewport.onInputBlur} onInputLayout={keyboardViewport.onInputLayout}
-              onAccept={editor.acceptRevision} onDelete={() => void editor.remove()} onRemoveReview={() => void editor.removeReview()} />
+              onAccept={editor.acceptRevision} onDelete={() => void editor.remove()}
+              onRestoreReview={editor.restoreReview} onRemoveReview={() => void editor.removeReview()} />
           </View>
         </View> : null}
       </ScrollView>
