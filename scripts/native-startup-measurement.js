@@ -3,15 +3,9 @@
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { assertQualificationStartupReady, assertQualificationAppStateTransition,
-  qualificationProfile } = require('./native-availability-qualification')
+  qualificationProfile, assertQualificationForeground } = require('./native-availability-qualification')
 const { androidPss, measureNativeInterval, ANDROID_PSS_TIMEOUT_MS } = require('./provider-native-performance-measurements')
 const WARM_START_TIMEOUT_MS = ANDROID_PSS_TIMEOUT_MS
-
-function assertForeground(shell, pkg) {
-  const resumed = shell('dumpsys activity activities | grep mResumedActivity')
-  const components = resumed.split(/\s+/)
-  assert(components.includes(`${pkg}/.MainActivity`) || components.includes(`${pkg}/${pkg}.MainActivity`), 'Offline app is not in front')
-}
 
 function summarizeStartup(sample) {
   return { schema: `islemind.native-${sample.scenario}.v1`, nativeQualified: false, sample,
@@ -52,7 +46,7 @@ function expectedUsage(usage, command) {
 function checkInspectionProcess(startup, shell, label) {
   const pkg = qualificationProfile(false).package
   assert.equal(shell('pidof ' + pkg), String(startup.pid), 'Process changed during ' + label.toLowerCase() + ' inspection')
-  assertForeground(shell, pkg)
+  assertQualificationForeground(shell, pkg)
 }
 
 function validateHistoryInspection(receipt, { input, projection }, startup) {
@@ -166,7 +160,7 @@ async function collectColdStartup({ runId, shell, waitForStartup, record, histor
   record(raw)
   const { summary, startupReference: startup } = coldPresentation(raw)
   assert.equal(shell(`pidof ${pkg}`), String(startup.pid), 'Cold launch process changed')
-  assertForeground(shell, pkg)
+  assertQualificationForeground(shell, pkg)
   if (expected || retained) {
     summary.sample.workload = await collectStartupWorkload({ expected, retained, startup, command, shell, raw, record })
   }
@@ -260,7 +254,7 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   assert.equal(shell(`run-as ${pkg} pwd`), `/data/user/0/${pkg}`, 'Unexpected offline storage')
   const before = shell(`pidof ${pkg}`)
   assertRunningProcess(before)
-  assertForeground(shell, pkg)
+  assertQualificationForeground(shell, pkg)
   const armed = await command('warm-start-arm', expected ? { sampleId, history: expected.projection } : { sampleId })
   const arm = { status, sampleId, before, armed }
   record(arm)
@@ -271,7 +265,7 @@ async function collectWarmStartup({ status, shell, command, waitForWarmStartup, 
   record(raw)
   const { summary } = warmPresentation(raw, expected)
   assert.equal(shell(`pidof ${pkg}`), before, 'Warm start process changed after presentation')
-  assertForeground(shell, pkg)
+  assertQualificationForeground(shell, pkg)
   if (expected || retained) {
     summary.sample.workload = await collectStartupWorkload({ expected, retained, startup, command, shell, raw, record })
   }

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const { collectWarmStartup, WARM_START_TIMEOUT_MS } = require('./native-startup-measurement')
+const { createQualificationShell } = require('./native-availability-qualification')
 
 const pkg = 'com.islemind.stage9'
 const event = (state, at = 1000) => ({ state, at, runId: 'synthetic-warm-run', processStartUptimeMs: 70 })
@@ -18,7 +19,8 @@ function host(options = {}) {
       switch (text) {
         case `run-as ${pkg} pwd`: return options.storage ?? `/data/user/0/${pkg}`
         case `pidof ${pkg}`: return (pidRead++ % 2 === 0 ? options.before : options.after) ?? '42'
-        case 'dumpsys activity activities | grep mResumedActivity': return (frontRead++ % 2 === 0 ? options.frontBefore : options.frontAfter) ?? front
+        case "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'":
+          return (frontRead++ % 2 === 0 ? options.frontBefore : options.frontAfter) ?? front
         default: throw new Error('Unexpected device command: ' + text)
       }
     },
@@ -128,17 +130,56 @@ test('manual sampling requires the offline storage and one existing process', as
   }
 })
 
-test('foreground matching is exact and both observed PIDs must remain unchanged', async () => {
-  for (const frontBefore of ['com.islemind.stage9.network/.MainActivity', 'other.com.islemind.stage9/.MainActivity', '']) {
+const top = 'topResumedActivity=ActivityRecord{456 u0 com.islemind.stage9/com.islemind.stage9.MainActivity t2}'
+const other = 'mResumedActivity: ActivityRecord{987 u0 com.islemind.stage9.network/.MainActivity t3}'
+
+test('warm sampling accepts the explicit top activity before and after resume, including top-only dumps', async () => {
+  const f = host({ frontBefore: top, frontAfter: other + '\r\n  ' + top.replace('=', ': ') })
+  assert.equal((await f.collect()).nativeQualified, false)
+  assert.equal(f.arms.length, 1)
+})
+
+test('a merely resumed window cannot authorize warm sampling or validate the return', async () => {
+  const otherTop = other.replace('mResumedActivity', 'topResumedActivity')
+  for (const frontBefore of [front + '\r\n  ' + otherTop, 'topResumedActivity=null\n' + front,
+    otherTop + '\n' + top, front + '\n' + other, top.replace('u0', 'u10')]) {
     const f = host({ frontBefore })
     await assert.rejects(f.collect(), /not in front/)
     assert.equal(f.arms.length, 0)
   }
-  for (const options of [{ before: '43' }, { after: '43' }, { frontAfter: 'com.islemind.stage9.network/.MainActivity' }]) {
+  const f = host({ frontAfter: otherTop + '\n' + front })
+  await assert.rejects(f.collect(), /not in front/)
+  assert.equal(f.arms.length, 1)
+})
+
+test('lifecycle HOME and performance swipes must recheck the isolated foreground before each input', () => {
+  const inputs = [], home = 'input keyevent KEYCODE_HOME', swipe = 'input swipe 1 2 3 4 350'
+  const replies = [top, front + '\n' + other.replace('mResumedActivity', 'topResumedActivity'), other, front]
+  const shell = createQualificationShell(([kind, text]) => {
+    assert.equal(kind, 'shell')
+    if (text.startsWith('input ')) { inputs.push(text); return '' }
+    assert.equal(text, "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
+    return replies.shift()
+  }, pkg)
+  shell(home)
+  assert.throws(() => shell(home), /not in front/)
+  assert.throws(() => shell(swipe), /not in front/)
+  shell(swipe)
+  assert.deepEqual(inputs, [home, swipe])
+  assert.equal(replies.length, 0)
+})
+
+test('foreground matching is exact and both observed PIDs must remain unchanged', async () => {
+  for (const frontBefore of [other, front.replace(pkg, 'other.' + pkg), front.replace('.MainActivity', '.OtherActivity'), '']) {
+    const f = host({ frontBefore })
+    await assert.rejects(f.collect(), /not in front/)
+    assert.equal(f.arms.length, 0)
+  }
+  for (const options of [{ before: '43' }, { after: '43' }, { frontAfter: other }]) {
     const f = host(options)
     await assert.rejects(f.collect(), /process changed|not in front/)
   }
-  assert.equal((await host({ frontAfter: `u0 ${pkg}/${pkg}.MainActivity t1` }).collect()).nativeQualified, false)
+  assert.equal((await host({ frontAfter: top.replace('topResumedActivity', 'mResumedActivity') }).collect()).nativeQualified, false)
 })
 
 for (const change of [

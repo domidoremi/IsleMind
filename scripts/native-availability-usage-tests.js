@@ -271,7 +271,7 @@ async function historyBatch(store) {
   batch.options.history = history
   batch.options.shell = command => {
     if (command === 'pidof com.islemind.stage9') return '42'
-    if (command === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+    if (command === "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'") return 'topResumedActivity=ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
     throw new Error('Unexpected command: ' + command)
   }
   return { ...batch, chat, rows }

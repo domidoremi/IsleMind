@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { C4_ACCEPTANCE, qualificationProfile, assertQualificationApk, validateQualificationProbe,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule, assertQualificationScheduleStarts,
-  collectAdmittedScheduleRecovery,
+  collectAdmittedScheduleRecovery, assertQualificationForeground, createQualificationShell,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
   assertQualificationStartupReady, assertQualificationLifecycleSeed, assertQualificationLifecycleData, assertQualificationLifecycleBaseline,
   assertQualificationLifecycleRecovery, assertQualificationAppStateTransition, readAndroidPids } = require('./native-availability-qualification')
@@ -33,7 +33,7 @@ function device(args, input, binary = false) {
   return execFileSync(adb, ['-s', serial, ...args], { input, encoding: binary ? undefined : 'utf8',
     windowsHide: true, timeout: 120000, maxBuffer: 32 * 1024 * 1024 })
 }
-function shell(text) { return device(['shell', text]).trim() }
+const shell = createQualificationShell(device, pkg)
 function read(name) {
   try { return JSON.parse(shell(`run-as ${pkg} cat files/${name}`)) } catch { return undefined }
 }
@@ -166,7 +166,6 @@ async function command(name, args = {}, timeout = 180000) {
   return result.value
 }
 function send(name, args) { write('stage9-command.json', JSON.stringify({ id: crypto.randomUUID(), runId, name, args })) }
-function front() { assert(shell('dumpsys activity activities | grep mResumedActivity').includes(pkg), 'Input/capture requires the isolated app in front') }
 function stats(values) {
   const sorted = [...values].sort((a, b) => a - b)
   assert(sorted.length > 0 && sorted.every(Number.isFinite))
@@ -263,7 +262,7 @@ async function matrix() {
       const pause = record(`pause-${kind}`, await until(() => { const value = read('stage9-status.json'); return value?.runId === runId && value.state === 'paused' && value }, 'interruption barrier'))
       if (kind === 'background') {
         assert.equal(pause.kind, kind)
-        front(); shell('input keyevent KEYCODE_HOME')
+        shell('input keyevent KEYCODE_HOME')
         await sleep(3000)
         const hidden = record('actual-background', await waitForAppState(pause.lifecycle, 'background'))
         write('stage9-release.json', runId)
@@ -294,12 +293,11 @@ async function matrix() {
     const samples = []
     for (let index = 0; index < 10; index++) { await command('hide'); samples.push(await command('show')) }
     record('ui', { samples, stats: stats(samples.map(value => value.elapsedMs)) })
-    front()
+    assertQualificationForeground(shell, pkg)
     fs.writeFileSync(path.join(out, 'availability-first-page.png'), device(['exec-out', 'screencap', '-p'], undefined, true))
     shell(`dumpsys gfxinfo ${pkg} reset`)
     await command('frames-start')
     for (let index = 0; index < 30; index++) {
-      front()
       shell(index % 2 ? 'input swipe 530 750 530 1950 350' : 'input swipe 530 1950 530 750 350')
       await sleep(100)
     }
@@ -308,7 +306,6 @@ async function matrix() {
     await command('frames-start')
     const concurrentRefresh = command('refresh', { models: 2000 })
     for (let index = 0; index < 24; index++) {
-      front()
       shell(index % 2 ? 'input swipe 530 750 530 1950 350' : 'input swipe 530 1950 530 750 350')
       await sleep(100)
     }

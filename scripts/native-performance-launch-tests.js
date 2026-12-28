@@ -73,7 +73,7 @@ function host(index = 1) {
         case 'run-as ' + pkg + ' pwd': return '/data/user/0/' + pkg
         case 'pidof ' + pkg + ' 2>&1; echo status=$?': return 'status=1'
         case 'pidof ' + pkg: return String(pid)
-        case 'dumpsys activity activities | grep mResumedActivity': return 'u0 ' + pkg + '/.MainActivity t1'
+        case "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'": return 'topResumedActivity=ActivityRecord{123 u0 ' + pkg + '/.MainActivity t1}'
         case 'am start -W -n ' + pkg + '/.MainActivity --es stage9Mode app --es stage9RunId ' + runId + ' --es stage9StartupPss 1':
           return 'Status: ok\nLaunchState: COLD'
         default: throw new Error('Unexpected device command: ' + name)

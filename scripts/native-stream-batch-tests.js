@@ -18,7 +18,7 @@ const projection = { conversationId: 'stage9-history-v1-' + history.fixtureId + 
 
 function shell(command) {
   if (command === 'pidof com.islemind.stage9') return '42'
-  if (command === 'dumpsys activity activities | grep mResumedActivity') return 'mResumedActivity: com.islemind.stage9/.MainActivity'
+  if (command === "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'") return 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
   throw new Error('unexpected shell command: ' + command)
 }
 

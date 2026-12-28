@@ -314,7 +314,7 @@ test('the actual warm arm and presentation replies feed two successive host meas
       shell(cmd) {
         if (cmd === 'run-as com.islemind.stage9 pwd') return '/data/user/0/com.islemind.stage9'
         if (cmd === 'pidof com.islemind.stage9') return '42'
-        if (cmd === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+        if (cmd === "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'") return 'topResumedActivity=ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
         throw new Error('Unexpected warm command ' + cmd)
       },
       async command(name, args) {
@@ -461,7 +461,7 @@ function coldHost(receipt, options = {}) {
         case 'pidof com.islemind.stage9 2>&1; echo status=$?': return options.before ?? 'status=1'
         case 'am start -W -n com.islemind.stage9/.MainActivity --es stage9Mode app --es stage9RunId synthetic-startup --es stage9StartupPss 1': return options.launch ?? 'Status: ok'
         case 'pidof com.islemind.stage9': return options.pid ?? '42'
-        case 'dumpsys activity activities | grep mResumedActivity': return options.resumed ?? 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
+        case "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'": return options.resumed ?? 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
         default: throw new Error('Unexpected device command: ' + cmd)
       }
     },
@@ -499,7 +499,7 @@ function warmHistoryHost(app, options = {}) {
     shell(text) {
       if (text === 'run-as com.islemind.stage9 pwd') return '/data/user/0/com.islemind.stage9'
       if (text === 'pidof com.islemind.stage9') return '42'
-      if (text === 'dumpsys activity activities | grep mResumedActivity') return 'u0 com.islemind.stage9/.MainActivity t1'
+      if (text === "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'") return 'topResumedActivity=ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}'
       throw new Error('Unexpected warm command ' + text)
     },
     record(value) { raw.push(value) },
@@ -755,7 +755,8 @@ test('standalone collection rejects a failed or non-cold Android launch even wit
 test('cold observations reject stale roots, changed foreground/PID and invalid or missing sample points', async () => {
   const receipt = await coldReceipt()
   await assert.rejects(coldHost(receipt, { pid: '43' }).collect(), /process changed/)
-  for (const resumed of ['u0 com.islemind.stage9.network/.MainActivity t1', 'u0 other.com.islemind.stage9/.MainActivity t1']) {
+  for (const component of ['com.islemind.stage9.network/.MainActivity', 'other.com.islemind.stage9/.MainActivity']) {
+    const resumed = 'topResumedActivity=ActivityRecord{123 u0 ' + component + ' t1}'
     await assert.rejects(coldHost(receipt, { resumed }).collect(), /not in front/)
   }
   for (const change of [{ id: 'old' }, { name: 'other' }, { error: 'failed' }]) {

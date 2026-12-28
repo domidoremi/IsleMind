@@ -244,7 +244,7 @@ test('the host consumes 30 consecutive app receipts from the same mounted histor
   const summary = await collectStreamHistoryBatch({ status: h.status, startup: h.startup, pid: 42,
     history: { fixtureId: 'b'.repeat(32), expectedMessages: 1000 }, usage: h.usage,
     record: event => events.push(event),
-    shell: name => name === 'pidof com.islemind.stage9' ? '42' : 'mResumedActivity: com.islemind.stage9/.MainActivity',
+    shell: name => name === 'pidof com.islemind.stage9' ? '42' : 'mResumedActivity: ActivityRecord{123 u0 com.islemind.stage9/.MainActivity t1}',
     async command(name, args) {
       if (name !== 'stream-history-observe') return JSON.parse(JSON.stringify(await h.context.command(name, args)))
       await h.begin(undefined, args)

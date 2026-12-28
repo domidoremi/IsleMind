@@ -193,6 +193,26 @@ function readAndroidPids(shell, pkg) {
   return pids
 }
 
+function assertQualificationForeground(shell, pkg) {
+  const resumed = shell("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
+    .split(/\r?\n/).map(line => line.trim()).filter(line => /^(?:topResumedActivity|mResumedActivity)\b/.test(line))
+  // Multi-window Android can keep another window resumed. An explicit top
+  // record (even null) takes precedence; legacy records must agree.
+  const top = resumed.filter(line => line.startsWith('topResumedActivity'))
+  const foreground = top.length ? top : resumed
+  assert(foreground.length && foreground.every(line => {
+    const component = /^\w+\s*[:=]\s*ActivityRecord\{\S+\s+u0\s+([^\s}]+)(?:\s[^}]*)?\}$/.exec(line)?.[1]
+    return component === pkg + '/.MainActivity' || component === pkg + '/' + pkg + '.MainActivity'
+  }), 'Isolated MainActivity is not in front')
+}
+
+function createQualificationShell(device, pkg) {
+  return function shell(text) {
+    if (text.startsWith('input ')) assertQualificationForeground(shell, pkg)
+    return device(['shell', text]).trim()
+  }
+}
+
 function assertQualificationStartupReady(value) {
   assert(value?.startupPhase === 'root-navigation-presented' && value.bootstrapReady === true
     && value.fontsReady === true && value.fontsLoaded === true,
@@ -774,6 +794,7 @@ function validateQualificationProbe(receipt) {
 module.exports = { PRODUCTION_PACKAGE, C4_ACCEPTANCE, assertC4Preservation, qualificationProfile,
   instrumentQualificationStartupActivity, instrumentQualificationStartupBootstrap, instrumentQualificationStartupFonts, instrumentQualificationStartupRoot,
   instrumentQualificationAdmittedStarts, assertQualificationStartupReady, assertAppStateOwner, readAndroidPids,
+  assertQualificationForeground, createQualificationShell,
   assertQualificationLifecycleLaunch, assertQualificationLifecycleRead, assertQualificationLifecycleSchedule, assertQualificationScheduleStarts,
   assertAdmittedSchedule, assertAdmittedScheduleRecovery, assertAdmittedScheduleCancellation, collectAdmittedScheduleRecovery,
   waitForStoppedSchedule, assertQualificationRestartSchedule, waitForBackgroundSchedule, assertQualificationBackgroundSchedule,
