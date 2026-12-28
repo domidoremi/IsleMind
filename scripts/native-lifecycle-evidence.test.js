@@ -616,7 +616,14 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     const before = events['admitted-schedule']
     expect(before.startAttempts).toBe(1)
     expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, undefined)).toThrow(/receipt/)
+    const dueAt = before.plan.firstDueAt
+    for (const preparationStartedAt of [dueAt, before.run.createdAt]) {
+      expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, { ...before, preparationStartedAt })).not.toThrow()
+    }
     for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
+      v => { delete v.preparationStartedAt }, v => { v.preparationStartedAt = dueAt - 1 },
+      v => { v.preparationStartedAt = v.run.createdAt + 1 }, v => { v.preparationStartedAt = dueAt + 0.5 },
+      v => { v.preparationStartedAt = String(dueAt) },
       v => { v.claimCount++ }, v => { v.latest.observationPending = true },
       v => { v.run.agentDefinition.id = 'other' }, v => { v.plan.nextDueAt = v.plan.firstDueAt },
       v => { v.journal[0].data.conversationId = 'other' }, v => { v.journal[0].data.contextSnapshotId = 'other' },

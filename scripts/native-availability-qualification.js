@@ -418,11 +418,12 @@ function assertRestartReconciliation(value) {
 function assertAdmittedSchedule(launchId, snapshot) {
   assert(snapshot?.run && snapshot.latest?.claim && Array.isArray(snapshot.journal), 'Missing scheduled admission receipt')
   assert.equal(snapshot.startAttempts, 1, 'Expected one synthetic scheduled Agent start')
-  const { requestedAt, plan, latest, claimCount, run, journal } = snapshot
+  const { requestedAt, preparationStartedAt, plan, latest, claimCount, run, journal } = snapshot
   const prefix = 'local-qualification-admitted-', id = prefix + 'plan-' + launchId
   const dueAt = requestedAt + 1000, occurrenceId = `schedule:v1:${id}:1:${dueAt}`, runId = 'scheduled-run-' + launchId
-  assert(Number.isSafeInteger(requestedAt) && requestedAt > 0 && Number.isSafeInteger(run.createdAt) && run.createdAt >= dueAt,
-    'Expected a due Agent schedule')
+  assert(Number.isSafeInteger(requestedAt) && requestedAt > 0 && Number.isSafeInteger(run.createdAt)
+    && Number.isSafeInteger(preparationStartedAt) && preparationStartedAt >= dueAt && preparationStartedAt <= run.createdAt,
+    'Expected scheduled Agent preparation between the deadline and run creation')
   assert.deepEqual(plan, { id, agentId: prefix + 'agent-' + launchId, conversationId: prefix + 'absent-chat-' + launchId,
     agentRevision: 1, text: 'Offline schedule qualification', firstDueAt: dueAt, nextDueAt: null, enabled: true,
     revision: 1, repeat: 'once', timeZone: 'UTC', analysisOnly: true })

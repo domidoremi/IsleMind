@@ -218,9 +218,11 @@ async function admitSchedule() {
       await new Promise<never>(() => { /* the host stops this isolated process */ })
     } } })
   let checkpointed = false, failure: unknown, startAttempts = 0
+  let preparationStartedAt: number | undefined
   const owner = createAgentTaskScheduling({ provider: database, clock: systemClock, ids, onError: error => { failure = error },
     tasks: { subscribe: instance.subscribe, get: id => instance.getRun(asAssistantRunId(id)),
       async start(input, scheduled) {
+        preparationStartedAt ??= Date.now()
         startAttempts++
         if (!scheduled?.analysisOnly || scheduled.agentRevision !== agentDefinition.revision || input.background
           || input.conversationId !== identity.conversationId || input.agentId !== identity.agentId
@@ -254,7 +256,7 @@ async function admitSchedule() {
     if (failure) throw failure
     // Retain the synthetic stream until process death, not for manual cancellation.
     pending.set(snapshot.run.id, instance)
-    return { requestedAt, ...snapshot }
+    return { requestedAt, preparationStartedAt, ...snapshot }
   } finally { subscription.remove(); owner.stop() }
 }
 
