@@ -156,8 +156,22 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, onOpenSour
     const owner: Owner = { scope, signal: controller.signal, active: true, current, refresh, retry, invalidate: () => { generation++ } }
     ownerRef.current = owner
     void load()
+    const markPending = () => {
+      if (!current() || !committed.current?.page.loaded) return
+      // A read begun before backgrounding cannot clear this hint. The next
+      // durable observation replaces it, including any still-unsettled leases.
+      generation++
+      setPage(previous => {
+        if (!current() || previous?.scope !== scope) return previous
+        const latest = new Map(previous.latest)
+        for (const [id, row] of latest) {
+          if (!isTerminalScheduleClaim(row.claim.state)) latest.set(id, { ...row, observationPending: true })
+        }
+        return { ...previous, latest }
+      })
+    }
     // Coalesce a notification emitted on return with the retry's final read.
-    const unsubscribe = scope.port.subscribe(() => recovering ? Promise.resolve().then(refresh) : refresh())
+    const unsubscribe = scope.port.subscribe(() => recovering ? Promise.resolve().then(refresh) : refresh(), markPending)
     return () => {
       owner.active = false
       controller.abort()

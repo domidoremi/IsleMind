@@ -708,33 +708,51 @@ test('a foreground retry keeps the unobserved tail of a recovery batch stale wit
   } finally { await f.close() }
 })
 
-test('a foreground return marks only unsettled results stale while reading the recovery cohort', async () => {
+test('a foreground return invalidates the mounted page before reading the recovery cohort, then publishes the result', async () => {
   const f = fixture(), entered = deferred(), release = deferred()
   const planIds = [plan.id, 'plan-b']
   const latest = () => f.runtime.listLatestOccurrences({ planIds })
+  let returning: Promise<void> | undefined
   try {
     for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
     f.time.now = firstDueAt
     await f.runtime.start(true)
     const [first, second] = await latest()
     await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
+    const pages: Awaited<ReturnType<typeof latest>>[] = []
+    const pendingReview = jest.fn()
+    const unsubscribe = f.runtime.subscribe(async () => { pages.push(await latest()) }, pendingReview)
     await f.runtime.setForeground(false)
+    expect(pendingReview).not.toHaveBeenCalled()
     f.runs.set(second.claim.runId, run(second.claim.runId, 'failed'))
     f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
-    const returning = f.runtime.setForeground(true)
+    returning = f.runtime.setForeground(true)
+    const duplicate = f.runtime.setForeground(true)
     await entered.promise
+    await flush()
+    expect(pendingReview).toHaveBeenCalledTimes(1)
+    expect(pages).toEqual([])
     const [settled, pending] = await latest()
     expect(settled.claim.state).toBe('succeeded')
     expect(settled.observationPending).toBeUndefined()
     expect(pending).toMatchObject({ claim: { state: 'running' }, observationPending: true })
     expect(f.runtime.observationRecovery.needed()).toBe(false)
     release.resolve()
-    await returning
+    await Promise.all([returning, duplicate])
+    await flush()
     const [, recovered] = await latest()
     expect(recovered.claim.state).toBe('failed')
     expect(recovered.observationPending).toBeUndefined()
+    expect(pages.at(-1)).toEqual([settled, recovered])
+    unsubscribe()
+    await f.runtime.setForeground(false)
+    await f.runtime.setForeground(true)
+    expect(pendingReview).toHaveBeenCalledTimes(1)
     expect(f.start).toHaveBeenCalledTimes(2)
-  } finally { release.resolve(); await f.close() }
+  } finally {
+    release.resolve()
+    try { await returning } finally { await f.close() }
+  }
 })
 
 test.each([

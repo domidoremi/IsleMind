@@ -42,7 +42,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   const newRunsEnabled = agentHarnessNewRunsEnabled()
   const repository = createSqliteAgentTaskExecutionPlanRepository(dependencies.provider, refreshPlans)
   const reset = createSqliteAgentTaskScheduleDataReset(dependencies.provider)
-  const listeners = new Set<() => void | Promise<void>>()
+  type Listener = () => void | Promise<void>
+  const listeners = new Map<Listener, Listener | undefined>()
   let claimsPromise: Promise<SqliteAgentTaskScheduleStore> | undefined
   function claims() {
     return claimsPromise ??= repository.schedulePlans().then(schedulePlans =>
@@ -52,9 +53,10 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       }),
     ).catch(error => { claimsPromise = undefined; throw error })
   }
-  function publish() {
-    for (const listener of [...listeners]) void Promise.resolve().then(listener).catch(dependencies.onError)
+  function notify(callbacks: Iterable<Listener | undefined>) {
+    for (const listener of callbacks) if (listener) void Promise.resolve().then(listener).catch(dependencies.onError)
   }
+  function publish() { notify(listeners.keys()) }
   function report(error: unknown) {
     dependencies.onError(error)
     publish()
@@ -187,8 +189,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       },
     },
     listLatestOccurrences,
-    subscribe(listener: () => void | Promise<void>) {
-      listeners.add(listener)
+    subscribe(listener: Listener, onRecoveryStart?: Listener) {
+      listeners.set(listener, onRecoveryStart)
       return () => { listeners.delete(listener) }
     },
     async start(foreground: boolean, onRetryStart?: () => Promise<void>) {
@@ -211,6 +213,9 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     hasFailedReset: lifecycle.hasFailedReset,
     getSettledForegroundPhase: lifecycle.getSettledForegroundPhase,
     async setForeground(value: boolean) {
+      // A focused page may still show a pre-background observation. Invalidate
+      // its cache without asking ordinary subscribers to read ahead of SQLite.
+      if (value && lifecycle.isActive() && !lifecycle.isForeground()) notify(listeners.values())
       try { await lifecycle.setForeground(value) }
       catch (error) {
         // The root reports the error. A still-focused list also needs to know

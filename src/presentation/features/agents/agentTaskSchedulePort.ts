@@ -31,5 +31,7 @@ export interface AgentTaskSchedulePort {
     needed(): boolean
     retry(review?: readonly AgentTaskSchedulerClaim[], signal?: AbortSignal): Promise<void>
   }
-  subscribe(listener: () => void | Promise<void>): () => void
+  /** Returning to foreground invalidates cached open results before the next
+   * durable update. The early signal alone does not request a storage read. */
+  subscribe(listener: () => void | Promise<void>, onRecoveryStart?: () => void): () => void
 }

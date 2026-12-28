@@ -89,7 +89,7 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
     }),
     listLatestOccurrences: jest.fn(async ({ planIds }: Parameters<AgentTaskSchedulePort['listLatestOccurrences']>[0]): Promise<readonly AgentTaskScheduleLatestOccurrence[]> =>
       latest.filter(row => planIds.includes(row.occurrence.planId))),
-    subscribe: jest.fn((listener: () => void | Promise<void>) => {
+    subscribe: jest.fn((listener: () => void | Promise<void>, _onRecoveryStart?: () => void) => {
       listeners.add(listener)
       return () => { listeners.delete(listener); unsubscribe() }
     }),
@@ -605,6 +605,37 @@ it.each([
   await act(async () => fx.emit())
   await view.findByText('agentTasks.status.paused')
   expect(view.queryByText('agentSchedules.state.needs-review')).toBeNull()
+})
+
+it('marks only unsettled cached observations stale on foreground return without waiting on or queuing a storage read', async () => {
+  const values = [plan(), plan({ id: 'settled' })]
+  const settled = snapshot(values[1], { state: 'succeeded' })
+  const fx = fixture(values, [snapshot(values[0], { state: 'running' }), settled])
+  const view = await render(<AgentTaskSchedules port={fx.port} onOpenRun={() => {}} />)
+  await view.findByText('agentTasks.status.running')
+  const returning = fx.mocks.subscribe.mock.calls[0][1]
+  expect(view.queryByText('agentSchedules.stale')).toBeNull()
+  const late = deferred<readonly AgentTaskScheduleLatestOccurrence[]>()
+  fx.mocks.listLatestOccurrences.mockImplementationOnce(() => late.promise)
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  await waitFor(() => expect(fx.mocks.listLatestOccurrences).toHaveBeenCalledTimes(2))
+  await act(async () => returning?.())
+  const open = () => within(view.getByTestId('agent-task-schedule-latest-plan-a'))
+  expect(open().getByText('agentSchedules.stale')).toBeTruthy()
+  expect(within(view.getByTestId('agent-task-schedule-latest-settled')).queryByText('agentSchedules.stale')).toBeNull()
+  await act(async () => late.resolve([snapshot(values[0], { state: 'paused' }), settled]))
+  expect(open().getByText('agentSchedules.stale')).toBeTruthy()
+  expect(open().getByText('agentTasks.status.running')).toBeTruthy()
+  expect(fx.mocks.listAll).toHaveBeenCalledTimes(2)
+  expect(fx.mocks.observationRecovery.retry).not.toHaveBeenCalled()
+  fx.replace(values, [snapshot(values[0], { state: 'failed' }), settled])
+  await act(async () => fx.emit())
+  await view.findByText('agentTasks.status.failed')
+  expect(view.queryByText('agentSchedules.stale')).toBeNull()
+  expect(fx.mocks.listAll).toHaveBeenCalledTimes(3)
+  await view.unmount()
+  await act(async () => returning?.())
+  expect(fx.mocks.listAll).toHaveBeenCalledTimes(3)
 })
 
 it('distinguishes readable stale results from a failed list read while startup recovery belongs to the root', async () => {
