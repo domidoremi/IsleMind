@@ -556,6 +556,9 @@ export interface StartAssistantRunInput {
   modelOperationSession?: AssistantModelOperationSession
   /** Per-invocation transport binding; does not own run state or survive persistence. */
   providerGateway?: ProviderGateway
+  /** Positive evidence for this invocation only: lookup confirmed absence and
+   * request preparation failed before creation was attempted. Never a retry grant. */
+  onPreparationRejected?: (runId: AssistantRunId) => void
   onPersisted?: AssistantRunProjection
 }
 

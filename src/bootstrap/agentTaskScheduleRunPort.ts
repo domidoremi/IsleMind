@@ -57,6 +57,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
     dispatchAfterPreparation: true,
     async launch(input, { signal, beginDispatch }) {
       let admissionStarted = false
+      let preparationRejected = false
       const state = beginDispatch ? 'claimed' : 'dispatching'
       try {
         const captured = await readBinding(input, state, signal)
@@ -65,6 +66,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
           runId: asAssistantRunId(input.runId), agentRevision: captured.plan.agentRevision,
           analysisOnly: captured.plan.analysisOnly, signal,
           onAdmissionStarted() { admissionStarted = true },
+          onPreparationRejected() { preparationRejected = true },
           async assertCurrent() {
             const current = await readBinding(input, state, signal)
             if (current.recorded.claim.revision !== captured.recorded.claim.revision
@@ -91,10 +93,9 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
           || signal?.aborted || !dependencies.isActive() || !dependencies.isForeground())) {
           return { runId: input.runId, kind: 'not-started' }
         }
-        // The public starter synchronously calls our observer immediately before
-        // Harness start. A preparation rejection cannot have admitted this run;
-        // persist its failed occurrence instead of inventing an unknown run.
-        if (!admissionStarted) return { runId: input.runId, kind: 'preparation-failed' }
+        // After invocation only an explicit rejection before creation proves
+        // non-admission. Never turn it into a requeue, even on backgrounding.
+        if (!admissionStarted || preparationRejected) return { runId: input.runId, kind: 'preparation-failed' }
         throw error
       }
     },

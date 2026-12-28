@@ -258,6 +258,22 @@ test.each(['refusal', 'lost reply'] as const)('observes the Harness invocation b
   expect(onAdmissionStarted.mock.invocationCallOrder[0]).toBeLessThan(mockHarnessStart.mock.invocationCallOrder[0])
 })
 
+test.each(['matching', 'different run', 'no proof', 'lost reply', 'accepted'] as const)(
+  'forwards only a confirmed pre-creation refusal for this scheduled run (%s)', async scenario => {
+    const onPreparationRejected = jest.fn()
+    mockHarnessStart.mockImplementationOnce(async value => {
+      if (scenario !== 'no proof') value.onPreparationRejected?.(scenario === 'different run' ? asAssistantRunId('other') : fixedRunId)
+      if (scenario === 'lost reply') throw new Error('Synthetic lost reply')
+      if (scenario === 'accepted') return ok({ id: fixedRunId, status: 'running' } as AssistantRun)
+      return err('provider_failed', 'Synthetic preparation failure')
+    })
+    const started = agentTaskRuntime.start(input, scheduledOptions({ onPreparationRejected }))
+    if (scenario === 'accepted') expect(await started).toMatchObject({ id: fixedRunId })
+    else await expect(started).rejects.toThrow(scenario === 'lost reply' ? 'Synthetic lost reply' : 'Synthetic preparation failure')
+    expect(onPreparationRejected).toHaveBeenCalledTimes(scenario === 'matching' ? 1 : 0)
+  },
+)
+
 test.each(['during admission', 'after acceptance'] as const)(
   'driver abort %s never becomes Harness cancellation', async stage => {
     const controller = new AbortController()

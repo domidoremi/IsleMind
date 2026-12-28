@@ -137,7 +137,7 @@ export interface AgentTaskSchedulerRunsPort {
     | { readonly runId: string; readonly kind?: 'accepted' }
     /** Preparation was cancelled or deferred before the adapter invoked Harness start. */
     | { readonly runId: string; readonly kind: 'not-started' }
-    /** This invocation failed before the adapter invoked Harness start. */
+    /** The adapter or Harness confirmed failure before attempting run creation. */
     | { readonly runId: string; readonly kind: 'preparation-failed' }
   >
 }
@@ -305,8 +305,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           }
           if (attempt && !dispatching) return blocked(signal)
           if (acknowledgement?.kind === 'preparation-failed' && acknowledgement.runId === claim.runId) {
-            // The adapter observed that Harness was never invoked. Settle this
-            // occurrence, including a transient preparation error, without
+            // Creation was never attempted. Settle this occurrence without
             // replaying it or blocking a later independent periodic occurrence.
             const settled = await settlePreparationFailure(current)
             if (settled) recordProgress(claim, recovered)

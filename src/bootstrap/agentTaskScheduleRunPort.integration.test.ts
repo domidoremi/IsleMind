@@ -1610,8 +1610,8 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
 )
 
 test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
-  (['memory', 'checkpoint', 'pressure during dispatch'] as const).map(block => ({ repeat, block }))))(
-  'a $repeat resource refusal ($block) settles before Harness and does not block the next period', async ({ repeat, block }) => {
+  (['memory', 'checkpoint', 'pressure during dispatch', 'pressure after lookup'] as const).map(block => ({ repeat, block }))))(
+  'a $repeat resource refusal ($block) settles before creation and does not block the next period', async ({ repeat, block }) => {
     const governance: AssistantRunGovernance = { reserveText: executionResources.reserveText,
       reserveStopText: executionResources.reserveStopText, created: async () => assertExecutionResourcesAvailable(),
       beforeAttempt: async () => {}, lifecycle: async () => {} }
@@ -1622,21 +1622,30 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
     try {
       const first = await f.coordinator()
       const harness = jest.spyOn(mockRuntime, 'start')
+      const append = jest.spyOn(f.persistence(), 'appendAndSave')
       const compare = first.claims.compareAndSet
       const writes = jest.spyOn(first.claims, 'compareAndSet')
       if (block === 'memory') executionResources.setPressure(true)
       else if (block === 'checkpoint') maintenance.mockReturnValue({ ...snapshot, admissionBlocked: true, pressure: 'blocked' })
-      else writes.mockImplementationOnce(async (...args) => {
+      else if (block === 'pressure after lookup') {
+        const get = f.persistence().get
+        jest.spyOn(f.persistence(), 'get').mockImplementationOnce(async id => {
+          const saved = await get(id)
+          executionResources.setPressure(true)
+          return saved
+        })
+      } else writes.mockImplementationOnce(async (...args) => {
         const committed = await compare(...args)
         executionResources.setPressure(true)
         return committed
       })
       const result = await first.scheduler.tick()
       const [failed] = await f.claims()
+      expect(harness).toHaveBeenCalledTimes(block === 'pressure after lookup' ? 1 : 0)
+      expect(append).not.toHaveBeenCalled()
       expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
       expect(result).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0, conflicts: 0 })
-      expect(writes.mock.calls.some(([, update]) => update.state === 'dispatching')).toBe(block === 'pressure during dispatch')
-      expect(harness).not.toHaveBeenCalled()
+      expect(writes.mock.calls.some(([, update]) => update.state === 'dispatching')).toBe(block.startsWith('pressure '))
       expect(f.stream).not.toHaveBeenCalled()
       expect(await f.persistence().get(asAssistantRunId(failed.runId))).toBeUndefined()
       expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
@@ -1670,6 +1679,26 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
     }
   }, 10_000,
 )
+
+test.each(['lookup', 'append'] as const)('an uncertain Harness %s failure does not authorize a later period even when the run is absent', async stage => {
+  const f = await fixture('succeeded', false, 'daily')
+  try {
+    const first = await f.coordinator()
+    const error = new Error('Synthetic storage error')
+    if (stage === 'lookup') jest.spyOn(f.persistence(), 'get').mockRejectedValueOnce(error)
+    else jest.spyOn(f.persistence(), 'appendAndSave').mockRejectedValueOnce(error)
+    expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 1 })
+    const [unconfirmed] = await f.claims()
+    expect(unconfirmed).toMatchObject({ state: 'needs-review', reason: 'launch-unconfirmed' })
+    await f.reopen()
+    f.setNow(dueAt + 86_400_000)
+    const restarted = await f.coordinator('unconfirmed-storage-reopened')
+    expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0, needsReview: 1 })
+    expect(await f.claims()).toEqual([{ ...unconfirmed, reason: 'missing-run' }])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).not.toHaveBeenCalled()
+  } finally { await f.dispose() }
+}, 10_000)
 
 test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [false, true].map(expired => ({ repeat, expired }))))(
   'real $repeat preparation failure settles only this occurrence (expired in background: $expired)', async ({ repeat, expired }) => {

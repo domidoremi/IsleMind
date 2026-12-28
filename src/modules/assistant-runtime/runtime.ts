@@ -243,6 +243,9 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       } catch {
         text.close()
         startingRuns.delete(runId)
+        // Only this branch knows the fixed ID was absent and no creation was
+        // attempted. A failed append or a missing projection is not proof.
+        try { input.onPreparationRejected?.(runId) } catch { /* Disposable observer. */ }
         return err('provider_failed', 'The provider-neutral request could not be frozen.', {
           retryable: true,
           details: { runId },

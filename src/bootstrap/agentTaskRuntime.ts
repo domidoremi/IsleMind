@@ -36,6 +36,8 @@ export interface AgentTaskScheduledStartOptions {
   /** Synchronous observation immediately before Harness start is invoked, after
    * all preparation and cancellation fences. It grants no execution authority. */
   readonly onAdmissionStarted?: () => void
+  /** Harness confirmed failure before creating this fixed run. Settle, never replay. */
+  readonly onPreparationRejected?: () => void
 }
 
 async function taskSources(id: string) {
@@ -152,10 +154,16 @@ export const agentTaskRuntime = {
     }
     const runId = scheduled?.runId ?? asAssistantRunId(`run-${Crypto.randomUUID()}`)
     if (input.background) await assistantExecutionHost.enableBackground(runId, true)
+    let rejectedBeforeCreate: AssistantRunId | undefined
     scheduled?.onAdmissionStarted?.()
     const result = await runtime.start({ runId, agentDefinition: definition, request, context, modelOperationSession: session,
+      ...(scheduled && { onPreparationRejected(id: AssistantRunId) { rejectedBeforeCreate = id } }),
       taskKind: input.taskKind ?? 'chat', agentResolver: agentResolver(input.conversationId) })
-    if (!result.ok) { if (input.background) await assistantExecutionHost.enableBackground(runId, false); throw new Error(result.error.message) }
+    if (!result.ok) {
+      if (scheduled && rejectedBeforeCreate === runId) scheduled.onPreparationRejected?.()
+      if (input.background) await assistantExecutionHost.enableBackground(runId, false)
+      throw new Error(result.error.message)
+    }
     return result.value
   },
   async resume(id: string) {
