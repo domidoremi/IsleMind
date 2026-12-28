@@ -37,11 +37,11 @@
     "checkpointReason": "复现模型准入自行取消或异常后占位与任务未收尾，以及迟到结果改写终态或新回复的问题。11组宿主SQLite与会话Jest共405项、类型、产品与架构、会话与任务、消息命令及准入和回复会话契约通过。补验本版本其余路由、定时任务与原生采样改动：8组Jest共378项、192项真实SQLite和286项宿主原生采样测试通过；Kotlin夹具使用mise已有且精确匹配的JDK。额外回复启动脚本仍受既有派发夹具漏传request影响。真实模型和真机还没验证。"
   },
   "lastPublication": {
-    "date": "2026-12-28",
-    "tag": "v1.1.445",
-    "sourceCommit": "ee76c2f46dab3dec9d97db18f49b2d4abe702650",
-    "publishedAt": "2026-12-28T17:30:28Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.445"
+    "date": "2026-12-29",
+    "tag": "v1.1.446",
+    "sourceCommit": "38a6f31a48837cc4ed9946064d01a552942f328d",
+    "publishedAt": "2026-12-28T18:50:04Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.446"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",
