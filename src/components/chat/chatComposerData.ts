@@ -11,6 +11,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias } from '@/types/settingsContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 import { isProviderConversationReady } from '@/utils/providerModels'
+import { normalizeSearchText } from '@/utils/text'
 
 import {
   getPolicyAllowedProviderModels,
@@ -18,7 +19,7 @@ import {
   providerHasPolicyAllowedModel,
   type ModelAccessSettings,
 } from './chatModelSelection'
-import { resolveChatModelDisplayName } from './chatIdentityPresentation'
+import { createChatConnectionLabels, resolveChatModelDisplayName } from './chatIdentityPresentation'
 import { resolveProviderConnectionLabel, resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 
 const COMPOSER_REFERENCE_MODEL_LIMIT = 12
@@ -69,6 +70,8 @@ export function buildComposerWorkflowReview(skill: SkillDefinition, isSetup: boo
 
 export function buildComposerCommands({
   skills,
+  providers,
+  modelDisplayAliases,
   t,
   onOpenKnowledge,
   onOpenModelPicker,
@@ -76,18 +79,41 @@ export function buildComposerCommands({
   onCreateDefaultSkill,
 }: {
   skills: SkillDefinition[]
+  providers: readonly AIProvider[]
+  modelDisplayAliases?: readonly SettingsModelDisplayAlias[]
   t: TFunction
   onOpenKnowledge: () => void
   onOpenModelPicker: () => void
   onApplySkill: (skill: SkillDefinition) => void
   onCreateDefaultSkill?: () => void
 }): ComposerCommand[] {
-  const skillCommands = skills.map((skill) => ({
-    id: `skill-${skill.id}`,
-    label: t('skills.switchSkill', { name: skill.name }),
-    description: skillCommandDescription(skill, t),
-    run: () => onApplySkill(skill),
-  }))
+  const nameCounts = new Map<string, number>()
+  for (const skill of skills) {
+    const key = normalizeSearchText(skill.name)
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1)
+  }
+  const { connection } = createChatConnectionLabels(providers, t('providerSettings.customProvider'), t('routing.connectionMissing'))
+  const skillCommands = skills.map((skill) => {
+    const command = {
+      id: `skill-${skill.id}`,
+      label: t('skills.switchSkill', { name: skill.name }),
+      description: skillCommandDescription(skill, t),
+      run: () => onApplySkill(skill),
+    }
+    if (nameCounts.get(normalizeSearchText(skill.name)) === 1 || isWorkflowSkill(skill)) return command
+    // Show only the declared binding. A missing half follows the chat at application time.
+    const providerName = skill.providerId ? connection(skill.providerId) : ''
+    if (skill.model) {
+      const provider = providers.find(item => item.id === skill.providerId)
+      const display = resolveChatModelDisplayName(provider, skill.model, modelDisplayAliases)
+      const includesId = display === skill.model || display.startsWith(`${skill.model} (`) || display.endsWith(`(${skill.model})`)
+      command.label += ` · ${safeChatPromptText(includesId ? display : `${display} (${skill.model})`, 480)}`
+      if (providerName) command.description = `${providerName} · ${command.description}`
+    } else if (providerName) {
+      command.label += ` · ${providerName}`
+    }
+    return command
+  })
   return [
     { id: 'model-picker', label: t('chat.commandSwitchModel'), description: t('chat.commandSwitchModelDescription'), run: onOpenModelPicker },
     { id: 'knowledge-import', label: t('chat.importKnowledge'), description: t('chat.commandKnowledgeDescription'), run: onOpenKnowledge },

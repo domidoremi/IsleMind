@@ -267,6 +267,8 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       ? []
       : (settings.commandPaletteEnabled ?? true) ? buildComposerCommands({
       skills: selectableSkills,
+      providers,
+      modelDisplayAliases: settings.modelDisplayAliases,
       t,
       onOpenKnowledge,
       onOpenModelPicker,
@@ -280,8 +282,10 @@ export function useChatComposerSourceState(options: ChatComposerSourceStateOptio
       lifetime,
       onOpenKnowledge,
       onOpenModelPicker,
+      providers,
       selectableSkills,
       settings.commandPaletteEnabled,
+      settings.modelDisplayAliases,
       skillsEnabled,
       t,
     ]

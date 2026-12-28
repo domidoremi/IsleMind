@@ -117,6 +117,74 @@ it('offers every selectable skill to slash search and applies the matching late 
   expect(view.result.current.composerReferences.map(item => item.id)).toContain(target.id)
 })
 
+it('finds a later same-name skill by its bound model and switches only the chosen target after reordering', async () => {
+  const models = Array.from({ length: 7 }, (_, i) => 'writer-' + (i + 1))
+  const provider = { id: 'private-provider', name: 'Work', type: 'openai' as const, apiKey: '', models, enabled: true, modelCatalogKnown: true }
+  const entries = models.map((model, i) => ({ ...skill, id: 'private-skill-' + i, name: '周报', description: '汇总进度', providerId: provider.id, model }))
+  const last = entries[6]
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  jest.mocked(listSkills).mockReset().mockResolvedValueOnce(entries).mockResolvedValue([...entries].reverse())
+  const props = { ...options(), runtimeConversation: conversation, providers: [provider],
+    t: ((key: string, params?: { name?: string }) => params?.name ?? key) as TFunction }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const matches = () => view.result.current.composerCommands.filter(item => item.label.includes(last.model))
+    expect(view.result.current.composerCommands.slice(0, 6).some(item => item.id === 'skill-' + last.id)).toBe(false)
+    expect(matches().map(item => item.id)).toEqual(['skill-' + last.id])
+    expect(matches()[0].label).toContain(last.name)
+    expect(matches()[0].description).toContain(last.description)
+    await act(() => view.result.current.refreshSkills())
+    expect(matches().map(item => item.id)).toEqual(['skill-' + last.id])
+    expect(props.switchConversationModel).not.toHaveBeenCalled()
+    const snapshot = { skillIds: [last.id], names: [last.name], systemPrompt: last.systemPrompt, variables: {}, providerId: provider.id, model: last.model }
+    jest.mocked(applySkillStack).mockReturnValueOnce({ snapshot, conversationUpdates: { skillSnapshot: snapshot } })
+    jest.mocked(props.switchConversationModel).mockReturnValueOnce(true)
+    await act(async () => { matches()[0].run?.() })
+    expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ skills: [last] }))
+    expect(props.switchConversationModel).toHaveBeenCalledTimes(1)
+    expect(props.switchConversationModel).toHaveBeenCalledWith(conversation.id, provider.id, last.model, {
+      rememberPreference: false, skillUpdates: { skillSnapshot: snapshot },
+    })
+  } finally { await view.unmount() }
+})
+
+it('distinguishes same-name skill connections, follows display edits and keeps partial bindings literal', async () => {
+  const common = { ...skill, name: 'Review', description: 'Check results', model: 'writer' }
+  const choice = { type: 'openai' as const, name: 'Work', apiKey: '', models: ['writer'], enabled: true, modelCatalogKnown: true }
+  const providers = ['west', 'east'].map(side => ({ ...choice, id: 'private-' + side, baseUrl: 'https://' + side + '.example.test/private-path' }))
+  const entries = providers.map(({ id }) => ({ ...common, id, providerId: id }))
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  jest.mocked(listSkills).mockReset().mockResolvedValue([...entries,
+    { ...common, id: 'provider-only', providerId: providers[0].id, model: undefined },
+    { ...common, id: 'model-only' }, { ...common, id: 'removed', providerId: 'private-missing' },
+    { ...entries[0], id: 'single', name: 'Summary' },
+  ])
+  const props = options()
+  props.providers = providers
+  props.settings.modelDisplayAliases = providers.map(({ id }) => ({ providerId: id, modelId: 'writer', displayName: 'Assistant' }))
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const command = (id: string) => view.result.current.composerCommands.find(item => item.id === 'skill-' + id)!
+    const text = (id: string) => [command(id).label, command(id).description].join(' ')
+    expect(text(entries[0].id)).toContain('Work · west.example.test')
+    expect(text(entries[1].id)).toContain('Work · east.example.test')
+    expect(text(entries[1].id)).toContain('Assistant')
+    expect(text(entries[1].id)).toContain('writer')
+    expect(text('provider-only')).toContain('west.example.test')
+    expect(text('provider-only')).not.toMatch(/writer|Assistant/)
+    expect(text('model-only')).toContain('writer')
+    expect(text('model-only')).not.toMatch(/Work|Assistant/)
+    expect(text('removed')).toContain('routing.connectionMissing')
+    expect(command('single')).toMatchObject({ label: 'skills.switchSkill', description: common.description })
+    expect(view.result.current.composerCommands.map(({ label, description }) => [label, description]).flat().join(' '))
+      .not.toMatch(/private-|Skill prompt/)
+    await view.rerender({ ...props, providers: [...providers].reverse(), settings: { ...props.settings, modelDisplayAliases: [] } })
+    expect(text(entries[1].id)).toContain('east.example.test')
+    expect(text(entries[1].id)).not.toContain('Assistant')
+    expect(applySkillStack).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 function savedWorkflow(id: string, tool: string, permissionCeiling: 'read-only' | 'read-write'): SkillDefinition {
   const definition = {
     schema: 'islemind.workflow.v2', id, name: 'Weekly review', description: 'Review notes for ' + id,
