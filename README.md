@@ -45,15 +45,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.444.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.445.md)
 
 ### What’s new in the source
 
+- If you edit or delete the original question or send a new one while the app is selecting a model or saving the conversation, it cancels the old reply so the original model won’t receive the new content.
+- Deleting a reply while it is being prepared no longer leaves it running in the task list.
 - If you send another question while a message is being saved, both messages are kept and the first message’s reply settings no longer carry over to the second.
 - If the original question is deleted or replaced during a retry or regeneration, the app stops that attempt instead of answering a different question.
 - Long character memory review lists now render fewer offscreen items as you scroll.
-- Existing memories no longer crowd out new preferences. When multiple chats mention the same preference at once, it appears only once in the review list.
-- Reading aloud stops when you delete the message, switch answer versions, or enter selection mode.
 
 ## Documentation
 

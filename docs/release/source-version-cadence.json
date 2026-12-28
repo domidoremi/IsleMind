@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.444",
-  "sourceAndroidVersionCode": 569,
-  "includedThroughCommit": "f75042d1806b00fd88eeff3c4dd47a13121d47e0",
+  "sourceVersion": "1.1.445",
+  "sourceAndroidVersionCode": 570,
+  "includedThroughCommit": "c8dc8e48f95a6d2ca269312e9844deda51535275",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.443",
-    "previousVersionCommit": "6917e31c8305bbcad12ac3a84edfad8a346bc4e3",
-    "previousIncludedThroughCommit": "b3015e8f73656f87d5fd5b887d2b948f94e6aa16",
+    "previousVersion": "1.1.444",
+    "previousVersionCommit": "1dc3ff6624bbef5dc5d28ef96009ff86c39b8263",
+    "previousIncludedThroughCommit": "f75042d1806b00fd88eeff3c4dd47a13121d47e0",
     "verifiedLatestPushes": [
-      "f75042d1806b00fd88eeff3c4dd47a13121d47e0"
+      "c8dc8e48f95a6d2ca269312e9844deda51535275"
     ],
-    "checkpointReason": "复现发送保存、停止旧回复和追加占位期间的问题错配，验证保留保存回执、拒绝跨问题启动、避免误删恢复记录或取消后续回复。回复与历史回归两组分别通过 275、80 项（含重叠），另有配置绑定 27 项、宿主 SQLite 准入 10 项、消息命令、会话、任务、会话初始化、类型和六项产品与架构检查通过。额外的回复启动脚本仍因原有派发夹具缺少 request 失败；真实模型和真机还没验证。"
+    "checkpointReason": "复现模型准入和存储等待期间的问题错配、占位删除后任务滞留及旧请求推进新回复状态的问题。通过宿主 SQLite 与真实会话入口验证同 ID 编辑、新问题、删除、已完成、句柄替换和改名，9 组 Jest 共 318 项、会话与任务、消息命令、回复会话、类型和六项产品与架构检查通过。额外的回复启动脚本仍在原有派发夹具漏传 request 处失败。真实模型和真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
