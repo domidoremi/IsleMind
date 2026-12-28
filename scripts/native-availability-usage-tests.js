@@ -380,6 +380,21 @@ async function retainedBatch() {
   return batch
 }
 
+test('retained Usage rejects a changed request start before sampling even with all original row IDs and counts', async () => {
+  const { options, store, commands, f } = await retainedBatch()
+  const rows = store.current.records
+  // The portable snapshot still sorts by occurrence, but this request now
+  // falls off the first 100 requests and into a different statistics bucket.
+  rows[0].execution.requestStartedAt = rows.at(-1).occurredAt - 86_400_000
+  const changed = structuredClone(store.current)
+  await assert.rejects(collectUsageBatch(options), /Usage fixture identity changed/)
+  assert.deepEqual(commands.map(c => c.name), ['history-fixture-inspect', 'usage-fixture-inspect'])
+  assert.equal(f.starts.length, 0)
+  assert.equal(f.routes.length, 0)
+  assert.equal(store.writes, 1)
+  assert.deepEqual(structuredClone(store.current), changed)
+})
+
 test('one retained Usage observation can be checked offline against the preceding stream end', async () => {
   const { options, chat } = await retainedBatch()
   const history = { conversationId: chat.currentId, activeMessages: 1000, historyRows: 1 }

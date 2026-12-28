@@ -16,8 +16,11 @@ export function inspectUsageFixture(current: UsagePortableSnapshot, identity: Us
   const seededAt = newest.completedAt
   const priorMarker = newest.id === fixturePrefix(identity, seededAt, true) + '0'
   const prefix = fixturePrefix(identity, seededAt, priorMarker)
+  // The Usage page orders requests and buckets statistics by request start,
+  // not by the portable snapshot's occurrence order.
   if (!current.records.every((row, index) => row.id === prefix + index && row.execution?.logicalRequestId === row.id
-    && row.completedAt === seededAt - index * 60_000 && row.occurredAt === row.completedAt - 10)) {
+    && row.completedAt === seededAt - index * 60_000 && row.occurredAt === row.completedAt - 10
+    && row.execution.requestStartedAt === row.occurredAt)) {
     throw new Error('Usage fixture identity changed')
   }
   return { seededAt, priorMarker }
