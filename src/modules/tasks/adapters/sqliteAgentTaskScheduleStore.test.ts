@@ -107,8 +107,8 @@ function fixture() {
     isAdmitted: jest.fn(isAdmitted),
   } satisfies SqliteAgentTaskSchedulePlansPort
   let sequence = 0
-  const store = (ownerId = 'dispatcher-a', leaseMs = 100, clock?: { now(): number }) => createSqliteAgentTaskScheduleStore(
-    { get: async () => database }, plans, { ownerId, leaseMs, clock, ids: { next: prefix => `${prefix}-${++sequence}` } },
+  const store = (ownerId = 'dispatcher-a', leaseMs = 100, clock?: { now(): number }, newRunsEnabled = true) => createSqliteAgentTaskScheduleStore(
+    { get: async () => database }, plans, { ownerId, leaseMs, clock, newRunsEnabled, ids: { next: prefix => `${prefix}-${++sequence}` } },
   )
   const runs = new Map<string, AgentTaskSchedulerRunSnapshot>()
   const read = jest.fn(async (runId: string) => runs.get(runId) ?? null)
@@ -143,6 +143,31 @@ for (const repeatMs of [null, 86_400_000, 7 * 86_400_000]) {
     } finally { f.dispose() }
   })
 }
+
+test('rollback excludes reservations before the recovery limit but retains a lost dispatch deadline', async () => {
+  const f = fixture()
+  try {
+    await f.seed('a-reserved')
+    await f.seed('b-dispatched')
+    await f.seed('c-due', 1_001)
+    const previous = f.store()
+    const [reserved, second] = await previous.claimDue({ now: 1_000, limit: 2 })
+    const dispatched = await previous.compareAndSet(second, { state: 'dispatching' }, { now: 1_000 })
+    expect(dispatched?.state).toBe('dispatching')
+    f.reopen()
+    const rollback = f.store('dispatcher-a', 100, undefined, false)
+    expect(await rollback.readRecoveryClaimIds({ now: 1_001 })).toEqual([second.id])
+    expect(await rollback.readNextWakeAt({ now: 1_001 })).toBe(1_100)
+    expect(await rollback.compareAndSet(reserved, { state: 'dispatching' }, { now: 1_001 })).toBeUndefined()
+    expect(await rollback.reclaimPrepared(reserved, { now: 1_101 })).toBeUndefined()
+    expect(await f.scheduler(rollback, () => 1_101, 1).tick()).toMatchObject({ claimed: 0, dispatched: 0, needsReview: 1 })
+    expect(await rollback.readOccurrence(reserved.id)).toMatchObject({ claim: reserved })
+    expect(await rollback.readOccurrence(second.id)).toMatchObject({ claim: { runId: second.runId, state: 'needs-review' } })
+    expect(await rollback.readNextWakeAt({ now: 1_101 })).toBeNull()
+    expect(await f.dueAt('c-due')).toBe(1_001)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
 
 test('two dispatchers competing for a due occurrence retain one fixed run and advance once', async () => {
   const f = fixture()

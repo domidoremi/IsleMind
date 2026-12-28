@@ -13,6 +13,7 @@ import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { DEFAULT_PROVIDER_CAPABILITIES, type ProviderGateway } from '@/modules/providers'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { createExpoAndroidAgentExecutionPort } from '@/platform/native/androidAgentExecution'
+import * as harnessAdmission from '@/platform/native/agentHarnessAdmission'
 import { createAssistantExecutionHost } from './assistantExecutionHost'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
@@ -179,6 +180,7 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     unsubscribe()
     mockPersistence = createSqliteAssistantRunPersistence(provider)
     mockRuntime = createAssistantRuntime({ persistence: mockPersistence, providerGateway: mockGateway, governance,
+      options: { newRunsEnabled: harnessAdmission.agentHarnessNewRunsEnabled() },
       clock: { now: () => runtimeTime++ }, ids: { next: prefix => `${prefix}-unexpected-fallback` } })
     const execute = mockRuntime.execute
     mockRuntime.execute = input => {
@@ -262,6 +264,57 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
     },
   }
 }
+
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['due', 'claimed', 'accepted'] as const).map(stage => ({ repeat, stage }))))(
+  'rollback build observes admitted work without consuming $repeat occurrences ($stage)', async ({ repeat, stage }) => {
+    const f = await fixture('succeeded', false, repeat)
+    const admission = jest.spyOn(harnessAdmission, 'agentHarnessNewRunsEnabled')
+    const onError = jest.fn(), setTimer = jest.fn(() => ({ cancel() {} }))
+    let application: ReturnType<typeof createAgentTaskScheduling> | undefined
+    try {
+      const first = await f.coordinator()
+      f.release.resolve(undefined)
+      if (stage === 'claimed') await first.claims.claimDue({ now: dueAt, limit: 1 })
+      if (stage === 'accepted') {
+        expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
+        await f.waitForExecution(0) // The result committed without a scheduling refresh.
+      }
+      const original = stage === 'due' ? undefined : (await f.claims())[0]
+      const before = await f.plans().get(plan.id)
+      expect(before).toBeDefined()
+      admission.mockReturnValue(false)
+      await f.reopen()
+      f.setNow(dueAt + (stage === 'accepted' ? (repeat === 'weekly' ? 7 : 1) * 86_400_000 : 101))
+      application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+        tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
+        ids: { next: prefix => prefix + '-rollback' }, onError, setTimer })
+      await application.start(true)
+      await application.setForeground(false)
+      await application.setForeground(true)
+      await application.refresh()
+      expect(await f.claims()).toEqual(!original ? [] : [stage === 'accepted' ? { ...original, state: 'succeeded' } : original])
+      expect(await f.plans().get(plan.id)).toEqual(before)
+      expect(f.start).toHaveBeenCalledTimes(stage === 'accepted' ? 1 : 0)
+      expect(f.stream).toHaveBeenCalledTimes(stage === 'accepted' ? 1 : 0)
+      expect(setTimer).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+
+      application.stop()
+      admission.mockReturnValue(true)
+      await f.reopen()
+      const restored = await f.coordinator('enabled-after-rollback')
+      const launch = stage !== 'accepted' || repeat !== 'once'
+      expect(await restored.scheduler.tick()).toMatchObject({ accepted: launch ? 1 : 0, needsReview: 0 })
+      if (launch) await f.waitForExecution(stage === 'accepted' ? 1 : 0)
+      expect(await restored.scheduler.tick()).toMatchObject({ dispatched: 0 })
+      const rows = await f.claims()
+      expect(rows).toHaveLength(stage === 'accepted' && launch ? 2 : 1)
+      if (original) expect(rows[0].runId).toBe(original.runId)
+      expect(rows.every(row => row.state === 'succeeded')).toBe(true)
+      expect(f.stream).toHaveBeenCalledTimes(rows.length)
+    } finally { application?.stop(); admission.mockRestore(); await f.dispose() }
+  }, 10_000)
 
 test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
   (['preparing', 'expired preparation', 'expired dispatch barrier'] as const).map(stage => ({ repeat, stage }))))(

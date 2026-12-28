@@ -99,11 +99,23 @@ function snapshot(row: ClaimRow): AgentTaskScheduleOccurrenceSnapshot {
 export function createSqliteAgentTaskScheduleStore(
   provider: SqliteDatabaseProvider,
   plans: SqliteAgentTaskSchedulePlansPort,
-  options: { readonly ownerId: string; readonly leaseMs?: number; readonly ids: IdGenerator; readonly clock?: Clock },
+  options: {
+    readonly ownerId: string
+    readonly leaseMs?: number
+    readonly ids: IdGenerator
+    readonly clock?: Clock
+    readonly newRunsEnabled?: boolean
+  },
 ): SqliteAgentTaskScheduleStore {
   v.parse(identifier, options.ownerId)
   const { leaseMs = maximumLeaseMs } = options
   v.parse(v.pipe(positiveInteger, v.maxValue(maximumLeaseMs)), leaseMs)
+  // In a rollback build preserve due cursors and pre-dispatch reservations.
+  // Keep observing anything that could have launched. Apply the same filter
+  // before LIMIT and to deadlines so deferred work cannot starve or spin recovery.
+  const newRunsEnabled = options.newRunsEnabled !== false
+  const unsettled = `SELECT * FROM agent_task_schedule_claims WHERE state NOT IN ('succeeded', 'failed', 'cancelled')`
+    + (newRunsEnabled ? '' : " AND state <> 'claimed'")
   let initialized: Promise<void> | undefined
   async function database() {
     const value = await provider.get()
@@ -167,13 +179,13 @@ export function createSqliteAgentTaskScheduleStore(
     return v.parse(positiveInteger, row.next)
   }
   async function recoveryRows(transaction: SqliteExecutor, signal?: AbortSignal): Promise<readonly ClaimRow[]> {
-    const rows = await transaction.getAll<ClaimRow>(`SELECT * FROM agent_task_schedule_claims
-      WHERE state NOT IN ('succeeded', 'failed', 'cancelled') LIMIT ?`, [MAX_AGENT_TASK_EXECUTION_PLANS + 1])
+    const rows = await transaction.getAll<ClaimRow>(`${unsettled} LIMIT ?`, [MAX_AGENT_TASK_EXECUTION_PLANS + 1])
     throwIfAborted(signal)
     if (rows.length > MAX_AGENT_TASK_EXECUTION_PLANS) throw new AgentTaskSchedulePersistenceDataError()
     return rows.map(parseRow)
   }
   async function ownedClaim(transaction: SqliteExecutor, expected: AgentTaskSchedulerClaim) {
+    if (!newRunsEnabled && expected.state === 'claimed') return undefined
     const raw = await transaction.getFirst<ClaimRow>('SELECT * FROM agent_task_schedule_claims WHERE id = ?', [expected.id])
     if (!raw) return undefined
     const row = parseRow(raw)
@@ -253,7 +265,7 @@ export function createSqliteAgentTaskScheduleStore(
       throwIfAborted(input.signal)
       return value.transaction(async transaction => {
         throwIfAborted(input.signal)
-        const dueAt = await plans.nextDueAt(transaction, input)
+        const dueAt = newRunsEnabled ? await plans.nextDueAt(transaction, input) : null
         throwIfAborted(input.signal)
         const deadline = v.safeParse(v.nullable(timestamp), dueAt)
         if (!deadline.success) throw new AgentTaskSchedulePersistenceDataError()
@@ -271,6 +283,7 @@ export function createSqliteAgentTaskScheduleStore(
     },
     async claimDue(request) {
       checkBatch(request)
+      if (!newRunsEnabled) return []
       const value = await database()
       return value.transaction(async transaction => {
         const input = transactionInput(request), expiresAt = leaseUntil(input.now)
@@ -315,7 +328,6 @@ export function createSqliteAgentTaskScheduleStore(
         // A rollback can put undispatched work back in the future. It must not
         // consume a recovery slot, but still retire it if an edit revoked its
         // binding so it cannot block a replacement with an earlier deadline.
-        const unsettled = `SELECT * FROM agent_task_schedule_claims WHERE state NOT IN ('succeeded', 'failed', 'cancelled')`
         const available = `${unsettled} AND (leaseOwner IS NULL OR leaseExpiresAt <= ?)`
         const latestExpiry = Math.min(Number.MAX_SAFE_INTEGER, input.now + maximumLeaseMs)
         const rows = await transaction.getAll<ClaimRow>(`

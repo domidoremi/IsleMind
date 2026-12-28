@@ -9,6 +9,7 @@ import {
   type AgentTaskScheduleReadPort, type AgentTaskSchedulerClaim, type SqliteAgentTaskScheduleStore,
 } from '@/modules/tasks'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabaseProvider } from '@/platform/storage'
+import { agentHarnessNewRunsEnabled } from '@/platform/native/agentHarnessAdmission'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleLifecycle } from './agentTaskScheduleLifecycle'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
@@ -38,6 +39,7 @@ const lifecycleEvents = new Set<RunJournalEventType>([
 /** One application owner connects explicit plans to the public task launcher.
  * It creates neither another Harness nor native/background execution authority. */
 export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDependencies) {
+  const newRunsEnabled = agentHarnessNewRunsEnabled()
   const repository = createSqliteAgentTaskExecutionPlanRepository(dependencies.provider, refreshPlans)
   const reset = createSqliteAgentTaskScheduleDataReset(dependencies.provider)
   const listeners = new Set<() => void | Promise<void>>()
@@ -45,7 +47,8 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
   function claims() {
     return claimsPromise ??= repository.schedulePlans().then(schedulePlans =>
       createSqliteAgentTaskScheduleStore(dependencies.provider, schedulePlans, {
-        ownerId: dependencies.ids.next('schedule-owner'), leaseMs: dependencies.leaseMs, clock: dependencies.clock, ids: dependencies.ids,
+        ownerId: dependencies.ids.next('schedule-owner'), leaseMs: dependencies.leaseMs,
+        clock: dependencies.clock, ids: dependencies.ids, newRunsEnabled,
       }),
     ).catch(error => { claimsPromise = undefined; throw error })
   }
