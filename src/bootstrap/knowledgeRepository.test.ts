@@ -346,18 +346,55 @@ it('rejects changed reviewed documents before rebuilding any index', async () =>
 })
 
 it('rejects a same-ID source replacement during rebuilding and repairs current indexes locally', async () => {
-  const document = { ...reviewed, status: 'error' }
-  const replacementChunks = [{ ...durableChunks[0], content: 'Unreviewed replacement' }]
+  const document = { ...reviewed, status: 'error', chunkCount: 2 }
+  const other = { ...durableChunks[0], id: 'other', ordinal: 1 }
+  const replacementChunks = [{ ...durableChunks[0], content: 'Unreviewed replacement' }, other]
   repository.loadSnapshot
-    .mockResolvedValueOnce({ memories: [], documents: [document], chunks: durableChunks })
+    .mockResolvedValueOnce({ memories: [], documents: [document], chunks: [...durableChunks, other] })
     .mockResolvedValue({ memories: [], documents: [document], chunks: replacementChunks })
   await expect(rebuildKnowledgeEmbeddings()).rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
   expect(repository.updateDocumentStatus).not.toHaveBeenCalled()
   expect(hybrid.synchronizeEmbeddings).toHaveBeenLastCalledWith(replacementChunks, expect.objectContaining({
-    signal: expect.any(AbortSignal),
+    signal: expect.any(AbortSignal), embeddingMode: 'local',
   }))
   expect(hybrid.synchronizeEmbeddings.mock.calls[1][1].provider).toBeUndefined()
 })
+
+it('repairs only a changed source without clearing healthy, removed or unseen document indexes', async () => {
+  const document = { ...reviewed, status: 'error' }
+  const healthy = { ...reviewed, id: 'healthy' }
+  const retained = { ...durableChunks[0], documentId: healthy.id, id: 'healthy-chunk' }
+  const removed = { ...reviewed, id: 'removed' }
+  const unseen = { ...reviewed, id: 'unseen' }
+  const replacementChunks = [{ ...durableChunks[0], content: 'Replacement' }]
+  repository.loadSnapshot
+    .mockResolvedValueOnce({ memories: [], documents: [document, healthy, removed], chunks: [
+      ...durableChunks, retained, { ...retained, documentId: removed.id, id: 'removed-chunk' },
+    ] })
+    .mockResolvedValue({ memories: [], documents: [document, { ...healthy, updatedAt: 2 }, unseen], chunks: [
+      ...replacementChunks, { ...retained, lastHitAt: 2, embeddingProvider: 'provider', summaryNodeId: 'new-summary' },
+      { ...retained, documentId: unseen.id, id: 'unseen-chunk' },
+    ] })
+  const local = { localEmbeddingModelId: 'selected', localEmbeddingModelSource: 'downloaded' as const }
+  const provider: AIProvider = { id: 'p', type: 'openai', name: 'Provider', apiKey: 'fixture', models: [], enabled: true }
+  await expect(rebuildKnowledgeEmbeddings({ ...local, provider, embeddingMode: 'hybrid' }))
+    .rejects.toBeInstanceOf(KnowledgeRepositoryConflictError)
+  expect(repository.updateDocumentStatus).not.toHaveBeenCalled()
+  expectNoIndexDeletion()
+  for (const port of [hybrid.synchronizeEmbeddings, colbert.synchronize, agentic.synchronize]) {
+    expect(port).toHaveBeenCalledTimes(2)
+    expect(port).toHaveBeenLastCalledWith(replacementChunks, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  }
+  expect(hybrid.synchronizeEmbeddings.mock.calls[1][1]).toMatchObject({ ...local, embeddingMode: 'local' })
+  expect(hybrid.synchronizeEmbeddings.mock.calls[1][1].provider).toBeUndefined()
+  expect(hybrid.upgradeProviderEmbeddings).toHaveBeenCalledTimes(1)
+})
+
+function expectNoIndexDeletion() {
+  for (const port of [hybrid.deleteDocumentEmbeddings, colbert.deleteDocument, agentic.deleteDocument]) {
+    expect(port).not.toHaveBeenCalled()
+  }
+}
 
 it('retires a rebuild before indexing when its original signal is cancelled during snapshot loading', async () => {
   const controller = new AbortController()
@@ -433,7 +470,10 @@ it('holds cancellation until a running upgrade settles and does not mark its sou
   settle()
   expect(await result).toMatchObject({ name: 'AbortError' })
   expect(repository.updateDocumentStatus).not.toHaveBeenCalled()
-  expect(hybrid.synchronizeEmbeddings.mock.calls[1][1].provider).toBeUndefined()
+  expectNoIndexDeletion()
+  for (const port of [hybrid.synchronizeEmbeddings, colbert.synchronize, agentic.synchronize, hybrid.upgradeProviderEmbeddings]) {
+    expect(port).toHaveBeenCalledTimes(1)
+  }
 })
 
 it('limits recovery to the displayed source scope and keeps new unseen documents out of rebuild writes', async () => {
@@ -464,21 +504,28 @@ it('detaches reviewed rebuild documents and model options before awaiting the sn
   expect(repository.updateDocumentStatus.mock.calls[0][3].expectedDocument).toEqual(document)
 })
 
-it('preserves a late status conflict and repairs only the affected indexes from current source', async () => {
+it('preserves a late status conflict and repairs changed document provenance with identical chunks', async () => {
   const document = { ...reviewed, status: 'error' }
   repository.loadSnapshot.mockResolvedValue({ memories: [], documents: [document], chunks: durableChunks })
   const failure = new KnowledgeRepositoryConflictError()
-  repository.updateDocumentStatus.mockRejectedValueOnce(failure)
+  repository.updateDocumentStatus.mockImplementationOnce(async () => {
+    repository.loadSnapshot.mockResolvedValue({ memories: [], documents: [{ ...document, sourceUri: 'new' }], chunks: durableChunks })
+    throw failure
+  })
   await expect(rebuildKnowledgeEmbeddings()).rejects.toBe(failure)
-  expect(hybrid.deleteDocumentEmbeddings).toHaveBeenCalledWith(document.id, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  expectNoIndexDeletion()
   expect(repository.saveDocument).toBeUndefined()
-  expect(hybrid.synchronizeEmbeddings).toHaveBeenCalledTimes(2)
+  for (const port of [hybrid.synchronizeEmbeddings, colbert.synchronize, agentic.synchronize]) {
+    expect(port).toHaveBeenCalledTimes(2)
+    expect(port.mock.calls[1][0]).toEqual(durableChunks)
+  }
 })
 
 it('preserves both the original rebuilding failure and a failed local repair', async () => {
   const failure = new Error('Index unavailable'), repairFailure = new Error('Repair unavailable')
-  hybrid.synchronizeEmbeddings.mockRejectedValueOnce(failure)
-  hybrid.deleteDocumentEmbeddings.mockRejectedValueOnce(repairFailure)
+  repository.loadSnapshot.mockResolvedValueOnce({ memories: [], documents: [reviewed], chunks: durableChunks })
+    .mockResolvedValue({ memories: [], documents: [reviewed], chunks: [{ ...durableChunks[0], content: 'Changed' }] })
+  hybrid.synchronizeEmbeddings.mockRejectedValueOnce(failure).mockRejectedValueOnce(repairFailure)
   await expect(rebuildKnowledgeEmbeddings()).rejects.toMatchObject({
     name: 'AggregateError', errors: [failure, repairFailure],
   })
@@ -498,21 +545,23 @@ it.each(['hybrid', 'colbert', 'agentic'] as const)(
     expect(hybrid.upgradeProviderEmbeddings).not.toHaveBeenCalled()
     expect(repository.updateDocumentStatus).not.toHaveBeenCalled()
     for (const port of [hybrid.synchronizeEmbeddings, colbert.synchronize, agentic.synchronize]) {
-      const calls = port.mock.calls.filter((args: any[]) => args[1].signal === controller.signal)
-      expect(calls).toHaveLength(stage === 'hybrid' && port !== hybrid.synchronizeEmbeddings ||
+      expect(port).toHaveBeenCalledTimes(stage === 'hybrid' && port !== hybrid.synchronizeEmbeddings ||
         stage === 'colbert' && port === agentic.synchronize ? 0 : 1)
+      if (port.mock.calls.length) expect(port.mock.calls[0][1].signal).toBe(controller.signal)
     }
+    expectNoIndexDeletion()
   },
 )
 
 it('retains cancellation until scoped local index repair settles and keeps failed source status', async () => {
   const document = { ...reviewed, status: 'error' }
-  repository.loadSnapshot.mockResolvedValue({ memories: [], documents: [document], chunks: durableChunks })
+  repository.loadSnapshot.mockResolvedValueOnce({ memories: [], documents: [document], chunks: durableChunks })
+    .mockResolvedValue({ memories: [], documents: [document], chunks: [{ ...durableChunks[0], content: 'Replaced' }] })
   const controller = new AbortController()
   hybrid.synchronizeEmbeddings.mockImplementationOnce(async () => { controller.abort() })
   let finish!: () => void, repairing!: () => void
   const started = new Promise<void>(resolve => { repairing = resolve })
-  hybrid.deleteDocumentEmbeddings.mockImplementationOnce(() => {
+  hybrid.synchronizeEmbeddings.mockImplementationOnce(() => {
     repairing()
     return new Promise<void>(resolve => { finish = resolve })
   })

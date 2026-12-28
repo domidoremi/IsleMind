@@ -86,11 +86,18 @@ export function assertKnowledgeDocumentUnchanged(
   }
 }
 
-/** Derived index provenance and retrieval hit times can change during reindexing. */
 export function assertKnowledgeChunkSourcesUnchanged(
   current: readonly KnowledgeChunkRecord[],
   expected: readonly KnowledgeChunkRecord[],
 ): void {
+  if (!knowledgeChunkSourcesMatch(current, expected)) throw new KnowledgeRepositoryConflictError()
+}
+
+/** Derived index provenance and retrieval hit times can change during reindexing. */
+export function knowledgeChunkSourcesMatch(
+  current: readonly KnowledgeChunkRecord[],
+  expected: readonly KnowledgeChunkRecord[],
+): boolean {
   const fields = [
     'schema', 'id', 'documentId', 'title', 'content', 'ordinal', 'chunkIndex',
     'sentenceStart', 'sentenceEnd', 'semanticBoundary', 'parentChunkId',
@@ -98,18 +105,19 @@ export function assertKnowledgeChunkSourcesUnchanged(
   ] as const
   const byId = new Map(current.map(chunk => [chunk.id, chunk]))
   if (current.length !== expected.length || byId.size !== current.length ||
-    new Set(expected.map(chunk => chunk.id)).size !== expected.length) throw new KnowledgeRepositoryConflictError()
+    new Set(expected.map(chunk => chunk.id)).size !== expected.length) return false
   for (const chunk of expected) {
     const retained = byId.get(chunk.id)
-    if (!retained || fields.some(field => retained[field] !== chunk[field])) throw new KnowledgeRepositoryConflictError()
+    if (!retained || fields.some(field => retained[field] !== chunk[field])) return false
     for (const field of ['headingPath', 'entities', 'relations'] as const) {
       const a = retained[field], b = chunk[field]
-      if (a?.length !== b?.length || a?.some((item, index) => item !== b?.[index])) throw new KnowledgeRepositoryConflictError()
+      if (a?.length !== b?.length || a?.some((item, index) => item !== b?.[index])) return false
     }
     const a = retained.rerankSignals, b = chunk.rerankSignals
     if (Boolean(a) !== Boolean(b) || Object.keys(a ?? {}).length !== Object.keys(b ?? {}).length ||
-      Object.keys(a ?? {}).some(key => a?.[key] !== b?.[key])) throw new KnowledgeRepositoryConflictError()
+      Object.keys(a ?? {}).some(key => a?.[key] !== b?.[key])) return false
   }
+  return true
 }
 
 function memoryFactIdentity({ scope, subject, key }: KnowledgeMemoryRecord) {

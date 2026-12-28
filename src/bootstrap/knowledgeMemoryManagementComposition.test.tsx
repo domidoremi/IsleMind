@@ -1035,6 +1035,40 @@ it('retains an actual pasted draft after canonical SQL save failure and explicit
   expect(screen.getByLabelText('contextPanel.body').props.value).toBe('')
 })
 
+it('keeps healthy vectors and receipts when cancelling a failed document rebuild before its first write', async () => {
+  const { document } = await seed()
+  const [chunk] = await knowledgeRepository.listChunks(document.id)
+  const failed = { ...document, id: 'failed', title: 'Pending recovery', status: 'error' as const, error: 'Interrupted' }
+  await knowledgeRepository.saveDocument(failed, [{ ...chunk, id: 'failed-chunk', documentId: failed.id, summaryNodeId: undefined }])
+  // Seed a completed provider upgrade without permitting an external call in this fixture.
+  host.native.prepare("UPDATE chunk_embeddings SET source = 'provider', model = 'saved-space', embeddingJson = '[1,0]', dimension = 2 WHERE chunkId = ?").run(chunk.id)
+  host.native.prepare("UPDATE knowledge_chunks SET embeddingProvider = 'provider' WHERE id = ?").run(chunk.id)
+  host.native.prepare("INSERT INTO embedding_jobs (id, chunkId, status, source, updatedAt) VALUES ('done-job', ?, 'done', 'provider', 2)").run(chunk.id)
+  const screen = await managementScreen('knowledge')
+  await ready(screen, document.title)
+  const revision = () => host.native.prepare('SELECT revision FROM knowledge_hybrid_cache_state').get().revision
+  const before = revision()
+  const entered = deferred<void>(), release = deferred<void>()
+  host.hooks.beforeSql = async source => {
+    if (source.includes('INSERT INTO chunk_embeddings')) { entered.resolve(); await release.promise }
+  }
+  try {
+    await fireEvent.press(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild'))
+    await entered.promise
+    await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.cancelKnowledgeRebuild' }))
+    expect(screen.getByRole('button', { name: 'contextPanel.cancellingKnowledgeRebuild' })).toBeDisabled()
+    release.resolve()
+    await waitFor(() => expect(screen.getByText('contextPanel.knowledgeRebuildCancelled')).toBeTruthy())
+    expect(screen.queryByText('contextPanel.localModel.rebuildDone')).toBeNull()
+    expect(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild')).toBeEnabled()
+    expect(await freshRepository().listDocuments()).toEqual(expect.arrayContaining([document, failed]))
+    expect(indexedChunks(document.id)).toEqual([expect.objectContaining({ chunkId: chunk.id, source: 'provider' })])
+    expect(indexedChunks(failed.id)).toHaveLength(0)
+    expect((await loadRagEmbeddingJobSummary()).jobs).toEqual([expect.objectContaining({ id: 'done-job', status: 'done' })])
+    expect(revision()).toBe(before)
+  } finally { release.resolve(); await host.idle() }
+})
+
 it.each([false, true])('recovers a saved text import in place after index failure (catalog retry: %s)', async retryCatalog => {
   const saved = await seed()
   const screen = await managementScreen('knowledge')
