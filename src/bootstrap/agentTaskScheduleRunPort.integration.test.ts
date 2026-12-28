@@ -339,6 +339,49 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
   }, 10_000,
 )
 
+test.each(['once', 'daily', 'weekly'] as const)('reopens an unstarted %s reservation across missed dates without replaying it or dropping the next due occurrence', async repeat => {
+  const f = await fixture('succeeded', false, repeat)
+  const period = (repeat === 'weekly' ? 7 : 1) * 86_400_000
+  try {
+    const first = await f.coordinator()
+    const [original] = await first.claims.claimDue({ now: dueAt, limit: 1 })
+    expect(original.state).toBe('claimed')
+    expect(f.start).not.toHaveBeenCalled()
+    await f.reopen()
+    f.setNow(dueAt + 3 * period + 1)
+    const recovered = await f.coordinator('integration-missed-dates')
+    expect(await recovered.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 1, accepted: 1 })
+    await f.entered.promise
+    expect(await recovered.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    expect(await f.claims()).toEqual([expect.objectContaining({ runId: original.runId, state: 'running' })])
+    expect((await f.plans().get(plan.id))?.nextDueAt).toBe(repeat === 'once' ? null : dueAt + period)
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+
+    const next = await recovered.scheduler.tick()
+    if (repeat === 'once') expect(next).toMatchObject({ claimed: 0, dispatched: 0 })
+    else {
+      expect(next).toMatchObject({ claimed: 1, dispatched: 1, accepted: 1 })
+      const [latest] = await recovered.claims.listLatestOccurrences({ planIds: [plan.id] })
+      expect(latest.occurrence.dueAt).toBe(dueAt + period)
+      expect(latest.claim.runId).not.toBe(original.runId)
+      await f.waitForTerminal(latest.claim.runId)
+      expect(await recovered.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0, reconciled: 1 })
+    }
+    await f.reopen()
+    const reopened = await f.coordinator('integration-after-missed-dates')
+    expect(await reopened.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    expect(await reopened.claims.readNextWakeAt({ now: f.now() })).toBe(repeat === 'once' ? null : dueAt + 4 * period)
+    const settled = await f.claims()
+    expect(settled).toHaveLength(repeat === 'once' ? 1 : 2)
+    expect(f.stream).toHaveBeenCalledTimes(settled.length)
+    for (const { runId, state } of settled) {
+      expect(state).toBe('succeeded')
+      expect((await f.persistence().list(asAssistantRunId(runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
+    }
+  } finally { await f.dispose() }
+}, 10_000)
+
 test.each([true, false])('a foreground preparation slower than every lease finishes once (provider available: %s)', async available => {
   const f = await fixture()
   try {
