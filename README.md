@@ -45,15 +45,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.440.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.441.md)
 
 ### What’s new in the source
 
+- Workflows now search local sources using the requested retrieval profile. Replays show the profile used and the reason for it.
+- Retrieval token budgets now include instructions and citation labels. With a zero budget, workflows include no documents or memories in the answer context.
+- Refreshing scheduled tasks now shows completed results without waiting for other tasks to finish preparing.
+- When the runner explicitly rejects a scheduled run before creation, that occurrence now shows as failed instead of remaining unconfirmed.
 - Workflows and model tools respect the requested number of local sources, including zero. Replaying a new task no longer restores text excluded by that limit.
-- When chat finds more than eight sources, quality reports count the sources actually included and list the candidate count separately.
-- If a scheduled task cannot start because resources are unavailable, only that occurrence fails. Later runs remain scheduled.
-- Compare changes to the title and body of a document against the saved version before saving. The original stays available for comparison if saving fails or a conflict occurs.
-- The chat slash menu shows the model or connection assigned to each regular skill when multiple skills share a name.
 
 ## Documentation
 

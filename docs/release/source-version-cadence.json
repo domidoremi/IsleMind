@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.440",
-  "sourceAndroidVersionCode": 565,
-  "includedThroughCommit": "d8c2262fd94ffc70987480f2c5ce11b4d7b842f9",
+  "sourceVersion": "1.1.441",
+  "sourceAndroidVersionCode": 566,
+  "includedThroughCommit": "7fc3f90e2413c743a292b230252f59e8bbf326ee",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.439",
-    "previousVersionCommit": "d76e286e7b8320b53e73716d8d95ce814baebcbb",
-    "previousIncludedThroughCommit": "401bd6de32ea21aa1c9b369d64cb19fb44a430db",
+    "previousVersion": "1.1.440",
+    "previousVersionCommit": "ff36a3e72ed5ed43c421d2bc94cb574be155dc75",
+    "previousIncludedThroughCommit": "d8c2262fd94ffc70987480f2c5ce11b4d7b842f9",
     "verifiedLatestPushes": [
-      "4d78268dfa8caa5b8cb99df42a423bc19ae97171",
-      "22057a4fd06234e9ebb0cafd68fa86e6e7f8cc91",
-      "d8c2262fd94ffc70987480f2c5ce11b4d7b842f9"
+      "1aa9d7031bc8bc6e85096fe3e681d4aa32b10004",
+      "93e9085eef89d450c1510491b9a0bd25b4815abd",
+      "1fa1311d2c0980d81ce2ac90929b7cf31fc3c9d1",
+      "7fc3f90e2413c743a292b230252f59e8bbf326ee"
     ],
-    "checkpointReason": "工作流回放曾带入条数上限以外的正文，模型工具在上限为零时仍返回资料，影响检索和后续对话的正确性。已用离线 SQLite 核对工作流、任务回放、后续历史及模型工具在默认、1 条和 0 条限制下的正文与引用，并核对聊天 10 个候选只采纳 8 条的统计。检索与配置 202 项、定时任务资源拒绝与恢复 113 项、用量样本校验 106 项、检索评估、工作流兼容、统一上下文、会话知识、类型及六项产品与架构检查通过。真机及真实模型还没验证。"
+    "checkpointReason": "工作流保存时会误删检索预算，实际检索也可能忽略指定档位，导致零预算仍带入资料与记忆。离线内存 SQLite 验证 7 档预算下的 21 个任务、14 次工作流回放和后续历史，覆盖保存审批、禁用再启用、档位与设置相反的情形。检索与配置 206 项、定时任务 282 项、原生采样脚本宿主回归 341 项、工作流兼容与任务适配、工具策略、会话知识、统一上下文、类型及六项产品与架构检查通过。真机和真实模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
