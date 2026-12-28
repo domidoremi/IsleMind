@@ -45,15 +45,14 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.446.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.447.md)
 
 ### What’s new in the source
 
-- You can confirm withdrawal of a claimed one-time scheduled task before dispatch to prevent that occurrence from starting.
-- Scheduled-task screens now make it clear when the current version will not start new tasks and distinguish saving a plan from starting a task.
-- When model selection cancels or fails unexpectedly, the chat stops waiting and the task list settles the reply.
-- Late model-selection results no longer overwrite stopped, deleted, or completed replies or affect a newer reply.
-- Deleting a routing plan now requires confirmation, and retrying a failed deletion no longer interferes with the current draft.
+- Before saving a workflow skill from chat, you can review its description, every step, and the acceptance criteria.
+- If a suggestion changes during confirmation, the old confirmation no longer saves the replacement content.
+- Workflows with different content, settings, or enabled state are no longer reported as already saved, and existing skills are kept unchanged.
+- Repeated clicks or leaving and returning no longer duplicate an in-progress save.
 
 ## Documentation
 

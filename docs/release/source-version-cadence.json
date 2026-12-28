@@ -17,24 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.446",
-  "sourceAndroidVersionCode": 571,
-  "includedThroughCommit": "6b9e768255150eea99e5758c2f7749a72668f2b5",
+  "sourceVersion": "1.1.447",
+  "sourceAndroidVersionCode": 572,
+  "includedThroughCommit": "3a6bcde0b2ed2c59ee836e2447d666b7fe588e6a",
   "lastUpdate": {
     "date": "2026-12-29",
-    "previousVersion": "1.1.445",
-    "previousVersionCommit": "ee76c2f46dab3dec9d97db18f49b2d4abe702650",
-    "previousIncludedThroughCommit": "c8dc8e48f95a6d2ca269312e9844deda51535275",
+    "previousVersion": "1.1.446",
+    "previousVersionCommit": "38a6f31a48837cc4ed9946064d01a552942f328d",
+    "previousIncludedThroughCommit": "6b9e768255150eea99e5758c2f7749a72668f2b5",
     "verifiedLatestPushes": [
-      "4b674e5b0a06849cb3e84dcc88b1de45f5f74b32",
-      "d2e697faba2887ce50c1f1fdc74ba42f988e76bf",
-      "8964d0aff62da9233e98a21c3343aac35bc29078",
-      "5f959a919b0d4fdea439d8e05ac292d0e7476c9e",
-      "6aa8637ccfd8f06faf0f21c875d660e144454ba1",
-      "63a6b9a3a9a531083c655a2dc8863528d340fa2e",
-      "6b9e768255150eea99e5758c2f7749a72668f2b5"
+      "f1494c01423f2e094f9bf2cb9f5edb71e8a4b699",
+      "3a6bcde0b2ed2c59ee836e2447d666b7fe588e6a"
     ],
-    "checkpointReason": "复现模型准入自行取消或异常后占位与任务未收尾，以及迟到结果改写终态或新回复的问题。11组宿主SQLite与会话Jest共405项、类型、产品与架构、会话与任务、消息命令及准入和回复会话契约通过。补验本版本其余路由、定时任务与原生采样改动：8组Jest共378项、192项真实SQLite和286项宿主原生采样测试通过；Kotlin夹具使用mise已有且精确匹配的JDK。额外回复启动脚本仍受既有派发夹具漏传request影响。真实模型和真机还没验证。"
+    "checkpointReason": "工作流技能保存前展示完整步骤与验收，并绑定本次审阅，拒绝旧确认采纳替换内容；复现并修复同ID同名但定义已变化仍误报已保存，保留已有技能且不覆盖。聊天两组Jest 196项、技能及仓库两组Jest 19项、消息命令、工具策略、产品兼容、类型和模块边界检查通过。实际生产组件的隔离Web验证覆盖中英日、深浅主题、320/390/1280宽度、键盘取消与保存、旧确认零写入、新确认单次写入。发布兼容、22项版本关系回归及三语说明和版本身份核对通过；发布兼容中的临时目录原子重命名在沙箱失败后，经正规审批在宿主重跑通过。触控滑动、Android真机、读屏及真实模型和工具还没验证。按数据正确性与可审阅性价值更新补丁版本；不构建或发布安装包，不运行CI。"
   },
   "lastPublication": {
     "date": "2026-12-29",
