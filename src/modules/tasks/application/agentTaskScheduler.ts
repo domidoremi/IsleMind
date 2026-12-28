@@ -96,8 +96,8 @@ export interface AgentTaskSchedulerClaimsPort {
   reclaimPrepared?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<AgentTaskSchedulerClaim | undefined>
-  /** Renew only this owner's unchanged, expired observation lease. The new
-   * revision is for recording the observed run, never for a new launch. */
+  /** Renew only this owner's unchanged, expired observation lease. Record the
+   * observed run or a confirmed pre-creation refusal, never a new launch. */
   reclaimObservation?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<AgentTaskSchedulerClaim | undefined>
@@ -219,6 +219,15 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
               }
               expected = fresh
               recorded = await dependencies.claims.compareAndSet(expected, update, operationOptions())
+            }
+          } else if (!recorded && claim.state === 'dispatching' && update.reason === 'preparation-failed') {
+            // This launch proved it never attempted creation, but its barrier
+            // expired during preparation. Renew only to record that receipt,
+            // even if the app has since backgrounded. A takeover still wins.
+            const fresh = await dependencies.claims.reclaimObservation?.(claim, { now: dependencies.clock.now() })
+            if (fresh?.state === 'dispatching') {
+              expected = fresh
+              recorded = await dependencies.claims.compareAndSet(expected, update, { now: dependencies.clock.now() })
             }
           }
           if (!recorded) counts.conflicts += 1

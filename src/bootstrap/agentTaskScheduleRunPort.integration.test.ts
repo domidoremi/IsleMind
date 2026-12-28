@@ -1610,7 +1610,8 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
 )
 
 test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
-  (['memory', 'checkpoint', 'pressure during dispatch', 'pressure after lookup'] as const).map(block => ({ repeat, block }))))(
+  (['memory', 'checkpoint', 'pressure during dispatch', 'pressure after lookup', 'pressure after expired lookup'] as const)
+    .map(block => ({ repeat, block }))))(
   'a $repeat resource refusal ($block) settles before creation and does not block the next period', async ({ repeat, block }) => {
     const governance: AssistantRunGovernance = { reserveText: executionResources.reserveText,
       reserveStopText: executionResources.reserveStopText, created: async () => assertExecutionResourcesAvailable(),
@@ -1627,10 +1628,11 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       const writes = jest.spyOn(first.claims, 'compareAndSet')
       if (block === 'memory') executionResources.setPressure(true)
       else if (block === 'checkpoint') maintenance.mockReturnValue({ ...snapshot, admissionBlocked: true, pressure: 'blocked' })
-      else if (block === 'pressure after lookup') {
+      else if (block.endsWith('lookup')) {
         const get = f.persistence().get
         jest.spyOn(f.persistence(), 'get').mockImplementationOnce(async id => {
           const saved = await get(id)
+          if (block === 'pressure after expired lookup') f.setNow(dueAt + 101)
           executionResources.setPressure(true)
           return saved
         })
@@ -1641,7 +1643,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       })
       const result = await first.scheduler.tick()
       const [failed] = await f.claims()
-      expect(harness).toHaveBeenCalledTimes(block === 'pressure after lookup' ? 1 : 0)
+      expect(harness).toHaveBeenCalledTimes(block.endsWith('lookup') ? 1 : 0)
       expect(append).not.toHaveBeenCalled()
       expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
       expect(result).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0, conflicts: 0 })
@@ -1679,6 +1681,52 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
     }
   }, 10_000,
 )
+
+test.each(['background', 'takeover'] as const)('a confirmed pre-creation refusal at dispatch expiry respects %s', async change => {
+  const f = await fixture('succeeded', false, 'daily')
+  const controller = new AbortController(), state = { active: true, foreground: true }
+  try {
+    const first = await f.coordinator('original', state), peer = await f.coordinator('replacement')
+    const compare = first.claims.compareAndSet
+    jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(async (...args) => {
+      const barrier = await compare(...args)
+      executionResources.setPressure(true)
+      return barrier
+    })
+    const launch = first.runs.launch
+    let refusal: Awaited<ReturnType<typeof launch>> | undefined
+    let replacement: Awaited<ReturnType<typeof peer.claims.readOccurrence>> | undefined
+    jest.spyOn(first.runs, 'launch').mockImplementationOnce(async (...args) => {
+      refusal = await launch(...args)
+      f.setNow(dueAt + 100)
+      if (change === 'takeover') {
+        await peer.scheduler.tick()
+        replacement = await peer.claims.readOccurrence(args[0].id)
+      } else {
+        state.foreground = false
+        controller.abort()
+      }
+      return refusal
+    })
+    const result = await first.scheduler.tick({ signal: controller.signal })
+    const [row] = await f.claims()
+    expect(refusal).toEqual({ kind: 'preparation-failed', runId: row.runId })
+    if (change === 'takeover') {
+      expect(result).toMatchObject({ conflicts: 1, accepted: 0 })
+      expect(row).toMatchObject({ state: 'needs-review', reason: 'missing-run' })
+      expect(await first.claims.readOccurrence(row.id)).toEqual(replacement)
+    } else {
+      expect(result).toMatchObject({ kind: 'cancelled', conflicts: 0, accepted: 0 })
+      expect(row).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+    }
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).not.toHaveBeenCalled()
+    expect(await f.persistence().list(asAssistantRunId(row.runId))).toEqual([])
+  } finally {
+    executionResources.setPressure(false)
+    await f.dispose()
+  }
+}, 10_000)
 
 test.each(['lookup', 'append'] as const)('an uncertain Harness %s failure does not authorize a later period even when the run is absent', async stage => {
   const f = await fixture('succeeded', false, 'daily')
