@@ -18,7 +18,7 @@ import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 
 interface AgentTaskSchedulingDependencies {
   readonly provider: SqliteDatabaseProvider
-  readonly tasks: Pick<AgentTaskRuntime, 'get' | 'start' | 'subscribe'>
+  readonly tasks: Pick<AgentTaskRuntime, 'get' | 'start' | 'subscribe' | 'listRunControlStates'>
   readonly executionHost?: Pick<typeof assistantExecutionHost, 'hasUnconfirmedExecution' | 'subscribeAgentStatus'>
   readonly prepareManualStart?: () => void
   readonly getImportRetry?: typeof getAgentTaskScheduleImportRetry
@@ -94,14 +94,22 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
       // A first read may initialize the schema; reset must wait for that physical
       // work too. Inspection never starts the driver or acquires a dispatch lease.
       const rows = await (await claims()).listLatestOccurrences(input)
+      const admittedIds = rows.flatMap(({ claim }) =>
+        claim.state === 'accepted' || claim.state === 'running' || claim.state === 'paused' || claim.state === 'awaiting-confirmation'
+          ? [claim.runId] : [])
+      const controls = admittedIds.length ? await dependencies.tasks.listRunControlStates(admittedIds, input.signal) : []
+      const byRun = new Map<string, typeof controls[number]>(controls.map(run => [run.id, run]))
       return rows.map(row => {
         const { id, state, runId } = row.claim
         if (isTerminalScheduleClaim(state)) return row
         const observed = !row.observationPending && lifecycle.isRecoveryPending(id)
           ? { ...row, observationPending: true as const } : row
-        // Only a reconciled running claim supersedes the host's last snapshot.
-        // An admission reply alone does not establish the current run status.
-        const status = state === 'running' && !observed.observationPending ? state : undefined
+        const run = byRun.get(runId)
+        if (run && run.status !== 'queued' && isTerminalScheduleClaim(run.status)) return observed
+        if (run?.cancellationRequestedAt !== undefined) return { ...observed, cancellationPending: true as const }
+        // An admission reply alone does not prove a queued run. If the first
+        // write lost its reply, the host may have no snapshot to consult.
+        const status = run?.status ?? (state === 'running' && !observed.observationPending ? state : undefined)
         return (state === 'running' || state === 'accepted') && dependencies.executionHost?.hasUnconfirmedExecution(runId, status)
           ? { ...observed, executionUnconfirmed: true as const } : observed
       })

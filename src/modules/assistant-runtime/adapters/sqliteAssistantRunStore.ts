@@ -5,6 +5,7 @@ import {
   isChatRequest,
   throwIfAborted,
   sanitizeTraceDisplayText,
+  type AssistantRunId,
   type ChatRequest,
   type JsonRecord,
 } from '@/core'
@@ -149,9 +150,14 @@ export class AssistantRunPersistenceDataError extends Error {
   }
 }
 
+interface RunControlStateReader {
+  /** Bounded display projection; no prompts, checkpoints or execution authority. */
+  listRunControlStates(runIds: readonly AssistantRunId[], signal?: AbortSignal): Promise<readonly Pick<AssistantRun, 'id' | 'status' | 'cancellationRequestedAt'>[]>
+}
+
 export function createSqliteAssistantRunPersistence(
   databaseProvider: SqliteDatabaseProvider,
-): AssistantRunPersistence & WorkspaceWritebackReceiptRecoveryStore {
+): AssistantRunPersistence & WorkspaceWritebackReceiptRecoveryStore & RunControlStateReader {
   let initialized: Promise<void> | undefined
 
   async function database() {
@@ -485,6 +491,28 @@ export function createSqliteAssistantRunPersistence(
           [operationId, JSON.stringify(ids)],
         )
       }
+    },
+
+    async listRunControlStates(runIds, signal) {
+      throwIfAborted(signal)
+      if (!runIds.length) return []
+      if (runIds.length > 100 || !runIds.every(isNonEmptyString)) throw new Error('Invalid run control state query')
+      const value = await database()
+      throwIfAborted(signal)
+      // Filtering status in SQL can make SQLite walk the recoverable index
+      // across all conversations instead of seeking just these primary keys.
+      const rows = await value.getAll<Pick<AssistantRunRow, 'id' | 'status' | 'cancellationRequestedAt'>>(
+        `SELECT id, status, cancellationRequestedAt FROM assistant_runs
+         WHERE id IN (SELECT value FROM json_each(?))`,
+        [JSON.stringify(runIds)], signal,
+      )
+      throwIfAborted(signal)
+      return rows.map(row => {
+        if (!isRunStatus(row.status)) throw new AssistantRunPersistenceDataError('Invalid run history record')
+        const cancellationRequestedAt = parseOptionalTimestamp(row.cancellationRequestedAt)
+        return { id: asAssistantRunId(row.id), status: row.status,
+          ...(cancellationRequestedAt === undefined ? {} : { cancellationRequestedAt }) }
+      })
     },
 
     async listRuns({ conversationId, limit = 20, before } = {}) {

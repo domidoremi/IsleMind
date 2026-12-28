@@ -229,7 +229,8 @@ describe('isolated once schedule across lifecycle reads', () => {
       attempts.push({ agentId, at: time, runId, agentRevision, analysisOnly, matchesTask, appState: AppState.currentState, background: !!background })
       throw new Error('Synthetic missing Agent')
     })
-    owner = scheduling.createAgentTaskScheduling({ provider: scheduleProvider, tasks: { start, get: async () => undefined, subscribe: () => () => {} },
+    owner = scheduling.createAgentTaskScheduling({ provider: scheduleProvider, tasks: { start, get: async () => undefined,
+      subscribe: () => () => {}, listRunControlStates: async () => [] },
       clock: { now: () => time }, ids: { next: kind => kind + '-' + randomUUID() }, onError,
       setTimer(callback, delay) {
         if (!autoAdvance) return { cancel() {} }
@@ -609,12 +610,14 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
         openStores()
         Object.assign(stage, { runId: randomUUID(), mode: 'app' })
         const ids = { next: kind => kind + '-' + randomUUID() }
-        const instance = createAssistantRuntime({ persistence: createSqliteAssistantRunPersistence(provider), clock: { now: Date.now },
+        const persistence = createSqliteAssistantRunPersistence(provider)
+        const instance = createAssistantRuntime({ persistence, clock: { now: Date.now },
           ids, providerGateway: { describe: () => undefined, async *stream() { throw new Error('Unexpected provider') } } })
         tasks.cancel = jest.fn(instance.cancel)
         runtime.readStage9AdmittedStarts = () => start.mock.calls.length
         owner = scheduling.agentTaskScheduling = scheduling.createAgentTaskScheduling({ provider,
-          tasks: { start, get: instance.getRun, subscribe: instance.subscribe }, clock: { now: Date.now },
+          tasks: { start, get: instance.getRun, subscribe: instance.subscribe,
+            listRunControlStates: persistence.listRunControlStates }, clock: { now: Date.now },
           ids, onError: error => { throw error } })
         await expect(instance.recoverInterruptedRuns()).resolves.toMatchObject({ ok: true,
           value: previous ? [] : [{ id: events['admitted-schedule'].run.id, status: 'paused' }] })

@@ -110,6 +110,8 @@ export const agentTaskRuntime = {
   definitions: agentDefinitionManagement,
   listRuns: (conversationId?: string, before?: { createdAt: number; id: string }) => assistantRunPersistence.listRuns!({ conversationId, before, limit: 51 }),
   get: (id: string) => applicationAssistantRuntime.getRun(asAssistantRunId(id)),
+  listRunControlStates: (ids: readonly string[], signal?: AbortSignal) =>
+    assistantRunPersistence.listRunControlStates(ids.map(asAssistantRunId), signal),
   budget: (id: string) => assistantRunBudgetStore.get(id),
   sources: taskSources,
   activities: (id: string, before?: number) => assistantRunPersistence.listOperationActivities!(asAssistantRunId(id), before),

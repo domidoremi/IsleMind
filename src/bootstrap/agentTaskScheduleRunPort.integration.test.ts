@@ -21,7 +21,7 @@ import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 import { createConversationModelOperationSession, type ConversationModelOperationSessionDependencies } from './conversationModelOperationRuntime'
 
 let mockRuntime: AssistantRuntime
-let mockPersistence: AssistantRunPersistence
+let mockPersistence: ReturnType<typeof createSqliteAssistantRunPersistence>
 let mockDatabase: SqliteDatabase
 let mockDefinition: AgentDefinition
 let mockDefinitionRead: () => Promise<AgentDefinition> = async () => mockDefinition
@@ -59,6 +59,8 @@ jest.mock('./applicationAssistantRuntime', () => ({
   },
   assistantRunPersistence: {
     listRuns: (...args: Parameters<NonNullable<AssistantRunPersistence['listRuns']>>) => mockPersistence.listRuns!(...args),
+    listRunControlStates: (...args: Parameters<typeof mockPersistence.listRunControlStates>) =>
+      mockPersistence.listRunControlStates(...args),
   },
   // Same application binding shape: one real Harness, only a per-call gateway.
   bindAssistantRuntimeGateway: (gateway: ProviderGateway) => ({ ...mockRuntime,
@@ -541,7 +543,7 @@ test.each([
   const f = await fixture('succeeded', false, repeat)
   const nextDueAt = dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
-    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: f.now }, ids: { next: prefix => prefix + '-before-pause' }, leaseMs: 100,
     onError: jest.fn(), setTimer: () => ({ cancel() {} }) })
   try {
@@ -704,7 +706,7 @@ test.each(['once', 'daily', 'weekly'] as const)(
     const provider = { get: jest.fn(async () => mockDatabase) }
     const deadlines = new Set<number>()
     const application = createAgentTaskScheduling({ provider,
-      tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: listener => agentTaskRuntime.subscribe(event => {
+      tasks: { ...agentTaskRuntime, start: f.start, subscribe: listener => agentTaskRuntime.subscribe(event => {
         if (event.journalEntry.type === 'run.failed') provider.get.mockRejectedValueOnce(failure)
         return listener(event)
       }) },
@@ -753,7 +755,7 @@ test.each([
   const preparing = deferred<void>(), prepare = deferred<void>(), onError = jest.fn()
   let sequence = 0, returning: Promise<void> | undefined
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
-    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: f.now }, ids: { next: prefix => `${prefix}-feedback-${++sequence}` }, onError,
     setTimer: () => ({ cancel() {} }) })
   const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' }))[0]
@@ -819,7 +821,7 @@ test.each(terminalFailures)('the execution host rechecks the admitted run withou
   } })
   const setTimer = jest.fn(() => ({ cancel() {} }))
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
-    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: f.now }, ids: { next: prefix => prefix + '-write-gap' }, onError: jest.fn(), setTimer })
   const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
   const check = jest.fn<(runId: string) => void>()
@@ -889,7 +891,7 @@ test('manual preparation drains before real SQLite reset without waiting for the
   const preparing = deferred<void>(), prepare = deferred<void>()
   mockDefinitionRead = async () => { preparing.resolve(undefined); await prepare.promise; return mockDefinition }
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
-    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: () => dueAt }, ids: { next: prefix => `${prefix}-manual-integration` }, onError: jest.fn() })
   // Hold only the external launch reply until the real Harness reaches its
   // synthetic provider. Clearing immediately after run.started may instead
@@ -1099,7 +1101,7 @@ async function waitingTaskFixture(repeat: 'daily' | 'weekly') {
   const timers = new Map<() => void, number>(), onError = jest.fn()
   let sequence = 0
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
-    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: f.now }, ids: { next: prefix => prefix + '-waiting-' + ++sequence }, onError,
     setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
   async function waitForTask(state: 'paused' | 'awaiting-confirmation') {
@@ -1125,6 +1127,7 @@ async function waitingTaskFixture(repeat: 'daily' | 'weekly') {
 
 test.each([
   { repeat: 'daily', state: 'paused', committed: true },
+  { repeat: 'weekly', state: 'paused', committed: false },
   { repeat: 'weekly', state: 'awaiting-confirmation', committed: true },
   { repeat: 'daily', state: 'awaiting-confirmation', committed: false },
 ] as const)('a failed $state cancellation receipt rechecks the $repeat run without replay (committed: $committed)', async ({ repeat, state, committed }) => {
@@ -1151,6 +1154,34 @@ test.each([
     expect((await f.plans().get(plan.id))?.nextDueAt).toBe(nextDueAt)
     expect([...timers.values()]).toEqual(committed ? [60_000] : [])
     expect(f.start).toHaveBeenCalledTimes(1)
+    if (!committed) {
+      const stopping = await agentTaskRuntime.get(runId)
+      expect(stopping?.cancellationRequestedAt).toEqual(expect.any(Number))
+      const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+      const expected = { claim: { id: original.id, runId, state }, cancellationPending: true }
+      expect(await latest()).toMatchObject(expected)
+      await application.setForeground(false)
+      await application.setForeground(true)
+      expect(await latest()).toMatchObject(expected)
+      expect(timers.size).toBe(0)
+      expect(f.start).toHaveBeenCalledTimes(1)
+
+      // Opening the same run lets the user retry Stop. A read or a return to
+      // foreground must not perform that command or release the next date.
+      const observed = deferred<void>()
+      const unsubscribe = application.subscribe(async () => {
+        if ((await latest()).claim.state === 'cancelled') observed.resolve(undefined)
+      })
+      try {
+        expect(await agentTaskRuntime.cancel(runId)).toMatchObject({ ok: true, value: { id: runId,
+          status: 'cancelled', cancellationRequestedAt: stopping?.cancellationRequestedAt } })
+        await observed.promise
+      } finally { unsubscribe() }
+      const settled = await latest()
+      expect(settled.claim).toMatchObject({ id: original.id, runId, state: 'cancelled' })
+      expect(settled).not.toHaveProperty('cancellationPending')
+      expect(f.start).toHaveBeenCalledTimes(1)
+    }
     if (committed) {
       f.setNow(nextDueAt)
       const [wake] = timers.keys()
@@ -1297,7 +1328,7 @@ test.each([
   const settled = deferred<unknown>()
   const onError = jest.fn(settled.resolve), setTimer = jest.fn(() => ({ cancel: jest.fn() }))
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
-    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: f.now }, ids: { next: prefix => prefix + '-confirmation-' + ++sequence }, onError, setTimer })
   try {
     const execute = bindConfirmationOperation(f)
@@ -1368,6 +1399,54 @@ test.each([
   } finally { application.stop(); await f.dispose() }
 }, 10_000)
 
+test.each(['once', 'daily', 'weekly'] as const)(
+  'a lost %s creation receipt leaves a queued run without execution authority, not a confirmed launch', async repeat => {
+    const executionHost = createAssistantExecutionHost({ resources: createExecutionResources(), pause: jest.fn(async () => {}),
+      port: createExpoAndroidAgentExecutionPort({ platform: { os: 'test', version: 0 } }) })
+    const f = await fixture('succeeded', false, repeat, { governance: {
+      created: async () => {}, beforeAttempt: async () => {}, executionStarted: executionHost.executionStarted,
+      lifecycle: run => executionHost.persisted(projectRunSnapshot(run)),
+    } })
+    const onError = jest.fn(), setTimer = jest.fn(() => ({ cancel() {} }))
+    const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
+      tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
+      ids: { next: prefix => prefix + '-lost-creation' }, onError, setTimer })
+    const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+    try {
+      const append = f.persistence().appendAndSave
+      jest.spyOn(f.persistence(), 'appendAndSave').mockImplementationOnce(async (...args) => {
+        await append(...args)
+        throw new Error('Lost run.created reply')
+      })
+      await application.start(true)
+      const { claim } = await latest()
+      expect(claim.state).toBe('needs-review')
+      const runId = asAssistantRunId(claim.runId)
+      expect(await agentTaskRuntime.get(runId)).toMatchObject({ id: runId, status: 'queued' })
+      expect(executionHost.isBusy()).toBe(false)
+      expect(executionHost.hasUnconfirmedExecution(runId, 'queued')).toBe(true)
+      await application.setForeground(false)
+      f.setNow(dueAt + 8 * 86_400_000)
+      await application.setForeground(true)
+      const queued = await latest()
+      expect(queued.claim).toMatchObject({ id: claim.id, runId, state: 'accepted' })
+      expect(queued.executionUnconfirmed).toBe(true)
+      await application.observationRecovery.retry([queued.claim])
+      expect((await latest()).executionUnconfirmed).toBe(true)
+      expect((await f.persistence().list(runId)).map(entry => entry.type)).toEqual(['run.created'])
+      expect(setTimer).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+      application.stop()
+      await f.reopen()
+      expect(await mockRuntime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ id: runId, status: 'paused' }] })
+      const reopened = await f.coordinator('lost-creation-reopened')
+      expect(await reopened.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+      expect(await f.claims()).toEqual([expect.objectContaining({ id: claim.id, runId, state: 'paused' })])
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).not.toHaveBeenCalled()
+    } finally { application.stop(); await f.dispose() }
+  }, 10_000)
+
 test('a lost reply after real durable admission becomes needs-review, then observation reconciles without another start', async () => {
   const f = await fixture('succeeded', true)
   try {
@@ -1405,7 +1484,7 @@ test.each([
     const timers = new Map<() => void, number>(), onError = jest.fn()
     let sequence = 0
     const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
-      tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+      tasks: { ...agentTaskRuntime, start: f.start },
       clock: { now: f.now }, ids: { next: prefix => prefix + '-restarted-' + ++sequence }, onError,
       setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
     const flush = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -1616,7 +1695,7 @@ test.each(['once', 'daily', 'weekly'] as const)(
     const application = createAgentTaskScheduling({ provider: { async get() {
       if (failScheduleRead) { failScheduleRead = false; throw error }
       return mockDatabase
-    } }, tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    } }, tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: () => now }, ids: { next: prefix => `${prefix}-rearm-${repeat}` }, leaseMs: 100, onError: jest.fn() })
     f.start.mockImplementationOnce(async (...args) => {
       const accepted = await agentTaskRuntime.start(...args)

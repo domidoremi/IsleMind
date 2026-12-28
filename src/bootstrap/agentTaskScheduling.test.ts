@@ -83,6 +83,8 @@ function fixture(prepareManualStart?: () => void) {
   }
   const provider = { get: jest.fn(async () => database) }
   const runs = new Map<string, AssistantRun>()
+  const listRunControlStates = jest.fn<ReturnType<AgentTaskRuntime['listRunControlStates']>, Parameters<AgentTaskRuntime['listRunControlStates']>>(
+    async ids => ids.flatMap(id => runs.get(id) ?? []))
   const listeners = new Set<AssistantRunProjection>()
   const get = jest.fn<ReturnType<AgentTaskRuntime['get']>, Parameters<AgentTaskRuntime['get']>>(async id => runs.get(id))
   const start = jest.fn<ReturnType<AgentTaskRuntime['start']>, Parameters<AgentTaskRuntime['start']>>(async (_input, scheduled) => {
@@ -100,7 +102,7 @@ function fixture(prepareManualStart?: () => void) {
   const timers: { callback: () => void; delayMs: number; cancelled: boolean }[] = []
   const time = { now: firstDueAt - 60_000 }
   let sequence = 0
-  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe }, prepareManualStart,
+  const create = () => scheduling.createAgentTaskScheduling({ provider, tasks: { get, start, subscribe, listRunControlStates }, prepareManualStart,
     getImportRetry: getAgentTaskScheduleImportRetry,
     clock: { now: () => time.now }, ids: { next: prefix => `${prefix}-${++sequence}` }, leaseMs: 100, onError,
     setTimer(callback, delayMs) {
@@ -121,7 +123,7 @@ function fixture(prepareManualStart?: () => void) {
     await flush()
   }
   return {
-    native, database, provider, runtime, owner, get, start, subscribe, listeners, onError, timers, time, runs, emit,
+    native, database, provider, runtime, owner, get, start, subscribe, listRunControlStates, listeners, onError, timers, time, runs, emit,
     holdLatestRead: (gate: typeof latestReadGate) => { latestReadGate = gate },
     rows: () => database.getAll<{ id: string; runId: string; state: string; reason: string | null }>(
       'SELECT id, runId, state, reason FROM agent_task_schedule_claims ORDER BY dueAt, id'),
@@ -1186,6 +1188,26 @@ test('stable creation and latest-result inspection share the same single driver 
     await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
     const [latest] = await f.runtime.listLatestOccurrences({ planIds: [saved.id] })
     expect(latest.claim).toMatchObject({ runId: first.claim.runId, state: 'succeeded' })
+  } finally { await f.close() }
+})
+
+test('one visible batch only marks the matching open run as stopping while claims await reconciliation', async () => {
+  const f = fixture(), planIds = ['pending', 'settled', 'missing'], { signal } = new AbortController()
+  try {
+    for (const id of planIds) await f.runtime.plans.save({ ...plan, id }, undefined, { now: f.time.now })
+    f.time.now = firstDueAt
+    await f.runtime.start(true)
+    await f.runtime.setForeground(false)
+    const [pending, settled, missing] = await f.runtime.listLatestOccurrences({ planIds })
+    f.runs.set(pending.claim.runId, { ...run(pending.claim.runId, 'running'), cancellationRequestedAt: 0 })
+    f.runs.set(settled.claim.runId, { ...run(settled.claim.runId, 'cancelled'), cancellationRequestedAt: 0 })
+    f.runs.delete(missing.claim.runId)
+    f.listRunControlStates.mockClear()
+    expect(await f.runtime.listLatestOccurrences({ planIds, signal })).toEqual([
+      { ...pending, cancellationPending: true }, settled, missing,
+    ])
+    expect(f.listRunControlStates.mock.calls).toEqual([[[pending.claim.runId, settled.claim.runId, missing.claim.runId], signal]])
+    expect(f.start).toHaveBeenCalledTimes(3)
   } finally { await f.close() }
 })
 

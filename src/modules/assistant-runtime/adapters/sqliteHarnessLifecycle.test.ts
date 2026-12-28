@@ -148,6 +148,52 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { fx.native.close() }
   })
 
+  it('reads only the requested run control states in one indexed query, including stop timestamp zero', async () => {
+    const plans: string[] = []
+    const fx = fixture((sql, values) => {
+      if (!sql.includes('FROM assistant_runs')) return
+      const rows = fx.native.query(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as { detail: string }[]
+      plans.push(rows.map(row => row.detail).join('\n'))
+    })
+    const pending = asAssistantRunId("run-'stopping")
+    const running = asAssistantRunId('run-active'), settled = asAssistantRunId('run-settled')
+    const run: AssistantRun = { id: pending, kind: 'chat', engineVersion: 'islemind.harness.v1',
+      conversationId: request.conversationId, providerId: request.providerId, model: request.model,
+      contextSnapshotId: context.id, status: 'running', createdAt: 0, journalSequence: 1, cancellationRequestedAt: 0 }
+    try {
+      await fx.persistence.save(run)
+      await fx.persistence.save({ ...run, id: asAssistantRunId('outside-page') })
+      await fx.persistence.save({ ...run, id: running, cancellationRequestedAt: undefined })
+      await fx.persistence.save({ ...run, id: settled, status: 'cancelled', completedAt: 1 })
+      plans.length = 0
+      const states = await fx.persistence.listRunControlStates([running, pending, asAssistantRunId('missing'), settled])
+      expect(states).toHaveLength(3)
+      expect(states).toEqual(expect.arrayContaining([
+        { id: pending, status: 'running', cancellationRequestedAt: 0 },
+        { id: running, status: 'running' },
+        { id: settled, status: 'cancelled', cancellationRequestedAt: 0 },
+      ]))
+      expect(plans).toHaveLength(1)
+      expect(plans[0]).toMatch(/SEARCH assistant_runs .*id=/)
+      expect(plans[0]).not.toContain('SCAN assistant_runs')
+      fx.native.query('UPDATE assistant_runs SET cancellationRequestedAt = -1 WHERE id = ?').run(pending)
+      await expect(fx.persistence.listRunControlStates([pending])).rejects.toThrow('An assistant run timestamp is invalid.')
+      fx.native.query("UPDATE assistant_runs SET status = 'unexpected' WHERE id = ?").run(running)
+      await expect(fx.persistence.listRunControlStates([running])).rejects.toThrow('Invalid run history record')
+    } finally { fx.native.close() }
+  })
+
+  it('never opens the run store for an empty, invalid or cancelled control state lookup', async () => {
+    const sqlite = createSqliteAssistantRunPersistence({ get() { throw new Error('Unexpected database open') } })
+    const id = asAssistantRunId('pending-stop'), controller = new AbortController()
+    const reason = new Error('Page closed')
+    controller.abort(reason)
+    expect(await sqlite.listRunControlStates([])).toEqual([])
+    await expect(sqlite.listRunControlStates([asAssistantRunId('')])).rejects.toThrow('Invalid run control state query')
+    await expect(sqlite.listRunControlStates(Array(101).fill(id))).rejects.toThrow('Invalid run control state query')
+    await expect(sqlite.listRunControlStates([id], controller.signal)).rejects.toBe(reason)
+  })
+
   it('seeks global and scoped run pages across equal and older timestamps without sorting the table', async () => {
     const plans: string[][] = []
     const fx = fixture((sql, values) => {

@@ -43,6 +43,8 @@ export interface AgentTaskScheduleLatestOccurrence extends AgentTaskScheduleOccu
   /** The last observation is reserved or still awaiting foreground reconciliation.
    * A successful list read does not confirm the current Harness state. */
   readonly observationPending?: true
+  /** The matching admitted run has requested cancellation but has no terminal receipt. Display only. */
+  readonly cancellationPending?: true
   /** The local Agent no longer holds execution authority but its last record
    * still indicates activity. Display only; never changes the durable claim. */
   readonly executionUnconfirmed?: true

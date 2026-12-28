@@ -278,6 +278,27 @@ it.each([
   expect(view.getByText(deadline)).toBeTruthy()
 })
 
+it('shows a pending stop instead of an approval prompt, holding the next date and linking the original run', async () => {
+  const nextDueAt = DUE + 86_400_000, value = plan({ nextDueAt }), open = jest.fn()
+  const waiting = snapshot(value, { state: 'awaiting-confirmation' })
+  const fx = fixture([value], [waiting])
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  const deadline = 'agentSchedules.nextDue: ' + localTime(nextDueAt)
+  await view.findByText('agentTasks.status.awaiting-confirmation')
+  fx.replace([value], [{ ...waiting, cancellationPending: true }])
+  await act(async () => fx.emit())
+  expect(view.getByText('agentTasks.cancelling')).toBeTruthy()
+  expect(view.queryByText('agentTasks.status.awaiting-confirmation')).toBeNull()
+  expect(view.getByText(deadline + ' · agentTasks.status.paused')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
+  expect(open).toHaveBeenCalledWith(waiting.claim.runId)
+  fx.replace([value], [snapshot(value, { state: 'cancelled' })])
+  await act(async () => fx.emit())
+  await view.findByText('agentTasks.status.cancelled')
+  expect(view.queryByText('agentTasks.cancelling')).toBeNull()
+  expect(view.getByText(deadline)).toBeTruthy()
+})
+
 it('asks the owner to review only visible uncertain runs on an explicit refresh, never on reads or events', async () => {
   const plans = [plan(), plan({ id: 'confirmed' }), plan({ id: 'pending' }), plan({ id: 'edited', revision: 2 })]
   const uncertain = snapshot(plans[0], { state: 'needs-review', reason: 'missing-run' })
@@ -302,16 +323,19 @@ it('asks the owner to review only visible uncertain runs on an explicit refresh,
   expect(recovery.retry).toHaveBeenCalledTimes(1)
 })
 
-it('shows an unconfirmed execution instead of claiming it is still running, without losing its history link', async () => {
-  const row = snapshot(plan(), { state: 'running' }), open = jest.fn()
+it.each([
+  ['running', 'agentTasks.status.running'],
+  ['accepted', 'agentSchedules.state.accepted'],
+] as const)('shows an unconfirmed execution instead of %s, without losing its history link', async (state, status) => {
+  const row = snapshot(plan(), { state }), open = jest.fn()
   const fx = fixture([plan()], [row])
   const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
-  await view.findByText('agentTasks.status.running')
+  await view.findByText(status)
   fx.replace([plan()], [{ ...row, executionUnconfirmed: true }])
   await act(async () => fx.emit())
   expect(view.getByText('agentSchedules.state.needs-review')).toBeTruthy()
   expect(view.getByText('agentSchedules.nextDue: ' + localTime() + ' · agentTasks.status.paused')).toBeTruthy()
-  expect(view.queryByText('agentTasks.status.running')).toBeNull()
+  expect(view.queryByText(status)).toBeNull()
   expect(view.queryByText('agentTasks.status.failed')).toBeNull()
   await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
   expect(fx.mocks.observationRecovery.retry).toHaveBeenCalledWith([row.claim], fx.mocks.list.mock.calls[0][0].signal)

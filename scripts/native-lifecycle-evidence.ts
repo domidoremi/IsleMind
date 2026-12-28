@@ -221,6 +221,7 @@ async function admitSchedule() {
   let preparationStartedAt: number | undefined
   const owner = createAgentTaskScheduling({ provider: database, clock: systemClock, ids, onError: error => { failure = error },
     tasks: { subscribe: instance.subscribe, get: id => instance.getRun(asAssistantRunId(id)),
+      listRunControlStates: (ids, signal) => runs.listRunControlStates(ids.map(asAssistantRunId), signal),
       async start(input, scheduled) {
         preparationStartedAt ??= Date.now()
         startAttempts++
