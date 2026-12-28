@@ -129,7 +129,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
       tone: 'danger',
       dedupeKey: 'chat-read-aloud-failed',
     })
-  })
+  }, selectedMessage.id)
   const capturedProvider = useSettingsStore((state) => message.providerId
     ? state.providers.find((item) => item.id === message.providerId)
     : undefined)

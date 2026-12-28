@@ -3,7 +3,7 @@ import { router } from 'expo-router'
 import { regenerateLastConversationAssistant, retryConversationMessage, resumePausedConversationMessage, stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { speakText } from '@/services/speech'
+import { speakText, stopSpeaking } from '@/services/speech'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 import { continueChatAgentWorkflow, continueChatMessageWorkArtifact, prepareAndroidUndoDraft } from './chatMessageBubbleActions'
@@ -39,14 +39,17 @@ jest.mock('@/presentation/features/conversations/conversationMessageActionComman
 jest.mock('./chatMessageBubbleActions', () => ({
   continueChatAgentWorkflow: jest.fn(), continueChatMessageWorkArtifact: jest.fn(), prepareAndroidUndoDraft: jest.fn(),
 }))
-jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect, onStop }: {
+jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect, onStop, onPreviewAttempt }: {
   group: { messages: Conversation['messages'] }; onSelect: (message: Conversation['messages'][number]) => void; onStop: () => void
+  onPreviewAttempt: (message?: Conversation['messages'][number]) => void
 }) => {
   const { Pressable } = require('react-native')
   mockSelectAnswer = () => onSelect(group.messages[0])
   mockControlActions.stop = onStop
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="Select saved answer" onPress={mockSelectAnswer} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Preview attempt" onPress={() => onPreviewAttempt(group.messages.at(-1))} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Return to answer" onPress={() => onPreviewAttempt()} />
     <Pressable accessibilityRole="button" accessibilityLabel="Stop answer" onPress={onStop} />
   </>
 } }))
@@ -162,6 +165,42 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
     expect(speakText).toHaveBeenCalledTimes(2)
     expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function), expect.any(Function))
   } finally { await view.unmount() }
+})
+
+it('stops reading when the row switches to a stopped attempt or back to the selected answer', async () => {
+  const { props, controller } = answerSelectionFixture()
+  const attempt = { ...props.message, id: 'partial', status: 'cancelled' as const, content: 'Partial reply' }
+  props.answerGroup!.messages.push(attempt)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  const press = (name: string) => fireEvent.press(view.getByRole('button', { name }))
+  try {
+    await press('Speak answer')
+    jest.mocked(stopSpeaking).mockClear()
+    await press('Preview attempt')
+    expect(stopSpeaking).toHaveBeenCalledTimes(1)
+    await act(() => jest.mocked(speakText).mock.calls[0][3]?.(new Error('Late synthesis failure')))
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    await press('Speak answer')
+    expect(jest.mocked(speakText).mock.calls.map(call => call[0])).toEqual([props.message.content, attempt.content])
+    await press('Return to answer')
+    expect(stopSpeaking).toHaveBeenCalledTimes(2)
+    expect(controller.signal.aborted).toBe(false)
+  } finally { await view.unmount() }
+})
+
+it('does not let a retired preview button replace a newer reading in the same workspace', async () => {
+  const { props } = answerSelectionFixture()
+  const view = await render(<ChatActiveMessageItem {...props} linkedMessage={props.answerGroup!.messages[0]} />)
+  const speakPreview = mockSpeakAnswer
+  await view.rerender(<ChatActiveMessageItem {...props} />)
+  await act(() => mockSpeakAnswer())
+  const speakSelected = mockSpeakAnswer
+  await act(() => speakPreview())
+  expect(speakText).toHaveBeenCalledTimes(1)
+  await view.unmount()
+  await act(() => jest.mocked(speakText).mock.calls[0][4]?.())
+  await act(() => speakSelected())
+  expect(speakText).toHaveBeenCalledTimes(1)
 })
 
 it('shows a current speech failure and allows another reading attempt', async () => {
