@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.449",
-  "sourceAndroidVersionCode": 574,
-  "includedThroughCommit": "12c8f289c8b7a63d2a70dab296ee14733ca51fc7",
+  "sourceVersion": "1.1.450",
+  "sourceAndroidVersionCode": 575,
+  "includedThroughCommit": "72fa2ee52197bd55fb6f936b6a3d6d398cbe2ac2",
   "lastUpdate": {
     "date": "2026-12-29",
-    "previousVersion": "1.1.448",
-    "previousVersionCommit": "d5763cff23f4046148877bab8c5176a57e0b5f4f",
-    "previousIncludedThroughCommit": "a86f60f72a3678a17415801c3bab6404af6c82f8",
+    "previousVersion": "1.1.449",
+    "previousVersionCommit": "fdfaea39edc388a6a9edd32792ab44bb30d25b8d",
+    "previousIncludedThroughCommit": "12c8f289c8b7a63d2a70dab296ee14733ca51fc7",
     "verifiedLatestPushes": [
-      "12c8f289c8b7a63d2a70dab296ee14733ca51fc7"
+      "72fa2ee52197bd55fb6f936b6a3d6d398cbe2ac2"
     ],
-    "checkpointReason": "先复现剪贴板返回失败或拒绝时完全阻断网页Markdown下载的问题，再解耦复制与下载结果；复制成功与下载发起分开反馈，二者均失败才报告导出失败。回归覆盖来源同意、取消、完整公开文本、失败清理、剪贴板归属和显式重试且不自动重放，原生分享行为不变。聊天导出、格式化和选择导航回归、类型、产品体验兼容及模块边界通过；隔离Web集成使用生产动作和已安装Expo剪贴板实现，在真实浏览器拒绝AsyncClipboard并模拟旧接口失败时下载中英日Markdown并读回内容。完整应用、Android真机及读屏还没验证。按恢复用户主动导出成果的可靠性价值更新补丁版本；不构建或上传安装包，不运行CI。"
+    "checkpointReason": "为长文档阅读与编辑补上纯本地正文查找，按字面量忽略大小写统计并前后循环定位，支持从预览返回正文；查询按文档隔离，保存期间禁用定位，旧会话操作不能污染新文档，查找不编辑正文、不保存、不调用模型。Web选区按textarea规范归一化换行，定位测量不改正文与撤销历史；支持Enter、Shift+Enter及Escape并避开输入法组合键。文档编辑、工具栏、匹配与定位辅助4组273项、类型、产品体验兼容及模块边界通过。真实Web探针已确认原始选区不能自动滚至远处；修正后真实Web滚动与焦点、完整应用、Android真机及读屏还没验证，浏览器bootstrap故障且未获MCP配置授权。按长文档可定位性的用户收益更新补丁版本；不构建或上传安装包，不运行CI。"
   },
   "lastPublication": {
     "date": "2026-12-29",

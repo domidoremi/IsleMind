@@ -45,12 +45,12 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 ## リリース
 
-[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.449.md)
+[最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [ソースの更新内容](docs/release/v1.1.450.md)
 
 ### 現在のソースの主な変更
 
-- Web でチャットのメッセージをエクスポートする際、クリップボードを利用できなくても Markdown のダウンロードを試みるようにしました。
-- コピーに失敗した場合は「コピー済み」と表示せず、コピーとダウンロードの両方が失敗した場合はエクスポート失敗を通知します。
+- 文書エディターで本文をローカル検索し、一致件数を確認しながら前後の一致箇所を循環して移動できます。
+- プレビューから検索し、文書を変更・保存せずに本文の一致箇所へ戻れます。
 
 ## ドキュメント
 

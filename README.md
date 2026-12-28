@@ -45,12 +45,12 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.449.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.450.md)
 
 ### What’s new in the source
 
-- Exporting chat messages on the web still attempts a Markdown download when clipboard access is unavailable.
-- Export feedback no longer claims a copy if copying failed, and reports failure if both copying and downloading fail.
+- Find text locally in the document editor, see the match count, and cycle through matches in either direction.
+- Find from the preview and jump back to the matching text in the editor without changing or saving the document.
 
 ## Documentation
 
