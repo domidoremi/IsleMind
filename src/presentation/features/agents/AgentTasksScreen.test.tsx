@@ -87,6 +87,8 @@ function scheduleFixture() {
       for (const listener of listeners) void listener()
       return saved
     }),
+    findCreated: jest.fn(async (input: Parameters<AgentTaskSchedulePort['findCreated']>[0]) =>
+      records.find(record => record.id === input.id) ?? null),
     list: jest.fn(async () => records),
     listLatestOccurrences: jest.fn(async () => []),
     setEnabled: jest.fn(async () => { throw new Error('Unexpected plan edit') }),
@@ -173,10 +175,44 @@ it('does not transfer manual background or independent-review choices to a sched
   await view.unmount()
 })
 
+it('checking a rolled-back future plan after the Agent disappeared never creates it or loses the draft', async () => {
+  const fx = fixture(); const schedules = scheduleFixture()
+  schedules.port.create.mockRejectedValueOnce(new Error('Write rolled back'))
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep this schedule draft')
+  const time = formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3))
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), time)
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByText('agentSchedules.unconfirmed')
+  fx.mocks.definitions.list.mockResolvedValueOnce([])
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.refresh' }))
+  await view.findByText('agentTasks.noAgents')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+  expect(schedules.records).toHaveLength(0)
+  expect(schedules.port.create).toHaveBeenCalledTimes(1)
+  expect(schedules.port.findCreated).toHaveBeenCalledWith(schedules.port.create.mock.calls[0][0])
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled()
+  expect(view.queryByTestId('agent-task-schedule-created')).toBeNull()
+  expect(view.queryByText('agentSchedules.unconfirmed')).toBeNull()
+  expect(view.getByText('agentSchedules.notSaved')).toBeTruthy()
+  expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep this schedule draft')
+  expect(view.getByTestId('agent-task-schedule-time')).toHaveProp('value', time)
+  expect(view.getByTestId('agent-task-schedule-create')).toBeDisabled()
+  expect(fx.mocks.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
 it('allows acknowledgement of the same unconfirmed plan after its deadline instead of duplicating or re-enabling it', async () => {
   const fx = fixture(); const schedules = scheduleFixture()
-  schedules.port.create.mockRejectedValueOnce(new Error('Reply lost'))
-    .mockImplementationOnce(async input => ({ ...input, enabled: true, revision: 2, nextDueAt: null }))
+  schedules.port.create.mockImplementationOnce(async input => {
+    schedules.records.push({ ...input, enabled: true, revision: 2, nextDueAt: null })
+    throw new Error('Reply lost')
+  })
   const element = () => <AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
   const view = await render(element()); await view.findByTestId('agent-task-agent')
   await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
@@ -193,9 +229,10 @@ it('allows acknowledgement of the same unconfirmed plan after its deadline inste
     await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
   } finally { clock.mockRestore() }
   await view.findByTestId('agent-task-schedule-created')
-  expect(schedules.port.create).toHaveBeenCalledTimes(2)
+  expect(schedules.port.create).toHaveBeenCalledTimes(1)
   expect(schedules.port.newPlanId).toHaveBeenCalledTimes(1)
-  expect(schedules.port.create.mock.calls[1][0]).toEqual(schedules.port.create.mock.calls[0][0])
+  expect(schedules.port.findCreated).toHaveBeenCalledWith(schedules.port.create.mock.calls[0][0])
+  expect(schedules.records).toMatchObject([{ nextDueAt: null }])
   expect(schedules.port.setEnabled).not.toHaveBeenCalled(); expect(fx.mocks.start).not.toHaveBeenCalled()
   await view.unmount()
 })

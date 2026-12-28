@@ -123,6 +123,9 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     create(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>) {
       return lifecycle.trackMutation(() => repository.createOnce({ ...input, enabled: true }, { now: dependencies.clock.now() }))
     },
+    findCreated(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>) {
+      return lifecycle.trackMutation(() => repository.findCreated({ ...input, enabled: true }))
+    },
     setEnabled(id: string, revision: number, enabled: boolean) {
       return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now(), requireNextDueAt: true })
     },

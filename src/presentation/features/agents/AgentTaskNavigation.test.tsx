@@ -46,6 +46,7 @@ const mockRuntime = {
 } satisfies AgentTaskPort
 const mockScheduling = {
   newPlanId: jest.fn(writeCommand), create: jest.fn(writeCommand), setEnabled: jest.fn(writeCommand),
+  findCreated: jest.fn(async () => null),
   list: jest.fn(async () => []), listLatestOccurrences: jest.fn(async () => []), subscribe: () => () => {},
 } satisfies AgentTaskSchedulePort
 const mockLoadRecord = jest.fn(async (id: string) => mockConversations.find(item => item.id === id))

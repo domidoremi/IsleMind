@@ -130,6 +130,7 @@ test('a stable creation ID acknowledges one persisted intent across competing ca
     expect(await f.plans.list({ conversationId: input.conversationId })).toHaveLength(1)
     f.reopen()
     expect(await f.repository().createOnce(input, { now: firstDueAt + 100 })).toEqual(replies[0])
+    expect(await f.repository().findCreated(input)).toEqual(replies[0])
   } finally { f.dispose() }
 })
 
@@ -157,6 +158,7 @@ test.each([
     const saved = await f.plans.createOnce(input, { now: firstDueAt - 1 })
     await expect(f.plans.createOnce({ ...input, ...patch }, { now: firstDueAt - 1 }))
       .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await expect(f.plans.findCreated({ ...input, ...patch })).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
     expect(await f.plans.get(input.id)).toEqual(saved)
   } finally { f.dispose() }
 })
@@ -166,6 +168,7 @@ test('creation retry never re-enables a plan that was subsequently disabled', as
   try {
     await f.plans.createOnce(input, { now: firstDueAt - 1 })
     const disabled = await f.plans.setEnabled(input.id, 1, false, { now: firstDueAt - 1 })
+    await expect(f.plans.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
     await expect(f.plans.createOnce(input, { now: firstDueAt - 1 }))
       .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
     expect(await f.plans.get(input.id)).toEqual(disabled)

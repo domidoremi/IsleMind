@@ -660,6 +660,7 @@ test('a foreground return marks only unsettled results stale while reading the r
 
 test.each([
   { command: 'create', committed: true },
+  { command: 'create', committed: false },
   { command: 'save', committed: true },
   { command: 'enable', committed: true },
   { command: 'enable', committed: false },
@@ -685,7 +686,19 @@ test.each([
       : command === 'save' ? f.runtime.plans.save(plan, 1, options) : f.runtime.setEnabled(plan.id, 1, true)
     await expect(change).rejects.toBe(failure)
     await flush()
-    expect(await f.runtime.plans.get(plan.id)).toMatchObject({ enabled: committed, nextDueAt: firstDueAt })
+    const stored = await f.runtime.plans.get(plan.id)
+    if (command === 'create') {
+      const changed = jest.fn(), unsubscribe = f.runtime.subscribe(changed)
+      const timerCount = f.timers.length
+      expect(await f.runtime.findCreated(input)).toEqual(stored)
+      await flush()
+      expect(changed).not.toHaveBeenCalled()
+      expect(f.timers).toHaveLength(timerCount)
+      expect(await f.runtime.plans.get(plan.id)).toEqual(stored)
+      unsubscribe()
+    }
+    if (command === 'create' && !committed) expect(stored).toBeNull()
+    else expect(stored).toMatchObject({ enabled: committed, nextDueAt: firstDueAt })
     expect(f.timers.filter(timer => !timer.cancelled).map(timer => timer.delayMs)).toEqual(committed ? [60_000] : [])
     expect(f.start).not.toHaveBeenCalled()
     if (committed) {
@@ -1167,6 +1180,7 @@ test('stable creation and latest-result inspection share the same single driver 
     expect(first.claim.state).toBe('accepted')
     const repeat = await f.runtime.create(input)
     expect(repeat.nextDueAt).toBeNull()
+    expect(await f.runtime.findCreated(input)).toEqual(repeat)
     await flush()
     expect(f.start).toHaveBeenCalledTimes(1)
     await f.emit(run(first.claim.runId, 'succeeded'), 'run.succeeded')
@@ -1207,6 +1221,8 @@ test('the first UI plan list initializes within the reset barrier, without start
     await flush()
     expect(clearing).toBe(false)
     await expect(f.runtime.list({ conversationId: plan.conversationId })).rejects.toThrow('suspended')
+    const { enabled: _enabled, ...input } = plan
+    await expect(f.runtime.findCreated(input)).rejects.toThrow('suspended')
     release.resolve()
     const [rows] = await Promise.all([reading, reset])
     expect(rows).toEqual([])

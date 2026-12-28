@@ -55,6 +55,7 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
   const unsubscribe = jest.fn()
   const mocks = {
     newPlanId: jest.fn(() => 'must-not-create'),
+    findCreated: jest.fn(async () => null),
     observationRecovery: { needed: jest.fn(() => false), retry: jest.fn(async () => {}) },
     create: jest.fn(async (): Promise<AgentTaskExecutionPlan> => { throw new Error('Not a creation surface') }),
     list: jest.fn(async (options: Parameters<AgentTaskSchedulePort['list']>[0]): Promise<readonly AgentTaskExecutionPlan[]> => plans

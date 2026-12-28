@@ -655,6 +655,7 @@
     "timeZone": "Repeating dates use {{zone}}.",
     "create": "Create scheduled task",
     "retryCreate": "Confirm previous plan",
+    "notSaved": "No saved plan was found. Your draft is still here. Check the assistant and time before creating the plan.",
     "unconfirmed": "Plan creation was not confirmed. Confirm the same plan to avoid creating it twice, or refresh the records before changing the request.",
     "created": "Scheduled task saved. Execution outcomes are recorded in the schedule list.",
     "empty": "No scheduled tasks for this conversation",

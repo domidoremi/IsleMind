@@ -13,6 +13,8 @@ export interface AgentTaskScheduleTiming {
 export interface AgentTaskSchedulePort {
   newPlanId(): string
   create(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>): Promise<AgentTaskExecutionPlan>
+  /** Read only: null means this ID was not saved; a changed intent is a conflict. */
+  findCreated(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>): Promise<AgentTaskExecutionPlan | null>
   list: AgentTaskExecutionPlansPort['list']
   setEnabled(id: string, revision: number, enabled: boolean): Promise<AgentTaskExecutionPlan>
   listLatestOccurrences: AgentTaskScheduleReadPort['listLatestOccurrences']

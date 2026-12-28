@@ -93,6 +93,8 @@ export interface SqliteAgentTaskExecutionPlanRepository extends AgentTaskExecuti
   /** A stable creation ID acknowledges the same intent after a lost reply.
    * It never edits, re-enables or resets the cursor of an existing plan. */
   createOnce(input: AgentTaskExecutionPlanInput, options: AgentTaskExecutionPlanWriteOptions): Promise<AgentTaskExecutionPlan>
+  /** Check a lost reply without admitting a new plan, even before its deadline. */
+  findCreated(input: AgentTaskExecutionPlanInput): Promise<AgentTaskExecutionPlan | null>
   /** Initialize before opening the claim transaction. All returned callbacks
    * use only its supplied executor, never nest a provider transaction. The claim
    * store and this repository must share one provider / SQLite file. */
@@ -149,6 +151,14 @@ export function createSqliteAgentTaskExecutionPlanRepository(
   async function read(transaction: SqliteExecutor, id: string): Promise<AgentTaskExecutionPlan | null> {
     const row = await transaction.getFirst<PlanRow>('SELECT * FROM agent_task_execution_plans WHERE id = ?', [id])
     return row ? decode(row) : null
+  }
+  async function readCreation(executor: SqliteExecutor, input: AgentTaskExecutionPlanInput) {
+    const current = await read(executor, input.id)
+    if (current) {
+      const keys = Object.keys(input) as (keyof AgentTaskExecutionPlanInput)[]
+      if (keys.some(key => current[key] !== input[key])) throw new AgentTaskExecutionPlanConflictError()
+    }
+    return current
   }
   async function write(transaction: SqliteExecutor, input: AgentTaskExecutionPlanInput, nextRevision: number, nextDueAt: number | null) {
     v.parse(revision, nextRevision)
@@ -258,18 +268,18 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       checkOperation(options)
       const parsed = v.parse(inputSchema, input)
       return planTransaction(options, async transaction => {
-        const current = await read(transaction, parsed.id)
+        const current = await readCreation(transaction, parsed)
         throwIfAborted(options.signal)
-        if (current) {
-          const keys = Object.keys(parsed) as (keyof AgentTaskExecutionPlanInput)[]
-          if (keys.some(key => current[key] !== parsed[key])) throw new AgentTaskExecutionPlanConflictError()
-          return current
-        }
+        if (current) return current
         if (parsed.firstDueAt <= options.now) throw new RangeError('A scheduled task must start in the future.')
         await requireCapacity(transaction)
         throwIfAborted(options.signal)
         return write(transaction, parsed, 1, parsed.firstDueAt)
       })
+    },
+    async findCreated(input) {
+      const parsed = v.parse(inputSchema, input)
+      return readCreation(await database(), parsed)
     },
     async get(id, signal) {
       throwIfAborted(signal)

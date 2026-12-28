@@ -15,7 +15,7 @@ type LaunchDraft = {
   agentId: string; text: string; taskKind: 'chat' | 'research' | 'artifact'; background: boolean
   scheduleTime: string; scheduleRepeat: AgentTaskScheduleRepeat; scheduleAnalysisOnly: boolean
 }
-type ScheduleIntent = { fingerprint: string; draftFingerprint: string; input: Omit<AgentTaskExecutionPlanInput, 'enabled'> }
+type ScheduleIntent = { fingerprint: string; draftFingerprint: string; input: Omit<AgentTaskExecutionPlanInput, 'enabled'>; notFound?: boolean }
 type LaunchSession = {
   draft: LaunchDraft; command?: symbol; commandKind?: 'start' | 'schedule'; error?: string; preserveRetryAgent?: boolean; startedRunId?: string
   scheduleIntent?: ScheduleIntent; scheduledPlanId?: string
@@ -164,14 +164,20 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
       }
     }
   }
-  async function submitSchedule(plans: AgentTaskSchedulePort, session: LaunchSession, sourceId: string, intent: ScheduleIntent): Promise<AgentTaskExecutionPlan | undefined> {
+  async function submitSchedule(plans: AgentTaskSchedulePort, session: LaunchSession, sourceId: string, intent: ScheduleIntent,
+    action: 'create' | 'findCreated'): Promise<AgentTaskExecutionPlan | undefined> {
     const token = Symbol(sourceId)
+    intent.notFound = false
     session.command = token; session.commandKind = 'schedule'; session.error = undefined; notify()
     try {
-      // Keep the same captured ID until creation is acknowledged. A lost reply
-      // must not create a second plan or reset an already consumed once cursor.
-      const saved = await plans.create(intent.input)
+      const saved = await plans[action](intent.input)
       if (!mounted.current || sessions.current.get(sourceId) !== session || session.command !== token) return
+      if (!saved) {
+        // Keep the ID for an explicit resubmission, but never turn a check
+        // into a first write when the original transaction rolled back.
+        session.scheduleIntent = { ...intent, notFound: true }
+        return
+      }
       session.draft = { ...session.draft, text: '', background: false }
       session.preserveRetryAgent = false
       session.startedRunId = undefined
@@ -195,7 +201,9 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   async function schedule(plans: AgentTaskSchedulePort, agentRevision: number, timing: AgentTaskScheduleTiming): Promise<AgentTaskExecutionPlan | undefined> {
     if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
     const session = sessionFor(conversationId)
-    if (session.command || !session.draft.agentId || !session.draft.text.trim()) return
+    if (session.command || session.draft !== draft || !draft.agentId || !draft.text.trim()) return
+    // A delayed Create press must not submit again while the original reply is unresolved.
+    if (session.scheduleIntent !== intent || (unchanged && !intent.notFound)) return
     const captured = { conversationId, agentId: session.draft.agentId, agentRevision, text: session.draft.text, ...timing }
     const fingerprint = JSON.stringify(captured)
     if (session.scheduleIntent?.fingerprint !== fingerprint) {
@@ -209,20 +217,21 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
         return
       }
     }
-    return submitSchedule(plans, session, conversationId, session.scheduleIntent)
+    return submitSchedule(plans, session, conversationId, session.scheduleIntent, 'create')
   }
   async function retrySchedule(plans: AgentTaskSchedulePort): Promise<AgentTaskExecutionPlan | undefined> {
     if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
     const session = sessions.current.get(conversationId), intent = session?.scheduleIntent
-    if (!session || session.command || !intent || intent.draftFingerprint !== scheduleDraftFingerprint(session.draft)) return
-    // This checks the captured intent even after its deadline or a catalog change.
-    // createOnce can acknowledge a committed plan, but never creates a past plan.
-    return submitSchedule(plans, session, conversationId, intent)
+    if (!session || session.command || !intent || intent.notFound || intent.draftFingerprint !== scheduleDraftFingerprint(session.draft)) return
+    return submitSchedule(plans, session, conversationId, intent, 'findCreated')
   }
+  const intent = current?.scheduleIntent
+  const unchanged = !!intent && intent.draftFingerprint === scheduleDraftFingerprint(draft)
   return { draft, busy, error: current?.error, startedRunId: current?.startedRunId,
     startingBusy: busy && current?.commandKind === 'start', schedulingBusy: busy && current?.commandKind === 'schedule',
     scheduledPlanId: current?.scheduledPlanId,
-    scheduleUnconfirmed: !!current?.scheduleIntent && !busy,
-    scheduleRetryable: !!current?.scheduleIntent && current.scheduleIntent.draftFingerprint === scheduleDraftFingerprint(draft),
+    scheduleUnconfirmed: !!intent && !intent.notFound && !busy,
+    scheduleNotSaved: unchanged && !!intent.notFound && !busy,
+    scheduleRetryable: unchanged && !intent.notFound,
     change, acceptAgents, refresh, start, schedule, retrySchedule }
 }
