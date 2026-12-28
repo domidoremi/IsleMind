@@ -17,26 +17,25 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.447",
-  "sourceAndroidVersionCode": 572,
-  "includedThroughCommit": "3a6bcde0b2ed2c59ee836e2447d666b7fe588e6a",
+  "sourceVersion": "1.1.448",
+  "sourceAndroidVersionCode": 573,
+  "includedThroughCommit": "a86f60f72a3678a17415801c3bab6404af6c82f8",
   "lastUpdate": {
     "date": "2026-12-29",
-    "previousVersion": "1.1.446",
-    "previousVersionCommit": "38a6f31a48837cc4ed9946064d01a552942f328d",
-    "previousIncludedThroughCommit": "6b9e768255150eea99e5758c2f7749a72668f2b5",
+    "previousVersion": "1.1.447",
+    "previousVersionCommit": "3c7317ed9ab2af63ed69ae0d8486fb0c226fc8ff",
+    "previousIncludedThroughCommit": "3a6bcde0b2ed2c59ee836e2447d666b7fe588e6a",
     "verifiedLatestPushes": [
-      "f1494c01423f2e094f9bf2cb9f5edb71e8a4b699",
-      "3a6bcde0b2ed2c59ee836e2447d666b7fe588e6a"
+      "a86f60f72a3678a17415801c3bab6404af6c82f8"
     ],
-    "checkpointReason": "工作流技能保存前展示完整步骤与验收，并绑定本次审阅，拒绝旧确认采纳替换内容；复现并修复同ID同名但定义已变化仍误报已保存，保留已有技能且不覆盖。聊天两组Jest 196项、技能及仓库两组Jest 19项、消息命令、工具策略、产品兼容、类型和模块边界检查通过。实际生产组件的隔离Web验证覆盖中英日、深浅主题、320/390/1280宽度、键盘取消与保存、旧确认零写入、新确认单次写入。发布兼容、22项版本关系回归及三语说明和版本身份核对通过；发布兼容中的临时目录原子重命名在沙箱失败后，经正规审批在宿主重跑通过。触控滑动、Android真机、读屏及真实模型和工具还没验证。按数据正确性与可审阅性价值更新补丁版本；不构建或发布安装包，不运行CI。"
+    "checkpointReason": "复现并修复知识文档原文提交后取消或丢失保存回执，导致文档一直停留在处理中的问题；使用文档与分块源条件标记可恢复错误，不覆盖并行删除、完成或替换后的内容。真实SQLite回归覆盖已提交原文保留、失败事务回滚、显式重建恢复本地FTS和embedding检索且不重复插入原文；6组Jest 238项与4组Bun真实SQLite 95项通过，类型、产品体验兼容、模块边界与差异检查通过。Android真机和真实模型还没验证。按原文恢复与本地检索正确性价值更新补丁版本；不构建或发布安装包，不运行CI。"
   },
   "lastPublication": {
     "date": "2026-12-29",
-    "tag": "v1.1.446",
-    "sourceCommit": "38a6f31a48837cc4ed9946064d01a552942f328d",
-    "publishedAt": "2026-12-28T18:50:04Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.446"
+    "tag": "v1.1.447",
+    "sourceCommit": "3c7317ed9ab2af63ed69ae0d8486fb0c226fc8ff",
+    "publishedAt": "2026-12-28T19:25:39Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.447"
   },
   "lastHistoricalPublication": {
     "date": "2026-12-21",
