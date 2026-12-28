@@ -117,18 +117,23 @@ export async function exportSelectedMessagesMarkdown({
 
   const copied = await writeClipboardText(text).catch(() => false)
   if (signal?.aborted) return false
-  if (!copied) {
+  if (!copied && Platform.OS !== 'web') {
     dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), message: t('chat.clipboardUnavailable'), tone: 'amber' })
     return false
   }
   const exportFileName = buildSelectedMessagesExportFileName(conversation.title, conversation.id)
   if (Platform.OS === 'web') {
+    // Clipboard access is a fallback, not a prerequisite for the requested download.
     try {
       downloadBrowserTextFile(text, exportFileName, 'text/markdown;charset=utf-8')
       if (signal?.aborted) return false
-      dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'mint' })
+      dialog.toast({ title: t(copied ? 'common.copied' : 'messageBubble.export'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'mint' })
     } catch {
       if (signal?.aborted) return false
+      if (!copied) {
+        dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), tone: 'amber' })
+        return false
+      }
       dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
     }
     return true
