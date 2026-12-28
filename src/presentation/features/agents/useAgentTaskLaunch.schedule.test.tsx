@@ -3,7 +3,7 @@ import { TextInput } from 'react-native'
 import { act, render } from '@testing-library/react-native'
 import type { AgentTaskPort } from './agentTaskPort'
 import type { AgentTaskSchedulePort, AgentTaskScheduleTiming } from './agentTaskSchedulePort'
-import type { AgentTaskExecutionPlan } from '@/modules/tasks'
+import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlan } from '@/modules/tasks'
 import type { BrowserLeave } from '@/presentation/app-shell/browserLeaveGuards'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { useAgentTaskLaunch } from './useAgentTaskLaunch'
@@ -50,7 +50,7 @@ function fixture() {
     create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]): Promise<AgentTaskExecutionPlan> =>
       ({ ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt })),
     findCreated: jest.fn(async (_input: Parameters<AgentTaskSchedulePort['findCreated']>[0]): Promise<AgentTaskExecutionPlan | null> => null),
-    list: async () => [], setEnabled: unexpected, withdrawClaimedOnce: unexpected,
+    list: async () => [], setEnabled: unexpected, withdrawClaimedOnce: unexpected, remove: unexpected,
     listLatestOccurrences: async () => [], subscribe: () => () => {},
   } satisfies AgentTaskSchedulePort
   return { run, runtime, port }
@@ -156,6 +156,70 @@ it.each(['once', 'daily', 'weekly'] as const)('only a new explicit create may su
   await view.unmount()
 })
 
+it.each(['once', 'daily', 'weekly'] as const)('requires a fresh explicit create after a removed %s plan is confirmed', async repeat => {
+  const fx = fixture(); fx.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+  fx.port.findCreated.mockRejectedValue(new AgentTaskExecutionPlanRetiredError())
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  await act(() => actions().change({ scheduleRepeat: repeat }))
+  const capturedBeforeCreate = actions().schedule
+  await act(async () => { await capturedBeforeCreate(fx.port, 7, { ...timing, repeat }) })
+  const capturedUnconfirmedCreate = actions().schedule, capturedCheck = actions().retrySchedule
+  await act(async () => { await capturedCheck(fx.port); await capturedCheck(fx.port) })
+  expect(actions()).toMatchObject({ busy: false, scheduleRetired: true, scheduleUnconfirmed: false,
+    scheduleRetryable: false, scheduleNotSaved: false, draft: { text: 'Synthetic read-only task', scheduleRepeat: repeat } })
+  expect(actions().error).toBeUndefined()
+  await act(async () => {
+    await capturedBeforeCreate(fx.port, 7, { ...timing, repeat })
+    await capturedUnconfirmedCreate(fx.port, 7, { ...timing, repeat })
+    await actions().retrySchedule(fx.port)
+  })
+  expect(fx.port.create).toHaveBeenCalledTimes(1)
+  expect(fx.port.findCreated).toHaveBeenCalledTimes(1)
+  expect(fx.port.newPlanId).toHaveBeenCalledTimes(1)
+  await act(() => actions().change({ background: true, taskKind: 'research' }))
+  expect(actions().scheduleRetired).toBe(true)
+  const createAgain = actions().schedule
+  await act(async () => {
+    await Promise.all([createAgain(fx.port, 7, { ...timing, repeat }), createAgain(fx.port, 7, { ...timing, repeat })])
+  })
+  expect(fx.port.newPlanId).toHaveBeenCalledTimes(2)
+  expect(fx.port.create).toHaveBeenCalledTimes(2)
+  expect(fx.port.create.mock.calls[1][0]).toEqual({ ...fx.port.create.mock.calls[0][0], id: 'synthetic-plan-2' })
+  expect(actions()).toMatchObject({ scheduleRetired: false, scheduleUnconfirmed: false, scheduleRetryable: false,
+    scheduledPlanId: 'synthetic-plan-2', draft: { text: '' } })
+  expect(fx.runtime.start).not.toHaveBeenCalled(); expect(mockOpen).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it.each([new AgentTaskExecutionPlanConflictError(), new Error('Storage unavailable'),
+  Object.assign(new Error('Not a retired receipt'), { name: 'AgentTaskExecutionPlanRetiredError' })])(
+  'does not infer removal from an ambiguous check error (%s)', async error => {
+  const fx = fixture(); fx.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+  fx.port.findCreated.mockRejectedValueOnce(error)
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  await act(async () => { await actions().retrySchedule(fx.port) })
+  expect(actions()).toMatchObject({ scheduleRetired: false, scheduleUnconfirmed: true, scheduleRetryable: true,
+    scheduleNotSaved: false, error: error.message, draft: { text: 'Synthetic read-only task' } })
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  expect(fx.port.newPlanId).toHaveBeenCalledTimes(1); expect(fx.port.create).toHaveBeenCalledTimes(1)
+  expect(fx.runtime.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('also keeps the draft when creation itself confirms a retired identity', async () => {
+  const fx = fixture(); fx.port.create.mockRejectedValueOnce(new AgentTaskExecutionPlanRetiredError())
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  expect(actions()).toMatchObject({ scheduleRetired: true, scheduleUnconfirmed: false, scheduleRetryable: false,
+    draft: { text: 'Synthetic read-only task' } })
+  expect(fx.port.create).toHaveBeenCalledTimes(1); expect(fx.port.newPlanId).toHaveBeenCalledTimes(1)
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  expect(fx.port.create).toHaveBeenCalledTimes(2); expect(fx.port.newPlanId).toHaveBeenCalledTimes(2)
+  expect(fx.port.create.mock.calls[1][0].id).toBe('synthetic-plan-2')
+  await view.unmount()
+})
+
 it('requires a new intent for an edited request but ignores manual background and review choices in plan retries', async () => {
   const fx = fixture(); fx.port.create.mockRejectedValueOnce(new Error('Unconfirmed'))
   fx.port.findCreated.mockRejectedValueOnce(new Error('Unconfirmed again'))
@@ -193,6 +257,26 @@ it('keeps source-specific schedule drafts and acknowledgements when an earlier s
   expect(actions().scheduledPlanId).toBeUndefined(); expect(mockOpen).not.toHaveBeenCalled()
   await view.rerender(<Launch runtime={fx.runtime} source="first" />)
   expect(actions()).toMatchObject({ scheduledPlanId: 'synthetic-plan-1', draft: { text: '', scheduleTime: '2099-01-02 00:00', scheduleRepeat: 'daily' } })
+  await view.unmount()
+})
+
+it('keeps a late removal acknowledgement on its original source without altering another draft', async () => {
+  const fx = fixture(); let rejectCheck: ((reason: Error) => void) | undefined
+  fx.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+  fx.port.findCreated.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectCheck = reject }))
+  const view = await render(<Launch runtime={fx.runtime} source="first" />); await fill('First draft')
+  await act(async () => { await actions().schedule(fx.port, 7, timing) })
+  let pending: Promise<AgentTaskExecutionPlan | undefined> | undefined
+  await act(() => { pending = actions().retrySchedule(fx.port) })
+  await view.rerender(<Launch runtime={fx.runtime} source="second" />); await fill('Second draft')
+  await act(async () => { rejectCheck?.(new AgentTaskExecutionPlanRetiredError()); await pending })
+  expect(actions()).toMatchObject({ scheduleRetired: false, scheduleUnconfirmed: false,
+    draft: { text: 'Second draft' } })
+  await view.rerender(<Launch runtime={fx.runtime} source="first" />)
+  expect(actions()).toMatchObject({ scheduleRetired: true, scheduleUnconfirmed: false, scheduleRetryable: false,
+    draft: { text: 'First draft' } })
+  expect(fx.port.create).toHaveBeenCalledTimes(1); expect(fx.port.newPlanId).toHaveBeenCalledTimes(1)
+  expect(fx.runtime.start).not.toHaveBeenCalled(); expect(mockOpen).not.toHaveBeenCalled()
   await view.unmount()
 })
 

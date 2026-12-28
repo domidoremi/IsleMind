@@ -48,6 +48,7 @@ const mockScheduling = {
   newRunsEnabled: true,
   newPlanId: jest.fn(writeCommand), create: jest.fn(writeCommand), setEnabled: jest.fn(writeCommand),
   withdrawClaimedOnce: jest.fn(writeCommand),
+  remove: jest.fn(writeCommand),
   findCreated: jest.fn(async () => null),
   list: jest.fn(async () => []), listLatestOccurrences: jest.fn(async () => []), subscribe: () => () => {},
 } satisfies AgentTaskSchedulePort

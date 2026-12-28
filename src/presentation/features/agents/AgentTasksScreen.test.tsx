@@ -7,7 +7,7 @@ import { createAgentDefinition, type AssistantRun, type AssistantRunProjection, 
 import { createRunBudget } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
 import type { AgentTaskSchedulePort } from './agentTaskSchedulePort'
-import type { AgentTaskExecutionPlan } from '@/modules/tasks'
+import { AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlan } from '@/modules/tasks'
 import { formatAgentTaskScheduleLocalTime } from './agentTaskScheduleTime'
 import type { BrowserLeave } from '@/presentation/app-shell/browserLeaveGuards'
 import { asAssistantRunId, asTaskId, CHAT_REQUEST_SCHEMA } from '@/core'
@@ -80,7 +80,7 @@ function scheduleFixture() {
   const listeners = new Set<() => void | Promise<void>>()
   let sequence = 0
   const port = {
-    newRunsEnabled: true,
+    newRunsEnabled: true as boolean,
     newPlanId: jest.fn(() => `synthetic-plan-${++sequence}`),
     create: jest.fn(async (input: Parameters<AgentTaskSchedulePort['create']>[0]) => {
       const saved: AgentTaskExecutionPlan = { ...input, enabled: true, revision: 1, nextDueAt: input.firstDueAt }
@@ -94,6 +94,7 @@ function scheduleFixture() {
     listLatestOccurrences: jest.fn(async () => []),
     setEnabled: jest.fn(async () => { throw new Error('Unexpected plan edit') }),
     withdrawClaimedOnce: jest.fn(async () => { throw new Error('Unexpected withdrawal') }),
+    remove: jest.fn(async () => { throw new Error('Unexpected removal') }),
     subscribe: (listener: () => void | Promise<void>) => { listeners.add(listener); return () => { listeners.delete(listener) } },
   } satisfies AgentTaskSchedulePort
   return { port, records }
@@ -236,6 +237,79 @@ it('checking a rolled-back future plan after the Agent disappeared never creates
   expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep this schedule draft')
   expect(view.getByTestId('agent-task-schedule-time')).toHaveProp('value', time)
   expect(view.getByTestId('agent-task-schedule-create')).toBeDisabled()
+  expect(fx.mocks.start).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [true, false].map(newRunsEnabled => ({ repeat, newRunsEnabled }))))(
+  'explains a removed $repeat plan without recreating it on a check (new runs enabled: $newRunsEnabled)', async ({ repeat, newRunsEnabled }) => {
+  const fx = fixture(), schedules = scheduleFixture()
+  schedules.port.newRunsEnabled = newRunsEnabled
+  schedules.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+  schedules.port.findCreated.mockRejectedValueOnce(new AgentTaskExecutionPlanRetiredError())
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep this removed-plan draft')
+  const time = formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3))
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), time)
+  await fireEvent(view.getByTestId('agent-task-schedule-repeat'), 'onChange', repeat)
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByText('agentSchedules.unconfirmed')
+  await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+  await view.findByText('agentSchedules.retired')
+  expect(view.queryByText('agentSchedules.unconfirmed')).toBeNull()
+  expect(view.queryByText('agentSchedules.notSaved')).toBeNull()
+  expect(view.queryByText('agentTasks.failed')).toBeNull()
+  expect(view.queryByRole('button', { name: 'agentSchedules.retryCreate' })).toBeNull()
+  expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep this removed-plan draft')
+  expect(view.getByTestId('agent-task-schedule-time')).toHaveProp('value', time)
+  expect(within(view.getByTestId('agent-task-schedule-repeat'))
+    .queryByText(`agentSchedules.repeat.${repeat}`)).not.toBeNull()
+  expect(schedules.port.newPlanId).toHaveBeenCalledTimes(1); expect(schedules.port.create).toHaveBeenCalledTimes(1)
+  expect(schedules.port.findCreated).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  expect(view.getByText('agentSchedules.retired')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: newRunsEnabled ? 'agentSchedules.create' : 'agentSchedules.savePlan' }))
+  await view.findByTestId('agent-task-schedule-created')
+  expect(schedules.port.newPlanId).toHaveBeenCalledTimes(2); expect(schedules.port.create).toHaveBeenCalledTimes(2)
+  expect(schedules.port.create.mock.calls[1][0]).toEqual({ ...schedules.port.create.mock.calls[0][0], id: 'synthetic-plan-2' })
+  expect(schedules.port.findCreated).toHaveBeenCalledTimes(1)
+  expect(schedules.port.setEnabled).not.toHaveBeenCalled(); expect(schedules.port.remove).not.toHaveBeenCalled()
+  expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('requires a future time before explicitly creating another plan after removal is confirmed', async () => {
+  const fx = fixture(), schedules = scheduleFixture()
+  schedules.port.create.mockRejectedValueOnce(new Error('Reply lost'))
+  schedules.port.findCreated.mockRejectedValueOnce(new AgentTaskExecutionPlanRetiredError())
+  const element = () => <AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element()); await view.findByTestId('agent-task-agent')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep this draft after the deadline')
+  const dueAt = Date.UTC(2099, 0, 3)
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(dueAt))
+  await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+  await view.findByText('agentSchedules.unconfirmed')
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(dueAt + 60_000)
+  try {
+    await view.rerender(element())
+    await fireEvent.press(view.getByRole('button', { name: 'agentSchedules.retryCreate' }))
+    await view.findByText('agentSchedules.retired')
+    expect(view.getByTestId('agent-task-schedule-create')).toBeDisabled()
+    await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+    expect(schedules.port.create).toHaveBeenCalledTimes(1); expect(schedules.port.newPlanId).toHaveBeenCalledTimes(1)
+    await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(dueAt + 3_600_000))
+    expect(view.getByTestId('agent-task-schedule-create')).toBeEnabled()
+    expect(schedules.port.create).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-create'))
+    await view.findByTestId('agent-task-schedule-created')
+    expect(schedules.port.create.mock.calls[1][0]).toMatchObject({ id: 'synthetic-plan-2', firstDueAt: dueAt + 3_600_000 })
+  } finally { clock.mockRestore() }
   expect(fx.mocks.start).not.toHaveBeenCalled()
   await view.unmount()
 })

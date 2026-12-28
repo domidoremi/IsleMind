@@ -50,8 +50,9 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
   const scheduleRetryable = sourceReady && !busy && launch.scheduleRetryable
   const savedMessage = launch.scheduledPlanId
     ? t(scheduling?.newRunsEnabled ? 'agentSchedules.created' : 'agentSchedules.savedWhileSuspended') : undefined
-  const scheduleFeedback = launch.scheduleUnconfirmed || launch.scheduleNotSaved
-    ? <Text accessibilityRole="alert" style={body}>{t(launch.scheduleNotSaved ? 'agentSchedules.notSaved' : 'agentSchedules.unconfirmed')}</Text>
+  const scheduleFeedback = launch.scheduleUnconfirmed || launch.scheduleNotSaved || launch.scheduleRetired
+    ? <Text accessibilityRole="alert" style={body}>{t(launch.scheduleRetired ? 'agentSchedules.retired'
+      : launch.scheduleNotSaved ? 'agentSchedules.notSaved' : 'agentSchedules.unconfirmed')}</Text>
     : undefined
   const scheduleTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const createSchedule = () => {

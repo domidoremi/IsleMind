@@ -469,6 +469,56 @@ describe('agent task scheduler foreground and late results', () => {
     expect(h.onReconciledBeforeDispatch.mock.invocationCallOrder[0]).toBeLessThan(h.claims.compareAndSet.mock.invocationCallOrder[0])
   })
 
+  it.each((['due', 'recovered'] as const).flatMap(source =>
+    (['cas', 'dedicated'] as const).map(cleanup => ({ source, cleanup })),
+  ))('publishes a $source not-started release through $cleanup before the next slow preparation', async ({ source, cleanup }) => {
+    const h = harness(), preparing = deferred<void>()
+    const acknowledgement = deferred<Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>>>()
+    const tail = { ...occurrence, id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' }
+    h.claims.planned.push(tail)
+    if (source === 'recovered') {
+      h.claims.seed('claimed')
+      h.claims.seed('claimed', tail)
+    }
+    if (cleanup === 'dedicated') Object.assign(h.claims, {
+      releaseUnstartedDispatch: async (claim: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions) =>
+        !!await h.claims.compareAndSet(claim, { state: 'claimed' }, options),
+    })
+    const published: StoredClaim[] = []
+    h.onReconciledBeforeDispatch.mockImplementation(() => { published.push({ ...h.claims.current() }) })
+    h.launch.mockResolvedValueOnce({ kind: 'not-started', runId: occurrence.runId })
+      .mockImplementationOnce(async () => { preparing.resolve(); return acknowledgement.promise })
+    const tick = h.scheduler.tick()
+    try {
+      await preparing.promise
+      const released = { ...h.claims.current() }
+      expect(released).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+      expect(published).toHaveLength(source === 'due' ? 2 : 1)
+      expect(published.at(-1)).toEqual(released)
+      expect(h.snapshots.size).toBe(0)
+    } finally { acknowledgement.resolve({ runId: tail.runId }); await tick }
+    expect(await tick).toMatchObject({ accepted: 1, conflicts: 0, reconciled: source === 'recovered' ? 1 : 0,
+      reconciledClaimIds: source === 'recovered' ? [tail.id] : [] })
+    expect(h.launch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['cas', 'dedicated'] as const)('does not publish a not-started release rejected by %s', async cleanup => {
+    const h = harness(), preparing = deferred<void>()
+    const acknowledgement = deferred<Awaited<ReturnType<AgentTaskSchedulerRunsPort['launch']>>>()
+    h.claims.planned.push({ ...occurrence, id: 'tail', planId: 'other', occurrenceId: 'other', runId: 'other-run' })
+    if (cleanup === 'dedicated') Object.assign(h.claims, { releaseUnstartedDispatch: async () => false })
+    else h.claims.compareAndSet.mockImplementationOnce(h.claims.compareAndSet.getMockImplementation()!).mockResolvedValueOnce(undefined)
+    h.launch.mockResolvedValueOnce({ kind: 'not-started', runId: occurrence.runId })
+      .mockImplementationOnce(async () => { preparing.resolve(); return acknowledgement.promise })
+    const tick = h.scheduler.tick()
+    try {
+      await preparing.promise
+      expect(h.claims.current().state).toBe('dispatching')
+      expect(h.onReconciledBeforeDispatch).toHaveBeenCalledTimes(1)
+    } finally { acknowledgement.resolve({ runId: 'other-run' }); await tick }
+    expect(await tick).toMatchObject({ conflicts: 1, reconciledClaimIds: [] })
+  })
+
   it('releases the newly claimed batch if the recovery notification retires its foreground owner', async () => {
     const h = harness()
     h.claims.seed('running')

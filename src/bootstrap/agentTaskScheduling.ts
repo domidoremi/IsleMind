@@ -85,6 +85,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     list: input => lifecycle.trackMutation(() => repository.list(input)),
     save: (...args) => lifecycle.trackMutation(() => repository.save(...args)),
     setEnabled: (...args) => lifecycle.trackMutation(() => repository.setEnabled(...args)),
+    remove: (...args) => lifecycle.trackMutation(() => repository.remove(...args)),
   }
 
   function observeRun({ run, journalEntry }: AssistantRunProjectionEvent) {
@@ -140,6 +141,9 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     },
     setEnabled(id: string, revision: number, enabled: boolean) {
       return plans.setEnabled(id, revision, enabled, { now: dependencies.clock.now(), requireNextDueAt: true })
+    },
+    remove(id: string, revision: number) {
+      return plans.remove(id, revision, { now: dependencies.clock.now() })
     },
     withdrawClaimedOnce(expected: AgentTaskSchedulerClaim) {
       return lifecycle.trackMutation(async () => {

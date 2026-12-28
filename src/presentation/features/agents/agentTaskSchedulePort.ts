@@ -19,6 +19,9 @@ export interface AgentTaskSchedulePort {
   findCreated(input: Omit<AgentTaskExecutionPlanInput, 'enabled'>): Promise<AgentTaskExecutionPlan | null>
   list: AgentTaskExecutionPlansPort['list']
   setEnabled(id: string, revision: number, enabled: boolean): Promise<AgentTaskExecutionPlan>
+  /** Removes future intent only after all its occurrences have settled.
+   * Existing run history and the retired creation identity remain durable. */
+  remove(id: string, revision: number): Promise<void>
   withdrawClaimedOnce(expected: AgentTaskSchedulerClaim): Promise<AgentTaskScheduleOccurrenceSnapshot>
   listLatestOccurrences: AgentTaskScheduleReadPort['listLatestOccurrences']
   /** Explicit refresh only. The application owner revalidates visible uncertain

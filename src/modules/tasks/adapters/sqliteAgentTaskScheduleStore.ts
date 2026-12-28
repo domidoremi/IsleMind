@@ -236,15 +236,17 @@ export function createSqliteAgentTaskScheduleStore(
       if (!owned) return false
       // Expiry permits takeover, but only a new revision invalidates this
       // owner's proof of non-admission. Return no dispatch authority.
+      const revoked = release && !await plans.isAdmitted(transaction, occurrence(owned.row), request)
       const input = transactionInput(request), { row } = owned
       const result = await transaction.run(`UPDATE agent_task_schedule_claims
         SET revision = ?, state = ?, reason = ?, leaseOwner = NULL, leaseExpiresAt = NULL
         WHERE id = ? AND revision = ? AND state = ? AND leaseOwner = ?`,
-      [v.parse(positiveInteger, row.revision + 1), release ? 'claimed' : 'failed', release ? null : 'preparation-failed',
+      [v.parse(positiveInteger, row.revision + 1), revoked ? 'cancelled' : release ? 'claimed' : 'failed',
+        revoked ? 'plan-unavailable' : release ? null : 'preparation-failed',
         row.id, row.revision, row.state, options.ownerId])
       throwIfAborted(input.signal)
       if (result.changes !== 1) return false
-      if (input.now < owned.expiresAt - leaseMs || (row.state === 'claimed' && row.revision > 1)) {
+      if (!revoked && (input.now < owned.expiresAt - leaseMs || (row.state === 'claimed' && row.revision > 1))) {
         await plans.restoreSkippedDates(transaction, occurrence(row), input)
         throwIfAborted(input.signal)
       }
@@ -446,10 +448,14 @@ export function createSqliteAgentTaskScheduleStore(
         if (retainedLease) {
           if (row.state !== 'claimed' || !await plans.isAdmitted(transaction, occurrence(row), request)) return undefined
         } else if (update.state === 'claimed' && row.state !== 'claimed' && row.state !== 'dispatching') return undefined
+        // A confirmed unstarted dispatch may outlive an edit or pause. Settle
+        // revoked work here instead of resurrecting an unusable reservation.
+        const revoked = update.state === 'claimed' && !await plans.isAdmitted(transaction, occurrence(row), request)
         const input = transactionInput(request)
         if (owned.expiresAt <= input.now || (retainedLease && row.dueAt > input.now)) return undefined
         const rolledBack = input.now < owned.expiresAt - leaseMs
-        const next = parseRow({ ...row, revision: row.revision + 1, state: update.state, reason: update.reason ?? null,
+        const next = parseRow({ ...row, revision: row.revision + 1, state: revoked ? 'cancelled' : update.state,
+          reason: revoked ? 'plan-unavailable' : update.reason ?? null,
           leaseOwner: retainedLease ? row.leaseOwner : null,
           leaseExpiresAt: retainedLease ? Math.min(owned.expiresAt, input.now + leaseMs) : null })
         const result = await transaction.run(`
@@ -463,7 +469,7 @@ export function createSqliteAgentTaskScheduleStore(
         // reservation has a new lease, so it cannot prove the original time.
         const unstarted = retainedLease || update.state === 'claimed'
           || (update.state === 'failed' && update.reason === 'preparation-failed' && (row.state === 'claimed' || row.state === 'dispatching'))
-        if (unstarted && (rolledBack || (row.state === 'claimed' && row.revision > 1))) {
+        if (unstarted && !revoked && (rolledBack || (row.state === 'claimed' && row.revision > 1))) {
           await plans.restoreSkippedDates(transaction, occurrence(row), input)
           throwIfAborted(input.signal)
         }

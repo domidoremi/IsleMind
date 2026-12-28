@@ -82,7 +82,8 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
  * CAS must reject stale/expired claims; dispatching additionally rechecks the
  * occurrence deadline and plan admission. A non-dispatching update releases the lease.
  * A valid claimed lease can be released in place. A dispatching claim may
- * return to claimed only before launch or on a matching not-started receipt.
+ * return to claimed only before launch or on a matching not-started receipt;
+ * settle it as cancelled instead when its plan admission has been revoked.
  * An authoritative preparation-failed receipt settles only this occurrence;
  * it never retries the fixed run or treats an unknown launch error as absence.
  * Recovery may retire expired/unowned claimed work with revoked admission;
@@ -102,7 +103,8 @@ export interface AgentTaskSchedulerClaimsPort {
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<AgentTaskSchedulerClaim | undefined>
   /** Only the invocation that committed this barrier and knows it never
-   * started Harness may yield it, even after expiry. Never renew or launch. */
+   * started Harness may yield it, even after expiry. Settle revoked admission
+   * instead of restoring a reservation. Never renew or launch. */
   releaseUnstartedDispatch?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<boolean>
@@ -253,7 +255,10 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           const restored = claim.state === 'dispatching' && dependencies.claims.releaseUnstartedDispatch
             ? await dependencies.claims.releaseUnstartedDispatch(claim, options)
             : await dependencies.claims.compareAndSet(claim, { state: 'claimed' }, options)
-          if (!restored && !conflictAlreadyCounted) counts.conflicts += 1
+          // Publish the committed release or revoked-plan settlement before a
+          // later slow preparation, without treating it as a run observation.
+          if (restored) refreshPending = true
+          else if (!conflictAlreadyCounted) counts.conflicts += 1
         }
 
         async function settlePreparationFailure(claim: AgentTaskSchedulerClaim) {

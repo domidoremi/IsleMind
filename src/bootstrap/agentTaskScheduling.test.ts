@@ -5,7 +5,7 @@ import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
 import { createPortableDataResetRuntime, PortableUsagePreservationError } from '@/modules/data-management'
-import { AgentTaskExecutionPlanConflictError, createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
+import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
@@ -142,6 +142,83 @@ function fixture(prepareManualStart?: () => void) {
     },
   }
 }
+
+test('removal publishes a lost commit receipt without recreating intent or starting the driver', async () => {
+  const f = fixture(), failure = new Error('Synthetic lost removal commit receipt'), changed = jest.fn()
+  try {
+    const { enabled: _enabled, ...input } = plan
+    const saved = await f.runtime.create(input)
+    const unsubscribe = f.runtime.subscribe(changed)
+    const committed: SqliteDatabase = { ...f.database, async transaction(work) {
+      await f.database.transaction(work)
+      throw failure
+    } }
+    f.provider.get.mockResolvedValueOnce(committed)
+    await expect(f.runtime.remove(saved.id, saved.revision)).rejects.toBe(failure)
+    await flush()
+    unsubscribe()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    await expect(f.runtime.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await expect(f.runtime.create(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.timers).toEqual([])
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { await f.close() }
+})
+
+test.each(['once', 'daily', 'weekly'] as const)('a lost %s creation reply remains removed until an explicit fresh identity is submitted', async repeat => {
+  const f = fixture(), failure = new Error('Synthetic lost creation commit reply')
+  try {
+    const { enabled: _enabled, ...input } = { ...plan, repeat }
+    await f.runtime.list({ conversationId: plan.conversationId })
+    const committed: SqliteDatabase = { ...f.database, async transaction(work) {
+      await f.database.transaction(work)
+      throw failure
+    } }
+    f.provider.get.mockResolvedValueOnce(committed)
+    await expect(f.runtime.create(input)).rejects.toBe(failure)
+    const [saved] = await f.runtime.list({ conversationId: plan.conversationId })
+    expect(saved).toMatchObject(input)
+    await f.runtime.remove(saved.id, saved.revision)
+    const anotherOwner = f.owner()
+    await expect(anotherOwner.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    await expect(anotherOwner.create(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    expect(await anotherOwner.list({ conversationId: plan.conversationId })).toEqual([])
+    const fresh = { ...input, id: anotherOwner.newPlanId() }
+    expect(fresh.id).not.toBe(input.id)
+    await expect(anotherOwner.create(fresh)).resolves.toMatchObject({ ...fresh, revision: 1, nextDueAt: input.firstDueAt })
+    expect(await anotherOwner.list({ conversationId: plan.conversationId })).toHaveLength(1)
+    await expect(f.runtime.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    expect(f.start).not.toHaveBeenCalled(); expect(f.timers).toEqual([])
+  } finally { await f.close() }
+})
+
+test('reset drains a same-turn plan removal and rejects new removals until tombstones are cleared', async () => {
+  const f = fixture(), entered = deferred(), release = deferred(), pending: Promise<unknown>[] = []
+  try {
+    const { enabled: _enabled, ...input } = plan
+    const saved = await f.runtime.create(input)
+    f.provider.get.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return f.database })
+    const removing = f.runtime.remove(saved.id, saved.revision)
+    pending.push(removing)
+    await entered.promise
+    let clearing = false
+    const reset = f.runtime.withSuspended(async () => { clearing = true; await f.runtime.clearData() })
+    pending.push(reset)
+    await flush()
+    expect(clearing).toBe(false)
+    await expect(f.runtime.remove(saved.id, saved.revision)).rejects.toThrow('agent_task_schedule_mutation_suspended')
+    release.resolve()
+    await removing
+    await reset
+    expect(clearing).toBe(true)
+    expect(await f.runtime.list({ conversationId: plan.conversationId })).toEqual([])
+    expect(await f.runtime.create(input)).toMatchObject({ id: saved.id, revision: 1 })
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.onError).not.toHaveBeenCalled()
+  } finally { release.resolve(); await Promise.allSettled(pending); await f.close() }
+})
 
 test('creates no database work before startup and never launches or arms a timer while backgrounded', async () => {
   const f = fixture()

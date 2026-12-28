@@ -1,7 +1,7 @@
 import { throwIfAborted } from '@/core'
 import type { SqliteDatabaseProvider, SqliteExecutor } from '@/platform/storage'
 import * as v from 'valibot'
-import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError, MAX_AGENT_TASK_EXECUTION_PLANS,
+import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, AgentTaskExecutionPlansFullError, MAX_AGENT_TASK_EXECUTION_PLANS,
   type AgentTaskExecutionPlan, type AgentTaskExecutionPlanInput, type AgentTaskExecutionPlansPort,
   type AgentTaskExecutionPlanWriteOptions } from '../application/agentTaskExecutionPlans'
 import { nextAgentTaskScheduleTime } from '../application/agentTaskScheduleCalendar'
@@ -123,13 +123,17 @@ export function createSqliteAgentTaskExecutionPlanRepository(
             ON agent_task_execution_plans (nextDueAt, id) WHERE enabled = 1 AND nextDueAt IS NOT NULL;
           CREATE INDEX agent_task_execution_plans_conversation ON agent_task_execution_plans (conversationId, id);
         `)
+      } }, { scope: PLAN_SCOPE, version: 2, name: 'retired-execution-plan-identities', async up(transaction) {
+        // A late creation retry must not recreate a deliberately removed plan.
+        // Retain only identity, never another copy of task content or history.
+        await transaction.exec('CREATE TABLE agent_task_execution_plan_tombstones (id TEXT PRIMARY KEY NOT NULL)')
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value
   }
 
-  async function planTransaction(options: AgentTaskExecutionPlanWriteOptions,
-    work: (transaction: SqliteExecutor) => Promise<AgentTaskExecutionPlan>) {
+  async function planTransaction<Value>(options: AgentTaskExecutionPlanWriteOptions,
+    work: (transaction: SqliteExecutor) => Promise<Value>) {
     const value = await database()
     throwIfAborted(options.signal)
     let readyToCommit = false
@@ -153,12 +157,22 @@ export function createSqliteAgentTaskExecutionPlanRepository(
     return row ? decode(row) : null
   }
   async function readCreation(executor: SqliteExecutor, input: AgentTaskExecutionPlanInput) {
+    await requireAvailableIdentity(executor, input.id)
     const current = await read(executor, input.id)
     if (current) {
       const keys = Object.keys(input) as (keyof AgentTaskExecutionPlanInput)[]
       if (keys.some(key => current[key] !== input[key])) throw new AgentTaskExecutionPlanConflictError()
     }
     return current
+  }
+  async function requireAvailableIdentity(executor: SqliteExecutor, id: string) {
+    const removed = await executor.getFirst('SELECT id FROM agent_task_execution_plan_tombstones WHERE id = ?', [id])
+    if (removed) throw new AgentTaskExecutionPlanRetiredError()
+  }
+  async function hasClaimStorage(transaction: SqliteExecutor) {
+    return !!await transaction.getFirst<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_task_schedule_claims'",
+    )
   }
   async function write(transaction: SqliteExecutor, input: AgentTaskExecutionPlanInput, nextRevision: number, nextDueAt: number | null) {
     v.parse(revision, nextRevision)
@@ -167,7 +181,25 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       inputJson = excluded.inputJson, enabled = excluded.enabled, nextDueAt = excluded.nextDueAt,
       conversationId = excluded.conversationId`,
     [input.id, nextRevision, JSON.stringify(input), input.enabled ? 1 : 0, nextDueAt, input.conversationId])
+    if (nextRevision > 1) await retireRevokedReservation(transaction, input.id, nextRevision)
     return Object.freeze({ ...input, revision: nextRevision, nextDueAt })
+  }
+
+  async function retireRevokedReservation(transaction: SqliteExecutor, planId: string, planRevision: number) {
+    // Plans may be edited before claim storage has ever opened. Do not migrate
+    // that storage just to revoke work that cannot exist yet.
+    if (!await hasClaimStorage(transaction)) return
+    const pending = await transaction.getFirst<{ revision: number }>(`SELECT revision FROM agent_task_schedule_claims
+      WHERE planId = ? AND planRevision < ? AND state = 'claimed'`, [planId, planRevision])
+    if (!pending) return
+    // The plan edit and dispatch barrier serialize in this transaction. A live
+    // scheduling lease cannot make a revoked, undispatched reservation runnable.
+    // Never infer cancellation for dispatching or any later run state.
+    const result = await transaction.run(`UPDATE agent_task_schedule_claims
+      SET revision = ?, state = 'cancelled', reason = 'plan-unavailable', leaseOwner = NULL, leaseExpiresAt = NULL
+      WHERE planId = ? AND planRevision < ? AND revision = ? AND state = 'claimed'`,
+    [v.parse(revision, pending.revision + 1), planId, planRevision, pending.revision])
+    if (result.changes !== 1) throw new AgentTaskExecutionPlanConflictError()
   }
 
   async function requireCapacity(transaction: SqliteExecutor) {
@@ -310,6 +342,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
       if (parsed.firstDueAt <= options.now) throw new RangeError('A scheduled task must start in the future.')
       if (expectedRevision !== undefined) v.parse(revision, expectedRevision)
       return planTransaction(options, async transaction => {
+        await requireAvailableIdentity(transaction, parsed.id)
         const current = await read(transaction, parsed.id)
         throwIfAborted(options.signal)
         if (expectedRevision === undefined ? current !== null : !current || current.revision !== expectedRevision) {
@@ -347,6 +380,26 @@ export function createSqliteAgentTaskExecutionPlanRepository(
           }
         }
         return write(transaction, { ...input, enabled }, current.revision + 1, cursor)
+      })
+    },
+    async remove(id, expectedRevision, options) {
+      checkOperation(options)
+      v.parse(identifier, id)
+      v.parse(revision, expectedRevision)
+      return planTransaction(options, async transaction => {
+        const current = await read(transaction, id)
+        if (!current || current.revision !== expectedRevision) throw new AgentTaskExecutionPlanConflictError()
+        if (await hasClaimStorage(transaction)) {
+          // The dispatch transaction serializes with removal. Never infer that
+          // an admitted, waiting or uncertain run is safe to cancel or forget.
+          const pending = await transaction.getFirst(`SELECT id FROM agent_task_schedule_claims
+            WHERE planId = ? AND state NOT IN ('succeeded', 'failed', 'cancelled') LIMIT 1`, [id])
+          if (pending) throw new AgentTaskExecutionPlanConflictError()
+        }
+        throwIfAborted(options.signal)
+        await transaction.run('INSERT INTO agent_task_execution_plan_tombstones (id) VALUES (?)', [id])
+        const removed = await transaction.run('DELETE FROM agent_task_execution_plans WHERE id = ? AND revision = ?', [id, expectedRevision])
+        if (removed.changes !== 1) throw new AgentTaskExecutionPlanConflictError()
       })
     },
     async schedulePlans() { await database(); return schedulePlans },

@@ -78,6 +78,12 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
       plans = plans.map(row => row.id === id ? receipt : row)
       return receipt
     }),
+    remove: jest.fn(async (id: string, revision: number) => {
+      const existing = plans.find(row => row.id === id)
+      if (!existing || existing.revision !== revision) throw new Error('Plan revision changed')
+      plans = plans.filter(row => row.id !== id)
+      latest = latest.filter(row => row.occurrence.planId !== id)
+    }),
     listLatestOccurrences: jest.fn(async ({ planIds }: Parameters<AgentTaskSchedulePort['listLatestOccurrences']>[0]): Promise<readonly AgentTaskScheduleLatestOccurrence[]> =>
       latest.filter(row => planIds.includes(row.occurrence.planId))),
     subscribe: jest.fn((listener: () => void | Promise<void>) => {
@@ -235,6 +241,97 @@ it.each([true, false])('shows consumed once intent separately from the actual ou
   expect(fx.mocks.setEnabled).not.toHaveBeenCalled()
 })
 
+it.each(['once', 'daily', 'weekly'] as const)('removes an unclaimed %s plan only after confirmation without starting or toggling it', async repeat => {
+  const value = plan({ repeat }), fx = fixture([value], [])
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  const button = await view.findByTestId('agent-task-schedule-remove-plan-a')
+  await fireEvent.press(button)
+  expect(fx.mocks.remove).not.toHaveBeenCalled()
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(button)
+  await view.findByText('agentSchedules.empty')
+  expect(mockConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'agentSchedules.removeTitle',
+    message: 'agentSchedules.removeMessage', confirmLabel: 'agentSchedules.remove', tone: 'danger' }))
+  expect(fx.mocks.remove.mock.calls).toEqual([[value.id, value.revision]])
+  expect(fx.mocks.setEnabled).not.toHaveBeenCalled()
+  expect(fx.mocks.withdrawClaimedOnce).not.toHaveBeenCalled()
+  expect(fx.mocks.create).not.toHaveBeenCalled()
+})
+
+it.each(['succeeded', 'failed', 'cancelled'] as const)('removes a %s once plan while keeping neighboring plans and their run links', async state => {
+  const value = plan({ repeat: 'once', nextDueAt: null }), other = plan({ id: 'plan-b', text: 'Keep this plan' })
+  const fx = fixture([value, other], [snapshot(value, { state }), snapshot(other)]), open = jest.fn()
+  mockConfirm.mockResolvedValueOnce(true)
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
+  await fireEvent.press(await view.findByTestId('agent-task-schedule-remove-plan-a'))
+  await waitFor(() => expect(view.queryByTestId('agent-task-schedule-plan-a')).toBeNull())
+  expect(view.getByText('Keep this plan')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-b'))
+  expect(open.mock.calls).toEqual([['run-plan-b']])
+  expect(fx.mocks.remove.mock.calls).toEqual([[value.id, value.revision]])
+})
+
+it.each(['claimed', 'dispatching', 'accepted', 'running', 'paused', 'awaiting-confirmation', 'needs-review'] as const)(
+  'never offers removal while an older plan revision is %s', async state => {
+    const value = plan({ revision: 2, nextDueAt: DUE + 86_400_000 })
+    const fx = fixture([value], [snapshot({ ...value, revision: 1 }, { state })])
+    const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+    await view.findByText(value.text)
+    expect(view.queryByTestId('agent-task-schedule-remove-plan-a')).toBeNull()
+    expect(fx.mocks.remove).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['remove', 'toggle'] as const)('requires a fresh read after an unconfirmed %s, including an already-captured handler', async action => {
+  const fx = fixture([plan()], []), failure = new Error('Synthetic lost command receipt')
+  if (action === 'remove') fx.mocks.remove.mockRejectedValue(failure)
+  else fx.mocks.setEnabled.mockRejectedValue(failure)
+  mockConfirm.mockResolvedValue(true)
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  const press = (await view.findByTestId(`agent-task-schedule-${action}-plan-a`)).props.onPress
+  await act(async () => press())
+  await view.findByText('agentSchedules.changeFailed')
+  await act(async () => press())
+  const command = action === 'remove' ? fx.mocks.remove : fx.mocks.setEnabled
+  expect(command).toHaveBeenCalledTimes(1)
+  expect(view.getByTestId(`agent-task-schedule-${action}-plan-a`)).toBeDisabled()
+  if (action === 'remove') fx.replace([], [])
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  if (action === 'remove') await view.findByText('agentSchedules.empty')
+  else await waitFor(() => expect(view.queryByText('agentSchedules.changeFailed')).toBeNull())
+  expect(command).toHaveBeenCalledTimes(1)
+})
+
+it.each(['conversation', 'disabled'] as const)('a %s change aborts removal confirmation and fences its late reply', async change => {
+  const fx = fixture([plan()], []), confirm = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirm.promise)
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  const press = (await view.findByTestId('agent-task-schedule-remove-plan-a')).props.onPress
+  await act(async () => { press(); press() })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await view.rerender(<AgentTaskSchedules port={fx.port} conversationId={change === 'conversation' ? 'chat-b' : 'chat-a'}
+    disabled={change === 'disabled'} onOpenRun={jest.fn()} />)
+  expect(mockConfirm.mock.calls[0][0].signal.aborted).toBe(true)
+  await act(async () => confirm.resolve(true))
+  expect(fx.mocks.remove).not.toHaveBeenCalled()
+})
+
+it('rejects a stale removal revision after confirmation and retains the changed plan until refreshed', async () => {
+  const value = plan(), fx = fixture([value], []), confirm = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirm.promise)
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  await fireEvent.press(await view.findByTestId('agent-task-schedule-remove-plan-a'))
+  fx.replace([{ ...value, revision: 2, text: 'Changed while confirming' }], [])
+  await act(async () => fx.emit())
+  await view.findByText('Changed while confirming')
+  await act(async () => confirm.resolve(true))
+  await view.findByText('agentSchedules.changeFailed')
+  expect(fx.mocks.remove.mock.calls).toEqual([[value.id, value.revision]])
+  expect(view.getByText('Changed while confirming')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  await waitFor(() => expect(view.queryByText('agentSchedules.changeFailed')).toBeNull())
+})
+
 it.each([true, false])('confirms withdrawal of the exact once claim even while leased (new runs: %s)', async enabled => {
   const value = plan({ repeat: 'once', nextDueAt: null })
   const latest = { ...snapshot(value, { state: 'claimed' }), observationPending: true as const }
@@ -373,21 +470,32 @@ it.each([
   expect(view.getByText(deadline)).toBeTruthy()
 })
 
-it('shows a pending stop instead of an approval prompt, holding the next date and linking the original run', async () => {
-  const nextDueAt = DUE + 86_400_000, value = plan({ nextDueAt }), open = jest.fn()
-  const waiting = snapshot(value, { state: 'awaiting-confirmation' })
+it.each((['daily', 'weekly'] as const).flatMap(repeat =>
+  (['paused', 'awaiting-confirmation'] as const).map(state => ({ repeat, state })),
+))('keeps a pending $repeat $state stop visible across plan toggles, holding the next date and linking the original run', async ({ repeat, state }) => {
+  const nextDueAt = DUE + (repeat === 'daily' ? 1 : 7) * 86_400_000, value = plan({ repeat, nextDueAt }), open = jest.fn()
+  const waiting = snapshot(value, { state })
   const fx = fixture([value], [waiting])
   const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={open} />)
   const deadline = 'agentSchedules.nextDue: ' + localTime(nextDueAt)
-  await view.findByText('agentTasks.status.awaiting-confirmation')
+  await view.findByText('agentTasks.status.' + state)
   fx.replace([value], [{ ...waiting, cancellationPending: true }])
   await act(async () => fx.emit())
   expect(view.getByText('agentTasks.cancelling')).toBeTruthy()
-  expect(view.queryByText('agentTasks.status.awaiting-confirmation')).toBeNull()
+  if (state === 'awaiting-confirmation') expect(view.queryByText('agentTasks.status.awaiting-confirmation')).toBeNull()
   expect(view.getByText(deadline + ' · agentTasks.status.paused')).toBeTruthy()
-  await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
-  expect(open).toHaveBeenCalledWith(waiting.claim.runId)
-  fx.replace([value], [snapshot(value, { state: 'cancelled' })])
+  for (const [index, status] of ['disabled', 'enabled'].entries()) {
+    await fireEvent.press(view.getByTestId('agent-task-schedule-toggle-plan-a'))
+    await view.findByText('agentSchedules.' + status)
+    expect(fx.mocks.setEnabled).toHaveBeenNthCalledWith(index + 1, value.id, value.revision + index, index === 1)
+    expect(view.getByText('agentTasks.cancelling')).toBeTruthy()
+    expect(view.getByText(deadline + ' · agentTasks.status.paused')).toBeTruthy()
+    await fireEvent.press(view.getByTestId('agent-task-schedule-open-plan-a'))
+    expect(open).toHaveBeenLastCalledWith(waiting.claim.runId)
+  }
+  await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  expect(fx.mocks.observationRecovery.retry).not.toHaveBeenCalled()
+  fx.replace([{ ...value, revision: 3 }], [snapshot(value, { state: 'cancelled' })])
   await act(async () => fx.emit())
   await view.findByText('agentTasks.status.cancelled')
   expect(view.queryByText('agentTasks.cancelling')).toBeNull()

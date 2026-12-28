@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applySqliteMigrations, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from '@/platform/storage'
-import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlansFullError,
+import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, AgentTaskExecutionPlansFullError,
   type AgentTaskExecutionPlanInput } from '../application/agentTaskExecutionPlans'
 import { createSqliteAgentTaskExecutionPlanRepository, AgentTaskExecutionPlanPersistenceDataError } from './sqliteAgentTaskExecutionPlanRepository'
 import { createSqliteAgentTaskScheduleStore } from './sqliteAgentTaskScheduleStore'
@@ -158,7 +158,7 @@ test.each([
     const saved = await f.plans.createOnce(input, { now: firstDueAt - 1 })
     await expect(f.plans.createOnce({ ...input, ...patch }, { now: firstDueAt - 1 }))
       .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
-    await expect(f.plans.findCreated({ ...input, ...patch })).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await expect(f.plans.findCreated({ ...input, ...patch })).rejects.toMatchObject({ name: 'AgentTaskExecutionPlanConflictError' })
     expect(await f.plans.get(input.id)).toEqual(saved)
   } finally { f.dispose() }
 })
@@ -168,7 +168,7 @@ test('creation retry never re-enables a plan that was subsequently disabled', as
   try {
     await f.plans.createOnce(input, { now: firstDueAt - 1 })
     const disabled = await f.plans.setEnabled(input.id, 1, false, { now: firstDueAt - 1 })
-    await expect(f.plans.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await expect(f.plans.findCreated(input)).rejects.toMatchObject({ name: 'AgentTaskExecutionPlanConflictError' })
     await expect(f.plans.createOnce(input, { now: firstDueAt - 1 }))
       .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
     expect(await f.plans.get(input.id)).toEqual(disabled)
@@ -395,7 +395,7 @@ test.each(['CAS', 'unstarted dispatch'] as const)('a failed clock correction rol
     const dispatch = await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt + day })
     if (!dispatch) throw new Error('Expected a reserved dispatch')
     const release = async () => mode === 'CAS'
-      ? (await store.compareAndSet(dispatch, { state: 'claimed' }, { now }))?.state === 'claimed'
+      ? !!await store.compareAndSet(dispatch, { state: 'claimed' }, { now })
       : store.releaseUnstartedDispatch(dispatch, { now })
     f.failRun(sql => sql.includes('UPDATE agent_task_execution_plans') ? new Error('cursor unavailable') : undefined)
     await expect(release()).rejects.toThrow('cursor unavailable')
@@ -404,7 +404,7 @@ test.each(['CAS', 'unstarted dispatch'] as const)('a failed clock correction rol
     expect((await f.plans.get(input.id))?.nextDueAt).toBe(firstDueAt + 2 * day)
     const edit = await f.plans.save({ ...input, repeat: 'daily', firstDueAt: firstDueAt + 3 * day }, 1, { now })
     expect(await release()).toBe(true)
-    expect((await store.readOccurrence(claim.id))?.claim.state).toBe('claimed')
+    expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
     expect(await f.plans.get(input.id)).toEqual(edit)
   } finally { f.dispose() }
 })
@@ -472,6 +472,137 @@ test('disabled, replaced and re-enabled bindings cannot dispatch an older claime
     expect(await store.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt + 6 })).toBeUndefined()
   } finally { f.dispose() }
 })
+
+test.each((['daily', 'weekly'] as const).flatMap(repeat =>
+  (['pause', 'edit'] as const).map(change => ({ repeat, change }))))(
+  '$change atomically retires an undispatched $repeat reservation even in a rollback build', async ({ repeat, change }) => {
+    const f = fixture(), period = (repeat === 'daily' ? 1 : 7) * 86_400_000
+    try {
+      await f.save({ ...input, repeat })
+      const owner = await f.store(), [reserved] = await owner.claimDue({ now: firstDueAt, limit: 1 })
+      const options = { now: firstDueAt + 1 }
+      const changed = change === 'pause'
+        ? await f.plans.setEnabled(input.id, 1, false, options)
+        : await f.plans.save({ ...input, repeat, firstDueAt: firstDueAt + 1_000 }, 1, options)
+      expect(await owner.readOccurrence(reserved.id)).toMatchObject({
+        claim: { id: reserved.id, runId: reserved.runId, state: 'cancelled', revision: reserved.revision + 1 },
+        reason: 'plan-unavailable',
+      })
+      expect(await f.database.getFirst('SELECT leaseOwner, leaseExpiresAt FROM agent_task_schedule_claims WHERE id = ?', [reserved.id]))
+        .toEqual({ leaseOwner: null, leaseExpiresAt: null })
+      expect(await owner.compareAndSet(reserved, { state: 'dispatching' }, options)).toBeUndefined()
+      expect(changed.nextDueAt).toBe(firstDueAt + (change === 'pause' ? period : 1_000))
+      f.reopen()
+      const rollback = createSqliteAgentTaskScheduleStore({ get: async () => f.database }, await f.plans.schedulePlans(),
+        { ownerId: 'rollback', newRunsEnabled: false, ids: { next: prefix => prefix + '-must-not-run' } })
+      const [observed] = await rollback.listLatestOccurrences({ planIds: [input.id], order: 'plan-revision' })
+      expect(observed).toMatchObject({ claim: { state: 'cancelled', runId: reserved.runId }, reason: 'plan-unavailable' })
+      expect(observed.observationPending).toBeUndefined()
+      expect(await rollback.readNextWakeAt(options)).toBeNull()
+      expect(await rollback.claimDue({ ...options, limit: 1 })).toEqual([])
+      const active = change === 'pause' ? await f.plans.setEnabled(input.id, changed.revision, true, options) : changed
+      const restored = await f.store('restored'), next = { now: active.nextDueAt!, limit: 1 }
+      const [fresh] = await restored.claimDue(next)
+      expect(fresh.runId).not.toBe(reserved.runId)
+      expect(await restored.claimDue(next)).toEqual([])
+      expect(await f.claims()).toHaveLength(2)
+    } finally { f.dispose() }
+  })
+
+test.each(['pause', 'edit'] as const)('a failed or aborted %s retirement rolls back both plan and reservation', async change => {
+  const f = fixture(), failure = new Error('Synthetic claim retirement failure')
+  try {
+    await f.save({ ...input, repeat: 'daily' })
+    const owner = await f.store(), [reserved] = await owner.claimDue({ now: firstDueAt, limit: 1 })
+    const before = await f.plans.get(input.id)
+    for (const mode of ['failure', 'abort'] as const) {
+      const controller = new AbortController(), options = { now: firstDueAt + 1, signal: controller.signal }
+      f.failRun(sql => {
+        if (!sql.includes('UPDATE agent_task_schedule_claims')) return undefined
+        if (mode === 'failure') return failure
+        controller.abort()
+        return undefined
+      })
+      const result = change === 'pause' ? f.plans.setEnabled(input.id, 1, false, options)
+        : f.plans.save({ ...input, repeat: 'daily', firstDueAt: firstDueAt + 1_000 }, 1, options)
+      await expect(result).rejects.toThrow()
+      f.failRun()
+      expect(await f.plans.get(input.id)).toEqual(before)
+      expect((await owner.readOccurrence(reserved.id))?.claim).toEqual(reserved)
+    }
+    expect(await owner.compareAndSet(reserved, { state: 'dispatching' }, { now: firstDueAt + 2 }))
+      .toMatchObject({ state: 'dispatching', runId: reserved.runId })
+  } finally { f.dispose() }
+})
+
+test('editing and toggling a never-claimed plan need not initialize claim storage', async () => {
+  const f = fixture()
+  try {
+    await f.save({ ...input, repeat: 'weekly' })
+    const paused = await f.plans.setEnabled(input.id, 1, false, { now: firstDueAt - 1 })
+    const edited = await f.plans.save({ ...input, repeat: 'daily' }, paused.revision, { now: firstDueAt - 1 })
+    expect(edited).toMatchObject({ revision: 3, enabled: true, nextDueAt: firstDueAt })
+    expect(await f.database.getFirst("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_task_schedule_claims'")).toBeNull()
+  } finally { f.dispose() }
+})
+
+test.each((['dispatching', 'accepted'] as const).flatMap(state =>
+  (['pause', 'edit'] as const).map(change => ({ state, change }))))(
+  'a $change never retires a live $state claim or releases the following occurrence', async ({ state, change }) => {
+    const f = fixture()
+    try {
+      await f.save({ ...input, repeat: 'daily' })
+      const owner = await f.store(), [claim] = await owner.claimDue({ now: firstDueAt, limit: 1 })
+      let dispatched = await owner.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt })
+      if (state === 'accepted') dispatched = await owner.compareAndSet(dispatched!, { state }, { now: firstDueAt })
+      const before = await owner.readOccurrence(claim.id)
+      const changed = change === 'pause' ? await f.plans.setEnabled(input.id, 1, false, { now: firstDueAt + 1 })
+        : await f.plans.save({ ...input, firstDueAt: firstDueAt + 10 }, 1, { now: firstDueAt + 1 })
+      expect((await owner.readOccurrence(claim.id))?.claim).toEqual(dispatched)
+      expect(await owner.readOccurrence(claim.id)).toEqual(before)
+      if (change === 'pause') await f.plans.setEnabled(input.id, changed.revision, true, { now: firstDueAt + 2 })
+      expect(await owner.claimDue({ now: firstDueAt + 86_400_000, limit: 1 })).toEqual([])
+      expect(await f.claims()).toHaveLength(1)
+    } finally { f.dispose() }
+  })
+
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['pause', 'edit'] as const).filter(change => repeat !== 'once' || change === 'edit').flatMap(change =>
+    (['CAS', 'unstarted dispatch'] as const).map(mode => ({ repeat, change, mode })))))(
+  '$mode settles a revoked $repeat occurrence after a $change rather than restoring its reservation', async ({ repeat, change, mode }) => {
+    const f = fixture()
+    try {
+      await f.save({ ...input, repeat })
+      const owner = await f.store(), [claim] = await owner.claimDue({ now: firstDueAt, limit: 1 })
+      const barrier = await owner.compareAndSet(claim, { state: 'dispatching' }, { now: firstDueAt })
+      if (!barrier) throw new Error('Expected a committed dispatch barrier')
+      const options = { now: firstDueAt + 1 }
+      const changed = change === 'pause' ? await f.plans.setEnabled(input.id, 1, false, options)
+        : await f.plans.save({ ...input, repeat, firstDueAt: firstDueAt + 1_000 }, 1, options)
+      expect((await owner.readOccurrence(claim.id))?.claim).toEqual(barrier)
+      const released = mode === 'CAS' ? !!await owner.compareAndSet(barrier, { state: 'claimed' }, options)
+        : await owner.releaseUnstartedDispatch(barrier, options)
+      expect(released).toBe(true)
+      expect(await owner.readOccurrence(claim.id)).toMatchObject({
+        claim: { state: 'cancelled', revision: barrier.revision + 1, runId: claim.runId }, reason: 'plan-unavailable',
+      })
+      expect(await f.plans.get(input.id)).toEqual(changed)
+      f.reopen()
+      const rollback = createSqliteAgentTaskScheduleStore({ get: async () => f.database }, await f.plans.schedulePlans(),
+        { ownerId: 'rollback', newRunsEnabled: false, ids: { next: prefix => prefix + '-must-not-run' } })
+      const [observed] = await rollback.listLatestOccurrences({ planIds: [input.id] })
+      expect(observed).toMatchObject({ claim: { state: 'cancelled', runId: claim.runId }, reason: 'plan-unavailable' })
+      expect(observed.observationPending).toBeUndefined()
+      expect(await rollback.readRecoveryClaimIds(options)).toEqual([])
+      expect(await rollback.readNextWakeAt(options)).toBeNull()
+      const active = change === 'pause' ? await f.plans.setEnabled(input.id, changed.revision, true, options) : changed
+      const restored = await f.store('restored'), next = { now: active.nextDueAt!, limit: 1 }
+      const [fresh] = await restored.claimDue(next)
+      expect(fresh.runId).not.toBe(claim.runId)
+      expect(await restored.claimDue(next)).toEqual([])
+      expect(await f.claims()).toHaveLength(2)
+    } finally { f.dispose() }
+  })
 
 test('a list toggle can pause and resume a once plan only until the occurrence is claimed', async () => {
   const f = fixture()
@@ -552,8 +683,10 @@ test.each(['daily', 'weekly', 'replaced', 'remaining cursor', 'different date'] 
       if (scenario === 'remaining cursor') await f.database.run('UPDATE agent_task_execution_plans SET nextDueAt = ?', [firstDueAt])
       if (scenario === 'different date') await f.database.run('UPDATE agent_task_execution_plans SET inputJson = ?',
         [JSON.stringify({ ...input, firstDueAt: firstDueAt + 1 })])
+      const before = await store.readOccurrence(claim.id)
+      expect(before?.claim).toEqual(scenario === 'replaced' ? { ...claim, state: 'cancelled', revision: claim.revision + 1 } : claim)
       await expect(store.withdrawClaimedOnce(claim, { now: firstDueAt })).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
-      expect((await store.readOccurrence(claim.id))?.claim).toEqual(claim)
+      expect(await store.readOccurrence(claim.id)).toEqual(before)
     } finally { f.dispose() }
   })
 
@@ -677,6 +810,179 @@ test('plan storage stays bounded without preventing edits to an existing plan', 
   } finally { f.dispose() }
 })
 
+test('upgrading plan schema v1 preserves its consumed cursor and complete claim history', async () => {
+  const f = fixture()
+  try {
+    await f.save()
+    const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    await store.compareAndSet(claim, { state: 'succeeded' }, { now: firstDueAt + 1 })
+    const saved = await f.plans.get(input.id), claims = await f.claims()
+    // These are exactly the v1 plan tables/markers; the new migration must not
+    // rewrite the existing plan, consumed cursor, or independent claim scope.
+    await f.database.exec(`DROP TABLE agent_task_execution_plan_tombstones;
+      DELETE FROM platform_schema_migrations WHERE scope = 'agent-task-execution-plans' AND version = 2`)
+    const migrations = await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')
+    f.reopen()
+    const upgraded = f.repository()
+    expect(await upgraded.get(input.id)).toEqual(saved)
+    expect(await f.claims()).toEqual(claims)
+    expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([])
+    const after = await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')
+    expect(after).toHaveLength(migrations.length + 1)
+    for (const migration of migrations) expect(after).toContainEqual(migration)
+    expect(after).toContainEqual(expect.objectContaining({ scope: 'agent-task-execution-plans', version: 2,
+      name: 'retired-execution-plan-identities' }))
+    f.reopen()
+    expect(await f.repository().get(input.id)).toEqual(saved)
+    expect(await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')).toEqual(after)
+  } finally { f.dispose() }
+})
+
+test.each(['once', 'daily', 'weekly'] as const)('a removed %s identity has a distinct receipt after reopen', async repeat => {
+  const f = fixture(), retiredInput = { ...input, repeat }
+  try {
+    const saved = await f.plans.createOnce(retiredInput, { now: firstDueAt - 60_000 })
+    await f.plans.remove(saved.id, saved.revision, { now: firstDueAt - 1 })
+    f.reopen()
+    const reopened = f.repository()
+    await expect(reopened.findCreated(retiredInput)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    await expect(reopened.createOnce(retiredInput, { now: firstDueAt + 1 }))
+      .rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    for (const expectedRevision of [undefined, saved.revision]) {
+      await expect(reopened.save(retiredInput, expectedRevision, { now: firstDueAt - 1 }))
+        .rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    }
+    expect(await reopened.list({ conversationId: input.conversationId })).toEqual([])
+    const fresh = { ...retiredInput, id: 'fresh-plan' }
+    await expect(reopened.createOnce(fresh, { now: firstDueAt - 1 })).resolves.toMatchObject({ ...fresh, revision: 1 })
+    expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([{ id: input.id }])
+  } finally { f.dispose() }
+})
+
+test('removing a consumed plan frees capacity but its identity cannot recreate intent after reopen', async () => {
+  const f = fixture()
+  try {
+    await f.save()
+    for (let index = 1; index < 100; index++) await f.save({ ...input, id: `plan-b${index}` })
+    const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    expect(claim.planId).toBe(input.id)
+    await store.compareAndSet(claim, { state: 'succeeded' }, { now: firstDueAt + 1 })
+    const history = await f.claims(), replacement = { ...input, id: 'replacement', firstDueAt: firstDueAt + 60_000 }
+    await expect(f.plans.createOnce(replacement, { now: firstDueAt + 2 })).rejects.toBeInstanceOf(AgentTaskExecutionPlansFullError)
+    await f.plans.remove(input.id, 1, { now: firstDueAt + 2 })
+    expect(await f.plans.get(input.id)).toBeNull()
+    expect(await f.claims()).toEqual(history)
+    expect((await f.plans.createOnce(replacement, { now: firstDueAt + 2 })).revision).toBe(1)
+    expect(await f.database.getFirst('SELECT COUNT(*) AS count FROM agent_task_execution_plans')).toEqual({ count: 100 })
+    f.reopen()
+    const reopened = f.repository()
+    await expect(reopened.findCreated(input)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await expect(reopened.createOnce(input, { now: firstDueAt + 3 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    for (const expectedRevision of [undefined, 1]) {
+      await expect(reopened.save({ ...input, firstDueAt: firstDueAt + 60_000 }, expectedRevision, { now: firstDueAt + 3 }))
+        .rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    }
+    expect(await reopened.get(input.id)).toBeNull()
+    expect(await f.claims()).toEqual(history)
+    expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([{ id: input.id }])
+  } finally { f.dispose() }
+})
+
+test.each(['once', 'daily', 'weekly'] as const)('removing a never-claimed %s plan does not initialize claim storage', async repeat => {
+  const f = fixture()
+  try {
+    await f.save({ ...input, repeat })
+    await f.plans.remove(input.id, 1, { now: firstDueAt - 1 })
+    expect(await f.plans.list({ conversationId: input.conversationId })).toEqual([])
+    expect(await f.database.getFirst("SELECT name FROM sqlite_master WHERE name = 'agent_task_schedule_claims'")).toBeNull()
+    expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([{ id: input.id }])
+  } finally { f.dispose() }
+})
+
+test.each(['claimed', 'dispatching', 'accepted', 'running', 'paused', 'awaiting-confirmation', 'needs-review'] as const)(
+  'removal rejects an unsettled %s occurrence without changing its plan, lease, or history', async state => {
+    const f = fixture()
+    try {
+      await f.save({ ...input, repeat: 'daily' })
+      const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+      if (state !== 'claimed') expect(await store.compareAndSet(claim, { state }, { now: firstDueAt + 1 })).toBeDefined()
+      const saved = await f.plans.get(input.id), claims = await f.claims()
+      await expect(f.plans.remove(input.id, 1, { now: firstDueAt + 2 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+      expect(await f.plans.get(input.id)).toEqual(saved)
+      expect(await f.claims()).toEqual(claims)
+      expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([])
+    } finally { f.dispose() }
+  },
+)
+
+test('removal checks unsettled claims from every revision, not just the displayed plan revision', async () => {
+  const f = fixture()
+  try {
+    await f.save({ ...input, repeat: 'daily' })
+    const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    await store.compareAndSet(claim, { state: 'paused' }, { now: firstDueAt + 1 })
+    const saved = await f.plans.setEnabled(input.id, 1, false, { now: firstDueAt + 2 }), claims = await f.claims()
+    expect(saved.revision).toBe(2)
+    await expect(f.plans.remove(input.id, 2, { now: firstDueAt + 3 })).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    expect(await f.plans.get(input.id)).toEqual(saved)
+    expect(await f.claims()).toEqual(claims)
+    expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([])
+  } finally { f.dispose() }
+})
+
+test.each(['succeeded', 'failed', 'cancelled'] as const)('removal retains a settled %s occurrence unchanged across reopen', async state => {
+  const f = fixture()
+  try {
+    await f.save({ ...input, repeat: 'daily' })
+    const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
+    expect(await store.compareAndSet(claim, { state }, { now: firstDueAt + 1 })).toBeDefined()
+    const claims = await f.claims()
+    await f.plans.remove(input.id, 1, { now: firstDueAt + 2 })
+    f.reopen()
+    expect(await f.repository().get(input.id)).toBeNull()
+    expect(await f.claims()).toEqual(claims)
+    expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { ...claim, state, revision: claim.revision + 1 } })
+    expect(await store.claimDue({ now: firstDueAt + 86_400_000, limit: 1 })).toEqual([])
+  } finally { f.dispose() }
+})
+
+test.each([
+  { id: 'missing', revision: 1, now: firstDueAt - 1 },
+  { id: input.id, revision: 2, now: firstDueAt - 1 },
+  { id: ' ', revision: 1, now: firstDueAt - 1 },
+  { id: input.id, revision: 0, now: firstDueAt - 1 },
+  { id: input.id, revision: 1, now: NaN },
+])('an invalid or stale removal rejects without retiring any identity (%j)', async request => {
+  const f = fixture()
+  try {
+    const saved = await f.save()
+    await expect(f.plans.remove(request.id, request.revision, { now: request.now })).rejects.toThrow()
+    expect(await f.plans.get(input.id)).toEqual(saved)
+    expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([])
+  } finally { f.dispose() }
+})
+
+for (const operation of ['INSERT INTO agent_task_execution_plan_tombstones', 'DELETE FROM agent_task_execution_plans']) {
+  test.each(['error', 'abort'] as const)(`removal rolls back identity and plan when ${operation} encounters %s`, async mode => {
+    const f = fixture(), controller = new AbortController(), failure = new Error('Synthetic removal failure')
+    try {
+      const saved = await f.save()
+      f.failRun(sql => {
+        if (!sql.includes(operation)) return undefined
+        if (mode === 'error') return failure
+        controller.abort()
+        return undefined
+      })
+      await expect(f.plans.remove(input.id, 1, { now: firstDueAt - 1, signal: controller.signal })).rejects.toThrow()
+      f.failRun()
+      f.reopen()
+      expect(await f.repository().get(input.id)).toEqual(saved)
+      expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([])
+      expect(await f.repository().createOnce(input, { now: firstDueAt - 1 })).toEqual(saved)
+    } finally { f.dispose() }
+  })
+}
+
 test('a known disabled plan never produces a due occurrence', async () => {
   const f = fixture()
   try {
@@ -693,12 +999,12 @@ test('a future persisted schema is rejected without adding migrations or overwri
   try {
     const saved = await f.save()
     await f.database.run(`INSERT INTO platform_schema_migrations (scope, version, name, appliedAt)
-      VALUES ('agent-task-execution-plans', 2, 'synthetic future schema', 0)`)
+      VALUES ('agent-task-execution-plans', 3, 'synthetic future schema', 0)`)
     const older = f.repository()
     await expect(older.get(input.id)).rejects.toThrow('Unsupported scheduled task plan schema')
     await expect(older.save(input, 1, { now: firstDueAt - 1 })).rejects.toThrow('Unsupported scheduled task plan schema')
     expect(await f.plans.get(input.id)).toEqual(saved)
-    expect(await f.database.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM platform_schema_migrations')).toEqual({ count: 2 })
+    expect(await f.database.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM platform_schema_migrations')).toEqual({ count: 3 })
   } finally { f.dispose() }
 })
 

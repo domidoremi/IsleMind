@@ -635,6 +635,176 @@ test.each([
   } finally { application.stop(); await f.dispose() }
 }, 10_000)
 
+test.each((['daily', 'weekly'] as const).flatMap(repeat => [false, true].map(lostReceipt => ({ repeat, lostReceipt }))))(
+  'pausing a reserved $repeat task in a rollback build settles it before lease expiry (lost receipt: $lostReceipt)', async ({ repeat, lostReceipt }) => {
+    const f = await fixture('succeeded', false, repeat)
+    const admission = jest.spyOn(harnessAdmission, 'agentHarnessNewRunsEnabled')
+    const changed = jest.fn<() => void>(), onError = jest.fn()
+    let application: ReturnType<typeof createAgentTaskScheduling> | undefined
+    try {
+      const first = await f.coordinator(), [reserved] = await first.claims.claimDue({ now: dueAt, limit: 1 })
+      admission.mockReturnValue(false)
+      await f.reopen()
+      f.setNow(dueAt + 1)
+      const app = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+        tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
+        ids: { next: prefix => prefix + '-rollback-pause' }, onError, setTimer: () => ({ cancel() {} }) })
+      application = app
+      await app.start(true)
+      app.subscribe(changed)
+      if (lostReceipt) {
+        const transaction = mockDatabase.transaction
+        mockDatabase.transaction = async work => {
+          mockDatabase.transaction = transaction
+          await transaction(work)
+          throw new Error('Synthetic missing pause reply')
+        }
+        await expect(app.setEnabled(plan.id, 1, false)).rejects.toThrow('Synthetic missing pause reply')
+      } else expect(await app.setEnabled(plan.id, 1, false)).toMatchObject({ revision: 2, enabled: false })
+      expect(changed).toHaveBeenCalled()
+      const [observed] = await app.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' })
+      expect(observed).toMatchObject({ claim: { id: reserved.id, runId: reserved.runId, state: 'cancelled' }, reason: 'plan-unavailable' })
+      expect(observed.observationPending).toBeUndefined()
+      const enabled = await app.setEnabled(plan.id, 2, true)
+      expect(enabled.nextDueAt).toBe(dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000)
+      await app.setForeground(false)
+      await app.setForeground(true)
+      await app.refresh()
+      expect(f.start).not.toHaveBeenCalled()
+      expect(await f.persistence().get(asAssistantRunId(reserved.runId))).toBeUndefined()
+      app.stop()
+      admission.mockReturnValue(true)
+      await f.reopen()
+      const restored = await f.coordinator('after-rollback-pause')
+      f.setNow(enabled.nextDueAt! - 1)
+      expect(await restored.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      f.setNow(enabled.nextDueAt!)
+      expect(await restored.scheduler.tick()).toMatchObject({ dispatched: 1, accepted: 1, claimed: 1 })
+      const [old, current] = await f.claims()
+      expect(old).toMatchObject({ id: reserved.id, runId: reserved.runId, state: 'cancelled' })
+      expect(current.runId).not.toBe(reserved.runId)
+      f.release.resolve(undefined)
+      await f.waitForExecution(0)
+      expect(await restored.scheduler.tick()).toMatchObject({ reconciled: 1, dispatched: 0 })
+      expect((await f.claims())[1]).toMatchObject({ runId: current.runId, state: 'succeeded', reason: null })
+      await f.reopen()
+      expect(await (await f.coordinator('settled-after-rollback-pause')).scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).toHaveBeenCalledTimes(1)
+      expect(onError).not.toHaveBeenCalled()
+    } finally { application?.stop(); admission.mockRestore(); await f.dispose() }
+  }, 10_000)
+
+test.each([
+  { repeat: 'once', change: 'edit' },
+  { repeat: 'daily', change: 'pause' },
+  { repeat: 'weekly', change: 'edit' },
+] as const)('a confirmed unstarted $repeat dispatch settles after a $change before rollback recovery', async ({ repeat, change }) => {
+  const f = await fixture('succeeded', false, repeat), controller = new AbortController()
+  const state = { active: true, foreground: true }, admission = jest.spyOn(harnessAdmission, 'agentHarnessNewRunsEnabled')
+  let application: ReturnType<typeof createAgentTaskScheduling> | undefined
+  try {
+    const first = await f.coordinator('before-revocation', state), compare = first.claims.compareAndSet
+    jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(async (...args) => {
+      const barrier = await compare(...args)
+      if (!barrier) throw new Error('Expected a committed dispatch barrier')
+      f.setNow(dueAt + 1)
+      if (change === 'pause') await f.plans().setEnabled(plan.id, 1, false, { now: f.now() })
+      else await f.plans().save({ ...plan, repeat, firstDueAt: dueAt + 1_000 }, 1, { now: f.now() })
+      state.foreground = false
+      controller.abort()
+      return barrier
+    })
+    expect(await first.scheduler.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', accepted: 0, conflicts: 0 })
+    const [retired] = await f.claims()
+    expect(retired).toMatchObject({ state: 'cancelled', reason: 'plan-unavailable' })
+    expect(await f.persistence().get(asAssistantRunId(retired.runId))).toBeUndefined()
+    expect(f.stream).not.toHaveBeenCalled()
+    const preparations = f.start.mock.calls.length
+    admission.mockReturnValue(false)
+    await f.reopen()
+    const app = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+      tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
+      ids: { next: prefix => prefix + '-revoked-barrier' }, onError: jest.fn(), setTimer: () => ({ cancel() {} }) })
+    application = app
+    await app.start(false)
+    await app.setForeground(true)
+    await app.refresh()
+    const [observed] = await app.listLatestOccurrences({ planIds: [plan.id] })
+    expect(observed).toMatchObject({ claim: { id: retired.id, runId: retired.runId, state: 'cancelled' }, reason: 'plan-unavailable' })
+    expect(observed.observationPending).toBeUndefined()
+    expect(f.start).toHaveBeenCalledTimes(preparations)
+    const current = change === 'pause' ? await app.setEnabled(plan.id, 2, true) : await f.plans().get(plan.id)
+    app.stop()
+    admission.mockRestore()
+    await f.reopen()
+    f.setNow(current!.nextDueAt!)
+    const restored = await f.coordinator('after-revoked-barrier')
+    expect(await restored.scheduler.tick()).toMatchObject({ claimed: 1, dispatched: 1, accepted: 1 })
+    const [, fresh] = await f.claims()
+    expect(fresh.runId).not.toBe(retired.runId)
+    f.release.resolve(undefined)
+    await f.waitForExecution(0)
+    expect(await restored.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect(await f.claims()).toEqual([retired, { ...fresh, state: 'succeeded' }])
+    expect(f.stream).toHaveBeenCalledTimes(1)
+  } finally { application?.stop(); admission.mockRestore(); await f.dispose() }
+}, 10_000)
+
+test.each([{ repeat: 'daily', change: 'pause' }, { repeat: 'weekly', change: 'edit' }] as const)(
+  'publishes a revoked $repeat not-started dispatch before the next preparation ($change)', async ({ repeat, change }) => {
+    const f = await fixture('succeeded', false, repeat), preparing = deferred<void>(), prepare = deferred<void>()
+    let tick: ReturnType<ReturnType<typeof createAgentTaskScheduler>['tick']> | undefined
+    try {
+      await f.plans().save({ ...plan, repeat, id: 'tail-plan' }, undefined, { now: dueAt - 60_000 })
+      let preparations = 0
+      mockDefinitionRead = async () => {
+        if (++preparations === 2) { preparing.resolve(undefined); await prepare.promise }
+        return mockDefinition
+      }
+      const first = await f.coordinator('unstarted-feedback'), compare = first.claims.compareAndSet
+      jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(async (...args) => {
+        const barrier = await compare(...args)
+        if (!barrier) throw new Error('Expected a committed dispatch barrier')
+        if (change === 'pause') await f.plans().setEnabled(plan.id, 1, false, { now: dueAt })
+        else await f.plans().save({ ...plan, repeat, firstDueAt: dueAt + 1_000 }, 1, { now: dueAt })
+        // Rollback at the last time fence proves this invocation never started Harness.
+        f.setNow(dueAt - 1)
+        return barrier
+      })
+      const release = first.claims.releaseUnstartedDispatch
+      jest.spyOn(first.claims, 'releaseUnstartedDispatch').mockImplementation(async (...args) => {
+        const settled = await release(...args)
+        f.setNow(dueAt)
+        return settled
+      })
+      const published: ReturnType<typeof first.claims.listLatestOccurrences>[] = []
+      const scheduler = createAgentTaskScheduler({ clock: { now: f.now }, claims: first.claims, runs: first.runs,
+        isActive: () => true, isForeground: () => true,
+        onReconciledBeforeDispatch: () => { published.push(first.claims.listLatestOccurrences({ planIds: [plan.id] })) } })
+      tick = scheduler.tick()
+      await preparing.promise
+      const [retired] = await first.claims.listLatestOccurrences({ planIds: [plan.id] })
+      expect(retired).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
+      expect((await Promise.all(published)).at(-1)).toEqual([retired])
+      expect(published).toHaveLength(2)
+      expect(await f.persistence().get(asAssistantRunId(retired.claim.runId))).toBeUndefined()
+      expect(f.stream).not.toHaveBeenCalled()
+      prepare.resolve(undefined)
+      expect(await tick).toMatchObject({ claimed: 2, accepted: 1, conflicts: 0, reconciledClaimIds: [] })
+      f.release.resolve(undefined)
+      await f.waitForExecution(0)
+      expect(await scheduler.tick()).toMatchObject({ reconciled: 1, dispatched: 0 })
+      expect((await first.claims.listLatestOccurrences({ planIds: ['tail-plan'] }))[0].claim.state).toBe('succeeded')
+      expect(f.stream).toHaveBeenCalledTimes(1)
+    } finally {
+      prepare.resolve(undefined)
+      f.release.resolve(undefined)
+      try { await tick } finally { await f.dispose() }
+    }
+  }, 10_000,
+)
+
 test.each(['preparing', 'disabled build', 'disabled build, lost receipt'])(
   'withdrawing a claimed once task prevents a Harness run after recovery (%s)', async stage => {
     const f = await fixture(), preparing = deferred<void>(), prepare = deferred<void>()
@@ -1099,6 +1269,46 @@ test.each(['succeeded', 'failed'] as const)(
   }, 10_000,
 )
 
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['succeeded', 'failed'] as const).map(outcome => ({ repeat, outcome })),
+))('removing a settled $repeat $outcome plan retains its Harness journal and blocks every old creation after reopen', async ({ repeat, outcome }) => {
+  const f = await fixture(outcome, false, repeat), onError = jest.fn()
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
+    ids: { next: prefix => prefix + '-removal-must-not-start' }, onError })
+  try {
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
+    const [original] = await f.claims()
+    f.release.resolve(undefined)
+    await f.waitForTerminal(original.runId)
+    expect(await first.scheduler.tick()).toMatchObject({ reconciled: 1, dispatched: 0 })
+    const before = await agentTaskRuntime.get(original.runId)
+    const journal = await f.persistence().list(asAssistantRunId(original.runId))
+    expect(before?.status).toBe(outcome)
+    expect(journal.filter(entry => entry.type === 'run.created')).toHaveLength(1)
+    await application.remove(plan.id, 1)
+    expect(await application.list({ conversationId: plan.conversationId })).toEqual([])
+    expect(await agentTaskRuntime.get(original.runId)).toEqual(before)
+    expect(await f.persistence().list(asAssistantRunId(original.runId))).toEqual(journal)
+    const history = await f.claims()
+    expect(history).toEqual([{ ...original, state: outcome }])
+    await f.reopen()
+    f.setNow(dueAt + 30 * 86_400_000)
+    const restarted = await f.coordinator('after-plan-removal')
+    expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })
+    expect(await f.claims()).toEqual(history)
+    expect(await agentTaskRuntime.get(original.runId)).toEqual(before)
+    expect(await f.persistence().list(asAssistantRunId(original.runId))).toEqual(journal)
+    const { enabled: _enabled, ...creation } = { ...plan, repeat }
+    await expect(application.findCreated(creation)).rejects.toThrow('The scheduled task plan has changed.')
+    await expect(application.create(creation)).rejects.toThrow('The scheduled task plan has changed.')
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
+
 test.each([
   { repeat: 'once', state: 'needs-review' },
   { repeat: 'daily', state: 'accepted' },
@@ -1208,7 +1418,7 @@ function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, inclu
   return execute
 }
 
-async function waitingTaskFixture(repeat: 'daily' | 'weekly') {
+async function waitingTaskFixture(repeat: AgentTaskExecutionPlanInput['repeat']) {
   const executionHost = createAssistantExecutionHost({ resources: createExecutionResources(), pause: jest.fn(async () => {}),
     port: createExpoAndroidAgentExecutionPort({ platform: { os: 'test', version: 0 } }) })
   const governance: AssistantRunGovernance = { created: async () => {}, beforeAttempt: async () => {},
@@ -1310,6 +1520,153 @@ test.each([
     }
     if (execute) expect(execute).not.toHaveBeenCalled()
     expect(onError).not.toHaveBeenCalled()
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
+
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['paused', 'awaiting-confirmation'] as const).map(state => ({ repeat, state })),
+))('reopening a $repeat $state cancellation request keeps its feedback until an explicit retry', async ({ repeat, state }) => {
+  const { f, application, waitForTask } = await waitingTaskFixture(repeat)
+  let reopened: ReturnType<typeof createAgentTaskScheduling> | undefined
+  try {
+    const { original, runId, execute } = await waitForTask(state)
+    const append = f.persistence().appendAndSave
+    const write = jest.spyOn(f.persistence(), 'appendAndSave').mockImplementation(async (...args) => {
+      if (args[0].type === 'run.cancelled') throw new Error('Synthetic cancellation receipt rollback before restart')
+      return append(...args)
+    })
+    try { expect(await agentTaskRuntime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } }) }
+    finally { write.mockRestore() }
+    await application.refresh()
+    const requestedAt = (await agentTaskRuntime.get(runId))?.cancellationRequestedAt
+    expect(requestedAt).toEqual(expect.any(Number))
+    application.stop()
+
+    const executionHost = createAssistantExecutionHost({ resources: createExecutionResources(), pause: jest.fn(async () => {}),
+      port: createExpoAndroidAgentExecutionPort({ platform: { os: 'test', version: 0 } }) })
+    await f.reopen(undefined, { created: async () => {}, beforeAttempt: async () => {},
+      executionStarted: executionHost.executionStarted, lifecycle: run => executionHost.persisted(projectRunSnapshot(run)) })
+    f.setNow(dueAt + 1)
+    const timers = new Map<() => void, number>(), onError = jest.fn()
+    let sequence = 0
+    const app = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
+      tasks: { ...agentTaskRuntime, start: f.start }, clock: { now: f.now },
+      ids: { next: prefix => prefix + '-cancel-restart-' + ++sequence }, onError,
+      setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
+    reopened = app
+    const latest = async () => (await app.listLatestOccurrences({ planIds: [plan.id] }))[0]
+    await app.start(false)
+    const pending = { claim: { id: original.id, runId, state }, cancellationPending: true }
+    expect(await latest()).toMatchObject(pending)
+    await app.setForeground(true)
+    await app.refresh()
+    expect(await latest()).toMatchObject(pending)
+    expect((await agentTaskRuntime.get(runId))?.cancellationRequestedAt).toBe(requestedAt)
+    expect(await f.claims()).toEqual([original])
+    expect(timers.size).toBe(0)
+    expect(f.start).toHaveBeenCalledTimes(1)
+
+    // Public list toggles change the plan revision, not the waiting run's
+    // cancellation intent. Retiring an unstarted reservation must not settle
+    // this admitted occurrence or make another period runnable.
+    if (repeat !== 'once') {
+      let currentPlan = await app.plans.get(plan.id)
+      for (const enabled of [false, true]) {
+        currentPlan = await app.setEnabled(plan.id, currentPlan!.revision, enabled)
+        await app.refresh()
+        expect(currentPlan).toMatchObject({ enabled, nextDueAt: dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000 })
+        expect(await latest()).toMatchObject({ ...pending, occurrence: { planRevision: 1 } })
+        expect((await agentTaskRuntime.get(runId))?.cancellationRequestedAt).toBe(requestedAt)
+        expect(await f.claims()).toEqual([original])
+        expect(timers.size).toBe(0)
+        expect(f.start).toHaveBeenCalledTimes(1)
+      }
+      expect(currentPlan?.revision).toBe(3)
+    }
+
+    expect(await agentTaskRuntime.cancel(runId)).toMatchObject({ ok: true, value: { id: runId, status: 'cancelled' } })
+    await app.refresh()
+    const settled = await latest()
+    expect(settled.claim).toMatchObject({ id: original.id, runId, state: 'cancelled' })
+    expect(settled).not.toHaveProperty('cancellationPending')
+    const nextDueAt = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+    expect((await f.plans().get(plan.id))?.nextDueAt).toBe(nextDueAt)
+    expect([...timers.values()]).toEqual(repeat === 'once' ? [] : [60_000])
+    f.setNow(nextDueAt ?? dueAt + 86_400_000)
+    await app.refresh()
+    const nextCount = repeat === 'once' ? 0 : 1
+    if (nextCount) {
+      await f.waitForExecution(1)
+      await app.refresh()
+      const current = await latest()
+      expect(current.claim.runId).not.toBe(runId)
+      expect(current.claim.state).toBe(state === 'paused' ? 'succeeded' : 'awaiting-confirmation')
+      expect(current.occurrence.planRevision).toBe(3)
+    }
+    expect(await f.claims()).toHaveLength(1 + nextCount)
+    expect(f.start).toHaveBeenCalledTimes(1 + nextCount)
+    expect(f.stream).toHaveBeenCalledTimes(1 + nextCount)
+    const journal = await f.persistence().list(runId)
+    expect(journal.filter(entry => entry.type === 'run.created')).toHaveLength(1)
+    expect(journal.filter(entry => entry.type === 'run.cancelled')).toHaveLength(1)
+    expect(journal.some(entry => entry.type === 'run.resumed')).toBe(false)
+    if (execute) expect(execute).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  } finally { application.stop(); reopened?.stop(); await f.dispose() }
+}, 10_000)
+
+test.each((['paused', 'awaiting-confirmation'] as const).flatMap(state =>
+  (['request', 'terminal'] as const).map(stage => ({ state, stage })),
+))('clearing while a $state cancellation $stage write is pending cannot recreate its run or schedule', async ({ state, stage }) => {
+  const { f, application, onError, waitForTask } = await waitingTaskFixture(state === 'paused' ? 'daily' : 'weekly')
+  const entered = deferred<void>(), release = deferred<void>()
+  let cancelling: ReturnType<AgentTaskRuntime['cancel']> | undefined
+  try {
+    const { runId, execute } = await waitForTask(state)
+    const append = f.persistence().appendAndSave
+    const write = jest.spyOn(f.persistence(), 'appendAndSave').mockImplementation(async (...args) => {
+      if (args[0].type === (stage === 'request' ? 'run.cancellation-requested' : 'run.cancelled')) {
+        entered.resolve(undefined)
+        await release.promise
+      }
+      return append(...args)
+    })
+    try {
+      cancelling = agentTaskRuntime.cancel(runId)
+      await entered.promise
+      // This is the production reset ordering for the two affected owners.
+      // It need not await this control reply: the cleared journal fences it.
+      await application.withSuspended(async () => {
+        await f.persistence().clear!()
+        await application.clearData()
+      })
+      expect(await agentTaskRuntime.get(runId)).toBeUndefined()
+      expect(await f.plans().get(plan.id)).toBeNull()
+      expect(await application.listLatestOccurrences({ planIds: [plan.id] })).toEqual([])
+      release.resolve(undefined)
+      expect(await cancelling).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      await application.refresh()
+      expect(await agentTaskRuntime.get(runId)).toBeUndefined()
+      expect(await f.persistence().list(runId)).toEqual([])
+      expect(await f.persistence().listRecoverable()).toEqual([])
+      expect(await f.claims()).toEqual([])
+      application.stop()
+      await f.reopen()
+      const restored = await f.coordinator('after-cleared-cancellation')
+      expect(await restored.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0, reconciled: 0 })
+      expect(await f.persistence().get(runId)).toBeUndefined()
+      expect(await f.persistence().list(runId)).toEqual([])
+      expect(await f.plans().get(plan.id)).toBeNull()
+      expect(await f.claims()).toEqual([])
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).toHaveBeenCalledTimes(1)
+      if (execute) expect(execute).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+    } finally {
+      release.resolve(undefined)
+      write.mockRestore()
+      await cancelling
+    }
   } finally { application.stop(); await f.dispose() }
 }, 10_000)
 

@@ -8,14 +8,15 @@ import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { useBrowserLeaveGuard, type StageBrowserApproval } from '@/presentation/app-shell/useBrowserLeaveGuard'
 import { useIsleDialog } from '@/components/ui/isle'
 import type { AgentTaskPort } from './agentTaskPort'
-import type { AgentTaskExecutionPlan, AgentTaskExecutionPlanInput, AgentTaskScheduleRepeat } from '@/modules/tasks'
+import { AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlan, type AgentTaskExecutionPlanInput, type AgentTaskScheduleRepeat } from '@/modules/tasks'
 import type { AgentTaskSchedulePort, AgentTaskScheduleTiming } from './agentTaskSchedulePort'
 
 type LaunchDraft = {
   agentId: string; text: string; taskKind: 'chat' | 'research' | 'artifact'; background: boolean
   scheduleTime: string; scheduleRepeat: AgentTaskScheduleRepeat; scheduleAnalysisOnly: boolean
 }
-type ScheduleIntent = { fingerprint: string; draftFingerprint: string; input: Omit<AgentTaskExecutionPlanInput, 'enabled'>; notFound?: boolean }
+type ScheduleIntent = { fingerprint: string; draftFingerprint: string; input: Omit<AgentTaskExecutionPlanInput, 'enabled'>;
+  outcome?: 'not-found' | 'retired' }
 type LaunchSession = {
   draft: LaunchDraft; command?: symbol; commandKind?: 'start' | 'schedule'; error?: string; preserveRetryAgent?: boolean; startedRunId?: string
   scheduleIntent?: ScheduleIntent; scheduledPlanId?: string
@@ -167,7 +168,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   async function submitSchedule(plans: AgentTaskSchedulePort, session: LaunchSession, sourceId: string, intent: ScheduleIntent,
     action: 'create' | 'findCreated'): Promise<AgentTaskExecutionPlan | undefined> {
     const token = Symbol(sourceId)
-    intent.notFound = false
+    intent.outcome = undefined
     session.command = token; session.commandKind = 'schedule'; session.error = undefined; notify()
     try {
       const saved = await plans[action](intent.input)
@@ -175,7 +176,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
       if (!saved) {
         // Keep the ID for an explicit resubmission, but never turn a check
         // into a first write when the original transaction rolled back.
-        session.scheduleIntent = { ...intent, notFound: true }
+        session.scheduleIntent = { ...intent, outcome: 'not-found' }
         return
       }
       session.draft = { ...session.draft, text: '', background: false }
@@ -187,7 +188,11 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     } catch (error) {
       if (mounted.current && sessions.current.get(sourceId) === session && session.command === token) {
         session.preserveRetryAgent = true
-        session.error = error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : ''
+        if (error instanceof AgentTaskExecutionPlanRetiredError) {
+          // A confirmed removal ends this intent. Retain the draft, but never
+          // allocate a replacement identity or submit it as part of a check.
+          session.scheduleIntent = { ...intent, outcome: 'retired' }
+        } else session.error = error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : ''
       }
     } finally {
       if (mounted.current && sessions.current.get(sourceId) === session && session.command === token) {
@@ -203,10 +208,10 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     const session = sessionFor(conversationId)
     if (session.command || session.draft !== draft || !draft.agentId || !draft.text.trim()) return
     // A delayed Create press must not submit again while the original reply is unresolved.
-    if (session.scheduleIntent !== intent || (unchanged && !intent.notFound)) return
+    if (session.scheduleIntent !== intent || (unchanged && !intent.outcome)) return
     const captured = { conversationId, agentId: session.draft.agentId, agentRevision, text: session.draft.text, ...timing }
     const fingerprint = JSON.stringify(captured)
-    if (session.scheduleIntent?.fingerprint !== fingerprint) {
+    if (session.scheduleIntent?.outcome === 'retired' || session.scheduleIntent?.fingerprint !== fingerprint) {
       try {
         session.scheduleIntent = { fingerprint, draftFingerprint: scheduleDraftFingerprint(session.draft),
           input: { id: plans.newPlanId(), ...captured } }
@@ -222,7 +227,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   async function retrySchedule(plans: AgentTaskSchedulePort): Promise<AgentTaskExecutionPlan | undefined> {
     if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
     const session = sessions.current.get(conversationId), intent = session?.scheduleIntent
-    if (!session || session.command || !intent || intent.notFound || intent.draftFingerprint !== scheduleDraftFingerprint(session.draft)) return
+    if (!session || session.command || !intent || intent.outcome || intent.draftFingerprint !== scheduleDraftFingerprint(session.draft)) return
     return submitSchedule(plans, session, conversationId, intent, 'findCreated')
   }
   const intent = current?.scheduleIntent
@@ -230,8 +235,9 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   return { draft, busy, error: current?.error, startedRunId: current?.startedRunId,
     startingBusy: busy && current?.commandKind === 'start', schedulingBusy: busy && current?.commandKind === 'schedule',
     scheduledPlanId: current?.scheduledPlanId,
-    scheduleUnconfirmed: !!intent && !intent.notFound && !busy,
-    scheduleNotSaved: unchanged && !!intent.notFound && !busy,
-    scheduleRetryable: unchanged && !intent.notFound,
+    scheduleUnconfirmed: !!intent && !intent.outcome && !busy,
+    scheduleNotSaved: unchanged && intent.outcome === 'not-found' && !busy,
+    scheduleRetired: unchanged && intent.outcome === 'retired' && !busy,
+    scheduleRetryable: unchanged && !intent.outcome,
     change, acceptAgents, refresh, start, schedule, retrySchedule }
 }

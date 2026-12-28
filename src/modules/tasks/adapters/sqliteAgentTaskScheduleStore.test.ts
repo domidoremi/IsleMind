@@ -217,7 +217,7 @@ test('a rolled-back initialization can retry without changing pre-existing plan 
 
 test.each([
   { scope: 'agent-task-schedules', version: 4, kind: 'claim' },
-  { scope: 'agent-task-execution-plans', version: 2, kind: 'plan' },
+  { scope: 'agent-task-execution-plans', version: 3, kind: 'plan' },
 ])('a restarted dispatcher leaves expired leases and due plans untouched with a newer $kind schema', async ({ scope, version, kind }) => {
   const f = fixture()
   try {
@@ -807,6 +807,39 @@ test('a recovered preparation failure commits with skipped-date correction or ro
     expect(await store.settlePreparationFailure(recovered, expired)).toBe(false)
     expect(await f.rows()).toMatchObject([{ state: 'failed', reason: 'preparation-failed', runId: recovered.runId,
       leaseOwner: null, leaseExpiresAt: null, revision: recovered.revision + 1 }])
+  } finally { f.dispose() }
+})
+
+test.each(['CAS', 'unstarted dispatch'] as const)('%s never treats a failed or aborted admission read as revocation', async mode => {
+  const f = fixture(), failure = new Error('Synthetic release persistence failure')
+  try {
+    await f.seed()
+    const store = f.store(), [claim] = await store.claimDue({ now: 1_000, limit: 1 })
+    const barrier = await store.compareAndSet(claim, { state: 'dispatching' }, { now: 1_000 })
+    if (!barrier) throw new Error('Expected a committed dispatch barrier')
+    await f.database.run('UPDATE schedule_test_plans SET enabled = 0 WHERE id = ?', ['plan'])
+    for (const fault of ['read', 'abort-read', 'write', 'abort-write'] as const) {
+      const controller = new AbortController(), options = { now: 1_001, signal: controller.signal }
+      if (fault === 'read') f.plans.isAdmitted.mockRejectedValueOnce(failure)
+      if (fault === 'abort-read') f.plans.isAdmitted.mockImplementationOnce(async () => { controller.abort(); return false })
+      f.failRun(sql => {
+        if (!sql.includes('UPDATE agent_task_schedule_claims')) return undefined
+        if (fault === 'write') return failure
+        if (fault === 'abort-write') controller.abort()
+        return undefined
+      })
+      f.transactionEvents.length = 0
+      const release = mode === 'CAS' ? store.compareAndSet(barrier, { state: 'claimed' }, options)
+        : store.releaseUnstartedDispatch(barrier, options)
+      await expect(release).rejects.toThrow()
+      f.failRun()
+      expect((await store.readOccurrence(claim.id))?.claim).toEqual(barrier)
+      expect(f.transactionEvents).toEqual(['begin', 'rollback'])
+    }
+    const settled = mode === 'CAS' ? !!await store.compareAndSet(barrier, { state: 'claimed' }, { now: 1_001 })
+      : await store.releaseUnstartedDispatch(barrier, { now: 1_100 })
+    expect(settled).toBe(true)
+    expect(await store.readOccurrence(claim.id)).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable' })
   } finally { f.dispose() }
 })
 
