@@ -258,12 +258,15 @@ export function createAssistantExecutionHost(input: {
     },
     async persisted(snapshot: RunSnapshot) {
       const entry = entryFor(snapshot.id)
-      const previousStatus = entry.snapshot?.status
+      const previous = entry.snapshot
       entry.snapshot = snapshot
-      // The journal has committed. Later budget accounting can still fail
-      // before Harness publishes the general projection. Ignore same-status
-      // checkpoints so streaming output never drives schedule reads.
-      if (snapshot.agentId && !snapshot.parentRunId && snapshot.status !== previousStatus) publishAgentStatus(snapshot.id, 'persisted')
+      // The journal has committed, even if later accounting prevents projection.
+      // A stop request can precede the terminal status. Signal it once without
+      // letting ordinary same-status checkpoints drive schedule reads.
+      const stopRequested = snapshot.cancellationRequested && !previous?.cancellationRequested
+      if (snapshot.agentId && !snapshot.parentRunId && (snapshot.status !== previous?.status || stopRequested)) {
+        publishAgentStatus(snapshot.id, 'persisted')
+      }
       if (!runnable(entry)) {
         ++entry.generation
         release(entry, snapshot.waiting ? 'waiting' : snapshot.status === 'cancelled' ? 'cancelled' : 'completed')

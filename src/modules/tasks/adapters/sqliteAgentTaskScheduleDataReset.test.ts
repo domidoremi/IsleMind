@@ -1,7 +1,7 @@
 import { expect, test } from '@jest/globals'
 import { DatabaseSync } from 'node:sqlite'
 import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValue } from '@/platform/storage'
-import type { AgentTaskExecutionPlanInput } from '../application/agentTaskExecutionPlans'
+import { AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlanInput } from '../application/agentTaskExecutionPlans'
 import { createSqliteAgentTaskExecutionPlanRepository } from './sqliteAgentTaskExecutionPlanRepository'
 import { createSqliteAgentTaskScheduleDataReset } from './sqliteAgentTaskScheduleDataReset'
 import { createSqliteAgentTaskScheduleStore } from './sqliteAgentTaskScheduleStore'
@@ -168,7 +168,7 @@ test('a full reset clears retired identities so the same ID can receive a first 
     const saved = await plans.createOnce(plan, options)
     await plans.remove(saved.id, saved.revision, options)
     expect(await plans.get(plan.id)).toBeNull()
-    await expect(plans.findCreated(plan)).rejects.toThrow('The scheduled task plan has changed.')
+    await expect(plans.findCreated(plan)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
     expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([{ id: plan.id }])
     const schema = await f.schema()
     const migrations = await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')

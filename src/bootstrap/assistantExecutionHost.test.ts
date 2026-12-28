@@ -305,6 +305,25 @@ test('signals Agent status changes and last-scope gaps without polling checkpoin
   f.host.stop()
 })
 
+test('announces a newly persisted stop once for a root Agent without treating ordinary checkpoints as changes', async () => {
+  const f = fixture(), changed = jest.fn()
+  const root = { ...f.snapshot('waiting-root', 'paused'), agentId: 'agent' }
+  const unsubscribe = f.host.subscribeAgentStatus(changed)
+  try {
+    await f.host.persisted(root)
+    changed.mockClear()
+    const request = { ...root, sequence: 2, cancellationRequested: true as const }
+    await f.host.persisted(request)
+    await f.host.persisted({ ...request, sequence: 3 })
+    await f.host.persisted({ ...request, id: asAssistantRunId('child'), parentRunId: root.id })
+    await f.host.persisted({ ...request, id: asAssistantRunId('chat'), agentId: undefined })
+    expect(changed.mock.calls).toEqual([[root.id, 'persisted']])
+    expect(f.host.hasUnconfirmedExecution(root.id)).toBe(false)
+    expect(f.acquire).not.toHaveBeenCalled()
+    expect(f.pause).not.toHaveBeenCalled()
+  } finally { unsubscribe(); f.host.stop() }
+})
+
 test('does not let a broken activity observer interrupt execution scopes', () => {
   const f = fixture()
   f.host.subscribeActivity(() => { throw new Error('Broken UI observer') })

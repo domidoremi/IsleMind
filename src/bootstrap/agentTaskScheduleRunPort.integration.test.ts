@@ -7,7 +7,7 @@ import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRunPersistence, projectRunSnapshot,
   type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunGovernance, type AssistantRunPersistence } from '@/modules/assistant-runtime'
 import { createAgentTaskScheduler, createExecutionResources, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
-  type AgentTaskExecutionPlanInput } from '@/modules/tasks'
+  AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ModelOperationDescriptor } from '@/modules/integrations'
 import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { DEFAULT_PROVIDER_CAPABILITIES, type ProviderGateway } from '@/modules/providers'
@@ -1301,8 +1301,8 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
     expect(await agentTaskRuntime.get(original.runId)).toEqual(before)
     expect(await f.persistence().list(asAssistantRunId(original.runId))).toEqual(journal)
     const { enabled: _enabled, ...creation } = { ...plan, repeat }
-    await expect(application.findCreated(creation)).rejects.toThrow('The scheduled task plan has changed.')
-    await expect(application.create(creation)).rejects.toThrow('The scheduled task plan has changed.')
+    await expect(application.findCreated(creation)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
+    await expect(application.create(creation)).rejects.toBeInstanceOf(AgentTaskExecutionPlanRetiredError)
     expect(f.start).toHaveBeenCalledTimes(1)
     expect(f.stream).toHaveBeenCalledTimes(1)
     expect(onError).not.toHaveBeenCalled()
@@ -1450,6 +1450,49 @@ async function waitingTaskFixture(repeat: AgentTaskExecutionPlanInput['repeat'])
   }
   return { f, application, executionHost, timers, onError, waitForTask }
 }
+
+test.each([
+  { repeat: 'once', state: 'paused' },
+  { repeat: 'daily', state: 'awaiting-confirmation' },
+  { repeat: 'weekly', state: 'paused' },
+] as const)('a mounted $repeat plan observes the durable stop request while the $state terminal write is pending', async ({ repeat, state }) => {
+  const { f, application, timers, onError, waitForTask } = await waitingTaskFixture(repeat)
+  const entered = deferred<void>(), release = deferred<void>()
+  try {
+    const { runId, original, execute } = await waitForTask(state)
+    const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+    const pages: Awaited<ReturnType<typeof latest>>[] = []
+    const unsubscribe = application.subscribe(async () => { pages.push(await latest()) })
+    const append = f.persistence().appendAndSave
+    const write = jest.spyOn(f.persistence(), 'appendAndSave').mockImplementation(async (...args) => {
+      if (args[0].type === 'run.cancelled') { entered.resolve(undefined); await release.promise }
+      return append(...args)
+    })
+    const cancelling = agentTaskRuntime.cancel(runId)
+    try {
+      await entered.promise
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect((await agentTaskRuntime.get(runId))?.cancellationRequestedAt).toEqual(expect.any(Number))
+      const stopping = await latest()
+      expect(stopping).toMatchObject({ claim: { id: original.id, runId, state }, cancellationPending: true })
+      expect(pages.at(-1)).toEqual(stopping)
+      expect(timers.size).toBe(0)
+      release.resolve(undefined)
+      expect(await cancelling).toMatchObject({ ok: true, value: { id: runId, status: 'cancelled' } })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(pages.at(-1)?.claim).toMatchObject({ id: original.id, runId, state: 'cancelled' })
+      expect(pages.at(-1)).not.toHaveProperty('cancellationPending')
+      expect(f.start).toHaveBeenCalledTimes(1)
+      if (execute) expect(execute).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+    } finally {
+      release.resolve(undefined)
+      await cancelling
+      unsubscribe()
+      write.mockRestore()
+    }
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
 
 test.each([
   { repeat: 'daily', state: 'paused', committed: true },
