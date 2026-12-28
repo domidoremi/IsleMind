@@ -7,6 +7,7 @@ import { IsleButton, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { DocumentDraft, DocumentRevisionPort, DocumentRevisionSource, SavedDocument } from '@/modules/documents'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { DocumentRevisionComparison } from './DocumentRevisionComparison'
 import { DocumentRevisionPanel, type DocumentRevisionBase } from './DocumentRevisionPanel'
 import { DocumentSourceContext } from './DocumentSourceContext'
 import type { DocumentEditorViewAction, DocumentEditorViewState } from './documentEditorViewState'
@@ -83,6 +84,9 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
         accessibilityElementsHidden={view.panel !== 'details'} importantForAccessibility={view.panel === 'details' ? 'auto' : 'no-hide-descendants'}>
         <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.retentionNotice')}</Text>
         <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.copyNotice')}</Text>
+        {view.panel === 'details' && saved ? <DocumentRevisionComparison source="saved" before={saved.body} proposed={draft.body}
+          savedAt={saved.updatedAt}
+          titles={draft.title === saved.title ? undefined : { before: saved.title, proposed: draft.title }} /> : null}
         {saved ? <View style={{ paddingTop: 12, alignItems: 'flex-start' }}>
           <IsleButton compact label={t('common.delete')} tone="danger" disabled={busy} onPress={onDelete} />
         </View> : null}

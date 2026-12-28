@@ -2367,6 +2367,81 @@ it.each(['edit', 'same-text route change', 'remount', 'retained navigation'] as 
   }
 })
 
+it('compares the saved title and body with the current draft on demand and advances the baseline only after save', async () => {
+  mockDocumentLanguage = 'zh-CN'
+  const f = fixture()
+  const body = '预算：10 万\n---\n日期：周三'
+  const draft = '预算：15 万\n---\n日期：周五'
+  f.get.mockResolvedValueOnce({ ...f.durable(), origin: undefined, title: '报告 A', body })
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const press = (id: string) => fireEvent.press(view.getByTestId(id))
+  const change = () => ['before', 'proposed'].map(side => view.getByTestId('document-change-' + side).props.children)
+  try {
+    await press('document-storage-toggle')
+    expect(view.queryByTestId('document-compare')).toBeNull()
+    await fireEvent.changeText(view.getByTestId('document-title'), '报告 B')
+    const toggle = view.getByRole('button', { name: 'common.saved → documents.unsaved' })
+    expect(toggle.props.accessibilityState.expanded).toBe(false)
+    await fireEvent.press(toggle)
+    expect(change()).toEqual(['A', 'B'])
+    expect(view.getByText('− common.saved · documents.documentTitle')).toBeVisible()
+    expect(view.getByText('+ documents.unsaved · documents.documentTitle')).toBeVisible()
+    expect(view.getByText('documents.updated: ' + new Date(10).toLocaleString('zh-CN'))).toBeVisible()
+    await fireEvent.changeText(view.getByTestId('document-body'), draft)
+    expect(view.queryByTestId('document-changes')).toBeNull()
+    await press('document-compare')
+    expect(view.getByText('1 / 3')).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'routing.next' }))
+    expect(change()).toEqual(['0', '5'])
+    expect(view.getByText('− common.saved · documents.body')).toBeVisible()
+    expect(view.getByText('+ documents.unsaved · documents.body')).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'routing.next' }))
+    expect(change()).toEqual(['三', '五'])
+    await press('document-context-close')
+    expect(view.queryByTestId('document-compare', { includeHiddenElements: true })).toBeNull()
+    await press('document-storage-toggle')
+    expect(view.queryByTestId('document-changes')).toBeNull()
+    expect(f.get).toHaveBeenCalledTimes(1)
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+    await press('document-save-action')
+    expect(f.durable()).toMatchObject({ title: '报告 B', body: draft })
+    expect(view.queryByTestId('document-compare')).toBeNull()
+    await fireEvent.changeText(view.getByTestId('document-title'), '报告 C')
+    await press('document-compare')
+    expect(change()).toEqual(['B', 'C'])
+  } finally { await view.unmount() }
+})
+
+it.each(['conflict', 'failure'])('keeps the saved comparison tied to the loaded document after a save %s', async kind => {
+  const f = fixture()
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  try {
+    await fireEvent.changeText(view.getByTestId('document-body'), 'After body')
+    f.replace()
+    f.save.mockRejectedValueOnce(kind === 'conflict' ? new DocumentConflictError() : Error('Write failed'))
+    await fireEvent.press(view.getByTestId('document-save-action'))
+    expect(view.getByRole('alert')).toHaveTextContent(kind === 'conflict' ? 'documents.conflict' : 'documents.saveFailed')
+    await fireEvent.press(view.getByTestId('document-storage-toggle'))
+    await fireEvent.press(view.getByTestId('document-compare'))
+    expect(view.getByTestId('document-change-before').props.children).toBe('Before')
+    expect(view.getByTestId('document-change-proposed').props.children).toBe('After')
+    expect(f.get).toHaveBeenCalledTimes(1)
+    expect(f.save).toHaveBeenCalledTimes(1)
+    expect(f.durable().body).toBe('Newer durable body')
+    delete mockRoute.id
+    await view.rerender(element())
+    await fireEvent.changeText(view.getByTestId('document-body'), 'New draft')
+    await fireEvent.press(view.getByTestId('document-storage-toggle'))
+    expect(view.getByTestId('document-storage-toggle').props.accessibilityState.expanded).toBe(true)
+    expect(view.queryByTestId('document-compare', { includeHiddenElements: true })).toBeNull()
+    expect(view.queryByTestId('document-changes', { includeHiddenElements: true })).toBeNull()
+    expect(f.create).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('compares a captured answer and a retained review independently without fetching, sending or saving', async () => {
   const f = fixture()
   const originalText = 'Cost: 10\n---\nDay: Sunday'
@@ -2643,7 +2718,7 @@ it('steps through local revision changes without rewriting, saving or resending 
   try {
     await openRevision(view)
     await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
-    const toggle = view.getByRole('button', { name: 'skills.personalTemplates.compare.name' })
+    const toggle = view.getByRole('button', { name: 'documents.revision.before → documents.revision.proposed' })
     expect(toggle.props.accessibilityState.expanded).toBe(false)
     await fireEvent.press(toggle)
     expect(toggle.props.accessibilityState.expanded).toBe(true)
