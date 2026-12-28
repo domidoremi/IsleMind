@@ -17,18 +17,24 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.445",
-  "sourceAndroidVersionCode": 570,
-  "includedThroughCommit": "c8dc8e48f95a6d2ca269312e9844deda51535275",
+  "sourceVersion": "1.1.446",
+  "sourceAndroidVersionCode": 571,
+  "includedThroughCommit": "6b9e768255150eea99e5758c2f7749a72668f2b5",
   "lastUpdate": {
-    "date": "2026-12-28",
-    "previousVersion": "1.1.444",
-    "previousVersionCommit": "1dc3ff6624bbef5dc5d28ef96009ff86c39b8263",
-    "previousIncludedThroughCommit": "f75042d1806b00fd88eeff3c4dd47a13121d47e0",
+    "date": "2026-12-29",
+    "previousVersion": "1.1.445",
+    "previousVersionCommit": "ee76c2f46dab3dec9d97db18f49b2d4abe702650",
+    "previousIncludedThroughCommit": "c8dc8e48f95a6d2ca269312e9844deda51535275",
     "verifiedLatestPushes": [
-      "c8dc8e48f95a6d2ca269312e9844deda51535275"
+      "4b674e5b0a06849cb3e84dcc88b1de45f5f74b32",
+      "d2e697faba2887ce50c1f1fdc74ba42f988e76bf",
+      "8964d0aff62da9233e98a21c3343aac35bc29078",
+      "5f959a919b0d4fdea439d8e05ac292d0e7476c9e",
+      "6aa8637ccfd8f06faf0f21c875d660e144454ba1",
+      "63a6b9a3a9a531083c655a2dc8863528d340fa2e",
+      "6b9e768255150eea99e5758c2f7749a72668f2b5"
     ],
-    "checkpointReason": "复现模型准入和存储等待期间的问题错配、占位删除后任务滞留及旧请求推进新回复状态的问题。通过宿主 SQLite 与真实会话入口验证同 ID 编辑、新问题、删除、已完成、句柄替换和改名，9 组 Jest 共 318 项、会话与任务、消息命令、回复会话、类型和六项产品与架构检查通过。额外的回复启动脚本仍在原有派发夹具漏传 request 处失败。真实模型和真机还没验证。"
+    "checkpointReason": "复现模型准入自行取消或异常后占位与任务未收尾，以及迟到结果改写终态或新回复的问题。11组宿主SQLite与会话Jest共405项、类型、产品与架构、会话与任务、消息命令及准入和回复会话契约通过。补验本版本其余路由、定时任务与原生采样改动：8组Jest共378项、192项真实SQLite和286项宿主原生采样测试通过；Kotlin夹具使用mise已有且精确匹配的JDK。额外回复启动脚本仍受既有派发夹具漏传request影响。真实模型和真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

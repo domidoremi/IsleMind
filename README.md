@@ -45,15 +45,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.445.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.446.md)
 
 ### What’s new in the source
 
-- If you edit or delete the original question or send a new one while the app is selecting a model or saving the conversation, it cancels the old reply so the original model won’t receive the new content.
-- Deleting a reply while it is being prepared no longer leaves it running in the task list.
-- If you send another question while a message is being saved, both messages are kept and the first message’s reply settings no longer carry over to the second.
-- If the original question is deleted or replaced during a retry or regeneration, the app stops that attempt instead of answering a different question.
-- Long character memory review lists now render fewer offscreen items as you scroll.
+- You can confirm withdrawal of a claimed one-time scheduled task before dispatch to prevent that occurrence from starting.
+- Scheduled-task screens now make it clear when the current version will not start new tasks and distinguish saving a plan from starting a task.
+- When model selection cancels or fails unexpectedly, the chat stops waiting and the task list settles the reply.
+- Late model-selection results no longer overwrite stopped, deleted, or completed replies or affect a newer reply.
+- Deleting a routing plan now requires confirmation, and retrying a failed deletion no longer interferes with the current draft.
 
 ## Documentation
 
