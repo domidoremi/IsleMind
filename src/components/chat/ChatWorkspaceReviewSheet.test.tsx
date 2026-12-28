@@ -189,6 +189,8 @@ it.each([24, 25])('dismisses only the oldest of %i pending changes after explici
 
 it('requires a fresh private-memory confirmation for change 48 even after scrolling', async () => {
   const { view, row, original, read, changeRevision } = await setup(48)
+  // Only two rows fit in this viewport. A confirmation shouldn't rerender most of the queue.
+  expect(view.getAllByTestId(/^chat-workspace-review-row-/).length).toBeLessThan(24)
   await fireEvent.press(row.getByRole('button', { name: 'Approve' }))
   expect(view.getByText('Approve private changes?')).toBeTruthy()
   expect(read()).toBe(original)

@@ -1,4 +1,5 @@
 import { buildTavernContextPack } from '../domain/tavernContextPolicy'
+import { filterTavernSnapshotForExport } from '../domain/tavernExportPolicy'
 import { normalizeTavernSnapshot } from '../domain/tavernSnapshotPolicy'
 import { applyTavernTurnWritebackProposal, buildTavernTurnWritebackProposal } from '../domain/tavernWritebackPolicy'
 import type { TavernSnapshot } from '../domain/tavernContracts'
@@ -35,6 +36,58 @@ async function approveSnapshot(snapshot: TavernSnapshot, pendingWritebackId: str
   expect(JSON.stringify(snapshot)).toBe(before)
   return { result, compareAndSwap }
 }
+
+function queueMemory(assistantOutput: string) {
+  const snapshot = normalizeTavernSnapshot({ characters: [{ id: 'lin', name: 'Lin' }] }, 100)
+  const proposal = buildTavernTurnWritebackProposal(snapshot, { assistantOutput }, 101)
+  return applyTavernTurnWritebackProposal(snapshot, proposal, { commitSummary: true }, 101).snapshot
+}
+
+function labeledMemory(field: string) {
+  return ['Memory: I prefer tea.', 'Target character: lin', field].join('\n')
+}
+
+it.each([
+  ['可见性：不可见'], ['可見性：不公開'], ['Visibility: not visible'], ['Visible: false'], ['公開範囲：非表示'],
+  ['Visibility:'], ['Visibility: undecided'], ['Visibility: visible or private'],
+  ['Visibility: visible; Privacy: private'], ['Visibility: private\nVisibility: visible'],
+  ['Visibility: visible', '可见性：私密'], ['可见性：私密', 'Visibility: visible'],
+])('keeps restricted memory private through review: %# %s', async (...fields) => {
+  const queued = queueMemory(fields.map(labeledMemory).join('\n'))
+  const pending = queued.pendingWritebacks[0]!
+  const { result, compareAndSwap } = await approveSnapshot(queued, pending.id)
+  expect(result).toMatchObject({ status: 'confirmation_required', operation: 'approve',
+    confirmation: { revision: 1, privateMemoryCount: 1 } })
+  expect(compareAndSwap).not.toHaveBeenCalled()
+  expect(pending.relationshipMemoryCandidates).toMatchObject([{ characterId: 'lin', suggestedUserVisible: false }])
+  expect(filterTavernSnapshotForExport(queued, { includePendingWritebacks: true }).pendingWritebacks
+    .flatMap(item => item.relationshipMemoryCandidates)).toEqual([])
+
+  if (result.status !== 'confirmation_required') throw new Error('Expected a private memory confirmation')
+  const approved = await approveSnapshot(queued, pending.id, result.confirmation)
+  expect(approved.result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  expect(approved.compareAndSwap).toHaveBeenCalledTimes(1)
+  const saved = approved.compareAndSwap.mock.calls[0]![0].snapshot as TavernSnapshot
+  expect(saved.relationshipMemories).toMatchObject([{ characterId: 'lin', content: 'I prefer tea.', userVisible: false }])
+  expect(buildTavernContextPack(saved).relationshipMemories).toEqual([])
+  expect(filterTavernSnapshotForExport(saved).relationshipMemories).toEqual([])
+})
+
+it.each(['I prefer tea.\n可见性：不可见', 'Memory: I prefer tea.\nVisibility: not visible', 'I prefer tea in private.\nVisibility: public'])(
+  'respects privacy when inferring a memory for the active character: %s', async output => {
+    const queued = queueMemory(output)
+    const { result, compareAndSwap } = await approveSnapshot(queued, queued.pendingWritebacks[0]!.id)
+    expect(result).toMatchObject({ status: 'confirmation_required', confirmation: { privateMemoryCount: 1 } })
+    expect(compareAndSwap).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['可见性：可见', 'Visibility: visible', '公開範囲：公開', ''])('preserves ordinary approval for a visible preference: %s', async field => {
+  const queued = queueMemory(labeledMemory(field))
+  const { result, compareAndSwap } = await approveSnapshot(queued, queued.pendingWritebacks[0]!.id)
+  expect(result).toMatchObject({ status: 'updated', operation: 'approved', changed: true })
+  expect(compareAndSwap.mock.calls[0]![0].snapshot).toMatchObject({ relationshipMemories: [{ characterId: 'lin', userVisible: true }] })
+})
 
 it.each([
   ['角色 ID：lin.b', 'lin.b', 'lin_b', false],

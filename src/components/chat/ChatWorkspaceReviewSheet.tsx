@@ -251,6 +251,8 @@ export function ChatWorkspaceReviewSheet({
                     accessibilityLabel={labels.pendingListTitle}
                     data={presentation.writebacks}
                     keyExtractor={writeback => writeback.id}
+                    initialNumToRender={5}
+                    windowSize={5}
                     style={{ maxHeight: listMaxHeight, flexGrow: 0 }}
                     showsVerticalScrollIndicator={presentation.writebacks.length > 4}
                     renderItem={({ item: writeback, index }) => (

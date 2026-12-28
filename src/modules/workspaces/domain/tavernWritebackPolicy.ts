@@ -700,7 +700,7 @@ function buildRelationshipMemoryCandidates(input: {
     characterId: input.characterId,
     kind,
     content,
-    suggestedUserVisible: inferRelationshipMemoryVisibility(source, kind),
+    suggestedUserVisible: inferRelationshipMemoryVisibility(source, kind) && readRelationshipMemoryVisibility(rawSource) !== false,
     confidence: inferRelationshipMemoryConfidence(source, kind),
     retentionClass: inferRelationshipMemoryRetentionClass(source, kind),
     reviewStatus: review.status,
@@ -718,8 +718,7 @@ function buildLabeledRelationshipMemoryCandidates(input: {
 }): TavernRelationshipMemoryCandidate[] {
   const blocks = splitTavernRelationshipMemoryBlocks(input.source)
   if (!blocks.length) return []
-  const candidates: TavernRelationshipMemoryCandidate[] = []
-  const seen = new Set<string>()
+  const candidates = new Map<string, TavernRelationshipMemoryCandidate>()
   for (const block of blocks.slice(0, LIST_LIMIT)) {
     const explicitId = extractTavernLabeledField(block, ['character id', 'target id', '角色ID', '角色 ID', '対象ID', 'キャラクターID'])
     const characterText = explicitId ?? extractTavernLabeledField(block, ['target character', 'target person', 'target role', '目标角色', '目標角色', '目标人物', '目標人物', '対象キャラクター', '対象人物'])
@@ -734,7 +733,15 @@ function buildLabeledRelationshipMemoryCandidates(input: {
     if (!content) continue
     const kindText = extractTavernLabeledField(block, ['kind', 'type', 'memory kind', '类型', '類型', '类别', '類別', '種別', '種類'])
     const kind = normalizeRelationshipMemoryKindText(kindText) ?? inferRelationshipMemoryKind(`${kindText ?? ''} ${content}`)
-    const visibilityText = extractTavernLabeledField(block, ['visibility', 'visible', 'privacy', 'share', '可见性', '可見性', '可见', '可見', '私密', '隐私', '隱私', '公開範囲', '共有範囲'])
+    const suggestedUserVisible = readRelationshipMemoryVisibility(block) ?? inferRelationshipMemoryVisibility(content, kind)
+    const characterRefForId = characterId ?? unresolvedCharacterRef
+    const dedupeKey = JSON.stringify([characterRefForId, kind, normalizeComparableText(content)])
+    const previous = candidates.get(dedupeKey)
+    if (previous) {
+      // Keep the first identity and ordering, but never drop a later privacy restriction.
+      previous.suggestedUserVisible &&= suggestedUserVisible
+      continue
+    }
     const retentionText = extractTavernLabeledField(block, ['retention', 'retention class', 'keep', '保留', '留存', '保存', '保持', '保持期間', '保存期間'])
     const reason = extractTavernLabeledField(block, ['reason', 'why', '原因', '理由', '理由づけ'])
     const review = characterId
@@ -745,16 +752,12 @@ function buildLabeledRelationshipMemoryCandidates(input: {
         existingMemories: input.existingMemories,
       })
       : { status: 'new' as TavernRelationshipMemoryReviewStatus, relatedMemoryId: undefined }
-    const characterRefForId = characterId ?? unresolvedCharacterRef
-    const dedupeKey = JSON.stringify([characterRefForId, kind, normalizeComparableText(content)])
-    if (seen.has(dedupeKey)) continue
-    seen.add(dedupeKey)
-    candidates.push({
+    candidates.set(dedupeKey, {
       id: generateTavernId('memory-candidate', `${characterRefForId}:${kind}:${content}`, input.now),
       ...target,
       kind,
       content,
-      suggestedUserVisible: inferLabeledRelationshipMemoryVisibility(visibilityText, content, kind),
+      suggestedUserVisible,
       confidence: Math.max(0.86, inferRelationshipMemoryConfidence(`${kindText ?? ''} ${content}`, kind)),
       retentionClass: normalizeLabeledRelationshipMemoryRetentionClass(retentionText, content, kind),
       reviewStatus: review.status,
@@ -763,7 +766,7 @@ function buildLabeledRelationshipMemoryCandidates(input: {
       requiresUserConfirmation: true,
     })
   }
-  return candidates
+  return Array.from(candidates.values())
 }
 
 function splitTavernRelationshipMemoryBlocks(source: string): string[] {
@@ -803,10 +806,16 @@ function normalizeRelationshipMemoryKindText(value?: string): TavernRelationship
   return undefined
 }
 
-function inferLabeledRelationshipMemoryVisibility(value: string | undefined, content: string, kind: TavernRelationshipMemoryKind): boolean {
-  if (value && /private|secret|sensitive|hidden|local|私密|秘密|敏感|隐藏|隱藏|本地|非公開/i.test(value)) return false
-  if (value && /visible|public|shareable|show|可见|可見|公开|公開|表示/i.test(value)) return true
-  return inferRelationshipMemoryVisibility(content, kind)
+function readRelationshipMemoryVisibility(block: string): boolean | undefined {
+  let visible: true | undefined
+  for (const field of block.split(/[\n;；]/)) {
+    const match = /^(?:visibility|visible|privacy|share|可见性?|可見性?|私密|隐私|隱私|公開範囲|共有範囲)\s*[:：=]\s*(.*)$/i.exec(field.trim())
+    if (!match) continue
+    // Every explicit field must be affirmative. Substrings also match “不可见”, “not visible” and “非表示”.
+    if (!/^(?:visible(?: to (?:the )?user)?|user[- ]visible|public|shareable|show|(?:用户)?可见|(?:用戶)?可見|公开|公開|表示)[.。]?$/i.test(match[1]!)) return false
+    visible = true
+  }
+  return visible
 }
 
 function normalizeLabeledRelationshipMemoryRetentionClass(
