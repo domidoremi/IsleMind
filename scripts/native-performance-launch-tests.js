@@ -194,6 +194,43 @@ test('an interrupted launch stops paired collection before prompting for another
   assert.equal(h.records.at(-1).warm.armed.lifecycle.length, 3)
 })
 
+test('paired collection checks the cold PID before sending the warm arm command', async () => {
+  const h = host()
+  let arming = false
+  await assert.rejects(h.collect({
+    readStatus() { arming = true; return h.options.readStatus() },
+    shell(name) { return arming && name === 'pidof ' + pkg ? '9876' : h.options.shell(name) },
+  }), /process changed before arming/)
+  assert(!h.commands.includes('warm-start-arm'))
+})
+
+test('paired collection rejects a different cold presentation before asking for a resume', async () => {
+  const h = host()
+  await assert.rejects(h.collect({
+    command(name, args) {
+      const reply = h.options.command(name, args)
+      if (name !== 'warm-start-arm') return reply
+      const { startupReference } = reply
+      return { ...reply, startupReference: { ...startupReference, uptimeMs: startupReference.uptimeMs + 1 } }
+    },
+    prompt() { assert.fail('Unexpected foreground prompt') },
+    waitForWarmStartup() { assert.fail('Unexpected wait for resume') },
+  }), /another cold startup/)
+  assert.equal(h.commands.at(-1), 'warm-start-arm')
+  assert.equal(h.records.at(-1).warm.receipt, undefined)
+})
+
+test('paired collection rejects a changed Activity before inspecting the resumed workload', async () => {
+  const h = host()
+  await assert.rejects(h.collect({ waitForWarmStartup(...args) {
+    const receipt = h.options.waitForWarmStartup(...args)
+    receipt.presented.activityElapsedMs--
+    return receipt
+  } }), /changed the cold startup Activity/)
+  assert.equal(h.commands.at(-1), 'warm-start-arm')
+  assert.throws(() => validatePerformanceLaunch(h.records.at(-1)), /changed the cold startup Activity/)
+})
+
 test('refuse the wrong APK, missing build revision or partial fixture before launching anything', async () => {
   for (const override of [{ productionRelease: true }, { apkSha256: '0'.repeat(64) }, { profile: 'network' }]) {
     assert.throws(() => performanceIdentity({ ...build, ...override }, apk, env))

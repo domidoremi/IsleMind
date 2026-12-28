@@ -121,7 +121,7 @@ async function collectPerformanceLaunch({ runId, history, usage, identity, shell
   const status = readStatus()
   assert(status?.runId === runId && status.processStartUptimeMs === cold.startupReference.processStartUptimeMs,
     'Expected current foreground launch before arming warm start')
-  await collectWarmStartup({ status, shell, command, waitForWarmStartup, history, usage, record: save('warm'),
+  await collectWarmStartup({ status, cold, shell, command, waitForWarmStartup, history, usage, record: save('warm'),
     prompt(detail) {
       checkFirstWarmArm(raw.warm)
       prompt(detail)
