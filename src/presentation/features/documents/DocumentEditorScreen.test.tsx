@@ -4,6 +4,7 @@ import { act, fireEvent, render, renderHook, within } from '@testing-library/rea
 import { DocumentConflictError, DocumentRecoveryConflictError, DocumentRecoveryCursor, SAVED_DOCUMENT_SCHEMA, documentRecoveryKey, encodeDocumentRecoveryContent, parseDocumentRecoveryContent, parseSavedDocument, type DocumentDraft, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
 import DocumentEditorScreen from './DocumentEditorScreen'
 import { DocumentEditorToolbar } from './DocumentEditorTools'
+import { DocumentTextFindBar } from './DocumentTextFindBar'
 import * as Clipboard from 'expo-clipboard'
 import type { IsleButtonProps } from '@/components/ui/isle/Controls'
 import type { Conversation, Message } from '@/types/chatContracts'
@@ -48,7 +49,8 @@ jest.mock('expo-router', () => ({
 jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({
-  t: (key: string, values?: { time?: string }) => mockDocumentLanguage && values?.time ? `${key}: ${values.time}` : key,
+  t: (key: string, values?: { time?: string; current?: number; count?: number }) => key === 'documents.findCount'
+    ? `${values?.current} / ${values?.count}` : mockDocumentLanguage && values?.time ? `${key}: ${values.time}` : key,
   i18n: { language: mockDocumentLanguage ?? 'en' },
 }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
@@ -1722,6 +1724,177 @@ it('exposes writing modes and source expansion without saving, generating, or lo
   expect(f.save).not.toHaveBeenCalled()
   expect(f.create).not.toHaveBeenCalled()
   expect(f.port.propose).not.toHaveBeenCalled()
+})
+
+it('finds literal Unicode text locally without editing, saving, or requesting a revision', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const body = '🏝️ 文書 [A] · 文書 [a] · 文書 [A]'
+  f.get.mockResolvedValueOnce({ ...f.durable(), body })
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const writes = recovery.write.mock.calls.length
+  await fireEvent.press(view.getByTestId('document-find-toggle'))
+  const query = view.getByTestId('document-find-query')
+  expect(view.getByTestId('document-find-next')).toBeDisabled()
+  await fireEvent.changeText(query, '[a]')
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('0 / 3')
+  await fireEvent.press(view.getByTestId('document-find-next'))
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('1 / 3')
+  await fireEvent.press(view.getByTestId('document-find-next'))
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('2 / 3')
+  await fireEvent.press(view.getByTestId('document-find-previous'))
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('1 / 3')
+  await fireEvent.press(view.getByTestId('document-find-previous'))
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('3 / 3')
+  await fireEvent.press(view.getByTestId('document-find-next'))
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('1 / 3')
+  await fireEvent.changeText(query, 'missing')
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('documents.findNoMatches')
+  expect(view.getByTestId('document-find-next')).toBeDisabled()
+  expect(view.getByTestId('document-body')).toHaveProp('value', body)
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(recovery.write).toHaveBeenCalledTimes(writes)
+  expect(f.save).not.toHaveBeenCalled()
+  expect(f.create).not.toHaveBeenCalled()
+  expect(f.port.readSource).not.toHaveBeenCalled()
+  expect(f.port.propose).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('resets find results after a body edit and isolates the query when the document changes', async () => {
+  const f = fixture()
+  const page = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(page())
+  await fireEvent.press(view.getByTestId('document-find-toggle'))
+  await fireEvent.changeText(view.getByTestId('document-find-query'), 'body')
+  await fireEvent.press(view.getByTestId('document-find-next'))
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('1 / 1')
+  await fireEvent.changeText(view.getByTestId('document-body'), 'body body')
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('0 / 2')
+  mockRoute.id = 'other'
+  f.get.mockResolvedValueOnce({ ...f.durable(), id: 'other', body: 'Other text' })
+  await view.rerender(page())
+  expect(view.queryByTestId('document-find-query')).toBeNull()
+  await fireEvent.press(view.getByTestId('document-find-toggle'))
+  expect(view.getByTestId('document-find-query')).toHaveProp('value', '')
+  expect(view.getByTestId('document-find-next')).toBeDisabled()
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Other text')
+  await view.unmount()
+})
+
+it('disables find navigation during a save while allowing the search bar to close', async () => {
+  const f = fixture(), saving = deferred<SavedDocument>()
+  f.save.mockReturnValueOnce(saving.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.changeText(view.getByTestId('document-title'), 'Changed title')
+  await fireEvent.press(view.getByTestId('document-find-toggle'))
+  await fireEvent.changeText(view.getByTestId('document-find-query'), 'body')
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(view.getByTestId('document-find-query')).toHaveProp('editable', false)
+  expect(view.getByTestId('document-find-next')).toBeDisabled()
+  expect(view.getByTestId('document-find-previous')).toBeDisabled()
+  expect(view.getByTestId('document-find-toggle')).toBeDisabled()
+  await fireEvent.press(view.getByTestId('document-find-close'))
+  expect(view.queryByTestId('document-find-query')).toBeNull()
+  await act(async () => saving.resolve({ ...f.durable(), title: 'Changed title', revision: 'r2' }))
+  await view.unmount()
+})
+
+it('handles Web find shortcuts without swallowing composition keys', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const onSelect = jest.fn(() => true)
+  function FindFixture() {
+    const [open, setOpen] = useState(true)
+    return open ? <DocumentTextFindBar body="Before body" disabled={false} onSelect={onSelect} onClose={() => setOpen(false)} /> : null
+  }
+  const view = await render(<FindFixture />)
+  await fireEvent.changeText(view.getByTestId('document-find-query'), 'body')
+  const bar = view.getByTestId('document-find-bar')
+  const sendKey = (key: string, isComposing = false, shiftKey = false) => {
+    const event = { key, nativeEvent: { isComposing }, shiftKey, target: { tagName: 'INPUT' }, preventDefault: jest.fn(), stopPropagation: jest.fn() }
+    return { event, send: () => fireEvent(bar, 'keyDownCapture', event) }
+  }
+  const composing = sendKey('Enter', true)
+  await composing.send()
+  expect(composing.event.preventDefault).not.toHaveBeenCalled()
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('0 / 1')
+  const next = sendKey('Enter')
+  await next.send()
+  expect(next.event.preventDefault).toHaveBeenCalledTimes(1)
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('1 / 1')
+  await sendKey('Enter', false, true).send()
+  expect(view.getByTestId('document-find-count')).toHaveTextContent('1 / 1')
+  await sendKey('Escape', true).send()
+  expect(view.getByTestId('document-find-query')).toBeTruthy()
+  await sendKey('Escape').send()
+  expect(view.queryByTestId('document-find-query')).toBeNull()
+  await view.unmount()
+})
+
+it('uses Web textarea offsets for mixed Windows and legacy line endings without changing the original body', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const body = 'First\r\n🏝️ match\rmatch'
+  const normalized = body.replace(/\r\n?/g, '\n')
+  const onSelect = jest.fn(() => true)
+  const view = await render(<DocumentTextFindBar body={body} disabled={false} onSelect={onSelect} onClose={jest.fn()} />)
+  await fireEvent.changeText(view.getByTestId('document-find-query'), 'match')
+  await fireEvent.press(view.getByTestId('document-find-next'))
+  expect(onSelect).toHaveBeenLastCalledWith({ start: normalized.indexOf('match'), end: normalized.indexOf('match') + 5 })
+  await fireEvent.press(view.getByTestId('document-find-next'))
+  expect(onSelect).toHaveBeenLastCalledWith({ start: normalized.lastIndexOf('match'), end: normalized.lastIndexOf('match') + 5 })
+  expect(body).toBe('First\r\n🏝️ match\rmatch')
+  await view.unmount()
+})
+
+it.each(['web', 'android'] as const)('selects a find result from preview on %s without changing the draft', async platform => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  const { restore } = installTestBrowser()
+  const request = jest.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(73)
+  const f = fixture(), recovery = enableRecovery(f)
+  const editor = await renderHook(() => useDocumentEditorController(f.repository))
+  const input = { focus: jest.fn(), blur: jest.fn(), scrollTop: 0, selectionStart: 0, selectionEnd: 0, selectionDirection: 'none',
+    setSelectionRange: jest.fn(), setSelection: jest.fn() }
+  editor.result.current.bodyInput.current = input as unknown as typeof editor.result.current.bodyInput.current
+  const writes = recovery.write.mock.calls.length
+  await act(async () => editor.result.current.changePreview(true))
+  await act(async () => expect(editor.result.current.selectBodyText({ start: 7, end: 11 })).toBe(true))
+  expect(editor.result.current.preview).toBe(false)
+  await act(async () => request.mock.lastCall![0](0))
+  expect(input.focus).toHaveBeenCalledTimes(1)
+  if (platform === 'web') expect(input.setSelectionRange).toHaveBeenCalledWith(7, 11, 'forward')
+  else expect(input.setSelection).toHaveBeenCalledWith(7, 11)
+  expect(editor.result.current.draft?.body).toBe('Before body')
+  expect(recovery.write).toHaveBeenCalledTimes(writes)
+  expect(f.save).not.toHaveBeenCalled()
+  expect(f.port.propose).not.toHaveBeenCalled()
+  await editor.unmount()
+  restore()
+})
+
+it('rejects a retained find action after editing, losing focus, starting a save, or changing documents', async () => {
+  const f = fixture(), saving = deferred<SavedDocument>()
+  f.save.mockReturnValueOnce(saving.promise)
+  const editor = await renderHook(() => useDocumentEditorController(f.repository))
+  const input = { focus: jest.fn(), blur: jest.fn(), setSelection: jest.fn() }
+  editor.result.current.bodyInput.current = input as unknown as typeof editor.result.current.bodyInput.current
+  const match = { start: 0, end: 6 }
+  const beforeEdit = editor.result.current.selectBodyText
+  await act(async () => editor.result.current.editDraft({ body: 'Changed body' }))
+  expect(beforeEdit(match)).toBe(false)
+  mockEditorFocused = false
+  expect(editor.result.current.selectBodyText(match)).toBe(false)
+  mockEditorFocused = true
+  const beforeSave = editor.result.current.selectBodyText
+  let save!: Promise<void>
+  await act(async () => { save = editor.result.current.save() })
+  expect(beforeSave(match)).toBe(false)
+  await act(async () => { saving.resolve({ ...f.durable(), body: 'Changed body', revision: 'r2' }); await save })
+  const beforeRouteChange = editor.result.current.selectBodyText
+  mockRoute.id = 'other'
+  await editor.rerender({})
+  expect(beforeRouteChange(match)).toBe(false)
+  expect(input.focus).not.toHaveBeenCalled()
+  expect(input.setSelection).not.toHaveBeenCalled()
+  await editor.unmount()
 })
 
 it('moves the Web tab stop and focus together when the editing mode changes from the keyboard', async () => {

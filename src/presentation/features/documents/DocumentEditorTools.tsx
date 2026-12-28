@@ -11,7 +11,7 @@ import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
 import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import type { ActionFeedbackPhase } from '@/hooks/useActionFeedback'
 
-export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, onDownload, bodyEmpty = false, undoRevision }: {
+export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, onDownload, bodyEmpty = false, undoRevision, findOpen, onToggleFind, findDisabled }: {
   preview: boolean
   onPreviewChange: (preview: boolean, focusBody?: boolean) => void
   copyPhase: ActionFeedbackPhase
@@ -19,6 +19,9 @@ export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onC
   onDownload?: () => void
   bodyEmpty?: boolean
   undoRevision?: { run: () => boolean; disabled: boolean }
+  findOpen?: boolean
+  onToggleFind?: () => void
+  findDisabled?: boolean
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
@@ -53,6 +56,10 @@ export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onC
         onPress={() => onPreviewChange(isPreview)} style={styles.tab} />)}
     </View>
     <View style={styles.actions}>
+      {onToggleFind ? <IsleButton compact multiline label={t('documents.findInText')} testID="document-find-toggle"
+        accessibilityState={{ expanded: findOpen }} disabled={findDisabled}
+        icon={foreground => <AppIcon name="search" size={16} color={foreground} />}
+        onPress={onToggleFind} style={styles.action} /> : null}
       {undoRevision ? <IsleButton compact multiline label={`${t('chat.composerUndo')} · ${t('taskWorkspace.revision')}`} testID="document-undo-revision"
         icon={foreground => <AppIcon name="undo" size={16} color={foreground} />}
         disabled={undoRevision.disabled} onPress={event => {

@@ -15,6 +15,8 @@ import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import { useChatStore } from '@/store/chatStore'
 import type { DocumentRevisionBase } from './DocumentRevisionPanel'
 import { documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW } from './documentEditorViewState'
+import type { DocumentTextMatch } from './documentTextSearch'
+import { revealDocumentTextMatch } from './revealDocumentTextMatch'
 import { resolveDocumentDraftState } from './documentDraftState'
 import { documentDateLabel } from './documentDatePresentation'
 import { documentMarkdownFilename } from './documentLibraryPresentation'
@@ -137,7 +139,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const bodyInput = useRef<TextInput>(null)
   const bodySelection = useRef<BodySelection>({ start: 0, end: 0 })
   const bodyScroll = useRef(0)
-  const resumeWriting = useRef<{ focus: boolean } | null>(null)
+  const resumeWriting = useRef<{ focus: boolean; reveal?: boolean } | null>(null)
   const { dirty, canSave, status: saveStatus } = resolveDocumentDraftState({ draft, saved, initialDraft })
   const guardLeave = dirty || busy || !!clearingRecovery
   useAppUpdateBlocker(loading || guardLeave || view.panel !== null, 'document-edit')
@@ -514,6 +516,43 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }
 
   const restoreBlocked = Platform.OS === 'android' && busy
+  function applyBodySelection(input: TextInput, focus: boolean, reveal = false) {
+    const length = latestState.current.draft?.body.length ?? 0
+    const start = Math.min(bodySelection.current.start, length)
+    const end = Math.min(bodySelection.current.end, length)
+    if (Platform.OS === 'web') {
+      const element = input as WebEditorInput
+      if (reveal) {
+        if (focus) input.focus()
+        element.setSelectionRange?.(start, end, bodySelection.current.direction)
+        revealDocumentTextMatch(input as unknown as HTMLTextAreaElement, { start, end })
+      } else {
+        if (focus) input.focus()
+        element.setSelectionRange?.(start, end, bodySelection.current.direction)
+        element.scrollTop = bodyScroll.current
+      }
+    } else {
+      if (focus) input.focus()
+      input.setSelection?.(start, end)
+    }
+  }
+
+  function selectBodyText(match: DocumentTextMatch) {
+    const session = currentSession()
+    if (!session || !draft || !navigation.isFocused() || session.confirmation || latestState.current.operation
+      || !matchesSnapshot(session, draft, saved)) return false
+    bodySelection.current = { ...match, direction: 'forward' }
+    if (activeView.current.mode === 'preview') {
+      resumeWriting.current = { focus: true, reveal: true }
+      dispatchView({ type: 'mode', mode: 'write' })
+    } else {
+      resumeWriting.current = null
+      if (!bodyInput.current) return false
+      applyBodySelection(bodyInput.current, true, true)
+    }
+    return true
+  }
+
   useEffect(() => {
     const resume = resumeWriting.current
     // Android ignores focus requests while the input is disabled by a write.
@@ -524,15 +563,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       resumeWriting.current = null
       const input = bodyInput.current
       if (!input || !session || !isCurrent(session) || !navigation.isFocused()) return
-      if (resume.focus) input.focus()
-      const length = latestState.current.draft?.body.length ?? 0
-      const start = Math.min(bodySelection.current.start, length)
-      const end = Math.min(bodySelection.current.end, length)
-      if (Platform.OS === 'web') {
-        const element = input as WebEditorInput
-        element.setSelectionRange?.(start, end, bodySelection.current.direction)
-        element.scrollTop = bodyScroll.current
-      } else input.setSelection?.(start, end)
+      applyBodySelection(input, resume.focus, resume.reveal)
     })
     return () => cancelAnimationFrame(frame)
   }, [preview, restoreBlocked, scope, navigation])
@@ -797,7 +828,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     viewSaved: canViewSaved ? viewSaved : undefined,
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
-    bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
+    bodyInput, bodySelection, bodyScroll, selectBodyText, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
     save, reload, remove, copyText, downloadText, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
     undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
     retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session, latestState.current, true) },

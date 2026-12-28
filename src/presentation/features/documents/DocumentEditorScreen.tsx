@@ -15,6 +15,7 @@ import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
 import { useReadingChrome } from '@/presentation/layout/useReadingChrome'
 import { DocumentEditorToolbar, DocumentSaveStatus } from './DocumentEditorTools'
+import { DocumentTextFindBar } from './DocumentTextFindBar'
 import { DocumentWorkspaceContext } from './DocumentWorkspaceContext'
 import { useDocumentEditorController } from './useDocumentEditorController'
 import { useRouteRecovery } from '@/presentation/app-shell/useRouteRecovery'
@@ -39,6 +40,9 @@ export default function DocumentEditorScreen({ repository, revision, downloadMar
   const saveCopyDisabled = busy || !draft?.title.trim()
   const contextWide = layout.wide && editor.view.panel !== null
   const routeKey = JSON.stringify([editor.id, editor.conversationId, editor.messageId])
+  const [findScope, setFindScope] = useState<string | null>(null)
+  const findOpen = findScope === routeKey
+  const commandsRef = useRef<View>(null)
   const keyboardViewport = useKeyboardScrollViewport(routeKey)
   const readingChrome = useReadingChrome(routeKey + ':' + preview)
   const titleRef = useRef<View>(null)
@@ -69,10 +73,16 @@ export default function DocumentEditorScreen({ repository, revision, downloadMar
         disabled={loading || busy || !editor.canSave} onPress={() => void editor.save()} />
     </View> : undefined}>
     <View style={{ flex: 1, minHeight: 0 }}>
-      {!loading && draft ? <View style={[styles.commandBar, { paddingHorizontal: layout.gutter, maxWidth: contextWide ? layout.maxWidth : 840 }]}>
+      {!loading && draft ? <View ref={commandsRef} style={[styles.commandBar, { paddingHorizontal: layout.gutter, maxWidth: contextWide ? layout.maxWidth : 840 }]}>
         <DocumentEditorToolbar preview={preview} onPreviewChange={editor.changePreview} undoRevision={editor.undoRevision}
+          findOpen={findOpen} onToggleFind={() => setFindScope(findOpen ? null : routeKey)} findDisabled={busy}
           copyPhase={editor.copyFeedback.phase} bodyEmpty={!draft.body.length} onCopy={() => void editor.copyText()}
           onDownload={downloadMarkdown && (() => editor.downloadText(downloadMarkdown))} />
+        {findOpen ? <DocumentTextFindBar key={routeKey} body={draft.body} disabled={busy} onSelect={editor.selectBodyText} onClose={() => {
+          setFindScope(null)
+          if (Platform.OS === 'web') (commandsRef.current as unknown as HTMLElement | null)
+            ?.querySelector<HTMLElement>('[data-testid="document-find-toggle"]')?.focus({ preventScroll: true })
+        }} /> : null}
       </View> : null}
       <View ref={keyboardViewport.frameRef} testID="document-scroll-viewport" collapsable={false}
         onLayout={keyboardViewport.onFrameLayout} style={{ flex: 1, minHeight: 0 }}>
@@ -163,7 +173,7 @@ export default function DocumentEditorScreen({ repository, revision, downloadMar
 
 const styles = StyleSheet.create({
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  commandBar: { paddingTop: 4, paddingBottom: 8, width: '100%', alignSelf: 'center' },
+  commandBar: { paddingTop: 4, paddingBottom: 8, width: '100%', alignSelf: 'center', gap: 8 },
   canvas: { paddingTop: 4, paddingBottom: 48, gap: 12, width: '100%', alignSelf: 'center' },
   heading: { minWidth: 0, minHeight: 44, padding: 0, textAlignVertical: 'top' },
   body: { minWidth: 0, padding: 0, textAlignVertical: 'top' },
