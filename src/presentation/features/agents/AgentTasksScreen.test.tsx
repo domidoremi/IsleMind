@@ -1730,6 +1730,106 @@ it('notification landing reads only; explicit resume calls the facade once', asy
   await view.unmount()
 })
 
+it.each(['resume', 'approve', 'cancel'] as const)('reads back a committed %s after losing its receipt without repeating the command', async action => {
+  const fx = fixture(action === 'approve' ? { status: 'awaiting-confirmation', pendingModelOperation: workspaceEditProposal('review') } : {})
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}}
+    loadWorkspaceEditReview={async () => 'Synthetic preview'} />)
+  try {
+    const button = await view.findByRole('button', { name: `agentTasks.${action}` })
+    expect(button).toBeEnabled()
+    const status = action === 'cancel' ? 'cancelled' : 'running'
+    fx.mocks.get.mockResolvedValueOnce({ ...fx.run, status, journalSequence: 3, lifecycleCheckpoint: undefined, pendingModelOperation: undefined })
+    if (action === 'cancel') fx.mocks.cancel.mockResolvedValueOnce({ ok: false, error: { code: 'persistence_failed', message: 'Receipt lost' } } as never)
+    else fx.mocks[action].mockRejectedValueOnce(new Error('Receipt lost'))
+    await fireEvent.press(button)
+    expect(view.getByText('Receipt lost')).toBeOnTheScreen()
+    expect(fx.mocks.get.mock.calls).toEqual([['run-1'], ['run-1']])
+    expect(view.getByText(`agentTasks.status.${status}`)).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: `agentTasks.${action}` })).toBeNull()
+    expect(fx.mocks[action]).toHaveBeenCalledTimes(1)
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('blocks stale confirmation actions during a refocus read and a failed command recheck, but keeps stop available', async () => {
+  const fx = fixture({ status: 'awaiting-confirmation', pendingModelOperation: workspaceEditProposal('review') })
+  const element = () => <AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element())
+  const decline = () => view.getByRole('button', { name: 'agentTasks.decline' })
+  try {
+    expect(decline()).toBeEnabled()
+    mockFocused = false; await view.rerender(element())
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+    mockFocused = true; await view.rerender(element())
+    expect(decline()).toBeDisabled()
+    await act(async () => read(fx.run))
+    fx.mocks.approve.mockRejectedValueOnce(new Error('Receipt unavailable'))
+    fx.mocks.get.mockRejectedValueOnce(new Error('Read unavailable'))
+    await fireEvent.press(decline())
+    expect(view.getByText('Receipt unavailable')).toBeOnTheScreen()
+    expect(decline()).toBeDisabled()
+    expect(view.getByRole('button', { name: 'agentTasks.cancel' })).toBeEnabled()
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.refresh' }))
+    expect(decline()).toBeEnabled()
+    expect(fx.mocks.approve).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('never lets a late command recheck replace a newer run projection or re-enable resume', async () => {
+  const fx = fixture()
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  try {
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+    fx.mocks.resume.mockRejectedValueOnce(new Error('Resume receipt lost'))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.resume' }))
+    await act(async () => fx.emit(fx.run))
+    expect(view.getByRole('button', { name: 'agentTasks.resume' })).toBeDisabled()
+    expect(view.getByRole('button', { name: 'agentTasks.cancel' })).toBeEnabled()
+    await act(async () => fx.emit({ ...fx.run, journalSequence: 5, status: 'succeeded' }))
+    await act(async () => read(fx.run))
+    expect(view.getByText('agentTasks.status.succeeded')).toBeOnTheScreen()
+    expect(view.getByText('Resume receipt lost')).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: 'agentTasks.resume' })).toBeNull()
+    expect(fx.mocks.resume).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('does not apply a late command recheck to a different task', async () => {
+  const fx = fixture()
+  const element = (runId: string) => <AgentRunScreen runtime={fx.runtime} runId={runId} onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element('run-1'))
+  try {
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+      .mockResolvedValueOnce({ ...fx.run, id: asAssistantRunId('run-2'), journalSequence: 1 })
+    fx.mocks.resume.mockRejectedValueOnce(new Error('Previous command failed'))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.resume' }))
+    await view.rerender(element('run-2'))
+    await act(async () => read({ ...fx.run, status: 'succeeded', journalSequence: 4 }))
+    expect(view.queryByText('Previous command failed')).toBeNull()
+    expect(view.getByRole('button', { name: 'agentTasks.resume' })).toBeEnabled()
+    expect(fx.mocks.get.mock.calls).toEqual([['run-1'], ['run-1'], ['run-2']])
+  } finally { await view.unmount() }
+})
+
+it('still accepts a newer durable result when an intermediate projection arrives during the recheck', async () => {
+  const fx = fixture()
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  try {
+    let read!: (value: AssistantRun) => void
+    fx.mocks.get.mockImplementationOnce(() => new Promise(resolve => { read = resolve }))
+    fx.mocks.cancel.mockRejectedValueOnce(new Error('Terminal receipt unavailable'))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.cancel' }))
+    await act(async () => fx.emit({ ...fx.run, cancellationRequestedAt: 0, journalSequence: 3 }, { type: 'run.cancellation-requested' }))
+    await act(async () => read({ ...fx.run, status: 'cancelled', journalSequence: 4 }))
+    expect(view.getByText('agentTasks.status.cancelled')).toBeOnTheScreen()
+    expect(view.queryByRole('button', { name: 'agentTasks.cancel' })).toBeNull()
+    expect(fx.mocks.cancel).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
 it.each(['paused', 'awaiting-confirmation'] as const)('keeps cancellation retry available without offering to continue a cancelling %s task', async status => {
   const fx = fixture({ status, ...(status === 'awaiting-confirmation' ? { pendingModelOperation: workspaceEditProposal('stopping') } : {}) })
   const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)

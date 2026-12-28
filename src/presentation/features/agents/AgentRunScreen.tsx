@@ -44,7 +44,9 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const [busy, setBusy] = useState(false); const [feedback, setFeedback] = useState<{ key: string; detail?: string; target: CommandFeedbackTarget }>()
   const [now, setNow] = useState(() => Date.now())
   const [steering, setSteering] = useState(''); const [title, setTitle] = useState(''); const [page, setPage] = useState(0)
-  const [background, setBackground] = useState(false); const [refresh, setRefresh] = useState(0)
+  const [background, setBackground] = useState(false)
+  const refresh = useRef<(() => void) | undefined>(undefined)
+  const latestSequence = useRef(-1)
   const locked = useRef<symbol | undefined>(undefined); const lifetime = useRef(0)
   useEffect(() => () => { locked.current = undefined }, [])
   const loadedRunId = useRef<string | undefined>(undefined)
@@ -72,10 +74,10 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const fileReviewDiff = fileReviewLoading ? undefined : currentFileReview?.diff
   useFocusEffect(useCallback(() => {
     const epoch = ++lifetime.current
-    let latestSequence = -1
+    let readAttempt = 0; let awaitingSnapshot = false
     const accept = (value: AssistantRun | undefined) => {
-      if (epoch !== lifetime.current || (value ? value.journalSequence < latestSequence : latestSequence >= 0)) return
-      if (value) latestSequence = value.journalSequence
+      awaitingSnapshot = false
+      latestSequence.current = value?.journalSequence ?? -1
       setRun(value); setBackground(runtime.backgroundEnabled(runId))
       setFailed(false); setLoading(false)
     }
@@ -93,29 +95,44 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       } while (again)
       reading = false
     }
-    setLoading(true)
     if (loadedRunId.current !== runId) {
       loadedRunId.current = runId
+      latestSequence.current = -1
       locked.current = undefined; setBusy(false)
       setRun(undefined); setBudget(undefined); setSources([]); setPage(0)
       setFailed(false); setDetailsFailed(false)
       setSteering(''); setTitle(''); setFeedback(undefined)
     }
     const unsubscribe = runtime.subscribe(({ run: value, journalEntry }) => {
-      if (value.id !== runId) return
+      if (epoch !== lifetime.current || value.id !== runId || value.journalSequence < latestSequence.current) return
+      if (awaitingSnapshot && value.journalSequence === latestSequence.current) return
       accept(value)
       // Token events carry the current output snapshot. They must not trigger
       // database reads for every fragment; only usage/citation/lifecycle do.
       if (journalEntry.type === 'stream.event' && !['usage', 'citation'].includes(String(journalEntry.data?.eventType))) return
       void loadDetails()
     })
+    refresh.current = () => {
+      const attempt = ++readAttempt
+      awaitingSnapshot = true
+      setLoading(true)
+      const readFailed = () => {
+        if (epoch === lifetime.current && attempt === readAttempt && awaitingSnapshot) { setFailed(true); setLoading(false) }
+      }
+      void runtime.get(runId).then(value => {
+        if (epoch !== lifetime.current || attempt !== readAttempt) return
+        // Compare journal positions, not arrival order: an in-flight read can
+        // contain a terminal entry newer than an intermediate projection.
+        if (!awaitingSnapshot && (!value || value.journalSequence <= latestSequence.current)) return
+        if (value && value.journalSequence < latestSequence.current) return readFailed()
+        accept(value)
+      }).catch(readFailed)
+      void loadDetails()
+    }
     // Notification navigation does only reads, after the app's bootstrap recovery barrier.
-    void runtime.get(runId).then(accept).catch(() => {
-      if (epoch === lifetime.current && latestSequence < 0) { setFailed(true); setLoading(false) }
-    })
-    void loadDetails()
-    return () => { ++lifetime.current; unsubscribe() }
-  }, [runtime, runId, refresh]))
+    refresh.current()
+    return () => { ++lifetime.current; refresh.current = undefined; unsubscribe() }
+  }, [runtime, runId]))
   // A visible confirmation deadline must not rely on a stale first render.
   const pendingRequestedAt = run?.pendingModelOperation?.requestedAt
   useEffect(() => {
@@ -145,7 +162,11 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
       }
     } catch (error) {
       // The facade message explains which guard refused the command; nothing is retried automatically.
-      if (locked.current === token) setFeedback({ key: 'failed', target, detail: error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : undefined })
+      if (locked.current === token) {
+        setFeedback({ key: 'failed', target, detail: error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : undefined })
+        // A failed receipt can follow a durable transition without a projection.
+        if (target === 'controls' || target === 'confirmation') refresh.current?.()
+      }
     } finally {
       // A result from a previously displayed run cannot unlock its successor.
       if (locked.current === token) { locked.current = undefined; setBusy(false) }
@@ -174,7 +195,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
     label={t(needsConversation && run.responseMessageId ? 'taskExperience.continueInConversation' : 'taskExperience.openConversation')}
     tone={needsConversation ? 'primary' : 'soft'}
     onPress={() => onOpenConversation(run.conversationId, run.responseMessageId)} /> : null
-  const refreshRun = <IsleButton label={t('agentTasks.refresh')} onPress={() => setRefresh(n => n + 1)} busy={loading} disabled={busy || loading} />
+  const needsCurrentRun = busy || loading || failed
+  const refreshRun = <IsleButton label={t('agentTasks.refresh')} onPress={() => refresh.current?.()} busy={loading} disabled={busy || loading} />
   const offset = Math.min(page, lastOutputPage) * PAGE
   const outputPage = output.slice(outputPageBoundary(output, offset), outputPageBoundary(output, offset + PAGE))
   const feedbackTarget = feedback?.target === 'confirmation' && (!controlsAvailable || !pending)
@@ -246,7 +268,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
           {agentOwned ? <View style={row}>{[false, true].map((approved) => <IsleButton key={String(approved)}
             label={t(approved ? expiry?.expired ? 'agentTasks.returnExpired' : 'agentTasks.approve' : 'agentTasks.decline')}
             tone={approved && !expiry?.expired ? 'primary' : 'soft'}
-            disabled={busy || failed || approved && (!preview || fileEdit && !fileReviewDiff)} onPress={() => {
+            disabled={needsCurrentRun || approved && (!preview || fileEdit && !fileReviewDiff)} onPress={() => {
               // An expired approval is converted by the Harness into a not-executed receipt.
               void command(() => runtime.approve(runId, approved, { continuationToken: pending.continuationToken, continuationDigest: pending.continuationDigest }), undefined, 'confirmation')
             }} />)}</View> : <Text style={body}>{t('taskExperience.confirmInConversation')}</Text>}
@@ -254,19 +276,19 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
         {feedbackTarget === 'controls' ? feedbackNotice : null}
         <View style={row}>
           {run.status === 'running' && !cancelling ? <IsleButton label={t('agentTasks.pause')} disabled={busy} onPress={() => { void command(() => runtime.pause(runId), undefined, 'controls') }} /> : null}
-          {recovery === 'resumable' && agentOwned && !cancelling ? <IsleButton label={t('agentTasks.resume')} disabled={busy || failed}
+          {recovery === 'resumable' && agentOwned && !cancelling ? <IsleButton label={t('agentTasks.resume')} disabled={needsCurrentRun}
             onPress={() => { void command(() => runtime.resume(runId), undefined, 'controls') }} /> : null}
           <IsleButton label={t('agentTasks.cancel')} disabled={busy} onPress={() => { void command(() => runtime.cancel(runId), undefined, 'controls') }} />
         </View>
         <AgentSection title={t('taskExperience.adjustExecution')} testID="agent-run-adjust"
           collapsedFeedback={feedbackTarget === 'background' || feedbackTarget === 'steering' ? feedbackNotice : null}>
           {feedbackTarget === 'background' || feedbackTarget === 'steering' && !canSteer ? feedbackNotice : null}
-          <IsleToggle title={t('agentTasks.background')} description={t('agentTasks.backgroundHint')} active={background} disabled={busy || failed}
+          <IsleToggle title={t('agentTasks.background')} description={t('agentTasks.backgroundHint')} active={background} disabled={needsCurrentRun}
             onPress={() => { void command(() => runtime.setBackground(runId, !background), undefined, 'background') }} />
         {canSteer ? <>
           <IsleInput label={t('agentTasks.steer')} accessibilityLabel={t('agentTasks.steer')} value={steering} onChangeText={setSteering} maxLength={8_000} multiline editable={!busy} />
           {feedbackTarget === 'steering' ? feedbackNotice : null}
-          <IsleButton label={t('agentTasks.sendSteering')} disabled={busy || failed || !steering.trim()} onPress={() => {
+          <IsleButton label={t('agentTasks.sendSteering')} disabled={needsCurrentRun || !steering.trim()} onPress={() => {
             void command(() => runtime.steer(runId, steering), 'steered', 'steering', () => setSteering(''))
           }} />
         </> : null}
