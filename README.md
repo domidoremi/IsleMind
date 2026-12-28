@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.435.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.436.md)
 
 ### What’s new in the source
 
+- When the model name limit is reached, you can find and reset saved names, including those from removed connections, then save your draft.
+- Reinstalling an MCP preset after changing its server address now keeps the existing connection instead of adding a duplicate.
+- If a cancellation, resume, or approval request for a scheduled task goes unacknowledged, IsleMind rechecks the task status to avoid duplicate records or actions based on stale information.
+- Batch memory review now prompts you to expand the list if any pending items are hidden, so you can see everything the action will affect.
 - Restore a retained revision to your document draft and undo it before saving.
-- Favorites now keeps models that are missing from the current catalog. Search for them and remove individual entries to make room for new favorites.
-- After restoring settings, you can remove favorites even if their original connections are not configured on this device. A failed save can be retried without switching models.
-- Excerpt links now show the original citation first. When you open a saved memory, changes are checked against the version you excerpted.
-- Tavern character drafts that only set boundaries or list phrases to avoid now stay available for review after you reopen the workspace.
 
 ## Documentation
 

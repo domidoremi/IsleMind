@@ -17,20 +17,27 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.435",
-  "sourceAndroidVersionCode": 560,
-  "includedThroughCommit": "ee54f94abd46ec9fdb5fddd2a28c2e0622c81941",
+  "sourceVersion": "1.1.436",
+  "sourceAndroidVersionCode": 561,
+  "includedThroughCommit": "68afed53097cecbe60e547c08b7da000d982c6eb",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.434",
-    "previousVersionCommit": "951a0aa0dea1ada675e09bc86b6f51d80ef5fa17",
-    "previousIncludedThroughCommit": "6de256673054a70f9d3fbdbfe229d53553e0ac0f",
+    "previousVersion": "1.1.435",
+    "previousVersionCommit": "4664ec27b13675e9f99049c775dfd4523d72168b",
+    "previousIncludedThroughCommit": "ee54f94abd46ec9fdb5fddd2a28c2e0622c81941",
     "verifiedLatestPushes": [
-      "2bb9be29764b54b2a0cceaa90b27d27da2fdf30c",
-      "a3a7acd1ccda444c73964f1b97c2f6d2cc620ba7",
-      "ee54f94abd46ec9fdb5fddd2a28c2e0622c81941"
+      "7e4961bd9a54a4387f96d94baab744381a4d0ad5",
+      "69232f05aee2c9bc7d8b7f22182857ce0d9777e2",
+      "8da5201714a97f8c11a152c1dcf497b5df6c80a9",
+      "16065f28b3a3e33e1d50eb352632a8e26a0b64bd",
+      "a7362f2eee08ebda1d1f7509b7a7a582cc1928aa",
+      "04211192862f2797afaf13b55cef090b5e868c36",
+      "854ede591c0a7adb7be677d7135f735c4143c54c",
+      "59e10c6fa77f1189419b935ea9c2d083a81dd9ac",
+      "25815c5858ec81dd80da0f3decfeb2f3893e3f2b",
+      "68afed53097cecbe60e547c08b7da000d982c6eb"
     ],
-    "checkpointReason": "收藏页支持搜索与逐条移除未列出或缺失连接的收藏，共用 24 项分页，存储失败可重试、不切模型或查询状态。旧实现三项失败，修复后五套 154 项、类型及六项门禁通过。真机触控与读屏还没验证。并行集成的来源摘录与记忆版本核对、文档修订恢复至草稿另验 127、42、243 项及合并后类型检查通过；真机恢复与撤销还没验证。"
+    "checkpointReason": "复现显示名称满额后无法重置已移除连接下的旧名称、切换模型残留确认与失败重试问题。支持在聊天高级选项中搜索并确认重置，保留满额草稿供手动保存，旧确认不能覆盖替换值。同步核对已集成的 MCP 改址重装、定时任务回执丢失与跨期恢复、记忆批量审核范围。离线 Jest 聊天与设置 172 项、MCP 135 项、任务与运行时 392 项、记忆及知识管理 95 项和 Bun SQLite 生命周期 65 项通过；三语键值、MCP 三组脚本、流式失败回归、TypeScript 与六项布局、体验和架构检查通过，架构审计 14/14、无依赖环。真机触控与读屏、真实 MCP 服务、原生计划执行还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
