@@ -18,6 +18,9 @@ const {
   RAG_RETRIEVAL_EVAL_SCHEMA,
   RAG_RETRIEVAL_MODES,
   createConversationRagRuntime,
+  createKnowledgeRagReplaySnapshotFromContextPack,
+  createRagQueryPlan,
+  packRagContext,
   runRagRetrievalBenchmark,
 } = require('../src/modules/knowledge/index.ts')
 
@@ -184,6 +187,12 @@ async function runConversationRagRuntimeAdapterChecks() {
   }, 'conversation RAG adapter does not mutate the request')
   assert.deepEqual(memorySources, [memorySource], 'conversation RAG adapter does not mutate memory sources')
 
+  const empty = await runtime.buildContextPack({ ...request, maxContextItems: 0 })
+  assert.equal(empty.contextPrompt, '')
+  assert.equal(empty.citations.length, 0)
+  assert.equal(empty.quality.sourceCount, 0)
+  assert.equal(empty.quality.missingEvidence, true)
+
   const aborted = new AbortController()
   aborted.abort('cancel-rag-adapter')
   let cancelledRetrievalCalls = 0
@@ -246,6 +255,43 @@ async function runWorkflowRagBindingCheck() {
   })
   await assert.rejects(() => runtime.buildContextPack({ query: 'island notes' }, { signal: controller.signal }), { name: 'AbortError' })
   assert.equal(controller.signal.aborted, true, 'the workflow reached the context retrieval callback')
+
+  const settings = { knowledgeEnabled: true, ragProfile: 'fast', language: 'en' }
+  const query = 'island notes'
+  const plan = createRagQueryPlan({ query, settings })
+  const full = packRagContext(plan, ['Ferry schedule', 'Airport schedule'].map((content, i) => ({
+    id: `note-${i}`, type: 'knowledge', origin: 'knowledge', title: 'Notes', content,
+  })))
+  let received
+  policy.decideConversationChatWorkflowAssistantMessage({
+    conversation: { id: 'chat', title: 'Notes', messages: [] }, settings,
+    retrieveContext: async (_conversation, _draft, _signal, configuration) => {
+      received = configuration
+      // A pre-packed result can predate the request's tighter limit.
+      return { ...full, prompt: full.contextPrompt }
+    },
+  })
+  for (const maxContextItems of [undefined, 1, 0]) {
+    const count = maxContextItems ?? 2
+    const pack = await runtime.buildContextPack({ query, maxContextItems })
+    const snapshot = createKnowledgeRagReplaySnapshotFromContextPack(pack, 1, { outputCharLimit: 8000 })
+    assert.ok(snapshot)
+    assert.deepEqual(pack.sources.map(source => source.id), ['note-0', 'note-1'].slice(0, count))
+    assert.equal(snapshot.citationCount, count)
+    assert.equal(snapshot.contextPrompt.includes('Airport schedule'), count === 2)
+    assert.equal(snapshot.contextPrompt.includes('Ferry schedule'), count > 0)
+    assert.equal(snapshot.visibleOutput.includes('Airport schedule'), count === 2)
+    assert.equal(snapshot.missingEvidence, count === 0)
+    assert.equal(pack.quality.sourceCount, count)
+    assert.equal(pack.quality.candidateCount, 2)
+    assert.equal(pack.trace.findLast(step => step.stage === 'pack').metadata.sourceCount, count)
+    assert.equal(pack.trace.some(step => step.stage === 'verify' && step.metadata.sourceCount !== count), false)
+    if (!count) assert.equal(snapshot.contextPrompt, '')
+    if (maxContextItems !== undefined) {
+      assert.equal(received.maxContextItems, count)
+      assert.equal(pack.plan.contextItemBudget, count)
+    } else assert.equal(pack.contextPrompt, full.contextPrompt)
+  }
 }
 
 async function runModelOperationRagChecks() {

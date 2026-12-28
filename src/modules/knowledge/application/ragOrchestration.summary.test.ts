@@ -12,6 +12,20 @@ import {
 
 const segmenterDescriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter')
 
+it('keeps zero-item contexts empty even when callers supply candidates directly', () => {
+  const plan = createRagQueryPlan({
+    query: 'Find the ferry.', settings: { language: 'en', ragProfile: 'fast' } as Settings, maxContextItems: 0,
+  })
+  const source: RagRetrievalCandidate = {
+    id: 'ferry', candidateId: 'ferry', type: 'knowledge', origin: 'knowledge', title: 'Ferry', content: 'Dock 1',
+  }
+  expect(packRagContext(plan, [source])).toMatchObject({
+    sources: [], citations: [], contextPrompt: '',
+    quality: { candidateCount: 1, sourceCount: 0, citationCoverage: 0, missingEvidence: true },
+  })
+  expect(rerankAgenticCandidates(plan, [source]).after).toEqual([])
+})
+
 afterEach(() => {
   if (segmenterDescriptor) Object.defineProperty(Intl, 'Segmenter', segmenterDescriptor)
   else Reflect.deleteProperty(Intl, 'Segmenter')

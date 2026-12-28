@@ -118,7 +118,7 @@ export async function runAgenticRag(options: AgenticRagOptions): Promise<RagCont
     profileReason: options.profileReason,
     now,
     tokenBudget,
-    maxContextItems: options.maxContextItems ?? DEFAULT_MAX_CONTEXT_ITEMS,
+    maxContextItems: options.maxContextItems,
   })
   trace.push(completeRagTrace({
     id: `${plan.id}-plan`,
@@ -257,7 +257,7 @@ export function createRagQueryPlan(input: {
     subQueries,
     enabledTechniques,
     retrievalBudget: profile === 'deep' ? 24 : complexity === 'complex' ? 18 : 12,
-    contextItemBudget: input.maxContextItems ?? DEFAULT_MAX_CONTEXT_ITEMS,
+    contextItemBudget: finiteNonNegativeInteger(input.maxContextItems ?? DEFAULT_MAX_CONTEXT_ITEMS) ?? 0,
     tokenBudget: resolveRagContextTokenBudget({
       requestedTokenBudget: input.tokenBudget,
       modelContextWindow: input.modelContextWindow,
@@ -311,12 +311,12 @@ export function packRagContext(plan: RagQueryPlan, candidates: RagRetrievalCandi
   const selected: RagRetrievalCandidate[] = []
   const budget = finiteNonNegativeInteger(tokenBudget) ?? 0
   for (const candidate of candidates) {
+    if (selected.length >= plan.contextItemBudget) break
     const compressed = compressCandidate(candidate, plan, Math.max(180, Math.floor(budget / Math.max(1, plan.contextItemBudget)) * 4))
     // Include instructions, labels and provenance in the same hard budget.
     // Even the first candidate may be too large; never silently overflow.
     if (estimateTextTokens(renderRagContextPrompt(plan, [...selected, compressed])) > budget) continue
     selected.push(compressed)
-    if (selected.length >= plan.contextItemBudget) break
   }
   const citations = selected.map((source, index) => ({
     id: source.id,
@@ -893,7 +893,7 @@ function buildSourceReason(candidate: RagRetrievalCandidate, overlap: number, cr
 }
 
 function applyLostInMiddleOrdering(candidates: RagRetrievalCandidate[], limit: number): RagRetrievalCandidate[] {
-  const selected = candidates.slice(0, Math.max(1, limit))
+  const selected = candidates.slice(0, Math.max(0, limit))
   const result: RagRetrievalCandidate[] = []
   selected.forEach((candidate, index) => {
     if (index % 2 === 0) result.unshift(candidate)

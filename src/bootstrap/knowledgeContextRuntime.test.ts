@@ -35,7 +35,7 @@ jest.mock('@/modules/providers', () => jest.requireActual('@/modules/providers/p
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
   ...jest.requireActual('@/modules/knowledge/domain/memoryScope'),
-  buildCompressedContextPrompt: () => '',
+  buildCompressedContextPrompt: jest.requireActual('@/modules/knowledge/application/ragOrchestration').buildCompressedContextPrompt,
   buildFlareContextPrompt: () => '',
   buildKnowledgeScope: (sources: unknown) => ({ sources }),
   runAgenticRag: (...args: unknown[]) => mockRag(...args),
@@ -137,6 +137,19 @@ it.each(['main', 'flare'] as const)('detaches legacy skill document choices befo
   gate.resolve()
   await pending
   expect(mockSearchKnowledge.mock.calls[0][0].knowledgeScope).toEqual({ sources: ['skill-source'] })
+})
+
+it('records the eight visible sources separately from all candidates when the search limit is higher', async () => {
+  mockSettings = { ...mockSettings, knowledgeTopK: 12, ragProfile: 'fast', ragMode: 'fts' }
+  mockRag.mockImplementationOnce(jest.requireActual('@/modules/knowledge/application/ragOrchestration').runAgenticRag)
+  mockSearchKnowledge.mockResolvedValue(Array.from({ length: 10 }, (_, i) => ({
+    id: `chunk-${i}`, type: 'knowledge', title: 'Notes', content: `Reviewed note ${i}`,
+  })))
+  const result = await retrieveConversationKnowledgeContext(conversation(), message())
+  expect(result.sources).toHaveLength(8)
+  expect(result.quality).toMatchObject({ sourceCount: 8, candidateCount: 10 })
+  expect(result.prompt.match(/Reviewed note [0-9]/g)?.sort()).toEqual(result.sources.map(source => source.content).sort())
+  expect(mockLogEvaluation).toHaveBeenCalledWith(expect.objectContaining({ sourceCount: 8, quality: result.quality }))
 })
 
 it('returns the retrieved sources without logging when evaluation history was disabled before queueing', async () => {
@@ -243,6 +256,21 @@ it.each(['off', 'none', 'empty selection'] as const)('keeps memory search indepe
   expect(mockListDocuments).not.toHaveBeenCalled()
   expect(mockSearchKnowledge).not.toHaveBeenCalled()
   expect(mockHydrate).not.toHaveBeenCalled()
+})
+
+it.each([0, 1])('keeps the captured %i-item limit for a memory-only prompt', async maxContextItems => {
+  mockSettings.knowledgeEnabled = false
+  mockSearchMemories.mockResolvedValueOnce(['Ferry schedule', 'Airport schedule'].map((content, i) => ({
+    id: `memory-${i}`, status: 'active', content, sourceKind: 'manual',
+  })))
+  const options = { maxContextItems }
+  const pending = retrieveConversationKnowledgeContextInLocalJob(conversation(), message(), undefined, options)
+  options.maxContextItems = 8
+  const result = await pending
+  expect(result.sources).toHaveLength(maxContextItems)
+  expect(result.prompt).not.toContain('Airport schedule')
+  if (maxContextItems) expect(result.prompt).toContain('Ferry schedule')
+  else expect(result.prompt).toBe('')
 })
 
 it('omits a revoked memory when it was the only source', async () => {

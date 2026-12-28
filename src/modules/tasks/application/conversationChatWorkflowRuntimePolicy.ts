@@ -46,7 +46,7 @@ export type ConversationChatWorkflowContextRetriever = (
   conversation: Conversation,
   draftMessage: Message,
   signal?: AbortSignal,
-  configuration?: { readonly settings?: Settings; readonly provider?: null },
+  configuration?: { readonly settings?: Settings; readonly provider?: null; readonly maxContextItems?: number },
 ) => Promise<ConversationChatWorkflowRetrievedContext>
 
 export type ConversationChatWorkflowRuntimeToolRisk = 'low' | 'sensitive-read' | 'state-changing' | 'destructive'
@@ -812,6 +812,7 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
           settings: input.settings,
           // Workflow context remains local before any root model authorization.
           provider: null,
+          ...(request.maxContextItems !== undefined ? { maxContextItems: request.maxContextItems } : {}),
         })
         throwIfRuntimeRagCancelled(signal)
         return buildRagContextPackFromRetrievedContext({
@@ -853,7 +854,7 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     startedAt: number
     completedAt: number
   }): RagContextPack {
-    const plan =
+    const retrievedPlan =
       input.retrieved.plan ??
       createRagQueryPlan({
         query: input.request.query,
@@ -866,20 +867,32 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
         tokenBudget: input.request.tokenBudget,
         maxContextItems: input.request.maxContextItems,
       })
-    const sourceLimit = Math.max(0, input.request.maxContextItems ?? plan.contextItemBudget)
+    const sourceLimit = Math.max(0, Math.floor(Math.min(
+      input.request.maxContextItems ?? retrievedPlan.contextItemBudget, retrievedPlan.contextItemBudget,
+    )))
+    const plan = sourceLimit === retrievedPlan.contextItemBudget
+      ? retrievedPlan : { ...retrievedPlan, contextItemBudget: sourceLimit }
     const sources = input.retrieved.sources
       .slice(0, sourceLimit)
       .map((source, index) => toRagRetrievalCandidate(source, plan, index))
-    const contextPrompt = input.retrieved.prompt || formatRetrievedContextPrompt(sources)
+    // Older retrieval ports may have formatted more evidence than this request permits.
+    // Never replay their full prompt or verification alongside a shorter citation list.
+    const narrowed = sources.length !== input.retrieved.sources.length || (sourceLimit === 0 && !!input.retrieved.prompt)
+    const contextPrompt = narrowed || !input.retrieved.prompt ? formatRetrievedContextPrompt(sources) : input.retrieved.prompt
+    const retrieved = narrowed ? {
+      ...input.retrieved,
+      trace: input.retrieved.trace?.filter(step => ['plan', 'retrieve', 'rerank'].includes(step.stage)),
+      quality: undefined,
+    } : input.retrieved
     const citations = sources.map((source, index) => toRagCitation(source, index))
     return {
       plan,
       sources,
       citations,
       contextPrompt,
-      trace: buildRetrievedContextTrace(input.retrieved, sources, contextPrompt, input.startedAt, input.completedAt),
+      trace: buildRetrievedContextTrace(retrieved, sources, contextPrompt, input.startedAt, input.completedAt),
       quality:
-        input.retrieved.quality ??
+        retrieved.quality ??
         buildFallbackRagQuality(input.retrieved, plan, sources, contextPrompt, input.startedAt, input.completedAt),
       retrievalStats: buildRetrievedContextStats(plan, sources),
     }
@@ -998,13 +1011,13 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     if (memoryOnly) warnings.push('agent-rag-memory-only-context')
     return {
       sourceCount,
-      candidateCount: sourceCount,
+      candidateCount: retrieved.quality?.candidateCount ?? retrieved.sources.length,
       citationCoverage: sourceCount ? 1 : 0,
       contextPrecision: sourceCount ? (memoryOnly ? 0.45 : 0.55) : 0,
       compressionRatio: 1,
       confidence: sourceCount ? (memoryOnly ? 0.42 : 0.5) : 0.12,
       activeRetrievals: sourceCount ? 1 : 0,
-      missingEvidence: sourceCount === 0,
+      missingEvidence: plan.risk !== 'low' ? sourceCount < 2 : sourceCount === 0,
       warnings,
       fallbackReasons: warnings,
       latencyMs: Math.max(0, completedAt - startedAt),

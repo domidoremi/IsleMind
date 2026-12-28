@@ -66,6 +66,7 @@ export interface RetrievedConversationFlareContext {
 export interface ConversationKnowledgeContextOptions {
   settings?: Settings
   provider?: AIProvider | null
+  maxContextItems?: number
   conversationMemoryOnly?: boolean
   recordRagEvaluation?: boolean
 }
@@ -93,6 +94,7 @@ function captureConversationKnowledgeContext(
   const { title, systemPrompt, providerId, model, maxTokens } = conversation
   return {
     documents,
+    maxContextItems: Math.max(0, Math.min(options.maxContextItems ?? MAX_CONTEXT_ITEMS, MAX_CONTEXT_ITEMS)),
     memoryScopes: conversationMemoryScopes(conversation.id, options.conversationMemoryOnly),
     recordRagEvaluation: options.recordRagEvaluation !== false,
     conversation: { title, systemPrompt, providerId, model, maxTokens },
@@ -190,7 +192,7 @@ async function retrieveCapturedConversationKnowledgeContext(
   if (!documents || selectedKnowledge?.length === 0) {
     const retained = await filterCurrentContext?.(memorySources, { signal })
     throwIfCancelled(signal)
-    const sources = memorySources.filter(source => retained?.has(source)).slice(0, MAX_CONTEXT_ITEMS)
+    const sources = memorySources.filter(source => retained?.has(source)).slice(0, captured.maxContextItems)
     return {
       sources,
       prompt: formatConversationContextPrompt(sources),
@@ -220,11 +222,8 @@ async function retrieveCapturedConversationKnowledgeContext(
       memorySources,
       modelContextWindow: modelConfig.contextWindow,
       maxOutputTokens: Math.min(conversation.maxTokens, modelConfig.maxOutputTokens),
-      maxContextItems: Math.max(
-        settings.knowledgeTopK ?? 4,
-        settings.memoryTopK ?? 4,
-        MAX_CONTEXT_ITEMS,
-      ),
+      // Cap the final pack, not the candidate search, so quality and citations describe the visible evidence.
+      maxContextItems: captured.maxContextItems,
       filterCurrentKnowledge: filterCurrentContext ? undefined : filterCurrentKnowledgeFtsSources,
       filterCurrentContext,
       retrieveKnowledge: (variant, limit, options) => searchKnowledgeWithFallback({
@@ -259,16 +258,9 @@ async function retrieveCapturedConversationKnowledgeContext(
       }, signal)
     }
 
-    const sources = rag.sources.slice(0, MAX_CONTEXT_ITEMS)
     return {
-      sources,
-      // Keep ranked labels and source ids one-to-one. A caller-configured topK
-      // can make the RAG pack larger than the mobile Chat projection; reusing
-      // that larger prompt would leave invisible/unaccounted blocks after the
-      // source list is capped.
-      prompt: sources.length === rag.sources.length
-        ? rag.contextPrompt || formatConversationContextPrompt(sources)
-        : formatConversationContextPrompt(sources),
+      sources: rag.sources,
+      prompt: rag.contextPrompt,
       plan: rag.plan,
       trace: rag.trace,
       quality: rag.quality,
