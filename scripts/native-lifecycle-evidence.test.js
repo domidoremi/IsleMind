@@ -587,6 +587,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     const bench = { ...stage, package: stage.packageName, processStartUptimeMs: 100 }
     const events = {}
     let pid = 42
+    let launchedAt
     const device = {
       readPids: () => [String(pid)],
       record(name, value) { events[name] = value; return value },
@@ -597,7 +598,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
           await expect(command('lifecycle-admit-schedule', {})).rejects.toThrow(/pending/)
         }
         if (name === 'lifecycle-inspect') {
-          snapshot.lifecycle = [{ runId: stage.runId, at: Date.now(), processStartUptimeMs: pid * 100, state: 'active' }]
+          snapshot.lifecycle = [{ runId: stage.runId, at: launchedAt, processStartUptimeMs: pid * 100, state: 'active' }]
           await expect(command('lifecycle-cancel-admitted-schedule', { admittedScheduleLaunchId: randomUUID() })).rejects.toThrow()
           expect(tasks.cancel).not.toHaveBeenCalled()
         }
@@ -609,6 +610,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
         closeStores()
         openStores()
         Object.assign(stage, { runId: randomUUID(), mode: 'app' })
+        launchedAt = Date.now()
         const ids = { next: kind => kind + '-' + randomUUID() }
         const persistence = createSqliteAssistantRunPersistence(provider)
         const instance = createAssistantRuntime({ persistence, clock: { now: Date.now },
@@ -650,6 +652,24 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       const invalid = copy(before)
       change(invalid)
       expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, invalid)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
+    }
+    const recovered = events['recovered-admission'], repeated = events['repeat-admission']
+    const pauseAt = recovered.admittedSchedule.journal.at(-1).occurredAt
+    const launch = { ...recovered.lifecycle[0], at: pauseAt }
+    // Bootstrap can pause the run before the first active state arrives.
+    expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, { ...recovered,
+      lifecycle: [{ ...launch, state: null }, { ...launch, at: pauseAt + 1 }],
+    })).not.toThrow()
+    // A second launch must keep the original pause, even though it predates that launch.
+    expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, { ...repeated,
+      lifecycle: [{ ...repeated.lifecycle[0], at: pauseAt + 1 }],
+    }, recovered.admittedSchedule)).not.toThrow()
+    for (const occurredAt of [pauseAt - 1, undefined, pauseAt + 0.5, String(pauseAt)]) {
+      const invalid = copy(recovered)
+      invalid.lifecycle = [launch]
+      invalid.admittedSchedule.journal.at(-1).occurredAt = occurredAt
+      expect(() => assertAdmittedScheduleRecovery(admittedScheduleLaunchId, before, invalid))
+        .toThrow(/pause time/)
     }
     let paused
     for (const value of [events['recovered-admission'], events['repeat-admission']]) {

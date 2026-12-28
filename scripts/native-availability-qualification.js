@@ -494,7 +494,14 @@ function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
     && pause.runId === before.run.id && pause.sequence === journal.length, 'Expected a single process restart pause')
   assert.deepEqual(run, { ...before.run, status: 'paused', journalSequence: pause.sequence,
     lifecycleCheckpoint: { ...before.run.lifecycleCheckpoint, waitingReason: 'process_restart' } })
-  if (previous) assert.deepEqual(journal, previous.journal, 'Restart rewrote a paused run')
+  if (previous) {
+    assert.deepEqual(journal, previous.journal, 'Restart rewrote a paused run')
+  } else {
+    // Bootstrap may recover before first activation, but a pause predating
+    // this entry cannot establish that this launch recovered the run.
+    assert(Number.isSafeInteger(pause.occurredAt) && pause.occurredAt >= value.lifecycle[0].at,
+      'Expected a valid pause time at or after the recovery launch')
+  }
 }
 
 function assertAdmittedScheduleCancellation(paused, saved) {
