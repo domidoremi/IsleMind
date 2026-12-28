@@ -124,11 +124,60 @@ it('can be imported without starting either preflight or the collector', () => {
   expectReadOnly(result)
 })
 
-async function completedTaskEvidence(change = () => {}) {
+async function cancellationEvidence(output, failTerminal) {
+  const { createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+  const { createTaskRuntime, createSqliteTaskPersistence } = require('../src/modules/tasks')
+  const { native, provider } = require('./native-lifecycle-sqlite-fixture').lifecycleSqliteFixture()
+  const runId = 'e4-cancel-pending', taskId = 'e4-task-cancel-pending'
+  const runs = createSqliteAssistantRunPersistence(provider), tasks = createSqliteTaskPersistence(provider)
+  const initial = store => ({ ...store, async appendAndSave(entry, ...args) {
+    if (entry.type === failTerminal) throw new Error('Terminal write rolled back')
+    await store.appendAndSave(entry, ...args)
+  } })
+  let now = 0
+  const dependencies = { ids: { next: kind => kind }, clock: { now: () => ++now } }
+  const harness = persistence => createAssistantRuntime({ ...dependencies, persistence,
+    providerGateway: { describe: () => undefined, async *stream() { throw new Error('Unexpected provider') } } })
+  const taskRuntime = persistence => createTaskRuntime({ ...dependencies, persistence,
+    policyEvaluator: { evaluate: async () => ({ outcome: 'allowed', reasonCode: 'e4-local-fixture' }) } })
+  const read = async () => ({ runs: [{ run: await runs.get(runId), journal: await runs.list(runId) }],
+    tasks: [{ task: await tasks.get(taskId), journal: await tasks.list(taskId) }] })
+  try {
+    const assistant = harness(initial(runs)), task = taskRuntime(initial(tasks))
+    const streaming = Promise.withResolvers(), running = Promise.withResolvers()
+    const execution = assistant.executeActivity({ runId, kind: 'chat', conversationId: 'e4-runtime-fixture',
+      responseMessageId: runId + '-message', context: { schema: 'islemind.context-snapshot.v1', id: runId + '-context', createdAt: 0,
+        conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+      executor: { async execute({ checkpointTextDelta }) {
+        for (let offset = 0; offset < output.length; offset += 37) await checkpointTextDelta(output.slice(offset, offset + 37))
+        streaming.resolve()
+        return new Promise(() => {})
+      } } })
+    await Promise.race([streaming.promise, execution.then(result => { throw new Error(JSON.stringify(result)) })])
+    const run = await assistant.cancel(runId)
+    expect((await task.create({ taskId, toolId: 'e4-effect', idempotencyKey: taskId })).ok).toBe(true)
+    const effect = task.execute(taskId, { execute() { running.resolve(); return new Promise(() => {}) } })
+    await Promise.race([running.promise, effect.then(result => { throw new Error(JSON.stringify(result)) })])
+    const before = { cancellations: { run, task: await task.cancel(taskId) }, ...await read() }
+    if (failTerminal) {
+      const kind = failTerminal.split('.')[0]
+      expect(before.cancellations[kind]).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      expect(before[kind + 's'][0].journal.at(-1).type).toBe(kind + '.cancellation-requested')
+    }
+    expect((await harness(runs).recoverInterruptedRuns()).ok).toBe(true)
+    expect((await taskRuntime(tasks).recoverInterruptedTasks()).ok).toBe(true)
+    const after = await read()
+    expect(after.runs[0].run.status).toBe('cancelled')
+    expect(after.tasks[0].task.status).toBe('cancelled')
+    return { before, after }
+  } finally { native.close() }
+}
+
+async function interruptionEvidence(change = () => {}, failTerminal) {
   const { createTaskRuntime } = require('../src/modules/tasks')
   const { createInMemoryTaskStore } = require('../src/modules/tasks/testing/inMemoryTaskStore')
   const host = runEntry({ args: [], entry: false })
-  const { receipt, snapshotChecks, expectedFile } = vm.runInContext('({ receipt, snapshotChecks, expectedFile })', host.context)
+  const { receipt, snapshotChecks, expectedFile, expectedOutput } = vm.runInContext('({ receipt, snapshotChecks, expectedFile, expectedOutput })', host.context)
   const id = 'e4-task-completed'
   const persistence = createInMemoryTaskStore()
   let now = 0
@@ -142,11 +191,13 @@ async function completedTaskEvidence(change = () => {}) {
   } })
   expect(result.ok).toBe(true)
   const read = async () => JSON.parse(JSON.stringify({ task: await persistence.get(id), journal: await persistence.list(id) }))
-  const before = { session: 'first', journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 },
+  const cancelled = JSON.parse(JSON.stringify(await cancellationEvidence(expectedOutput, failTerminal)))
+  const before = { ...cancelled.before, session: 'first', journalMode: { journal_mode: 'wal' }, synchronous: { synchronous: 2 },
     foreignKeys: { foreign_keys: 1 }, integrity: [{ integrity_check: 'ok' }], foreignKeyViolations: [],
-    file: { text: expectedFile }, runs: [], tasks: [await read()] }
+    file: { text: expectedFile }, tasks: [await read(), ...cancelled.before.tasks] }
   expect(await runtime().recoverInterruptedTasks()).toEqual({ ok: true, value: [] })
-  const after = { ...before, session: 'second', tasks: [await read()] }
+  const after = { ...before, ...cancelled.after, session: 'second', tasks: [await read(), ...cancelled.after.tasks] }
+  delete after.cancellations
   change(before, after, receipt.effects)
   snapshotChecks(before, 'before death')
   snapshotChecks(after, 'after SIGKILL', before)
@@ -154,8 +205,27 @@ async function completedTaskEvidence(change = () => {}) {
   return receipt.checks.filter(item => item.outcome === 'fail').map(item => item.name)
 }
 
-it('accepts one acknowledged task and unchanged terminal evidence across restart', async () => {
-  expect(await completedTaskEvidence()).toEqual([])
+it('accepts one completed task and both acknowledged cancellations unchanged across restart', async () => {
+  expect(await interruptionEvidence()).toEqual([])
+})
+
+describe.each([['run', 'e4-cancel-pending'], ['task', 'e4-task-cancel-pending']])('%s cancellation before SIGKILL', (kind, id) => {
+  const row = snapshot => snapshot[kind + 's'].find(item => item[kind].id === id)
+  it('cannot count a terminal write by the recovery owner as an acknowledgement before death', async () => {
+    expect(await interruptionEvidence(undefined, kind + '.cancelled')).toContainEqual(expect.stringContaining(id))
+  })
+  it.each([
+    ['lost acknowledgement', before => { delete before.cancellations[kind] }],
+    ['failed command', before => { before.cancellations[kind].ok = false }],
+    ['different receipt', before => { before.cancellations[kind].value.completedAt++ }],
+    ['missing request', (before, after) => { for (const s of [before, after]) row(s).journal.at(-2).type = kind + '.started' }],
+    ['wrong owner', (before, after) => { for (const s of [before, after]) row(s).journal.at(-1)[kind + 'Id'] = 'other' }],
+    ['changed terminal row', (_, after) => { row(after)[kind].completedAt++ }],
+    ['rewritten journal', (_, after) => { row(after).journal.at(-2).occurredAt++ }],
+    ['lost after death', (_, after) => { after[kind + 's'] = after[kind + 's'].filter(item => item[kind].id !== id) }],
+  ])('rejects %s', async (_, change) => {
+    expect(await interruptionEvidence(change)).toContainEqual(expect.stringContaining(id))
+  })
 })
 
 it.each([
@@ -168,7 +238,7 @@ it.each([
   ['effect from another launch', (_, __, effects) => { effects[0].session = 'old' }],
   ['effect before durable start', (_, __, effects) => { effects[0].durable.status = 'queued' }],
 ])('cannot certify a completed task on restart: %s', async (_, change) => {
-  expect(await completedTaskEvidence(change)).toEqual(expect.arrayContaining([expect.stringContaining('e4-task-completed')]))
+  expect(await interruptionEvidence(change)).toEqual(expect.arrayContaining([expect.stringContaining('e4-task-completed')]))
 })
 
 describe('process identity across an interruption', () => {

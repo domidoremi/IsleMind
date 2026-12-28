@@ -198,6 +198,28 @@ async function interrupt(mechanism) {
   await until(async () => (await command('inspect-boot'))?.ready, 'real bootstrap completes before admitting new work', 45000)
 }
 
+// Recovery can terminalize a request whose final write failed. Only a successful
+// command matching the original durable row proves cancellation before death.
+function acknowledgedCancellation(kind, id, row, result) {
+  const value = row[kind], { journal } = row
+  if (result?.ok !== true || !isDeepStrictEqual(result.value, value) || value.status !== 'cancelled'
+    || value.result || value.failure || ![value.startedAt, value.cancellationRequestedAt, value.completedAt]
+      .every(at => Number.isSafeInteger(at) && at >= 0)) return false
+  const request = journal.at(-2), terminal = journal.at(-1)
+  if (journal.length < 4 || journal[0].type !== kind + '.created' || journal[1].type !== kind + '.started'
+    || !journal.every(entry => entry[kind + 'Id'] === id) || request.type !== kind + '.cancellation-requested'
+    || request.data?.reason !== 'caller_requested' || terminal.type !== kind + '.cancelled') return false
+  if (kind === 'task') return journal.length === 4 && value.toolId === 'e4-effect' && value.idempotencyKey === id
+
+  const deltas = journal.slice(2, -2)
+  return value.conversationId === 'e4-runtime-fixture' && value.responseMessageId === id + '-message'
+    && value.contextSnapshotId === id + '-context' && value.checkpoint?.outputText === expectedOutput
+    && deltas.length === value.checkpoint.streamEventCount && terminal.data?.streamEventCount === deltas.length
+    && terminal.data.outputLength === expectedOutput.length
+    && deltas.every(entry => entry.type === 'stream.event' && entry.data?.eventType === 'text-delta')
+    && deltas.map(entry => entry.data.text).join('') === expectedOutput
+}
+
 function snapshotChecks(snapshot, label, before) {
   check(`${label}: actual Expo connection uses WAL/FULL/foreign keys`,
     snapshot.journalMode.journal_mode === 'wal' && snapshot.synchronous.synchronous === 2 && snapshot.foreignKeys.foreign_keys === 1)
@@ -212,6 +234,14 @@ function snapshotChecks(snapshot, label, before) {
   }
   for (const { task, journal } of snapshot.tasks) check(`${label}: ${task.id} journal is contiguous and matches its row`,
     journal.length === task.journalSequence && journal.every((entry, index) => entry.sequence === index + 1))
+
+  for (const [kind, id] of [['run', 'e4-cancel-pending'], ['task', 'e4-task-cancel-pending']]) {
+    const matches = snapshot[kind + 's'].filter(row => row[kind].id === id)
+    if (before) check(`${label}: ${id} acknowledged cancellation and journal are unchanged`,
+      matches.length === 1 && isDeepStrictEqual(matches[0], before[kind + 's'].find(row => row[kind].id === id)))
+    else check(`${label}: ${id} cancellation was acknowledged and committed`,
+      matches.length === 1 && acknowledgedCancellation(kind, id, matches[0], snapshot.cancellations?.[kind]))
+  }
 
   // Checking only rows that survived the restart misses a lost completed task.
   // This fixture posts its one effect after task.started and returns no artifacts.
@@ -1075,9 +1105,7 @@ async function main() {
   check('duplicate/concurrent task recovery returns compatible results', recovery.taskResults.every((result) => result.ok))
   check('completed run remains successful without replay', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-completed').run.status === 'succeeded')
   check('interrupted run is failed, not successful', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-interrupted').run.failure?.code === 'interrupted')
-  check('acknowledged run cancellation remains authoritative after death', recovery.snapshot.runs.find(({ run }) => run.id === 'e4-cancel-pending').run.status === 'cancelled')
   const task = (id) => recovery.snapshot.tasks.find((item) => item.task.id === id).task
-  check('acknowledged task cancellation remains authoritative after death', task('e4-task-cancel-pending').status === 'cancelled')
   check('unknown external effect is never automatically replayed', task('e4-task-unknown-effect').failure?.code === 'interrupted' && receipt.effects.length === effectsBefore)
   check('queued work remains queued; old confirmation expires', task('e4-task-queued').status === 'queued' && task('e4-task-confirmation').status === 'expired')
   check('repeated recovery is idempotent', recovery.repeated.runs.ok && recovery.repeated.runs.value.length === 0 && recovery.repeated.tasks.ok && recovery.repeated.tasks.value.length === 0)
