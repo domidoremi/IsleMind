@@ -26,6 +26,7 @@ import {
   knowledgeColbertIndex,
   knowledgeHybridIndex,
   knowledgeRepository,
+  rebuildKnowledgeEmbeddings,
   synchronizeKnowledgeChunkIndexes,
 } from './knowledgeRepository'
 import { loadRagDebugSnapshot, loadRagEmbeddingJobSummary } from './knowledgeRagEvaluation'
@@ -1303,6 +1304,84 @@ it('rejects an invalid actual picker filename after owning its copy and cleans t
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it.each(['cancelled', 'unacknowledged'] as const)('ends indexing after a %s canonical commit and recovers the retained import without importing it again', async boundary => {
+  const saved = await seed()
+  const controller = new AbortController()
+  const failure = new Error('Canonical commit acknowledgment unavailable')
+  const transaction = host.database.transaction
+  const commit = jest.spyOn(host.database, 'transaction').mockImplementationOnce(async work => {
+    const value = await transaction(work)
+    if (boundary === 'cancelled') controller.abort()
+    else throw failure
+    return value
+  })
+  try {
+    const pending = importKnowledgePlainText('Committed recovery notes', 'Retained yellow chair observation.', undefined, { signal: controller.signal })
+    if (boundary === 'cancelled') await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    else await expect(pending).rejects.toBe(failure)
+    const documents = await freshRepository().listDocuments()
+    const retained = documents.find(document => document.id !== saved.document.id)!
+    expect(documents).toHaveLength(2)
+    expect(retained).toMatchObject({ title: 'Committed recovery notes', status: 'error', error: expect.any(String) })
+    expect(await freshRepository().listChunks(retained.id)).toEqual([expect.objectContaining({ content: 'Retained yellow chair observation.' })])
+    expect(indexedChunks(retained.id)).toEqual([])
+    expect(await freshRepository().searchFts({ query: 'yellow chair', limit: 5 })).toEqual([])
+    const writesBeforeRecovery = writes('INSERT INTO knowledge_documents').length
+    await expect(rebuildKnowledgeEmbeddings({ embeddingMode: 'local', localEmbeddingModelSource: 'none' }, { expectedDocuments: [retained] })).resolves.toBe(1)
+    const recovered = (await freshRepository().listDocuments()).find(document => document.id === retained.id)
+    expect(recovered).toMatchObject({ id: retained.id, status: 'ready' })
+    expect(recovered).not.toHaveProperty('error')
+    expect(await freshRepository().searchFts({ query: 'yellow chair', limit: 5 })).toEqual([expect.objectContaining({ documentId: retained.id })])
+    expect(indexedChunks(retained.id)).toHaveLength(1)
+    expect(writes('INSERT INTO knowledge_documents')).toHaveLength(writesBeforeRecovery)
+    expect(await freshRepository().listDocuments()).toContainEqual(saved.document)
+  } finally { commit.mockRestore(); await host.idle() }
+})
+
+it.each(['deletion', 'ready completion', 'same-metadata chunk replacement'] as const)('preserves a competing %s after an unacknowledged canonical import', async change => {
+  const saved = await seed()
+  const retainedIndexes = indexedChunks(saved.document.id)
+  const failure = new Error('Canonical commit acknowledgment unavailable')
+  let expected = await freshRepository().loadSnapshot()
+  let interruptedId: string | undefined
+  const transaction = host.database.transaction
+  const commit = jest.spyOn(host.database, 'transaction').mockImplementationOnce(async work => {
+    await transaction(work)
+    const writer = freshRepository()
+    const document = (await writer.listDocuments()).find(item => item.id !== saved.document.id)!
+    interruptedId = document.id
+    if (change === 'deletion') await writer.deleteDocument(document.id)
+    else if (change === 'ready completion') await writer.updateDocumentStatus(document.id, 'ready')
+    else await writer.saveDocument(document, (await writer.listChunks(document.id)).map(chunk => ({ ...chunk, content: 'Competing blue cup observation.' })))
+    expected = await writer.loadSnapshot()
+    throw failure
+  })
+  try {
+    await expect(importKnowledgePlainText('Interrupted notes', 'Retained yellow chair observation.', undefined, { signal: new AbortController().signal })).rejects.toBe(failure)
+    expect(interruptedId).toBeDefined()
+    expect(await freshRepository().loadSnapshot()).toEqual(expected)
+    expect(await freshRepository().listDocuments()).toContainEqual(saved.document)
+    expect(indexedChunks(saved.document.id)).toEqual(retainedIndexes)
+  } finally { commit.mockRestore(); await host.idle() }
+})
+
+it('keeps a rolled-back canonical import absent and preserves its original error and existing local indexes', async () => {
+  const saved = await seed()
+  const expected = await freshRepository().loadSnapshot()
+  const retainedIndexes = indexedChunks(saved.document.id)
+  const statusWrites = writes('UPDATE knowledge_documents SET status').length
+  const failure = new Error('Canonical chunk write unavailable')
+  let failed = false
+  host.hooks.afterSql = async source => {
+    if (!failed && source.includes('INSERT INTO knowledge_chunks')) { failed = true; throw failure }
+  }
+  await expect(importKnowledgePlainText('Rolled-back notes', 'Retained yellow chair observation.', undefined, { signal: new AbortController().signal })).rejects.toBe(failure)
+  expect(failed).toBe(true)
+  expect(await freshRepository().loadSnapshot()).toEqual(expected)
+  expect(indexedChunks(saved.document.id)).toEqual(retainedIndexes)
+  expect(writes('UPDATE knowledge_documents SET status')).toHaveLength(statusWrites)
 })
 
 it('retains the actual knowledge catalog after native text-read failure and retries a separately selected file without leaking owned copies', async () => {

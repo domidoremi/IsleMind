@@ -74,20 +74,22 @@ export function createKnowledgeDocumentImporter(
       }
 
       dependencies.onDocumentPrepared?.({ id: documentId, contentHash, createdAt: now })
-      await dependencies.repository.saveDocument(document, chunks, { signal })
-      if (dependencies.index) {
-        const source = { expectedDocument: document, expectedChunks: chunks }
-        try {
+      const source = { expectedDocument: document, expectedChunks: chunks }
+      try {
+        await dependencies.repository.saveDocument(document, chunks, { signal })
+        if (dependencies.index) {
           throwIfAborted(signal)
           await dependencies.index.synchronize({ ...document, status: 'ready' }, chunks, { signal })
           throwIfAborted(signal)
           await dependencies.repository.updateDocumentStatus(documentId, 'ready', undefined, { ...source, signal })
-        } catch (error) {
-          if (error instanceof KnowledgeRepositoryConflictError) throw error
-          // Cancellation still needs a recoverable status, but only for this import's source.
-          await dependencies.repository.updateDocumentStatus(documentId, 'error', indexFailureMessage(error), source).catch(() => undefined)
-          throw error
         }
+      } catch (error) {
+        if (dependencies.index && !(error instanceof KnowledgeRepositoryConflictError)) {
+          // A canonical save can commit before reporting cancellation or a lost acknowledgment.
+          // Recover only this import's still-pending source, without inheriting cancellation.
+          await dependencies.repository.updateDocumentStatus(documentId, 'error', indexFailureMessage(error), source).catch(() => undefined)
+        }
+        throw error
       }
 
       return {

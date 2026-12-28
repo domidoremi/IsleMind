@@ -1,5 +1,5 @@
 import { createKnowledgeDocumentImporter } from './knowledgeDocumentImporter'
-import type { KnowledgeDocumentImporterDependencies } from '../contracts'
+import { KnowledgeRepositoryConflictError, type KnowledgeDocumentImporterDependencies } from '../contracts'
 
 const segmenterDescriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter')
 
@@ -17,10 +17,12 @@ function fallback(mode: 'missing' | 'throws') {
   })
 }
 
-function importCapture(targetChunkLength = 1_200) {
+function importCapture(targetChunkLength = 1_200, index?: KnowledgeDocumentImporterDependencies['index']) {
   const saveDocument = jest.fn<ReturnType<KnowledgeDocumentImporterDependencies['repository']['saveDocument']>,
     Parameters<KnowledgeDocumentImporterDependencies['repository']['saveDocument']>>(async () => undefined)
   const unexpected = async () => { throw new Error('Unexpected repository operation') }
+  const updateDocumentStatus = jest.fn<ReturnType<KnowledgeDocumentImporterDependencies['repository']['updateDocumentStatus']>,
+    Parameters<KnowledgeDocumentImporterDependencies['repository']['updateDocumentStatus']>>(unexpected)
   let sequence = 0
   const importer = createKnowledgeDocumentImporter({
     repository: {
@@ -31,15 +33,17 @@ function importCapture(targetChunkLength = 1_200) {
       listChunks: unexpected,
       deleteDocument: unexpected,
       clearDocuments: unexpected,
-      updateDocumentStatus: unexpected,
+      updateDocumentStatus,
       replaceSnapshot: unexpected,
     },
     clock: { now: () => 1 },
     ids: { next: prefix => `${prefix}-${++sequence}` },
     targetChunkLength,
+    index,
   })
   return {
     saveDocument,
+    updateDocumentStatus,
     async import(text: string) {
       const result = await importer.import({
         title: 'notes.txt', mimeType: 'text/plain', size: text.length, text,
@@ -80,6 +84,38 @@ it.each(['Intl', 'fallback'] as const)('separates headings from the body with mi
 
   expect(chunks.map(chunk => chunk.content)).toEqual(['# 标题\n正文\n\n## 次节\n  内容\n- 条目'])
   expect(chunks[0].headingPath).toEqual(['notes.txt', '标题', '次节'])
+})
+
+it('preserves a failed canonical-only save without attempting index status recovery', async () => {
+  const capture = importCapture()
+  const failure = new Error('Canonical save unavailable')
+  capture.saveDocument.mockRejectedValueOnce(failure)
+  await expect(capture.import('Retained notes.')).rejects.toBe(failure)
+  expect(capture.updateDocumentStatus).not.toHaveBeenCalled()
+})
+
+it('preserves a canonical ownership conflict without attempting status or index writes', async () => {
+  const synchronize = jest.fn(async () => undefined)
+  const capture = importCapture(1_200, { synchronize })
+  const conflict = new KnowledgeRepositoryConflictError()
+  capture.saveDocument.mockRejectedValueOnce(conflict)
+  await expect(capture.import('Retained notes.')).rejects.toBe(conflict)
+  expect(capture.updateDocumentStatus).not.toHaveBeenCalled()
+  expect(synchronize).not.toHaveBeenCalled()
+})
+
+it('preserves the original canonical failure if recoverable status cannot be recorded', async () => {
+  const synchronize = jest.fn(async () => undefined)
+  const capture = importCapture(1_200, { synchronize })
+  const failure = new Error('Canonical commit acknowledgment unavailable')
+  capture.saveDocument.mockRejectedValueOnce(failure)
+  capture.updateDocumentStatus.mockRejectedValueOnce(new Error('Status write unavailable'))
+  await expect(capture.import('Retained notes.')).rejects.toBe(failure)
+  expect(capture.updateDocumentStatus).toHaveBeenCalledWith('knowledge-document-1', 'error', failure.message, {
+    expectedDocument: capture.saveDocument.mock.calls[0][0],
+    expectedChunks: capture.saveDocument.mock.calls[0][1],
+  })
+  expect(synchronize).not.toHaveBeenCalled()
 })
 
 it('normalizes CRLF while retaining blank lines, indentation and list boundaries in the fallback', async () => {
