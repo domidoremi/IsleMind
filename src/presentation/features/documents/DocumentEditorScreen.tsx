@@ -19,7 +19,11 @@ import { DocumentWorkspaceContext } from './DocumentWorkspaceContext'
 import { useDocumentEditorController } from './useDocumentEditorController'
 import { useRouteRecovery } from '@/presentation/app-shell/useRouteRecovery'
 
-export default function DocumentEditorScreen({ repository, revision }: { repository: DocumentRepository; revision: DocumentRevisionPort }) {
+export default function DocumentEditorScreen({ repository, revision, downloadMarkdown }: {
+  repository: DocumentRepository
+  revision: DocumentRevisionPort
+  downloadMarkdown?: (body: string, filename: string) => void
+}) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const { height } = useWindowDimensions()
@@ -67,7 +71,8 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
     <View style={{ flex: 1, minHeight: 0 }}>
       {!loading && draft ? <View style={[styles.commandBar, { paddingHorizontal: layout.gutter, maxWidth: contextWide ? layout.maxWidth : 840 }]}>
         <DocumentEditorToolbar preview={preview} onPreviewChange={editor.changePreview} undoRevision={editor.undoRevision}
-          copyPhase={editor.copyFeedback.phase} copyDisabled={!draft.body.length} onCopy={() => void editor.copyText()} />
+          copyPhase={editor.copyFeedback.phase} bodyEmpty={!draft.body.length} onCopy={() => void editor.copyText()}
+          onDownload={downloadMarkdown && (() => editor.downloadText(downloadMarkdown))} />
       </View> : null}
       <View ref={keyboardViewport.frameRef} testID="document-scroll-viewport" collapsable={false}
         onLayout={keyboardViewport.onFrameLayout} style={{ flex: 1, minHeight: 0 }}>

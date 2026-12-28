@@ -36,6 +36,7 @@ const mockEditorNavigation = {
   addListener: () => () => {}, canGoBack: () => false,
 }
 const mockConfirm = jest.fn<Promise<boolean>, [unknown]>()
+const mockToast = jest.fn()
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockRoute,
   useRoute: () => ({ key: 'document-editor' }),
@@ -85,7 +86,7 @@ jest.mock('@/components/ui/isle', () => {
     IsleInput: ({ label, inputStyle: _style, ...props }: { label: string; inputStyle: unknown }) => <View><Text>{label}</Text><TextInput {...props} /></View>,
     IsleSelect: ({ options, onChange, disabled }: { options: { label: string; value: string }[]; onChange: (value: string) => void; disabled: boolean }) => <View>{options.map((item) => <Button key={item.value} label={item.label} disabled={disabled} onPress={() => onChange(item.value)} />)}</View>,
     IsleCheckbox: ({ options, onChange, disabled, value }: { options: { label: string; value: string }[]; value: string[]; onChange: (value: string[]) => void; disabled: boolean }) => <View>{options.map((item) => <Button key={item.value} label={item.label} disabled={disabled} onPress={() => onChange(value.includes(item.value) ? value.filter((id) => id !== item.value) : [...value, item.value])} />)}</View>,
-    useIsleDialog: () => ({ confirm: mockConfirm, toast: jest.fn() }),
+    useIsleDialog: () => ({ confirm: mockConfirm, toast: mockToast }),
   }
 })
 
@@ -2114,6 +2115,86 @@ it.each(['succeeds', 'fails'] as const)('finishes an already-started reload that
     expect(router.replace).not.toHaveBeenCalled()
     expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
   } finally { await view.unmount() }
+})
+
+it('downloads only the visible Web draft as Markdown after clipboard denial and allows a failed dispatch to be retried', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const { restore } = installTestBrowser()
+  const f = fixture()
+  f.durable().reviewContext = { title: 'Earlier title', body: 'Earlier body', acceptedAt: 1, sources: [f.source] }
+  const download = jest.fn().mockImplementationOnce(() => { throw new Error('No download support') })
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} downloadMarkdown={download} />)
+  try {
+    const button = view.getByTestId('document-download')
+    const body = '  # 修訂案\n\n**résumé**  \n後記\n'
+    await fireEvent.changeText(view.getByTestId('document-body'), '')
+    expect(button).toBeDisabled()
+    await fireEvent.changeText(view.getByTestId('document-title'), ' 新稿 / 共有.MD ')
+    await fireEvent.changeText(view.getByTestId('document-body'), body)
+    jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    await fireEvent.press(view.getByTestId('document-copy'))
+    expect(view.getByText('chat.clipboardUnavailable')).toBeTruthy()
+    await fireEvent.press(view.getByTestId('document-mode-preview'))
+    expect(download).not.toHaveBeenCalled()
+    await fireEvent.press(button)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'messageBubble.multiSelectExportFailed' }))
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+    await fireEvent.press(button)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'messageBubble.multiSelectExportDownloadPrepared' }))
+    expect(download.mock.calls).toEqual([[body, '新稿-共有.md'], [body, '新稿-共有.md']])
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+    expect(view.getByTestId('document-body', { includeHiddenElements: true })).toHaveProp('value', body)
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+  } finally { await view.unmount(); restore() }
+})
+
+it('downloads the latest Markdown synchronously during a pending copy and rejects empty, covered or replaced drafts', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const { restore } = installTestBrowser()
+  const f = fixture(), download = jest.fn(), pending = deferred<boolean>()
+  jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(pending.promise)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  const original = view.result.current
+  let copy: Promise<void> | undefined
+  try {
+    await act(() => { copy = original.copyText() })
+    expect(view.result.current.copyFeedback.phase).toBe('pending')
+    await act(() => {
+      original.editDraft({ title: 'Draft.md', body: '  final  \r\n' })
+      original.downloadText(download)
+      expect(download.mock.calls).toEqual([['  final  \r\n', 'Draft.md']])
+      original.editDraft({ body: '' })
+      original.downloadText(download)
+    })
+    await act(() => original.editDraft({ body: 'Not for export' }))
+    mockEditorFocused = false
+    original.downloadText(download)
+    mockEditorFocused = true
+    mockRoute.id = 'second'
+    f.get.mockResolvedValueOnce({ ...f.durable(), id: 'second', body: 'Other document' })
+    await view.rerender(undefined)
+    expect(view.result.current.draft?.body).toBe('Other document')
+    original.downloadText(download)
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(mockToast).toHaveBeenCalledTimes(1)
+    expect(f.save).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { pending.resolve(true); await copy })
+    await view.unmount()
+    restore()
+  }
+})
+
+it('does not offer a browser Markdown download on Android', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} downloadMarkdown={jest.fn()} />)
+  expect(view.getByTestId('document-copy')).toBeEnabled()
+  expect(view.queryByTestId('document-download')).toBeNull()
 })
 
 it.each(['success', 'false', 'reject'] as const)('confirms only a real document-copy outcome: %s', async outcome => {

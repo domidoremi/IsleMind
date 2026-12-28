@@ -17,6 +17,7 @@ import type { DocumentRevisionBase } from './DocumentRevisionPanel'
 import { documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW } from './documentEditorViewState'
 import { resolveDocumentDraftState } from './documentDraftState'
 import { documentDateLabel } from './documentDatePresentation'
+import { documentMarkdownFilename } from './documentLibraryPresentation'
 import { captureDocumentCatalogSave, removeDeletedDocumentFromCatalog } from './useDocumentLibraryViewState'
 
 type WebEditorInput = TextInput & Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'setSelectionRange' | 'scrollTop'>
@@ -713,6 +714,22 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     await copyFeedback.run(() => writeClipboardText(body))
   }
 
+  function downloadText(download: (body: string, filename: string) => void) {
+    const session = currentSession()
+    const current = latestState.current
+    if (!session || session.confirmation || !navigation.isFocused() || current.loading || !current.draft?.body.length) return
+    const { title, body } = current.draft
+    const untitled = !current.saved && title === t('documents.untitled')
+    try {
+      // Dispatch in the user's click, independent of any pending clipboard write.
+      download(body, documentMarkdownFilename(untitled ? '' : title))
+    } catch {
+      dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), tone: 'amber' })
+      return
+    }
+    dialog.toast({ title: t('messageBubble.export'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'info' })
+  }
+
   async function acceptRevision(base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]): Promise<boolean> {
     const session = currentSession()
     if (!session || !matchesSnapshot(session, base.draft, base.saved) || !begin(session, 'accept')) return false
@@ -781,7 +798,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
-    save, reload, remove, copyText, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
+    save, reload, remove, copyText, downloadText, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
     undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
     retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session, latestState.current, true) },
   }

@@ -11,12 +11,13 @@ import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
 import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import type { ActionFeedbackPhase } from '@/hooks/useActionFeedback'
 
-export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, copyDisabled = false, undoRevision }: {
+export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, onDownload, bodyEmpty = false, undoRevision }: {
   preview: boolean
   onPreviewChange: (preview: boolean, focusBody?: boolean) => void
   copyPhase: ActionFeedbackPhase
   onCopy: () => void
-  copyDisabled?: boolean
+  onDownload?: () => void
+  bodyEmpty?: boolean
   undoRevision?: { run: () => boolean; disabled: boolean }
 }) {
   const { colors } = useAppTheme()
@@ -61,10 +62,14 @@ export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onC
           const list = tabs.current as unknown as HTMLElement | null
           list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
         }} style={styles.action} /> : null}
-      <IsleButton compact multiline={!!undoRevision} label={t('documents.copyText')} testID="document-copy"
+      <IsleButton compact multiline={web || !!undoRevision} label={t('documents.copyText')} testID="document-copy"
         icon={foreground => <AppIcon name="copy" size={16} color={foreground} />}
         feedbackPhase={copyPhase} feedbackLabel={t('common.copied')}
-        disabled={copyDisabled || copyPhase === 'pending'} onPress={onCopy} style={styles.action} />
+        disabled={bodyEmpty || copyPhase === 'pending'} onPress={onCopy} style={styles.action} />
+      {web && onDownload ? <IsleButton compact multiline label={`${t('messageBubble.export')} .md`} testID="document-download"
+        accessibilityLabel={`${t('documents.body')} · ${t('messageBubble.export')}`}
+        icon={foreground => <AppIcon name="download" size={16} color={foreground} />}
+        disabled={bodyEmpty} onPress={onDownload} style={styles.action} /> : null}
     </View>
   </View>
 }
@@ -106,7 +111,7 @@ const styles = StyleSheet.create({
   tabs: { minWidth: 0, flexGrow: 1, flexBasis: 220, flexDirection: 'row', gap: 4 },
   stackedTabs: { width: '100%', flexBasis: 'auto', flexGrow: 0 },
   tab: { flex: 1, minWidth: 0 },
-  actions: { flexDirection: 'row', alignSelf: 'flex-end', maxWidth: '100%', gap: 8 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignSelf: 'flex-end', maxWidth: '100%', gap: 8 },
   action: { minWidth: 44, minHeight: 44 },
   saveStatus: { minWidth: 0, minHeight: 22 },
   measurement: { opacity: 0 },
