@@ -773,6 +773,10 @@ Module._load = function loadWithMocks(request, parent, isMain) {
       },
     }
   }
+  if (request === 'expo-modules-core' && parent?.filename === path.join(root, 'src/services/speech.ts')) {
+    // Node can exercise speech playback and transcription without mounting a native recorder.
+    return { useReleasingSharedObjectWithLifecycle() { throw new Error('Unexpected native recorder in provider tests') } }
+  }
   if (request === 'expo-audio') {
     return {
       AudioModule: {
@@ -19066,6 +19070,7 @@ async function assertAssistantConversationProviderStreamingFailureRaceBehavior()
   assert.equal(earlyActive, undefined, 'provider callback before handle cannot register a terminal stream again')
 
   const callbackThenRejectEvents = []
+  const callbackThenRejectController = new AbortController()
   const dispatchError = new Error('dispatch rejected after provider callback')
   let callbackThenRejectActive
   const callbackThenRejectRuntime = createAssistantConversationProviderStreamingRuntime({
@@ -19086,15 +19091,20 @@ async function assertAssistantConversationProviderStreamingFailureRaceBehavior()
   const callbackThenRejectOutcome = await callbackThenRejectRuntime.start({
     conversationId: 'callback-then-reject-conversation',
     assistantMessageId: 'callback-then-reject-assistant',
-    request: Object.freeze({ signal: new AbortController().signal }),
-    requestController: new AbortController(),
+    request: Object.freeze({ signal: callbackThenRejectController.signal }),
+    requestController: callbackThenRejectController,
     async complete() {},
     completionFailed(error) { throw error },
     providerFailed(error) { callbackThenRejectProviderError = error; callbackThenRejectEvents.push('failed') },
     citations() {},
     startFailed() { callbackThenRejectStartFailures += 1 },
   })
-  assert.deepEqual(callbackThenRejectOutcome, { kind: 'failed', error: dispatchError }, 'dispatch rejection after a terminal callback preserves exact outcome error identity')
+  assert.equal(callbackThenRejectOutcome.kind, 'started', 'an accepted terminal callback is not a dispatch failure')
+  assert.equal(callbackThenRejectOutcome.handle.controller, callbackThenRejectController)
+  await callbackThenRejectOutcome.handle.done
+  assert.deepEqual(callbackThenRejectEvents.filter(event => event !== 'flush'), [
+    'set:callback-then-reject-assistant', 'clear', 'failed',
+  ], 'the settled transport neither republishes the stream nor projects the failure twice')
   assert.equal(callbackThenRejectProviderError, providerError, 'dispatch rejection after a terminal callback preserves the first projected provider error')
   assert.equal(callbackThenRejectStartFailures, 0, 'dispatch rejection after a terminal callback cannot project a second start failure')
   assert.equal(callbackThenRejectActive, undefined, 'dispatch rejection after a terminal callback leaves the terminal stream cleared')
