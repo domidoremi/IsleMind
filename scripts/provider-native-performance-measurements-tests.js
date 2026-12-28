@@ -202,6 +202,16 @@ function pssFixture() {
   return raw
 }
 
+for (const scenario of ['cold-start', 'warm-start']) {
+  test('raw ' + scenario + ' needs a positive startup interval, even with a valid endpoint PSS read', () => {
+    const raw = pssFixture(), sample = raw.samples.find(value => value.scenario === scenario)
+    sample.memorySamples[0].atMs = sample.end.atMs
+    assert.equal(prepare(raw).receipt.scenarios.find(value => value.id === scenario).count, 30)
+    sample.start.atMs = sample.end.atMs
+    assert.throws(() => prepare(raw), /positive startup interval/)
+  })
+}
+
 for (const scenario of nativeScenarioIds) {
   test('raw ' + scenario + ' enforces the Stage9 PSS deadline at the observable sampling boundary', () => {
     const raw = pssFixture()

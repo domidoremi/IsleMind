@@ -194,7 +194,7 @@ internal object Stage9WarmStart {
   @Synchronized fun resumeTime(key: String, window: Any, end: Long): Long? {
     val attempt = active ?: return null
     if (attempt.key != key || attempt.window.get() !== window || end - attempt.armedAt !in 0 until Stage9ProcessSampler.TIMEOUT_MS) return null
-    return attempt.resumedAt?.takeIf { it <= end }
+    return attempt.resumedAt?.takeIf { it < end }
   }
   @Synchronized private fun expire(attempt: Attempt) { if (active === attempt) stop() }
   @Synchronized fun stop(key: String? = null) {

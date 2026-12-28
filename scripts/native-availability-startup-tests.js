@@ -428,6 +428,7 @@ test('one fresh active after background is required; interruption, timeout or un
 test('warm presentation rejects changed root timing, process, unavailable or out-of-window memory', async () => {
   for (const change of [{ commandId: 'other' }, { pid: 43 }, { clock: 'wall' }, { processElapsedMs: 109 },
     { activityElapsedMs: 10 }, { resumeUptimeMs: 109 }, { resumeUptimeMs: 181 }, { memorySamples: [] },
+    { resumeUptimeMs: 180, memorySamples: [{ ...firstPoint, atMs: 180 }] },
     { memorySamples: [firstPoint] }, { memorySampleIntervalMs: 0 },
     { uptimeMs: 30110, activityElapsedMs: 30030, processElapsedMs: 30040 }]) {
     const f = await warmFixture()
@@ -616,6 +617,10 @@ test('paired import rejects stale launches, changed Activity, incomplete AppStat
     raw => { raw.before = '43' }, raw => { raw.status.mode = 'bench' }, raw => { raw.armed.armedAtMs = 99 },
     raw => { raw.receipt.lifecycle.splice(-2, 1) }, raw => { raw.receipt.lifecycle[0].at++ },
     raw => { raw.receipt.history.activeMessages-- }, raw => { raw.receipt.presented.memorySamples[0].atMs = 154 },
+    raw => {
+      const { presented } = raw.receipt
+      presented.resumeUptimeMs = presented.memorySamples[0].atMs = presented.uptimeMs
+    },
     raw => { raw.receipt.presented.activityElapsedMs-- }, raw => { raw.receipt.presented.processElapsedMs-- },
     raw => { raw.armed.commandId = raw.receipt.commandId = raw.receipt.presented.commandId = 'warm-other-1' },
   ]) {
@@ -707,6 +712,15 @@ test('offline cold start uses process uptime, retaining the unsampled gap before
   assert.equal(result.firstSampleDelayMs, 15)
   assert.equal(result.maxUnobservedGapMs, 15)
   assert.equal(result.maxObservedMemoryBytes, 4096)
+})
+
+test('a positive cold presentation is required even if PSS lands on the presentation frame', async () => {
+  const endpoint = { ...sampled, activityElapsedMs: 1, memorySamples: [{ ...firstPoint, atMs: rendered.uptimeMs }] }
+  const receipt = await coldReceipt(endpoint)
+  assert.equal((await coldHost(receipt).collect()).latencyMs, rendered.processElapsedMs)
+  const zero = { ...endpoint, activityElapsedMs: 0 }
+  assert.match((await coldReceipt(zero)).error, /positive cold startup/)
+  await assert.rejects(coldHost({ ...receipt, value: { ...receipt.value, ...zero } }).collect(), /positive cold startup/)
 })
 
 test('only an opted-in root requires PSS; old replies cannot stop its replacement', async () => {

@@ -143,6 +143,8 @@ fun main() {
   SystemClock.now = 250L
   app.onResume()
   check(Stage9WarmStart.resumeTime("one", window, 249L) == null)
+  check(Stage9WarmStart.resumeTime("one", window, 250L) == null)
+  check(Stage9WarmStart.resumeTime("one", window, 251L) == 250L)
   check(Stage9WarmStart.resumeTime("other", window, 251L) == null)
   check(Stage9WarmStart.resumeTime("one", Any(), 251L) == null)
   check(Stage9WarmStart.resumeTime("one", window, 30_125L) == null)

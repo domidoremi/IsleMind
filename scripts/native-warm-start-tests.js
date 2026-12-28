@@ -186,7 +186,7 @@ for (const change of [
   armed => ({ ...armed, runId: 'old' }), armed => ({ ...armed, sampleId: 'old' }), armed => ({ ...armed, commandId: ' ' }),
   armed => ({ ...armed, startupReference: undefined }),
   ...[{ runId: 'old' }, { clock: 'host' }, { pid: 0 }, { pid: 43 }, { processStartUptimeMs: -1 }, { fontsLoaded: false }, { fontsLoaded: undefined },
-    { processStartUptimeMs: 101 }, { uptimeMs: 100.5 }].map(patch => armed => ({ ...armed, startupReference: { ...armed.startupReference, ...patch } })),
+    { processStartUptimeMs: 101 }, { uptimeMs: 70 }, { uptimeMs: 100.5 }].map(patch => armed => ({ ...armed, startupReference: { ...armed.startupReference, ...patch } })),
   armed => ({ ...armed, armedAtMs: 99 }), armed => ({ ...armed, armedAtMs: 120.5 }),
   armed => ({ ...armed, lifecycle: [] }), armed => ({ ...armed, lifecycle: [event('background')] }),
   armed => ({ ...armed, lifecycle: [event('active'), event(null), event('active')] }),
@@ -243,6 +243,13 @@ for (const presented of [{ commandId: 'old' }, { clock: 'host' }, { pid: 43 },
     assert.equal(f.raw.length, 2)
   })
 }
+
+test('a positive warm presentation is required even if PSS lands on the presentation frame', async () => {
+  const collect = resumeUptimeMs => host({ receipt: receipt => ({ ...receipt, presented: { ...receipt.presented,
+    resumeUptimeMs, memorySamples: [{ clock: 'android-uptime', atMs: 270, bytes: 4096 }] } }) }).collect()
+  assert.equal((await collect(269)).latencyMs, 1)
+  await assert.rejects(collect(270), /warm-start native timing/)
+})
 
 test('warm native timing includes the arm deadline but excludes the manual background wait from latency', async () => {
   const f = host({ receipt: receipt => ({ ...receipt, presented: { ...receipt.presented,

@@ -99,6 +99,7 @@ async function completeStartup(bootstrap: BootstrapDetail, root: NonNullable<typ
       && clock === 'android-uptime' && Number.isSafeInteger(pid) && pid > 0, 'Invalid startup launch or process')
     checkPresentationTiming(rendered, processStartUptimeMs, 'startup')
     if (native.startupPssRequested) {
+      assert(rendered.activityElapsedMs > 0, 'Expected a positive cold startup presentation interval')
       assert(Array.isArray(rendered.memorySamples) && rendered.memorySamples.length > 0,
         'Missing requested startup process memory observations')
     }
@@ -215,7 +216,7 @@ async function presentWarmStart(sample: WarmStart) {
       && reply.clock === startup.clock, 'Warm start resumed a different command or process')
     checkPresentationTiming(reply, startup.processStartUptimeMs, 'warm start')
     assert(Number.isSafeInteger(reply.resumeUptimeMs) && sample.armedAtMs <= reply.resumeUptimeMs
-      && reply.resumeUptimeMs <= reply.uptimeMs && reply.uptimeMs - sample.armedAtMs < 30000
+      && reply.resumeUptimeMs < reply.uptimeMs && reply.uptimeMs - sample.armedAtMs < 30000
       && reply.uptimeMs - reply.activityElapsedMs <= startup.uptimeMs
       && Number.isSafeInteger(reply.memorySampleIntervalMs) && reply.memorySampleIntervalMs > 0, 'Invalid warm resume timing')
     checkMemorySamples(reply.memorySamples, startup.clock, reply.resumeUptimeMs, reply.uptimeMs, 'warm start')

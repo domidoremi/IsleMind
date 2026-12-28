@@ -37,11 +37,13 @@ function measureNativeInterval(sample, sampler = sample) {
   const clock = sample.start.clock
   assert(['android-uptime', 'hermes-performance-now'].includes(clock) && sample.end.clock === clock,
     `${sample.sampleId}: endpoints need the same monotonic clock`)
-  if (['cold-start', 'warm-start'].includes(sample.scenario)) {
-    assert.equal(clock, 'android-uptime', 'Startup samples need native uptime, not a JS or host start clock')
-  }
   assert(time(sample.start.atMs) && time(sample.end.atMs) && sample.end.atMs >= sample.start.atMs,
     `${sample.sampleId}: invalid monotonic interval`)
+  if (['cold-start', 'warm-start'].includes(sample.scenario)) {
+    assert.equal(clock, 'android-uptime', 'Startup samples need native uptime, not a JS or host start clock')
+    // Presentation follows two Choreographer callbacks, even for an immediate resume.
+    assert(sample.end.atMs > sample.start.atMs, sample.sampleId + ': expected a positive startup interval')
+  }
   assert(processId(sample.pidAfter), `${sample.sampleId}: missing observed process identity`)
   if (sample.scenario === 'cold-start') {
     assert((sample.pidBefore === null || processId(sample.pidBefore)) && sample.pidBefore !== sample.pidAfter,

@@ -122,6 +122,7 @@ function coldPresentation({ runId, receipt }) {
   const value = receipt.value
   assertQualificationStartupReady(value)
   const { clock, pid, uptimeMs, processElapsedMs, activityElapsedMs, memorySampleIntervalMs, memorySamples } = value
+  assert(activityElapsedMs > 0, 'Expected a positive cold startup presentation interval')
   assert.equal(memorySampleIntervalMs, androidPss.memorySampleIntervalMs, 'Unexpected startup PSS interval')
   const sample = { scenario: 'cold-start', runId, sampleId: 'cold-' + runId, pidBefore: null, pidAfter: pid,
     start: { clock, phase: 'process-start', atMs: uptimeMs - processElapsedMs },
@@ -190,7 +191,7 @@ function validateWarmArm({ status, sampleId, before, armed }, cold) {
   assert(startup?.runId === runId && startup.clock === 'android-uptime' && startup.fontsLoaded === true
     && Number.isSafeInteger(startup.pid) && startup.pid > 0
     && startup.processStartUptimeMs === status.processStartUptimeMs
-    && Number.isSafeInteger(startup.uptimeMs) && startup.uptimeMs >= startup.processStartUptimeMs,
+    && Number.isSafeInteger(startup.uptimeMs) && startup.uptimeMs > startup.processStartUptimeMs,
   'Missing successful warm-start process reference')
   assert.equal(before, String(startup.pid), 'Warm start process changed before arming')
   if (cold) assert.deepEqual(startup, cold.startupReference, 'Warm observation belongs to another cold startup')
@@ -223,7 +224,7 @@ function warmPresentation({ status: { runId }, sampleId, before, armed, receipt 
     && 0 <= activityElapsedMs && activityElapsedMs <= processElapsedMs && processElapsedMs <= uptimeMs
     && uptimeMs - processElapsedMs === startup.processStartUptimeMs
     && uptimeMs - activityElapsedMs <= startup.uptimeMs
-    && armed.armedAtMs <= resumeUptimeMs && resumeUptimeMs <= uptimeMs
+    && armed.armedAtMs <= resumeUptimeMs && resumeUptimeMs < uptimeMs
     && uptimeMs - armed.armedAtMs < WARM_START_TIMEOUT_MS, 'Invalid or expired warm-start native timing')
   if (cold) assert.equal(uptimeMs - activityElapsedMs, cold.activityStart, 'Warm observation changed the cold startup Activity')
   assert.equal(memorySampleIntervalMs, androidPss.memorySampleIntervalMs, 'Unexpected warm-start PSS interval')
