@@ -44,15 +44,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.437.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.438.md)
 
 ### What’s new in the source
 
+- You can now download the Markdown text of your current draft in the web editor, including unsaved changes.
+- Chat and agents now exclude documents replaced, deleted, or made unavailable during a multi-query search so outdated content is not used in answers or citations.
 - Cancelling a knowledge base rebuild or encountering an error no longer clears vectors and job records for unchanged documents, keeping them searchable.
 - If a document was replaced during an interrupted rebuild, recovery repairs only the affected indexes locally using the latest content, without calling the model service again.
 - When the model name limit is reached, you can find and reset saved names, including those from removed connections, then save your draft.
-- Reinstalling an MCP preset after changing its server address now keeps the existing connection instead of adding a duplicate.
-- If a cancellation, resume, or approval request for a scheduled task goes unacknowledged, IsleMind rechecks the task status to avoid duplicate records or actions based on stale information.
 
 ## Documentation
 

@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.437",
-  "sourceAndroidVersionCode": 562,
-  "includedThroughCommit": "0e8f63de699ca7b6100f27f64d6250c053e90b02",
+  "sourceVersion": "1.1.438",
+  "sourceAndroidVersionCode": 563,
+  "includedThroughCommit": "825037a0c1ecd53ee8c41ac991aa38260f2c1080",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.436",
-    "previousVersionCommit": "69974839f09943f73ef5660bdcc9529dde5c4e28",
-    "previousIncludedThroughCommit": "68afed53097cecbe60e547c08b7da000d982c6eb",
+    "previousVersion": "1.1.437",
+    "previousVersionCommit": "3c4aedb546fba8d0fd5894b6b7818c2dc3a5ef29",
+    "previousIncludedThroughCommit": "0e8f63de699ca7b6100f27f64d6250c053e90b02",
     "verifiedLatestPushes": [
-      "0e8f63de699ca7b6100f27f64d6250c053e90b02"
+      "44fbec7564d3aa9ca1584b7b1fa473fdf418f5bb",
+      "825037a0c1ecd53ee8c41ac991aa38260f2c1080"
     ],
-    "checkpointReason": "修复取消或重建失败后误清整个范围索引与向量任务的问题。原实现即使在首笔写入前取消也会删除健康资料的向量和任务；现在等待已启动的升级结算，只对原范围内仍存在且已换源的资料按最新分块做本地修复，不重放远端请求。旧实现 7 项回归失败，修复后含设置管理界面的 Jest 11 套 647 项、SQLite 索引生命周期 95 项、三组宿主取消与检索验证、两项 RAG 离线检查、类型和六项移动端与架构检查通过。本地哈希四种检索模式的 13 条原回归 Recall@5 均为 1，6 条挑战均为 0.8333。真机、真实 ONNX 与远端模型还没验证。"
+    "checkpointReason": "多路检索中，先返回的旧资料会挤掉同一 ID、同分的新资料，删除和转为不可用后也可能留在提示词与引用中。现在汇总结果后、去重排序前按原来源批量复验，取消时丢弃迟到结果，不重新检索。修复前真实内存 SQLite 探针 8 项中 6 项失败，修复后 8 项均通过；Jest 8 套 193 项、文档就绪 3 项、SQLite 索引生命周期 95 项、两项离线 RAG 脚本和本地哈希检索验证通过。同步已合入的 Web 草稿下载改进后，文档编辑 2 套 268 项、类型与六项移动端和架构检查通过。真机、浏览器实际下载、真实 ONNX 和远端模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",

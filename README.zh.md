@@ -44,15 +44,15 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.437.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.438.md)
 
 ### 当前源码更新亮点
 
+- Web 文档编辑器支持直接下载当前草稿的 Markdown 正文，包括尚未保存的修改。
+- 聊天和 Agent 汇总多路检索结果时，会剔除检索期间已被替换、删除或不可用的资料，避免回答和引用沿用旧内容。
 - 取消知识库重建或重建失败时，不再清空未更改资料的向量和任务记录，避免这些资料从语义搜索中消失。
 - 如果重建中断前有资料被替换，恢复时只用最新内容在本地修复相关索引，不会再次请求模型服务。
 - 模型显示名称达到上限时，可搜索并重置旧名称，包括已移除连接下的名称，再保存当前草稿。
-- 修改 MCP 服务器地址后重新安装预设，会保留原连接，避免重复添加。
-- 取消、继续或批准定时任务后若未收到回执，会重新核对任务状态，避免重复记录或按旧状态操作。
 
 ## 文档
 
