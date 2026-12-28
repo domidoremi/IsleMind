@@ -108,6 +108,7 @@ beforeEach(() => {
 
 test('manual start keeps a fresh UUID, normal session and bound Harness', async () => {
   const result = await agentTaskRuntime.start({ ...input, taskKind: 'research' })
+  expect(agentDefinitionManagement.get).toHaveBeenCalledTimes(1)
   expect(Crypto.randomUUID).toHaveBeenCalledTimes(1)
   expect(result.id).toBe('run-manual-fixture')
   expect(bindAssistantRuntimeGateway).toHaveBeenCalledWith(mockGateway)
@@ -132,6 +133,7 @@ test('manual background start retains explicit opt-in before Harness admission',
 
 test('scheduled start uses the pinned revision and fixed run ID without UUID or background opt-in', async () => {
   const onAdmissionStarted = jest.fn(), scheduled = scheduledOptions({ onAdmissionStarted })
+  jest.mocked(agentDefinitionManagement.get).mockResolvedValueOnce(definition).mockResolvedValueOnce({ ...definition })
   const result = await agentTaskRuntime.start(input, scheduled)
   expect(result.id).toBe(fixedRunId)
   expect(agentDefinitionManagement.get).toHaveBeenCalledWith(input.agentId)
@@ -154,6 +156,18 @@ test('a changed pinned Agent revision rejects before task preparation', async ()
   expect(scheduled.assertCurrent).not.toHaveBeenCalled()
   expect(mockHarnessStart).not.toHaveBeenCalled()
   expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+})
+
+test('a changed Agent during scoped preparation never crosses the scheduling barrier', async () => {
+  const onAdmissionStarted = jest.fn(), scheduled = scheduledOptions({ analysisOnly: true, onAdmissionStarted })
+  mockForAgent.mockImplementationOnce(async () => {
+    jest.mocked(agentDefinitionManagement.get).mockResolvedValue({ ...definition, allowedToolIds: [] })
+    return readOnlySession
+  })
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('The scheduled Agent definition has changed')
+  expect(scheduled.assertCurrent).not.toHaveBeenCalled()
+  expect(onAdmissionStarted).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
 })
 
 test('analysis-only start forwards the restricted session selected by independentReadOnly binding', async () => {
@@ -192,12 +206,13 @@ test('an already aborted scheduled start does not begin preparation', async () =
   expect(mockHarnessStart).not.toHaveBeenCalled()
 })
 
-test.each(['agent lookup', 'context preparation', 'scoped session'] as const)(
+test.each(['agent lookup', 'context preparation', 'scoped session', 'Agent recheck'] as const)(
   'abort during %s prevents late Harness dispatch', async stage => {
     const controller = new AbortController(), onAdmissionStarted = jest.fn()
     const entered = deferred<void>()
     const release = deferred<void>()
-    if (stage === 'agent lookup') {
+    if (stage === 'agent lookup' || stage === 'Agent recheck') {
+      if (stage === 'Agent recheck') jest.mocked(agentDefinitionManagement.get).mockResolvedValueOnce(definition)
       jest.mocked(agentDefinitionManagement.get).mockImplementationOnce(async () => {
         entered.resolve(undefined); await release.promise; return definition
       })

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
-import { createAssistantRuntime, createAgentDefinition, createSqliteAssistantRunPersistence, projectRunSnapshot,
+import { createAssistantRuntime, createAgentDefinition, createSqliteAgentDefinitionRepository, createSqliteAssistantRunPersistence, projectRunSnapshot,
   type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunGovernance, type AssistantRunPersistence } from '@/modules/assistant-runtime'
 import { createAgentTaskScheduler, createExecutionResources, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
   AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
@@ -26,7 +26,7 @@ let mockRuntime: AssistantRuntime
 let mockPersistence: ReturnType<typeof createSqliteAssistantRunPersistence>
 let mockDatabase: SqliteDatabase
 let mockDefinition: AgentDefinition
-let mockDefinitionRead: () => Promise<AgentDefinition> = async () => mockDefinition
+let mockDefinitionRead: () => Promise<AgentDefinition | undefined> = async () => mockDefinition
 let mockGateway: ProviderGateway
 let mockProviderAvailable = true
 const mockContext = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('integration-context'), createdAt: 1000,
@@ -440,6 +440,44 @@ test.each(['once', 'daily', 'weekly'] as const)('reopens an unstarted %s reserva
   } finally { await f.dispose() }
 }, 10_000)
 
+test.each([
+  { repeat: 'once', change: 'removed' },
+  { repeat: 'daily', change: 'edited' },
+  { repeat: 'weekly', change: 'replaced at the same revision' },
+] as const)('a $repeat Agent $change during preparation cannot start from a stale binding', async ({ repeat, change }) => {
+  const f = await fixture('succeeded', false, repeat)
+  try {
+    const definitions = createSqliteAgentDefinitionRepository({ get: async () => mockDatabase })
+    await definitions.replaceSnapshot([mockDefinition], [[]])
+    mockDefinitionRead = () => definitions.get(plan.agentId)
+    // An editor or a restore commits while the launcher's session is being prepared.
+    const edited = { ...mockDefinition, instructions: 'Updated synthetic instructions' }
+    jest.mocked(createConversationModelOperationSession).mockImplementationOnce(async () => {
+      if (change === 'removed') await definitions.remove(mockDefinition)
+      else if (change === 'edited') await definitions.save(edited, mockDefinition)
+      else await definitions.replaceSnapshot([edited], [[mockDefinition]])
+      return undefined
+    })
+    const first = await f.coordinator()
+    expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0 })
+    expect(createConversationModelOperationSession).toHaveBeenCalledTimes(1)
+    expect(await definitions.get(plan.agentId)).toEqual(change === 'removed' ? undefined
+      : { ...edited, revision: change === 'edited' ? plan.agentRevision + 1 : plan.agentRevision })
+    const [original] = await f.claims()
+    expect(original).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+    await f.reopen()
+    const restarted = await f.coordinator('after-definition-change')
+    expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    expect(await f.claims()).toEqual([original])
+    expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
+    expect(await f.persistence().list(asAssistantRunId(original.runId))).toEqual([])
+    expect(f.stream).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+    expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
+  } finally { await f.dispose() }
+}, 10_000)
+
 test.each([true, false])('a foreground preparation slower than every lease finishes once (provider available: %s)', async available => {
   const f = await fixture()
   try {
@@ -602,15 +640,15 @@ test.each([
     clock: { now: f.now }, ids: { next: prefix => prefix + '-before-pause' }, leaseMs: 100,
     onError: jest.fn(), setTimer: () => ({ cancel() {} }) })
   try {
-    mockDefinitionRead = async () => {
+    jest.mocked(createConversationModelOperationSession).mockImplementationOnce(async () => {
       // Pause after the claim but before the public launcher's final binding check.
       await application.setEnabled(plan.id, 1, false)
       if (reenableBeforeSettlement) {
         f.setNow(dueAt + 101)
         await application.setEnabled(plan.id, 2, true)
       }
-      return mockDefinition
-    }
+      return undefined
+    })
     await application.start(true)
     const [latest] = await application.listLatestOccurrences({ planIds: [plan.id], order: 'plan-revision' })
     expect(latest).toMatchObject({ claim: { state: 'cancelled' }, reason: 'plan-unavailable', occurrence: { dueAt, planRevision: 1 } })
@@ -623,7 +661,6 @@ test.each([
     expect(await f.plans().get(plan.id)).toMatchObject({ revision: 3, enabled: true, nextDueAt })
     const restarted = await f.coordinator('after-pause')
     expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0 })
-    mockDefinitionRead = async () => mockDefinition
     f.setNow(nextDueAt)
     expect(await restarted.scheduler.tick()).toMatchObject({ accepted: 1 })
     const [previous, current] = await f.claims()
@@ -757,11 +794,11 @@ test.each([{ repeat: 'daily', change: 'pause' }, { repeat: 'weekly', change: 'ed
     let tick: ReturnType<ReturnType<typeof createAgentTaskScheduler>['tick']> | undefined
     try {
       await f.plans().save({ ...plan, repeat, id: 'tail-plan' }, undefined, { now: dueAt - 60_000 })
-      let preparations = 0
-      mockDefinitionRead = async () => {
-        if (++preparations === 2) { preparing.resolve(undefined); await prepare.promise }
-        return mockDefinition
-      }
+      // Wait for the second task's preparation, not a second read of the first Agent.
+      jest.mocked(createConversationModelOperationSession).mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+        preparing.resolve(undefined); await prepare.promise
+        return undefined
+      })
       const first = await f.coordinator('unstarted-feedback'), compare = first.claims.compareAndSet
       jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(async (...args) => {
         const barrier = await compare(...args)

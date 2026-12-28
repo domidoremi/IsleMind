@@ -145,6 +145,12 @@ export const agentTaskRuntime = {
       session = await session.forAgent(freezeAgentDefinition(definition), { independentReadOnly: true })
     }
     if (scheduled) {
+      throwIfAborted(scheduled.signal)
+      // Preparation can outlive an edit or restore. A restored definition can
+      // reuse both the ID and revision, so compare the parsed definition too.
+      const current = await agentDefinitionManagement.get(input.agentId)
+      throwIfAborted(scheduled.signal)
+      if (JSON.stringify(current) !== JSON.stringify(definition)) throw new Error('The scheduled Agent definition has changed')
       // A known resource refusal belongs to this occurrence, not an uncertain
       // launch. Admission can also close while the dispatch barrier is written.
       assertExecutionResourcesAvailable()
