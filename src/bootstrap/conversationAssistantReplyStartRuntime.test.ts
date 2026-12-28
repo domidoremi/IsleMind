@@ -164,6 +164,58 @@ it.each(['newer', 'removed', 'edited while saving', 'placeholder removed', 'comp
   },
 )
 
+it.each(['cancelled', 'aborted', 'failed', 'deleted', 'completed'] as const)('settles the %s model lookup before reopening the conversation', async outcome => {
+  await withStoredChat(async (store, fixture) => {
+    const { conversationAssistantReplyStartRuntime } = require('./conversationAssistantReplyStartRuntime') as typeof import('./conversationAssistantReplyStartRuntime')
+    const { getActiveStream } = require('@/services/chatStreamLifecycle') as typeof import('@/services/chatStreamLifecycle')
+    const { stopConversationMessage } = require('@/presentation/features/conversations/conversationControlCommand') as typeof import('@/presentation/features/conversations/conversationControlCommand')
+    const { loadConversationRecord } = require('@/presentation/features/conversations/conversationStorePersistenceCommand') as typeof import('@/presentation/features/conversations/conversationStorePersistenceCommand')
+    const { listConversationTaskActivities } = require('@/modules/tasks') as typeof import('@/modules/tasks')
+    const { useChatStreamingStore } = require('@/store/chatStreamingStore') as typeof import('@/store/chatStreamingStore')
+    const failure = new Error('fixture lookup unavailable')
+    const lookup = jest.spyOn(fixture.resolution, 'resolvePreferred')
+    let replyId = ''
+    lookup.mockImplementationOnce(async () => {
+      replyId = store.getCurrent()!.messages.at(-1)!.id
+      if (outcome === 'failed') throw failure
+      if (outcome === 'aborted') throw Object.assign(new Error(), { name: 'AbortError' })
+      if (outcome === 'deleted') store.removeMessage(chat.id, replyId)
+      if (outcome === 'completed') {
+        store.updateMessage(chat.id, replyId, { status: 'done', content: 'Existing reply' })
+        return { kind: 'blocked' as const, reason: 'offline' as const }
+      }
+      return { kind: 'cancelled' as const }
+    })
+    try {
+      const started = conversationAssistantReplyStartRuntime.start({ conversationId: chat.id, answerVersionOf: 'b' })
+      if (outcome === 'failed') await expect(started).rejects.toBe(failure)
+      else await expect(started).resolves.toMatchObject({ kind: 'terminal', stage: 'provider_admission', outcome: { kind: 'cancelled' } })
+      expect(lookup).toHaveBeenCalledTimes(1)
+      expect(replyId).not.toBe('')
+      const reply = store.getCurrent()!.messages.find(item => item.id === replyId)
+      if (outcome === 'deleted') expect(reply).toBeUndefined()
+      else if (outcome === 'completed') expect(reply).toMatchObject({ status: 'done', content: 'Existing reply' })
+      else {
+        expect(reply?.status).toBe(outcome === 'failed' ? 'error' : 'cancelled')
+        expect(reply?.content).not.toContain(failure.message)
+      }
+      expect(getActiveStream(chat.id)).toBeUndefined()
+      expect(useChatStreamingStore.getState().activeStreams.has(`${chat.id}:${replyId}`)).toBe(false)
+      expect(listConversationTaskActivities().find(item => item.messageId === replyId)?.status)
+        .toBe(outcome === 'failed' ? 'failed' : outcome === 'completed' ? 'done' : 'cancelled')
+      const saved = await loadConversationRecord(chat.id)
+      if (outcome === 'deleted') expect(saved?.messages.map(item => item.id)).toEqual(['question', 'a', 'b'])
+      else expect(saved?.messages.at(-1)).toMatchObject({ id: replyId, status: reply?.status })
+      expect(fixture.effects.streamWire).not.toHaveBeenCalled()
+      expect(fixture.effects.fallbackWire).not.toHaveBeenCalled()
+    } finally {
+      lookup.mockRestore()
+      if (getActiveStream(chat.id)) await stopConversationMessage(chat.id)
+      if (replyId) await store.flushStreamingMessage(chat.id, replyId)
+    }
+  })
+})
+
 function liveAttachments(): Attachment[] {
   const image: Attachment = { id: 'image', type: 'image', name: 'example.png', uri: 'file:///fixture/example.png',
     base64: 'YWJj', mimeType: 'image/png', size: 3 }

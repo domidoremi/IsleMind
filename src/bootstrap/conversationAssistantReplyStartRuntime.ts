@@ -9,7 +9,7 @@ import {
 import { conversationAssistantContextAcquisitionRuntime } from '@/bootstrap/conversationAssistantContextAcquisitionRuntime'
 import { projectConversationAssistantFailure } from '@/bootstrap/conversationAssistantMessageProjection'
 import { conversationAssistantPlainChatHandoffRuntime } from '@/bootstrap/conversationAssistantPlainChatHandoffRuntime'
-import { conversationAssistantProviderAdmissionRuntime } from '@/bootstrap/conversationAssistantProviderAdmissionRuntime'
+import { conversationAssistantProviderAdmissionRuntime, stopConversationAdmission } from '@/bootstrap/conversationAssistantProviderAdmissionRuntime'
 import {
   allocateConversationAssistantRunId,
   conversationAssistantDurableExecutionRuntime,
@@ -19,8 +19,6 @@ import { conversationAssistantReplySessionRuntime } from '@/bootstrap/conversati
 import { conversationAssistantRequestPlanningRuntime } from '@/bootstrap/conversationAssistantRequestPlanningRuntime'
 import { conversationAssistantStreamLifecycleRuntime } from '@/bootstrap/conversationAssistantStreamLifecycleRuntime'
 import { createConversationModelOperationSession } from '@/bootstrap/conversationModelOperationRuntime'
-import { finishConversationTaskActivityForMessage } from '@/modules/tasks'
-import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { saveConversationRecord } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
   conversationAssistantWorkspaceSourceRuntime,
@@ -68,15 +66,8 @@ export const conversationAssistantReplyStartRuntime =
       const request = conversation.messages.findLast(item => item.role === 'user')
       if (answer?.status === 'streaming' && request && current?.messages.findLast(item => item.role === 'user') === request) return
 
-      // Stop settles a live placeholder. For an absent or terminal one, only
-      // settle its task if an abort listener hasn't taken over the same ID.
-      stopConversationMessage(conversation.id)
+      stopConversationAdmission({ conversationId: conversation.id, assistantMessageId: message.id, signal: requestController.signal })
       requestController.abort()
-      if (answer?.status !== 'streaming' && answer?.status !== 'sending'
-        && getActiveStream(conversation.id)?.messageId !== message.id) {
-        const status = answer?.status === 'done' ? 'done' : answer?.status === 'error' ? 'failed' : 'cancelled'
-        finishConversationTaskActivityForMessage(conversation.id, message.id, status)
-      }
     },
     providerAdmissionRuntime: conversationAssistantProviderAdmissionRuntime,
     async persistAdmissionConversation({ conversationId, assistantMessageId, admissionInput, conversation }): Promise<void | false> {
