@@ -124,6 +124,38 @@ test('global plan management reads bounded saved intent across sources after reo
   } finally { f.dispose() }
 })
 
+test('full-capacity cross-source management decodes bounded pages using the primary cursor index without sorting all saved text', async () => {
+  const returned: number[] = []
+  const f = fixture(rows => { if (rows.length && 'inputJson' in rows[0]) returned.push(rows.length) })
+  try {
+    const saved = []
+    for (let index = 0; index < 100; index++) saved.push(await f.save({ ...input,
+      id: `plan-${String(index).padStart(3, '0')}`, conversationId: `source-${index % 8}`, text: 'x'.repeat(32_000),
+      repeat: (['once', 'daily', 'weekly'] as const)[index % 3] }))
+    const queries: { sql: string; values: readonly SqliteValue[] }[] = []
+    f.failRead((sql, values) => { if (sql.includes('SELECT * FROM agent_task_execution_plans')) queries.push({ sql, values }); return undefined })
+    const found = [], cursors = []
+    let afterId: string | undefined
+    do {
+      const rows = await f.plans.listAll({ afterId, limit: 21 })
+      const displayed = rows.slice(0, 20)
+      found.push(...displayed)
+      cursors.push(afterId ?? '')
+      afterId = rows.length > 20 ? displayed.at(-1)!.id : undefined
+    } while (afterId)
+    f.failRead()
+    expect(found).toEqual(saved)
+    expect(returned).toEqual([21, 21, 21, 21, 20])
+    expect(queries.map(row => row.values)).toEqual(cursors.map(cursor => [cursor, 21]))
+    for (const { sql, values } of queries) {
+      const details = (await f.database.getAll<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, values)).map(row => row.detail).join('\n')
+      expect(details).toMatch(/SEARCH .*sqlite_autoindex_agent_task_execution_plans_1 \(id>\?\)/)
+      expect(details).not.toMatch(/USE TEMP B-TREE/)
+    }
+    expect(await f.database.getFirst("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_task_schedule_claims'")).toBeNull()
+  } finally { f.dispose() }
+})
+
 test('does not promote legacy reminders, accept implicit permission fields, or create a past plan', async () => {
   const f = fixture()
   try {

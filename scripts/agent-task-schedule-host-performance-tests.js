@@ -7,7 +7,8 @@ function fixture() {
   return ['once', 'daily', 'weekly'].map(repeat => ({ schema: SCHEMA, repeat,
     scope: 'host-synthetic-not-android', nativeQualified: false, samples: 30, warmups: 5, retainedTerminalClaims: 1000,
     priorRevisionClaims: 500, latestOrder: 'plan-revision',
-    metrics: Object.fromEntries(['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation'].map(name => {
+    managementSavedPlans: 100, managementPageSize: 20, managementPeerTextLength: 1024,
+    metrics: Object.fromEntries(['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation', 'planManagement'].map(name => {
       const latencySamplesMs = Array.from({ length: 30 }, (_, index) => index + 1)
       return [name, { latencySamplesMs, ...summarize(latencySamplesMs) }]
     })), memorySamples: Array.from({ length: 30 }, () => ({ rssBefore: 200, rssAfter: 220, heapUsedBefore: 100, heapUsedAfter: 120 })),
@@ -34,7 +35,8 @@ for (const name of ['missing', 'duplicate', 'unknown']) {
   })
 }
 
-for (const field of ['nativeQualified', 'samples', 'warmups', 'retainedTerminalClaims', 'priorRevisionClaims', 'latestOrder']) {
+for (const field of ['nativeQualified', 'samples', 'warmups', 'retainedTerminalClaims', 'priorRevisionClaims', 'latestOrder',
+  'managementSavedPlans', 'managementPageSize', 'managementPeerTextLength']) {
   test(`rejects a forged or different ${field} condition`, () => {
     const scenarios = fixture()
     scenarios[0][field] = field === 'nativeQualified' ? true : field === 'latestOrder' ? 'due-at' : 1
@@ -48,8 +50,14 @@ test('an already-settled restart measurement cannot substitute for interrupted r
   assert.throws(() => collectScenarios(output(scenarios)), /raw samples/)
 })
 
+test('a recovered run observation cannot substitute for the full saved-plan management page', () => {
+  const scenarios = fixture()
+  delete scenarios[0].metrics.planManagement
+  assert.throws(() => collectScenarios(output(scenarios)), /raw samples/)
+})
+
 for (const [name, field] of [['admission', 'p95Ms'], ['settlement', 'p95Ms'], ['recoveryObservation', 'p95Ms'],
-  ['interruptedReconciliation', 'p95Ms'],
+  ['interruptedReconciliation', 'p95Ms'], ['planManagement', 'p95Ms'],
   ['settlement', 'p50Ms'], ['recoveryObservation', 'minMs'], ['settlement', 'maxMs'], ['admission', 'percentileMethod']]) {
   test(`rejects ${name} ${field} that disagrees with the raw samples`, () => {
     const scenarios = fixture()

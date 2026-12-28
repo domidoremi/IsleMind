@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { summarize } = require('./provider-performance-baseline')
 
-const SCHEMA = 'islemind.agent-task-schedule-host-performance.v3'
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v4'
 const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
 const repeats = ['once', 'daily', 'weekly']
 const root = path.resolve(__dirname, '..')
@@ -28,10 +28,11 @@ function collectScenarios(output) {
   for (const scenario of scenarios) {
     if (scenario.schema !== SCHEMA || scenario.scope !== 'host-synthetic-not-android' || scenario.nativeQualified !== false
       || scenario.samples !== 30 || scenario.warmups !== 5 || scenario.retainedTerminalClaims !== 1000
-      || scenario.priorRevisionClaims !== 500 || scenario.latestOrder !== 'plan-revision') {
+      || scenario.priorRevisionClaims !== 500 || scenario.latestOrder !== 'plan-revision'
+      || scenario.managementSavedPlans !== 100 || scenario.managementPageSize !== 20 || scenario.managementPeerTextLength !== 1024) {
       throw new Error('Unknown schedule host measurement conditions')
     }
-    for (const name of ['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation']) {
+    for (const name of ['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation', 'planManagement']) {
       const metric = scenario.metrics?.[name], measured = summarize(metric?.latencySamplesMs)
       if (measured.count !== scenario.samples || Object.entries(measured).some(([key, value]) => metric[key] !== value)) {
         throw new Error('Schedule host statistics do not match raw samples')
@@ -89,11 +90,16 @@ function runHostBenchmark() {
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',
       recoveryObservation: 'read a previously settled occurrence after SQLite reopen',
+      planManagement: { savedPlans: 100, disabledPeers: 99, peerTextCodeUnits: 1024, sources: 9, fetchedPlans: 21,
+        displayedPlans: 20, latestObservations: 11,
+        timing: 'separate listAll plus latest occurrences for the first displayed page, after settled recovery only; schema and recovery already warm; no UI rendering',
+        population: '99 peers inserted outside all timers and after recovery memory endpoints; ten daily peers match retained history, 89 other peers mix once/daily/weekly across eight synthetic sources',
+        scope: 'bounded read/decode only; no claim, start, resume, or native measurement' },
       interruptedReconciliation: 'separate fresh fixtures and warmups; Harness succeeded but claim still accepted on close; reconcile and read the result without dispatch',
       restartTiming: 'first tick and latest-occurrence lookup after SQLite reopen; reopen/coordinator creation excluded, first claim-store initialization checks included',
       recurrence: 'reopened plan revision, UTC repeat, next deadline and wakeup checked after measurement; no second period executed',
       setup: 'module load, initial migrations/history seeding and fixture cleanup excluded from initial admission/settlement; scheduling clock fixed at dueAt',
-      memorySampling: 'Node/Jest process.memoryUsage before admission and after recoveryObservation on the settled path only; endpoints, not stage memory or peaks',
+      memorySampling: 'Node/Jest process.memoryUsage before admission and after recoveryObservation on the settled path only; excludes management population and reads; endpoints, not stage memory or peaks',
       sourceIdentity: 'HEAD and listed input digests; not a complete dependency graph or whole-worktree identity',
       hostLoad: 'uncontrolled; no historical comparison, Android/Hermes/frame/thermal or native qualification' }, scenarios }
 }

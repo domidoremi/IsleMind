@@ -2383,8 +2383,9 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
   const { summarize } = require('../../scripts/provider-performance-baseline')
   test.each(['once', 'daily', 'weekly'] as const)('host-only durable schedule %s baseline', async repeat => {
     const samples = 30, warmups = 5, retainedTerminalClaims = 1000, priorRevisionClaims = 500
+    const managementSavedPlans = 100, managementPageSize = 20, managementPeerTextLength = 1024
     const page = { planIds: [plan.id], order: 'plan-revision' } as const
-    const admission: number[] = [], settlement: number[] = [], recoveryObservation: number[] = [], interruptedReconciliation: number[] = []
+    const admission: number[] = [], settlement: number[] = [], recoveryObservation: number[] = [], interruptedReconciliation: number[] = [], planManagement: number[] = []
     const memorySamples: { rssBefore: number; rssAfter: number; heapUsedBefore: number; heapUsedAfter: number }[] = []
     async function measureRestart(interrupted: boolean, record: boolean) {
       const f = await fixture('succeeded', false, 'daily')
@@ -2433,6 +2434,36 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const recovered = await reopened.scheduler.tick()
         const [observed] = await reopened.claims.listLatestOccurrences(page)
         const recoveryMs = performance.now() - recoveryStarted, after = process.memoryUsage()
+        let managementMs = 0
+        if (!interrupted) {
+          // Keep the existing admission/recovery cohorts unchanged. Populate
+          // only this settled read stage, outside its timer and memory endpoints.
+          const peers: AgentTaskExecutionPlanInput[] = Array.from({ length: managementSavedPlans - 1 }, (_, index) => ({
+            ...plan, id: index < 10 ? `host-old-plan-${index}` : `z-host-saved-${String(index).padStart(2, '0')}`,
+            conversationId: `host-management-source-${index % 8}`, enabled: false,
+            firstDueAt: dueAt + (index < 10 ? -600 : 30) * 86_400_000,
+            repeat: index < 10 ? 'daily' : (['once', 'daily', 'weekly'] as const)[index % 3],
+            text: 'Synthetic saved management plan'.padEnd(managementPeerTextLength, '.'),
+          }))
+          const inserted = await mockDatabase.run(`INSERT INTO agent_task_execution_plans
+            (id, revision, inputJson, enabled, nextDueAt, conversationId) VALUES ${peers.map(() => '(?, 1, ?, 0, ?, ?)').join(',')}`,
+          peers.flatMap(peer => [peer.id, JSON.stringify(peer), Math.max(dueAt, peer.firstDueAt), peer.conversationId]))
+          expect(inserted.changes).toBe(managementSavedPlans - 1)
+          expect(await mockDatabase.getFirst('SELECT COUNT(*) AS plans, COUNT(DISTINCT conversationId) AS sources FROM agent_task_execution_plans'))
+            .toEqual({ plans: managementSavedPlans, sources: 9 })
+          const managementStarted = performance.now()
+          const rows = await f.plans().listAll({ limit: managementPageSize + 1 })
+          const displayed = rows.slice(0, managementPageSize)
+          const observations = await reopened.claims.listLatestOccurrences({ planIds: displayed.map(row => row.id), order: page.order })
+          managementMs = performance.now() - managementStarted
+          expect(rows).toHaveLength(managementPageSize + 1)
+          expect(displayed).toHaveLength(managementPageSize)
+          expect(displayed.map(row => row.id)).toContain(plan.id)
+          expect(displayed.filter(row => row.id !== plan.id).every(row => row.text.length === managementPeerTextLength && !row.enabled)).toBe(true)
+          expect(observations).toHaveLength(11)
+          expect(observations.find(row => row.occurrence.planId === plan.id)).toEqual(observed)
+          expect(observations.every(row => displayed.some(saved => saved.id === row.occurrence.planId))).toBe(true)
+        }
         // Verify each scenario against the reopened database outside the timed
         // window. At the first deadline all three schedules can look identical.
         const nextDueAt = repeat === 'once' ? null : dueAt + 86_400_000 * (repeat === 'daily' ? 1 : 7)
@@ -2461,7 +2492,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         if (!record) return
         if (interrupted) interruptedReconciliation.push(recoveryMs)
         else {
-          admission.push(admissionMs); settlement.push(settlementMs); recoveryObservation.push(recoveryMs)
+          admission.push(admissionMs); settlement.push(settlementMs); recoveryObservation.push(recoveryMs); planManagement.push(managementMs)
           memorySamples.push({ rssBefore: before.rss, rssAfter: after.rss, heapUsedBefore: before.heapUsed, heapUsedAfter: after.heapUsed })
         }
       } finally { await f.dispose() }
@@ -2471,8 +2502,9 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
     }
     console.log(`${REPORT_PREFIX}${JSON.stringify({ schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
       repeat, samples, warmups, retainedTerminalClaims, priorRevisionClaims, latestOrder: page.order,
+      managementSavedPlans, managementPageSize, managementPeerTextLength,
       gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
-      metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation, interruptedReconciliation })
+      metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation, interruptedReconciliation, planManagement })
         .map(([name, latencySamplesMs]) => [name, { latencySamplesMs, ...summarize(latencySamplesMs) }])), memorySamples,
       maxObservedRssBytes: Math.max(...memorySamples.flatMap(value => [value.rssBefore, value.rssAfter])),
       maxObservedHeapUsedBytes: Math.max(...memorySamples.flatMap(value => [value.heapUsedBefore, value.heapUsedAfter])) })}`)
