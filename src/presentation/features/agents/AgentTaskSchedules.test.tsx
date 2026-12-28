@@ -402,6 +402,36 @@ it('keeps failed observations stale across reads until explicit refresh reconcil
   expect(recovery.retry).toHaveBeenCalledTimes(1)
 })
 
+it('publishes committed results while explicit recovery is still preparing the next plan', async () => {
+  const plans = [plan(), plan({ id: 'plan-b', text: 'Slower plan' })]
+  const fx = fixture(plans, []), next = deferred<void>()
+  const recovery = fx.mocks.observationRecovery
+  recovery.needed.mockReturnValue(true)
+  recovery.retry.mockImplementationOnce(async () => {
+    const failed = snapshot(plans[0], { state: 'failed', reason: 'preparation-failed' })
+    fx.replace(plans, [failed, snapshot(plans[1], { state: 'claimed' })])
+    fx.emit()
+    await next.promise
+    fx.replace(plans, [failed, snapshot(plans[1], { state: 'succeeded' })])
+    recovery.needed.mockReturnValue(false)
+  })
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+  await view.findByText('agentSchedules.stale')
+  const refresh = view.getByTestId('agent-task-schedules-refresh').props.onPress
+  await act(async () => refresh())
+  expect(view.queryByText('agentTasks.status.failed')).toBeTruthy()
+  expect(view.getByText('agentTasks.activityState.notExecuted')).toBeTruthy()
+  expect(view.queryByTestId('agent-task-schedule-open-plan-a')).toBeNull()
+  expect(view.getByText('agentSchedules.state.claimed')).toBeTruthy()
+  expect(view.getByTestId('agent-task-schedules-refresh')).toBeDisabled()
+  await act(async () => refresh())
+  expect(recovery.retry).toHaveBeenCalledTimes(1)
+  await act(async () => next.resolve())
+  await view.findByText('agentTasks.status.succeeded')
+  expect(view.getByTestId('agent-task-schedules-refresh')).toBeEnabled()
+  expect(view.queryByText('agentSchedules.stale')).toBeNull()
+})
+
 it('does not loop on another observation failure or publish a late retry into a different conversation', async () => {
   const fx = fixture(), recovery = fx.mocks.observationRecovery
   const late = deferred<void>()

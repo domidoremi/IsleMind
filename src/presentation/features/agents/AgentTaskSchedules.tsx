@@ -75,8 +75,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
   useFocusEffect(useCallback(() => {
     if (disabled) return
     const controller = new AbortController()
-    let generation = 0, reading = false, again = false, queued = false
-    let retryRequested: readonly AgentTaskSchedulerClaim[] | undefined
+    let generation = 0, reading = false, again = false, queued = false, recovering = false
     const current = () => owner.active && ownerRef.current === owner
       && committed.current?.scope === scope && !committed.current.disabled
     const update = (patch: Partial<Omit<Page, 'scope'>>) => {
@@ -91,12 +90,6 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         again = false
         const version = generation
         try {
-          if (retryRequested) {
-            const review = retryRequested
-            retryRequested = undefined
-            await scope.port.observationRecovery?.retry(review, controller.signal)
-            if (!current() || version !== generation) continue
-          }
           const rows = await scope.port.list({ conversationId: scope.conversationId, afterId: scope.afterId,
             limit: PAGE_SIZE + 1, signal: controller.signal })
           if (!current() || version !== generation) continue
@@ -111,7 +104,7 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         } catch { if (version === generation) update({ loadFailed: true }) }
       } while (again && current())
       reading = false
-      update({ loading: false })
+      if (!recovering) update({ loading: false })
     }
     const refresh = () => {
       if (!current() || queued) return
@@ -123,15 +116,26 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, disabled =
         void load()
       })
     }
-    const retry = (review: readonly AgentTaskSchedulerClaim[]) => {
-      if (!current() || reading) return
-      if (review.length || scope.port.observationRecovery?.needed()) retryRequested = review
+    const retry = async (review: readonly AgentTaskSchedulerClaim[]) => {
+      if (!current() || reading || recovering) return
+      const recovery = scope.port.observationRecovery
+      if (!recovery || (!review.length && !recovery.needed())) return refresh()
+      // A retry may await an entire tick. Keep commands single-flight, but let
+      // subscriptions read each committed result while later plans prepare.
+      recovering = true
+      update({ loading: true })
+      try { await recovery.retry(review, controller.signal) }
+      catch {
+        if (!reading && !queued) update({ loading: false, loadFailed: true })
+        return
+      } finally { recovering = false }
       refresh()
     }
     const owner: Owner = { scope, active: true, current, refresh, retry, invalidate: () => { generation++ } }
     ownerRef.current = owner
     void load()
-    const unsubscribe = scope.port.subscribe(refresh)
+    // Coalesce a notification emitted on return with the retry's final read.
+    const unsubscribe = scope.port.subscribe(() => recovering ? Promise.resolve().then(refresh) : refresh())
     return () => {
       owner.active = false
       controller.abort()
