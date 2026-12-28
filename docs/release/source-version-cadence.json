@@ -17,22 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.443",
-  "sourceAndroidVersionCode": 568,
-  "includedThroughCommit": "b3015e8f73656f87d5fd5b887d2b948f94e6aa16",
+  "sourceVersion": "1.1.444",
+  "sourceAndroidVersionCode": 569,
+  "includedThroughCommit": "f75042d1806b00fd88eeff3c4dd47a13121d47e0",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.442",
-    "previousVersionCommit": "22fc8f9b527b90473cc00f2692660a09e6fbc7c3",
-    "previousIncludedThroughCommit": "2b1930553f15a36eae3f6fabb53076a625f3e55b",
+    "previousVersion": "1.1.443",
+    "previousVersionCommit": "6917e31c8305bbcad12ac3a84edfad8a346bc4e3",
+    "previousIncludedThroughCommit": "b3015e8f73656f87d5fd5b887d2b948f94e6aa16",
     "verifiedLatestPushes": [
-      "b4e783aa95421dffdd481f15a2ddb8a31b4e7031",
-      "afc2fe7f08d648f0a40bb23b3f77f2a6dfedc7c4",
-      "bed60642765e0e4d8b3d0fee6393c53685d6b4e9",
-      "ed7a4b644107965e096770f8c40ca07043b40b46",
-      "b3015e8f73656f87d5fd5b887d2b948f94e6aa16"
+      "f75042d1806b00fd88eeff3c4dd47a13121d47e0"
     ],
-    "checkpointReason": "已有的五条记忆可能挤掉新偏好，并行回复会将同一条偏好重复加入待确认列表。复现后验证按作用域去重、取消与失败恢复、保留原有审阅结果，记忆抽取 20 项及宿主内存 SQLite 68 项通过。同期验证删除消息或切换回答后停止旧朗读、角色记忆的私密确认和长列表审阅，以及任务创建前资源拒绝与暂停启动期间的计划保留。聊天与语音 435 项、工作区 100 项、定时任务集成 118 项和 SQLite 114 项、类型及六项产品与架构检查通过。真实模型、真机朗读、跨进程并发和读屏还没验证。"
+    "checkpointReason": "复现发送保存、停止旧回复和追加占位期间的问题错配，验证保留保存回执、拒绝跨问题启动、避免误删恢复记录或取消后续回复。回复与历史回归两组分别通过 275、80 项（含重叠），另有配置绑定 27 项、宿主 SQLite 准入 10 项、消息命令、会话、任务、会话初始化、类型和六项产品与架构检查通过。额外的回复启动脚本仍因原有派发夹具缺少 request 失败；真实模型和真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
