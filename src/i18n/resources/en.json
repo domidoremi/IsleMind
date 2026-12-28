@@ -642,6 +642,7 @@
     "allTitle": "All saved plans",
     "allSummary": "Check results, disable or remove plans, including those whose source conversation was deleted",
     "emptyAll": "No saved scheduled tasks yet",
+    "emptyPage": "No plans on this page. Return to the first page to check saved plans.",
     "openSource": "View source",
     "summary": "Create a plan or inspect its latest execution",
     "runsSuspended": "This version cannot start new scheduled tasks",

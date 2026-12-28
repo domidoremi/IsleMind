@@ -942,6 +942,43 @@ it('uses an exclusive last-visible cursor and fetches observations only for the 
   expect(fx.mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ afterId: undefined }))
 })
 
+it.each([
+  { scope: 'source', change: 'remove' },
+  { scope: 'global', change: 'remove' },
+  { scope: 'source', change: 'refresh' },
+  { scope: 'global', change: 'refresh' },
+] as const)('keeps the first-page return path when the $scope tail page becomes empty after $change', async ({ scope, change }) => {
+  const plans = Array.from({ length: 21 }, (_, index) => plan({ id: `plan-${String(index + 1).padStart(2, '0')}`,
+    text: `Request ${index + 1}`, conversationId: scope === 'global' && index % 2 ? 'chat-b' : 'chat-a' }))
+  const fx = fixture(plans, []), open = jest.fn()
+  const view = await render(<AgentTaskSchedules port={fx.port} conversationId={scope === 'source' ? 'chat-a' : undefined} onOpenRun={open} />)
+  await view.findByText('Request 20')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-next'))
+  await view.findByText('Request 21')
+  if (change === 'remove') {
+    mockConfirm.mockResolvedValueOnce(true)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-remove-plan-21'))
+  } else {
+    fx.replace(plans.slice(0, 20), [])
+    await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+  }
+  await view.findByText('agentSchedules.emptyPage')
+  expect(view.queryByText('agentSchedules.empty')).toBeNull()
+  expect(view.queryByText('agentSchedules.emptyAll')).toBeNull()
+  expect(view.queryByText('Request 21')).toBeNull()
+  await waitFor(() => expect(view.getByTestId('agent-task-schedules-first')).toBeEnabled())
+  await fireEvent.press(view.getByTestId('agent-task-schedules-first'))
+  await view.findByText('Request 20')
+  for (const value of plans.slice(0, 20)) expect(view.getByText(value.text)).toBeTruthy()
+  expect(view.queryByText('agentSchedules.emptyPage')).toBeNull()
+  const reader = scope === 'global' ? fx.mocks.listAll : fx.mocks.list
+  expect(reader).toHaveBeenLastCalledWith(expect.objectContaining({ afterId: undefined, limit: 21 }))
+  expect(fx.mocks.remove.mock.calls).toEqual(change === 'remove' ? [['plan-21', 1]] : [])
+  expect(fx.mocks.newPlanId).not.toHaveBeenCalled(); expect(fx.mocks.create).not.toHaveBeenCalled()
+  expect(fx.mocks.setEnabled).not.toHaveBeenCalled(); expect(fx.mocks.withdrawClaimedOnce).not.toHaveBeenCalled()
+  expect(open).not.toHaveBeenCalled()
+})
+
 it('updates saved-zone date labels after a language change without reloading plans', async () => {
   const fx = fixture()
   const element = () => <AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={() => {}} />

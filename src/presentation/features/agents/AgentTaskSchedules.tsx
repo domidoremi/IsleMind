@@ -245,7 +245,8 @@ export function AgentTaskSchedules({ port, conversationId, onOpenRun, onOpenSour
       {read.loaded ? <Text accessibilityLiveRegion="polite" style={caption}>{t('agentSchedules.stale')}</Text> : null}
     </View> : null}
     {read.changeFailed ? <Text accessibilityRole="alert" style={[caption, { color: colors.ui.tone.danger.foreground }]}>{t('agentSchedules.changeFailed')}</Text> : null}
-    {read.loaded && !read.plans.length && !read.loadFailed ? <Text style={caption}>{t(conversationId === undefined ? 'agentSchedules.emptyAll' : 'agentSchedules.empty')}</Text> : null}
+    {read.loaded && !read.plans.length && !read.loadFailed ? <Text style={caption}>{t(afterId ? 'agentSchedules.emptyPage'
+      : conversationId === undefined ? 'agentSchedules.emptyAll' : 'agentSchedules.empty')}</Text> : null}
     {read.plans.map(plan => {
       const latest = latestForPlan(plan, read.latest.get(plan.id))
       const observed = read.latest.get(plan.id)
