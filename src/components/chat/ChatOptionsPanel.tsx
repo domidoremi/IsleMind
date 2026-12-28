@@ -45,6 +45,7 @@ import { ProviderModelSourceFilter, ProviderModelPagination, PROVIDER_MODEL_PAGE
 import { buildChatModelPickerCandidates, buildUnlistedModelFavorites, filterChatModelPickerCandidates, sortChatModelPickerProviders } from './chatModelPickerPresentation'
 import { ChatConversationModelList, type ModelFavoriteChange, type ModelPickerGroup, type ModelPickerItem } from './ChatConversationModelList'
 import { ChatRoutingPlanPicker } from './ChatRoutingPlanPicker'
+import { ChatModelDisplayNameManager } from './ChatModelDisplayNameManager'
 import { useChatModelBrowse, type ChatModelBrowse } from './useChatModelBrowse'
 import { useChatOptionsDraftCommits, type ChatOptionsDraftCommits } from './useChatOptionsDraftCommits'
 import { useModelFavoriteFocus, type ModelFavoriteControl } from './useModelFavoriteFocus'
@@ -120,6 +121,9 @@ export function ChatOptionsPanel({
     ? getSettingsModelDisplayAlias(modelDisplayAliases, currentProvider.id, conversation.model)
     : undefined
   const modelAlias = useModelDisplayNameDraft(conversation.id, currentProvider?.id, conversation.model, currentModelAlias)
+  const canSaveRetainedName = modelAlias.error === 'limit' && (modelDisplayAliases?.length ?? 0) < SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT
+  const editingKey = currentProvider && conversation.model && conversation.providerId !== 'local-setup'
+    ? getSettingsModelIdentityKey(currentProvider.id, conversation.model) : undefined
   const normalizedQuery = normalizeSearchText(modelPickerQuery)
   const providerFallbackName = t('providerSettings.customProvider')
   const currentProviderDisplayName = currentProvider
@@ -560,7 +564,7 @@ export function ChatOptionsPanel({
           </Text>
           <AppIcon name="back-next" size={16} color={colors.textSecondary} />
         </IslePressable> : null}
-        {showAdvancedControls && currentProvider && conversation.model && conversation.providerId !== 'local-setup' ? (
+        {showAdvancedControls && editingKey ? (
           <View style={{ marginTop: 10 }}>
             <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '800', marginBottom: 5 }}>{t('chat.modelDisplayName')}</Text>
             <View style={{ minHeight: 46, borderRadius: fieldRadius, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.ui.input.background, borderWidth: subtleBorderWidth, borderColor: colors.ui.input.border }}>
@@ -592,7 +596,11 @@ export function ChatOptionsPanel({
               ) : null}
             </View>
             <Text numberOfLines={1} style={{ color: colors.textTertiary, fontSize: 10, lineHeight: 13, marginTop: 4 }}>{currentProviderDisplayName} · {conversation.model}</Text>
-            {modelAlias.error ? <View style={{ gap: 4 }}>
+            {canSaveRetainedName ? <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.saveModelDisplayName')}
+              onPress={() => { void modelAlias.save() }}
+              style={{ minHeight: ISLE_MIN_TOUCH_TARGET, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: 8 }}>
+              <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>{t('common.save')}</Text>
+            </IslePressable> : modelAlias.error ? <View style={{ gap: 4 }}>
               <Text accessibilityRole="alert" style={{ color: colors.textSecondary, fontSize: 12 }}>
                 {t({ identity: 'chat.modelDisplayNameIdentityUnsupported', limit: 'chat.modelDisplayNameLimit', storage: 'chat.modelDisplayNameSaveFailed',
                   conflict: 'chat.modelDisplayNameConflict', connection: 'chat.modelDisplayNameConnectionRemoved' }[modelAlias.error], { count: SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT })}
@@ -611,6 +619,10 @@ export function ChatOptionsPanel({
             </View> : null}
           </View>
         ) : null}
+        {showAdvancedControls ? <ChatModelDisplayNameManager
+          key={JSON.stringify([conversation.id, editingKey])} editingKey={editingKey}
+          aliases={modelDisplayAliases} providers={configuredProviders} colors={colors}
+        /> : null}
         {showAdvancedControls && onCopyLink ? (
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
             <IslePressable

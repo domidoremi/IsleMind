@@ -1259,7 +1259,7 @@ describe('model display name persistence', () => {
     expect(saveSettings).not.toHaveBeenCalled()
   })
 
-  it('saves the retained draft after display name capacity is freed', async () => {
+  it('saves the retained draft after freeing display name capacity from a removed connection', async () => {
     const full = Array.from({ length: SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT }, (_, index) => ({
       providerId: 'saved', modelId: `model-${index}`, displayName: `Name ${index}`,
     }))
@@ -1270,14 +1270,91 @@ describe('model display name persistence', () => {
     await fireEvent(view.getByLabelText('chat.modelDisplayName'), 'blur')
     await waitFor(() => expect(view.getByText('chat.modelDisplayNameLimit')).toBeTruthy())
     expect(saveSettings).not.toHaveBeenCalled()
-    await act(() => { useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: full.slice(1) } })) })
-    await fireEvent(view.getByLabelText('chat.modelDisplayName'), 'blur')
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    expect(view.queryByText('Name 127')).toBeNull()
+    await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), 'SAVED name model-0')
+    expect(view.getByText('Name 0')).toBeTruthy()
+    expect(view.queryByText('Name 1')).toBeNull()
+    await fireEvent.press(view.getByLabelText(/chat.resetModelDisplayName.*Name 0/))
+    expect(saveSettings).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByLabelText('chat.confirmModelDisplayNameReset'))
     await waitFor(() => expect(view.queryByText('chat.modelDisplayNameLimit')).toBeNull())
     expect(view.getByLabelText('chat.modelDisplayName').props.value).toBe('Retained name')
     expect(saveSettings).toHaveBeenCalledTimes(1)
-    expect(saveSettings.mock.calls[0][0].modelDisplayAliases).toEqual([
+    expect(saveSettings.mock.calls[0][0].modelDisplayAliases).toEqual(full.slice(1))
+    await fireEvent.press(view.getByLabelText('chat.saveModelDisplayName'))
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2))
+    expect(saveSettings.mock.calls[1][0].modelDisplayAliases).toEqual([
       ...full.slice(1), { providerId: a.id, modelId: 'routing-alias', displayName: 'Retained name' },
     ])
+    expect(view.queryByLabelText('chat.saveModelDisplayName')).toBeNull()
+  })
+
+  it('excludes the current editor and cancels a saved display name reset before confirming another connection', async () => {
+    const aliases = [a, b].map(({ id }) => ({ providerId: id, modelId: 'routing-alias', displayName: 'Shared' }))
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: aliases } }))
+    const { view, onSwitchModel } = await panel({ scope: 'full' })
+    await openOptions(view)
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    const reset = /chat.resetModelDisplayName.*Shared.*connection-b.example.invalid.*routing-alias/
+    expect(view.getAllByLabelText(/chat.resetModelDisplayName.*Shared/)).toHaveLength(1)
+    await fireEvent.press(view.getByLabelText(reset))
+    await fireEvent.press(view.getByLabelText('common.cancel'))
+    expect(saveSettings).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByLabelText(reset))
+    await fireEvent.press(view.getByLabelText('chat.confirmModelDisplayNameReset'))
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1))
+    expect(saveSettings.mock.calls[0][0].modelDisplayAliases).toEqual([aliases[0]])
+    expect(view.getByLabelText('chat.modelDisplayName').props.value).toBe('Shared')
+    expect(view.queryByLabelText('chat.manageModelDisplayNames')).toBeNull()
+    expect(onSwitchModel).not.toHaveBeenCalled()
+    expect(mockUpdateConversation).not.toHaveBeenCalled()
+  })
+
+  it('dismisses a reset confirmation when the same conversation switches to that model', async () => {
+    const alias = { providerId: a.id, modelId: 'upstream-shared', displayName: 'Other model' }
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: [alias] } }))
+    const { view, chat, onSwitchModel } = await panel({ scope: 'full' })
+    await openOptions(view)
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    await fireEvent.press(view.getByLabelText(/chat.resetModelDisplayName.*Other model/))
+    expect(view.getByLabelText('chat.confirmModelDisplayNameReset')).toBeTruthy()
+    await view.rerender(<ChatOptionsPanel conversation={{ ...chat, model: alias.modelId }}
+      provider={a} switchableProviders={[a, b]} colors={getColors('light', mockThemeId)} maxHeight={780}
+      placement="sheet" scope="full" onSwitchModel={onSwitchModel} onClose={jest.fn()} />)
+    expect(view.queryByLabelText('chat.confirmModelDisplayNameReset')).toBeNull()
+    expect(view.getByLabelText('chat.modelDisplayName').props.value).toBe(alias.displayName)
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  it.each(['retry', 'replace'] as const)('keeps the failed last saved display name reset actionable: %s', async action => {
+    const alias = { providerId: 'removed', modelId: 'lost', displayName: 'Former name' }
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, modelDisplayAliases: [alias] } }))
+    saveSettings.mockRejectedValueOnce(new Error('fixture write failed'))
+    const { view } = await panel({ scope: 'full' })
+    await openOptions(view)
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    await fireEvent.press(view.getByLabelText(/chat.resetModelDisplayName.*Former name/))
+    await fireEvent.press(view.getByLabelText('chat.confirmModelDisplayNameReset'))
+    await waitFor(() => expect(view.getByText('chat.modelDisplayNameSaveFailed')).toBeTruthy())
+    expect(useSettingsStore.getState().settings.modelDisplayAliases).toBeUndefined()
+    expect(view.queryByLabelText('common.cancel')).toBeNull()
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    expect(view.queryByLabelText('common.retry')).toBeNull()
+    await fireEvent.press(view.getByLabelText('chat.manageModelDisplayNames'))
+    const replacement = [{ ...alias, displayName: 'Replaced' }]
+    if (action === 'replace') await act(async () => { await useSettingsStore.getState().updateSettings({ modelDisplayAliases: replacement }) })
+    await fireEvent.press(view.getByLabelText('common.retry'))
+    await waitFor(() => expect(view.queryByText('chat.modelDisplayNameSaveFailed')).toBeNull())
+    expect(saveSettings).toHaveBeenCalledTimes(2)
+    if (action === 'replace') {
+      expect(view.getByText('chat.modelDisplayNameResetConflict')).toBeTruthy()
+      expect(view.getByText('Replaced')).toBeTruthy()
+      expect(useSettingsStore.getState().settings.modelDisplayAliases).toEqual(replacement)
+    } else {
+      expect(saveSettings.mock.calls[1][0].modelDisplayAliases).toBeUndefined()
+      expect(view.queryByLabelText('chat.manageModelDisplayNames')).toBeNull()
+    }
   })
 
   it('persists a submitted draft once when submit and blur overlap', async () => {
