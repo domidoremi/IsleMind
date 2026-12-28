@@ -48,6 +48,7 @@ jest.mock('./assistantExecutionHostRuntime', () => ({
     prepareUserResume: jest.fn() },
 }))
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: {} }))
+jest.mock('./executionResources', () => ({ assertExecutionResourcesAvailable: jest.fn() }))
 jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: jest.fn() }))
 jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: jest.fn(() => ({})) }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: { loadRecord: jest.fn() } }))

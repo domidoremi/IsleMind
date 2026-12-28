@@ -18,6 +18,7 @@ import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { createAgentTaskScheduling } from './agentTaskScheduling'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
+import { assertExecutionResourcesAvailable, executionResources, executionSqliteMaintenance } from './executionResources'
 import { createConversationModelOperationSession, type ConversationModelOperationSessionDependencies } from './conversationModelOperationRuntime'
 
 let mockRuntime: AssistantRuntime
@@ -1605,6 +1606,68 @@ test.each((['daily', 'weekly'] as const).flatMap(repeat =>
       expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
       expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
     } finally { await f.dispose() }
+  }, 10_000,
+)
+
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['memory', 'checkpoint', 'pressure during dispatch'] as const).map(block => ({ repeat, block }))))(
+  'a $repeat resource refusal ($block) settles before Harness and does not block the next period', async ({ repeat, block }) => {
+    const governance: AssistantRunGovernance = { reserveText: executionResources.reserveText,
+      reserveStopText: executionResources.reserveStopText, created: async () => assertExecutionResourcesAvailable(),
+      beforeAttempt: async () => {}, lifecycle: async () => {} }
+    const f = await fixture('succeeded', false, repeat, { governance })
+    const snapshot = executionSqliteMaintenance.getSnapshot()
+    const maintenance = jest.spyOn(executionSqliteMaintenance, 'getSnapshot')
+    const request = jest.spyOn(executionSqliteMaintenance, 'request').mockResolvedValue(undefined)
+    try {
+      const first = await f.coordinator()
+      const harness = jest.spyOn(mockRuntime, 'start')
+      const compare = first.claims.compareAndSet
+      const writes = jest.spyOn(first.claims, 'compareAndSet')
+      if (block === 'memory') executionResources.setPressure(true)
+      else if (block === 'checkpoint') maintenance.mockReturnValue({ ...snapshot, admissionBlocked: true, pressure: 'blocked' })
+      else writes.mockImplementationOnce(async (...args) => {
+        const committed = await compare(...args)
+        executionResources.setPressure(true)
+        return committed
+      })
+      const result = await first.scheduler.tick()
+      const [failed] = await f.claims()
+      expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(result).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0, conflicts: 0 })
+      expect(writes.mock.calls.some(([, update]) => update.state === 'dispatching')).toBe(block === 'pressure during dispatch')
+      expect(harness).not.toHaveBeenCalled()
+      expect(f.stream).not.toHaveBeenCalled()
+      expect(await f.persistence().get(asAssistantRunId(failed.runId))).toBeUndefined()
+      expect(assistantExecutionHost.prepareUserResume).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(block === 'checkpoint' ? 1 : 0)
+      if (block !== 'checkpoint') expect(executionResources.assertAdmission).toThrow('memory_pressure')
+
+      executionResources.setPressure(false)
+      maintenance.mockReturnValue(snapshot)
+      await f.reopen(undefined, governance)
+      const restarted = await f.coordinator('integration-resources-restored')
+      expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+      f.setNow(dueAt + (repeat === 'weekly' ? 7 : 1) * 86_400_000)
+      const next = await restarted.scheduler.tick()
+      if (repeat === 'once') expect(next).toMatchObject({ claimed: 0, dispatched: 0 })
+      else {
+        expect(next).toMatchObject({ claimed: 1, accepted: 1 })
+        const [, following] = await f.claims()
+        expect(following.runId).not.toBe(failed.runId)
+        f.release.resolve(undefined)
+        await f.waitForTerminal(following.runId)
+        expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+        expect((await f.claims())[1]).toMatchObject({ state: 'succeeded' })
+      }
+      expect((await f.claims())[0]).toEqual(failed)
+      expect(f.stream).toHaveBeenCalledTimes(repeat === 'once' ? 0 : 1)
+    } finally {
+      executionResources.setPressure(false)
+      maintenance.mockRestore()
+      request.mockRestore()
+      await f.dispose()
+    }
   }, 10_000,
 )
 

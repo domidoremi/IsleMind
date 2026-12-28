@@ -13,6 +13,7 @@ import { assertAgentModelBinding } from './agentModelBinding'
 import { applicationAssistantRuntime, assistantRunPersistence, bindAssistantRuntimeGateway } from './applicationAssistantRuntime'
 import { assistantRunBudgetStore } from './assistantRunGovernance'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
+import { assertExecutionResourcesAvailable } from './executionResources'
 import { createConversationModelOperationSession } from './conversationModelOperationRuntime'
 import { createProviderRuntimeAdapter } from './providerRuntime'
 import { conversationPersistence } from './conversationPersistence'
@@ -142,8 +143,12 @@ export const agentTaskRuntime = {
       session = await session.forAgent(freezeAgentDefinition(definition), { independentReadOnly: true })
     }
     if (scheduled) {
+      // A known resource refusal belongs to this occurrence, not an uncertain
+      // launch. Admission can also close while the dispatch barrier is written.
+      assertExecutionResourcesAvailable()
       await scheduled.assertCurrent()
       throwIfAborted(scheduled.signal)
+      assertExecutionResourcesAvailable()
     }
     const runId = scheduled?.runId ?? asAssistantRunId(`run-${Crypto.randomUUID()}`)
     if (input.background) await assistantExecutionHost.enableBackground(runId, true)
