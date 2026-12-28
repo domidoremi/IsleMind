@@ -656,6 +656,39 @@ it('imports a selected text file through the actual bounded reader and indexes w
   expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
 })
 
+it('reveals hidden pending memories before batch review and rejects only the expanded search result', async () => {
+  const pending = await knowledgeRepository.saveMemory(memory('queue-pending'))
+  const other = await knowledgeRepository.saveMemory(memory('outside-pending'))
+  for (let i = 0; i < 6; i++) {
+    await knowledgeRepository.saveMemory(memory(`queue-active-${i}`, { status: 'active', updatedAt: 200 + i }))
+  }
+  const screen = await managementScreen()
+  await ready(screen, 'Reviewed memory queue-active-5')
+  await reviewQueue(screen)
+  expect(screen.queryByText(pending.content)).toBeNull()
+  expect(screen.queryByLabelText('contextPanel.confirmPendingMemoriesTitle:2')).toBeNull()
+  await fireEvent.changeText(screen.getByTestId('memory-search'), 'queue')
+  const reject = 'contextPanel.rejectFilteredPendingMemoriesTitle:1'
+  expect(screen.queryByLabelText('contextPanel.confirmFilteredPendingMemoriesTitle:1')).toBeNull()
+  expect(screen.queryByLabelText(reject)).toBeNull()
+  const show = () => screen.getByRole('button', { name: /contextPanel.pendingMemory.*contextPanel.showAllMemories:7/ })
+  await fireEvent.press(show())
+  expect(screen.getByTestId('memory-search')).toHaveProp('value', 'queue')
+  expect(screen.getByText(pending.content)).toBeVisible()
+  expect(screen.queryByText(other.content)).toBeNull()
+  expect(await persistedMemory(pending.id)).toEqual(pending)
+  expect(screen.getByLabelText('contextPanel.confirmFilteredPendingMemoriesTitle:1')).toBeEnabled()
+  await fireEvent.press(screen.getByTestId('memory-list-toggle'))
+  expect(screen.queryByLabelText(reject)).toBeNull()
+  await fireEvent.press(show())
+  await fireEvent.press(screen.getByLabelText(reject))
+  await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.rejectFilteredPendingMemories:1' }))
+  await waitFor(() => expect(screen.getByText('contextPanel.pendingMemoriesRejected:1')).toBeTruthy())
+  expect(await persistedMemory(pending.id)).toBeUndefined()
+  expect(await persistedMemory(other.id)).toEqual(other)
+  expect((await freshRepository().listMemories()).filter(item => item.status === 'active')).toHaveLength(6)
+})
+
 it('cancels then confirms the actual nonempty pending-memory batch and reloads both active records without execution grants', async () => {
   const saved = await seedPendingQueue()
   const screen = await managementScreen()
