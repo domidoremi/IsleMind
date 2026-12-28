@@ -19,12 +19,15 @@ import { conversationAssistantReplySessionRuntime } from '@/bootstrap/conversati
 import { conversationAssistantRequestPlanningRuntime } from '@/bootstrap/conversationAssistantRequestPlanningRuntime'
 import { conversationAssistantStreamLifecycleRuntime } from '@/bootstrap/conversationAssistantStreamLifecycleRuntime'
 import { createConversationModelOperationSession } from '@/bootstrap/conversationModelOperationRuntime'
+import { finishConversationTaskActivityForMessage } from '@/modules/tasks'
+import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { saveConversationRecord } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
   conversationAssistantWorkspaceSourceRuntime,
   conversationAssistantWorkspaceWritebackHandoffRuntime,
 } from '@/bootstrap/tavernWorkspace'
 import { st } from '@/i18n/service'
+import { getActiveStream } from '@/services/chatStreamLifecycle'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { BoundConversation, Conversation } from '@/types/chatContracts'
@@ -54,6 +57,27 @@ export const conversationAssistantReplyStartRuntime =
       })
     },
     replySessionRuntime: conversationAssistantReplySessionRuntime,
+    cancelSupersededSession({ conversation, message, requestController }) {
+      const active = getActiveStream(conversation.id)
+      if (active?.controller !== requestController || active.messageId !== message.id) {
+        requestController.abort()
+        return
+      }
+      const current = useChatStore.getState().conversations.find(item => item.id === conversation.id)
+      const answer = current?.messages.findLast(item => item.id === message.id && item.role === 'assistant')
+      const request = conversation.messages.findLast(item => item.role === 'user')
+      if (answer?.status === 'streaming' && request && current?.messages.findLast(item => item.role === 'user') === request) return
+
+      // Stop settles a live placeholder. For an absent or terminal one, only
+      // settle its task if an abort listener hasn't taken over the same ID.
+      stopConversationMessage(conversation.id)
+      requestController.abort()
+      if (answer?.status !== 'streaming' && answer?.status !== 'sending'
+        && getActiveStream(conversation.id)?.messageId !== message.id) {
+        const status = answer?.status === 'done' ? 'done' : answer?.status === 'error' ? 'failed' : 'cancelled'
+        finishConversationTaskActivityForMessage(conversation.id, message.id, status)
+      }
+    },
     providerAdmissionRuntime: conversationAssistantProviderAdmissionRuntime,
     async persistAdmissionConversation({ conversationId, assistantMessageId, admissionInput, conversation }): Promise<void | false> {
       // Messages and answer selections are one live projection, including after a stop.

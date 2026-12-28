@@ -87,6 +87,83 @@ async function retryAndStop(store: ChatStore, fixture: ProviderAdmissionStoreFix
   }
 }
 
+it.each(['newer', 'removed', 'edited while saving', 'placeholder removed', 'completed', 'replaced handle', 'renamed'] as const)(
+  'keeps the original question bound through provider admission (%s)', async change => {
+    await withStoredChat(async (store, fixture) => {
+      const { conversationAssistantReplyStartRuntime } = require('./conversationAssistantReplyStartRuntime') as typeof import('./conversationAssistantReplyStartRuntime')
+      const { conversationProviderAdmissionRuntime } = require('./conversationProviderAdmissionRuntime') as typeof import('./conversationProviderAdmissionRuntime')
+      const { conversationAssistantPlainChatHandoffRuntime } = require('./conversationAssistantPlainChatHandoffRuntime') as typeof import('./conversationAssistantPlainChatHandoffRuntime')
+      const { getModelConfig } = require('@/types/modelCatalog') as typeof import('@/types/modelCatalog')
+      const { getActiveStream, setActiveStream } = require('@/services/chatStreamLifecycle') as typeof import('@/services/chatStreamLifecycle')
+      const { stopConversationMessage } = require('@/presentation/features/conversations/conversationControlCommand') as typeof import('@/presentation/features/conversations/conversationControlCommand')
+      const { loadConversationRecord } = require('@/presentation/features/conversations/conversationStorePersistenceCommand') as typeof import('@/presentation/features/conversations/conversationStorePersistenceCommand')
+      const { listConversationTaskActivities } = require('@/modules/tasks') as typeof import('@/modules/tasks')
+      const provider = { id: 'preferred', name: 'Preferred', type: 'openai' as const, apiKey: '', enabled: true, models: ['first'] }
+      fixture.useSettingsStore.setState({ providers: [provider] })
+      const handoff = jest.spyOn(conversationAssistantPlainChatHandoffRuntime, 'handoff').mockResolvedValue({ kind: 'cancelled' })
+      const admission = jest.spyOn(conversationProviderAdmissionRuntime, 'admitConversation')
+      const replacement = new AbortController()
+      let replyId = ''
+      let originalSignal: AbortSignal | undefined
+      try {
+        admission.mockImplementationOnce(async ({ conversation, signal }) => {
+          originalSignal = signal
+          replyId = conversation.messages.at(-1)!.id
+          if (change === 'newer') await store.addMessage(chat.id, { ...chat.messages[0], id: 'other', content: 'Another question' })
+          if (change === 'removed') store.removeMessage(chat.id, 'question')
+          if (change === 'placeholder removed') store.removeMessage(chat.id, replyId)
+          if (change === 'completed') store.updateMessage(chat.id, replyId, { status: 'done', content: 'Already answered' })
+          if (change === 'replaced handle') setActiveStream(chat.id, { controller: replacement, messageId: replyId })
+          if (change === 'renamed') store.updateConversation(chat.id, { title: 'Renamed' })
+          if (change === 'edited while saving') {
+            fixture.hooks.beforeSql = async () => {
+              fixture.hooks.beforeSql = undefined
+              store.updateMessage(chat.id, 'question', { content: 'Changed question' })
+            }
+          }
+          return { kind: 'ready', provider, upstreamModel: 'first', modelConfig: getModelConfig('first'),
+            conversation: { ...conversation, providerId: provider.id, model: 'first' } }
+        })
+        const result = await conversationAssistantReplyStartRuntime.start({ conversationId: chat.id, answerVersionOf: 'b' })
+        expect(replyId).not.toBe('')
+        if (change === 'renamed') {
+          expect(handoff).toHaveBeenCalledTimes(1)
+          expect(store.getCurrent()?.title).toBe('Renamed')
+          return
+        }
+        expect(handoff).not.toHaveBeenCalled()
+        expect(result).toMatchObject({ kind: 'terminal', stage: 'provider_admission', outcome: { kind: 'cancelled' } })
+        expect(originalSignal?.aborted).toBe(true)
+        const activity = listConversationTaskActivities().find(item => item.messageId === replyId)
+        if (change === 'replaced handle') {
+          expect(getActiveStream(chat.id)?.controller).toBe(replacement)
+          expect(replacement.signal.aborted).toBe(false)
+          expect(activity?.status).toBe('running')
+          expect(store.getCurrent()?.messages.at(-1)?.responseLifecycle?.stage).toBe('preparing')
+          return
+        }
+        expect(getActiveStream(chat.id)).toBeUndefined()
+        expect(activity?.status).toBe(change === 'completed' ? 'done' : 'cancelled')
+        const saved = (await loadConversationRecord(chat.id))!
+        const answer = saved.messages.find(message => message.id === replyId)
+        if (change === 'placeholder removed') expect(answer).toBeUndefined()
+        else if (change === 'completed') expect(answer).toMatchObject({ status: 'done', content: 'Already answered' })
+        else expect(answer?.status).toBe('cancelled')
+        const questions = saved.messages.filter(message => message.role === 'user').map(message => message.content)
+        expect(questions).toEqual(change === 'newer' ? ['Question', 'Another question']
+          : change === 'removed' ? [] : change === 'edited while saving' ? ['Changed question'] : ['Question'])
+        expect(fixture.effects.streamWire).not.toHaveBeenCalled()
+        expect(fixture.effects.fallbackWire).not.toHaveBeenCalled()
+      } finally {
+        if (getActiveStream(chat.id)) await stopConversationMessage(chat.id)
+        if (replyId) await store.flushStreamingMessage(chat.id, replyId)
+        admission.mockRestore()
+        handoff.mockRestore()
+      }
+    })
+  },
+)
+
 function liveAttachments(): Attachment[] {
   const image: Attachment = { id: 'image', type: 'image', name: 'example.png', uri: 'file:///fixture/example.png',
     base64: 'YWJj', mimeType: 'image/png', size: 3 }
