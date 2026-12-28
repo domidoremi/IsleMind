@@ -276,6 +276,7 @@ test('signals Agent status changes and last-scope gaps without polling checkpoin
   await f.host.persisted({ ...snapshot, sequence: 2 })
   finish()
   expect(f.host.hasUnconfirmedExecution(root)).toBe(false)
+  expect(f.host.hasUnconfirmedExecution(root, 'running')).toBe(false) // The child still owns a scope.
   expect(changed).not.toHaveBeenCalled()
   child(); child()
   expect(f.host.isBusy()).toBe(true)
@@ -283,12 +284,15 @@ test('signals Agent status changes and last-scope gaps without polling checkpoin
   expect(f.host.hasUnconfirmedExecution(other)).toBe(false)
   expect(changed).toHaveBeenCalledTimes(1)
   await f.host.persisted({ ...snapshot, status: 'paused', waiting: true })
+  expect(f.host.hasUnconfirmedExecution(root, 'running')).toBe(true)
   expect(f.host.hasUnconfirmedExecution(root)).toBe(false)
+  expect(() => f.host.prepareUserResume(root)).not.toThrow() // The observation grants no execution authority.
   expect(changed).toHaveBeenCalledTimes(2)
   changed.mockClear()
   const completed = f.host.executionStarted({ runId: root, rootRunId: root })
   await f.host.persisted({ ...snapshot, status: 'succeeded' })
   completed()
+  expect(f.host.hasUnconfirmedExecution(root, 'running')).toBe(false) // Stale read after terminal cleanup.
   await f.host.persisted(f.snapshot(other))
   busy()
   expect(changed).toHaveBeenCalledTimes(1)

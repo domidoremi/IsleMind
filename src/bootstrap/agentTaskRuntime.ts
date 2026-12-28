@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto'
 import { asAssistantRunId, CHAT_REQUEST_SCHEMA, stripPrivateProtocolText, systemClock, throwIfAborted, type AssistantRunId, type ChatRequest } from '@/core'
 import { freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
-import type { AssistantAgentResolver } from '@/modules/assistant-runtime'
+import type { AssistantAgentResolver, AssistantRuntime } from '@/modules/assistant-runtime'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
 import { createProviderGateway } from '@/modules/providers'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
@@ -97,6 +97,14 @@ async function prepareTask(conversationId: string, definition: AgentDefinition, 
   return { ...binding, request, context: assembled.value.snapshot }
 }
 
+function continuedRun(result: Awaited<ReturnType<AssistantRuntime['resume']>>) {
+  if (result.ok) return result.value
+  // A continuation can commit before its running snapshot reaches the host.
+  // Request observation of the original run, never a second continuation.
+  if (result.error.code === 'persistence_failed') assistantExecutionHost.requestAgentStatusCheck()
+  throw new Error(result.error.message)
+}
+
 /** Product commands compose the existing application Harness; no second executor or polling owner. */
 export const agentTaskRuntime = {
   definitions: agentDefinitionManagement,
@@ -144,8 +152,7 @@ export const agentTaskRuntime = {
     const { runtime, session } = await executionBinding(run.conversationId, run.agentDefinition as AgentDefinition)
     assistantExecutionHost.prepareUserResume(run.id)
     const result = await runtime.resume({ runId: run.id, modelOperationSession: session, agentResolver: agentResolver(run.conversationId) })
-    if (!result.ok) throw new Error(result.error.message)
-    return result.value
+    return continuedRun(result)
   },
   async approve(id: string, approved: boolean, identity: { continuationToken: string; continuationDigest: string }) {
     const run = await applicationAssistantRuntime.getRun(asAssistantRunId(id))
@@ -154,8 +161,7 @@ export const agentTaskRuntime = {
     if (!session) throw new Error('Current tool capabilities are unavailable')
     assistantExecutionHost.prepareUserResume(run.id)
     const result = await runtime.approve({ runId: run.id, approved, session, ...identity, agentResolver: agentResolver(run.conversationId) })
-    if (!result.ok) throw new Error(result.error.message)
-    return result.value
+    return continuedRun(result)
   },
   pause: (id: string) => applicationAssistantRuntime.pause(asAssistantRunId(id)),
   async cancel(id: string) {

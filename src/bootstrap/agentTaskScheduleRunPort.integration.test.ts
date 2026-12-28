@@ -1033,11 +1033,7 @@ function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, inclu
   return execute
 }
 
-test.each([
-  { repeat: 'daily', state: 'paused', committed: true },
-  { repeat: 'weekly', state: 'awaiting-confirmation', committed: true },
-  { repeat: 'daily', state: 'awaiting-confirmation', committed: false },
-] as const)('a failed $state cancellation receipt rechecks the $repeat run without replay (committed: $committed)', async ({ repeat, state, committed }) => {
+async function waitingTaskFixture(repeat: 'daily' | 'weekly') {
   const executionHost = createAssistantExecutionHost({ resources: createExecutionResources(), pause: jest.fn(async () => {}),
     port: createExpoAndroidAgentExecutionPort({ platform: { os: 'test', version: 0 } }) })
   const governance: AssistantRunGovernance = { created: async () => {}, beforeAttempt: async () => {},
@@ -1047,9 +1043,9 @@ test.each([
   let sequence = 0
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase }, executionHost,
     tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
-    clock: { now: f.now }, ids: { next: prefix => prefix + '-cancel-' + ++sequence }, onError,
+    clock: { now: f.now }, ids: { next: prefix => prefix + '-waiting-' + ++sequence }, onError,
     setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
-  try {
+  async function waitForTask(state: 'paused' | 'awaiting-confirmation') {
     const execute = state === 'awaiting-confirmation' ? bindConfirmationOperation(f) : undefined
     const first = await f.coordinator()
     expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
@@ -1065,6 +1061,19 @@ test.each([
     const runId = asAssistantRunId(original.runId)
     expect(original.state).toBe(state)
     expect(timers.size).toBe(0)
+    return { original, runId, execute }
+  }
+  return { f, application, executionHost, timers, onError, waitForTask }
+}
+
+test.each([
+  { repeat: 'daily', state: 'paused', committed: true },
+  { repeat: 'weekly', state: 'awaiting-confirmation', committed: true },
+  { repeat: 'daily', state: 'awaiting-confirmation', committed: false },
+] as const)('a failed $state cancellation receipt rechecks the $repeat run without replay (committed: $committed)', async ({ repeat, state, committed }) => {
+  const { f, application, executionHost, timers, onError, waitForTask } = await waitingTaskFixture(repeat)
+  try {
+    const { original, runId, execute } = await waitForTask(state)
 
     // The cancel command runs outside the original execution scope. Fail only
     // its terminal receipt, leaving the preceding cancellation request intact.
@@ -1096,6 +1105,74 @@ test.each([
     }
     if (execute) expect(execute).not.toHaveBeenCalled()
     expect(onError).not.toHaveBeenCalled()
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
+
+test.each([
+  { repeat: 'daily', state: 'paused', committed: true },
+  { repeat: 'daily', state: 'paused', committed: false },
+  { repeat: 'weekly', state: 'awaiting-confirmation', committed: true },
+  { repeat: 'weekly', state: 'awaiting-confirmation', committed: false },
+] as const)('a failed $state continuation receipt rechecks the $repeat run without replay (committed: $committed)', async ({ repeat, state, committed }) => {
+  const { f, application, executionHost, timers, onError, waitForTask } = await waitingTaskFixture(repeat)
+  try {
+    // The next occurrence is due by the time the user acts, within the
+    // confirmation lifetime. Neither a lost reply nor a rollback releases it.
+    const nextDueAt = dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+    f.setNow(nextDueAt - 60_000)
+    const { original, runId, execute } = await waitForTask(state)
+    const before = await agentTaskRuntime.get(runId)
+    f.setNow(nextDueAt)
+    const event = state === 'paused' ? 'run.resumed' : 'run.confirmation-resolved'
+    const expectedState = committed ? 'running' : state
+    const observed = deferred<void>()
+    const unsubscribe = application.subscribe(async () => {
+      const [latest] = await application.listLatestOccurrences({ planIds: [plan.id] })
+      if (latest?.claim.state === expectedState) observed.resolve(undefined)
+    })
+    const append = f.persistence().appendAndSave
+    const write = jest.spyOn(f.persistence(), 'appendAndSave').mockImplementation(async (...args) => {
+      if (args[0].type !== event) return append(...args)
+      if (committed) await append(...args)
+      throw new Error('Synthetic continuation write failure')
+    })
+    jest.mocked(assistantExecutionHost.prepareUserResume).mockImplementationOnce(executionHost.prepareUserResume)
+    jest.mocked(assistantExecutionHost.requestAgentStatusCheck).mockReset().mockImplementationOnce(executionHost.requestAgentStatusCheck)
+    if (state === 'paused') await expect(agentTaskRuntime.resume(runId)).rejects.toThrow('could not be persisted')
+    else {
+      const pending = before?.pendingModelOperation
+      if (!pending) throw new Error('No saved confirmation')
+      await expect(agentTaskRuntime.approve(runId, true, { continuationToken: pending.continuationToken,
+        continuationDigest: pending.continuationDigest })).rejects.toThrow('could not be checkpointed')
+    }
+    await observed.promise
+    unsubscribe()
+    write.mockRestore()
+    expect(executionHost.isBusy()).toBe(false)
+    const durable = await agentTaskRuntime.get(runId)
+    expect(durable?.status).toBe(expectedState)
+    // No manual refresh: the scheduler must observe the durable write, not
+    // the old paused/waiting projection or an inferred terminal state.
+    const [row] = await application.listLatestOccurrences({ planIds: [plan.id] })
+    expect(row.claim).toMatchObject({ id: original.id, runId, state: expectedState })
+    expect(row.executionUnconfirmed).toBe(committed ? true : undefined)
+    expect(executionHost.hasUnconfirmedExecution(runId, durable?.status)).toBe(committed)
+    expect(timers.size).toBe(0)
+    expect(onError).not.toHaveBeenCalled()
+
+    application.stop()
+    await f.reopen()
+    expect(await mockRuntime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: committed ? [
+      { id: runId, status: 'paused', lifecycleCheckpoint: { waitingReason: 'process_restart',
+        ...(execute ? { recovery: 'reconciliation-required' } : {}) } },
+    ] : [] })
+    if (!committed) expect(await agentTaskRuntime.get(runId)).toEqual(before)
+    const reopened = await f.coordinator('integration-continuation-reopened')
+    expect(await reopened.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    expect(await f.claims()).toEqual([{ ...original, state: committed ? 'paused' : state }])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    if (execute) expect(execute).not.toHaveBeenCalled()
   } finally { application.stop(); await f.dispose() }
 }, 10_000)
 

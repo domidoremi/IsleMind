@@ -34,10 +34,13 @@ export function createAssistantExecutionHost(input: {
   }
   // A stop can precede its durable checkpoint, or that write can fail. This
   // mismatch calls for a fresh observation, never a synthetic terminal state.
-  function hasUnconfirmedExecution(runId: string) {
+  function hasUnconfirmedExecution(runId: string, observedStatus?: RunSnapshot['status']) {
     const entry = entries.get(runId)
-    return !!entry?.snapshot?.agentId && !entry.executions.size
-      && (entry.snapshot.status === 'running' || entry.snapshot.status === 'queued')
+    if (!entry || entry.executions.size) return false
+    // A lost continuation receipt can leave the host's waiting snapshot stale.
+    // A durable observation informs display only; never replace the control projection.
+    const status = observedStatus ?? (entry.snapshot?.agentId ? entry.snapshot.status : undefined)
+    return status === 'running' || status === 'queued'
   }
   let activeExecutions = 0
   const publishActivity = () => {

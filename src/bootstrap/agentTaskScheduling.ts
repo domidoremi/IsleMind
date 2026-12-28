@@ -99,7 +99,10 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
         if (isTerminalScheduleClaim(state)) return row
         const observed = !row.observationPending && lifecycle.isRecoveryPending(id)
           ? { ...row, observationPending: true as const } : row
-        return (state === 'running' || state === 'accepted') && dependencies.executionHost?.hasUnconfirmedExecution(runId)
+        // Only a reconciled running claim supersedes the host's last snapshot.
+        // An admission reply alone does not establish the current run status.
+        const status = state === 'running' && !observed.observationPending ? state : undefined
+        return (state === 'running' || state === 'accepted') && dependencies.executionHost?.hasUnconfirmedExecution(runId, status)
           ? { ...observed, executionUnconfirmed: true as const } : observed
       })
     })
