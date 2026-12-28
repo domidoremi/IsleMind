@@ -627,7 +627,14 @@ Module._load = function loadWithMocks(request, parent, isMain) {
                 }
               })
           }
+          if (/FROM (?:memories|knowledge_chunks) WHERE id > \? ORDER BY id LIMIT 128/i.test(sql)) {
+            const rows = /FROM memories/i.test(sql) ? contextMemoryRows : contextKnowledgeChunks
+            return rows.filter(row => row.id > args[0]).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).slice(0, 128)
+          }
           if (/FROM memories/i.test(sql)) {
+            if (/WHERE id IN/i.test(sql) && /status = 'active'/i.test(sql)) {
+              return contextMemoryRows.filter(row => args.includes(row.id) && row.status === 'active')
+            }
             return /WHERE status IN/i.test(sql)
               ? contextMemoryRows.filter((row) => args.includes(row.status))
               : [...contextMemoryRows]
@@ -6818,12 +6825,15 @@ async function assertContextRuntimeLogging() {
 }
 
 async function assertConversationKnowledgeContextRuntimeBehavior() {
+  const previousMemories = [...contextMemoryRows]
+  const previousChunks = [...contextKnowledgeChunks]
   const originalSettings = useSettingsStore.getState().settings
   const originalHydrateProviderKey = useSettingsStore.getState().hydrateProviderKey
   const originalListMemories = knowledgeRepository.listMemories
   const originalListDocuments = knowledgeRepository.listDocuments
   const originalSearchMemories = knowledgeRepository.searchMemories
   const originalSearchFts = knowledgeRepository.searchFts
+  const originalFilterContext = knowledgeRepository.filterCurrentContextHits
   const originalMarkFtsHits = knowledgeRepository.markFtsHits
   const originalSearchHybrid = knowledgeHybridIndex.searchHybrid
   const originalSearchAgentic = knowledgeAgenticIndex.search
@@ -6912,19 +6922,21 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
     providerHydrations = 0
     knowledgeRepository.listMemories = async () => []
     knowledgeRepository.listDocuments = async () => []
-    knowledgeRepository.searchMemories = async ({ query, signal }) => {
-      memorySearchSignal = signal
-      memorySearchQuery = query
-      return [{
-        id: 'memory-only-hit',
-        content: 'Remember the local-only preference.',
-        status: 'active',
-        sourceKind: 'manual',
-        confidence: 1,
-        score: 0.9,
-        createdAt: 1,
-        updatedAt: 1,
-      }]
+    contextMemoryRows.splice(0, contextMemoryRows.length, {
+      id: 'memory-only-hit',
+      retrievalRevision: 'memory-only-revision',
+      content: 'Remember the local-only preference.',
+      status: 'active',
+      sourceKind: 'manual',
+      confidence: 1,
+      score: 0.9,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    knowledgeRepository.searchMemories = async input => {
+      memorySearchSignal = input.signal
+      memorySearchQuery = input.query
+      return originalSearchMemories(input)
     }
     knowledgeHybridIndex.searchHybrid = async () => { indexCalls += 1; return [] }
     knowledgeAgenticIndex.search = async () => { indexCalls += 1; return [] }
@@ -6955,9 +6967,7 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
     }))
     let flareScope
     knowledgeRepository.markFtsHits = async () => undefined
-    knowledgeRepository.searchFts = async ({ knowledgeScope }) => {
-      flareScope = knowledgeScope
-      return [{
+    contextKnowledgeChunks.splice(0, contextKnowledgeChunks.length, {
       id: 'scoped-primary',
       retrievalRevision: 'scoped-primary-revision',
       documentId: 'scoped-document',
@@ -6972,6 +6982,7 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
       documentId: 'other-document',
       title: 'Other document',
       content: 'Higher score but outside the conversation scope.',
+      ordinal: 0,
       score: 0.99,
       retrievalMode: 'fts',
     }, {
@@ -6980,9 +6991,14 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
       documentId: 'scoped-document',
       title: 'Scoped document',
       content: 'Scoped local evidence.',
+      ordinal: 1,
       score: 0.65,
       retrievalMode: 'fts',
-    }] }
+    })
+    knowledgeRepository.searchFts = async ({ knowledgeScope }) => {
+      flareScope = knowledgeScope
+      return contextKnowledgeChunks.map(chunk => ({ ...chunk }))
+    }
     indexCalls = 0
     providerHydrations = 0
     knowledgeHybridIndex.searchHybrid = async () => { indexCalls += 1; return [] }
@@ -7009,6 +7025,30 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
     assert.equal(indexCalls, 0, 'FLARE cannot start unbudgeted embedding or agentic index calls')
     assert.equal(providerHydrations, 0, 'FLARE local retrieval needs no provider credentials')
 
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, memoryEnabled: true } }))
+    const chat = { id: 'context-mixed', title: 'Evidence', messages: [], createdAt: 1, updatedAt: 1 }
+    const message = { id: 'context-mixed-message', role: 'user', content: 'preference evidence', timestamp: 1, status: 'done' }
+    const mixed = await retrieveConversationKnowledgeContext(chat, message)
+    assert.ok(mixed.sources.some(source => source.id === 'memory-only-hit'), 'unchanged memories survive mixed retrieval')
+    assert.ok(mixed.sources.some(source => source.id === 'scoped-fts'), 'mixed retrieval also keeps current knowledge')
+    const searchLocal = knowledgeRepository.searchFts
+    knowledgeRepository.searchFts = async input => {
+      contextMemoryRows[0].status = 'disabled'
+      return searchLocal(input)
+    }
+    const revoked = await retrieveConversationKnowledgeContext(chat, message)
+    assert.ok(revoked.sources.some(source => source.id === 'scoped-fts'), 'revocation keeps independent document evidence')
+    assert.equal(revoked.sources.some(source => source.type === 'memory'), false, 'revoked memory cannot reach citations')
+    assert.doesNotMatch(revoked.prompt, /local-only preference/)
+    knowledgeRepository.searchFts = searchLocal
+    contextMemoryRows[0].status = 'active'
+    knowledgeRepository.filterCurrentContextHits = async () => { throw new Error('context validation unavailable') }
+    const unverified = await retrieveConversationKnowledgeContext(chat, message)
+    assert.deepEqual(unverified.sources, [], 'failed revalidation cannot fall back to unchecked results')
+    assert.doesNotMatch(unverified.prompt, /local-only preference|Scoped local evidence/)
+    knowledgeRepository.filterCurrentContextHits = originalFilterContext
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, memoryEnabled: false } }))
+
     ragEvaluationRepository.log = async () => {
       evaluationWrites += 1
       throw new Error('evaluation storage unavailable')
@@ -7025,10 +7065,13 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
     assert.ok(Array.isArray(successful.sources), 'evaluation repository rejection does not reject successful retrieval')
     assert.ok(evaluationWrites > 0, 'successful knowledge retrieval attempts best-effort evaluation telemetry')
   } finally {
+    contextMemoryRows.splice(0, contextMemoryRows.length, ...previousMemories)
+    contextKnowledgeChunks.splice(0, contextKnowledgeChunks.length, ...previousChunks)
     knowledgeRepository.listMemories = originalListMemories
     knowledgeRepository.listDocuments = originalListDocuments
     knowledgeRepository.searchMemories = originalSearchMemories
     knowledgeRepository.searchFts = originalSearchFts
+    knowledgeRepository.filterCurrentContextHits = originalFilterContext
     knowledgeRepository.markFtsHits = originalMarkFtsHits
     knowledgeHybridIndex.searchHybrid = originalSearchHybrid
     knowledgeAgenticIndex.search = originalSearchAgentic
@@ -44448,6 +44491,10 @@ async function runFocused() {
   }
   if (focus === 'context-planner') {
     await assertContextPlannerV2Behavior()
+    return
+  }
+  if (focus === 'conversation-knowledge') {
+    await assertConversationKnowledgeContextRuntimeBehavior()
     return
   }
   if (focus === 'remote-compact-lifecycle') {

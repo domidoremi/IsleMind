@@ -51,6 +51,8 @@ export interface AgenticRagOptions {
   retrieveKnowledge: (query: string, limit: number, options?: RagRetrievalOptions) => Promise<RetrievalSource[]>
   /** Retain original source objects still current after waiting for other reads. */
   filterCurrentKnowledge?: (sources: readonly RetrievalSource[], options: RagRetrievalOptions) => Promise<ReadonlySet<RetrievalSource>>
+  /** Revalidate provided memory hits and local knowledge hits together at fan-in. */
+  filterCurrentContext?: AgenticRagOptions['filterCurrentKnowledge']
   retrieveAgentic?: (query: string, plan: RagQueryPlan, limit: number, options?: RagRetrievalOptions) => Promise<RetrievalSource[]>
   now?: () => number
   tokenBudget?: number
@@ -653,7 +655,9 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
     plan.hydePrompt ?? '',
   ].map((item) => item.trim()).filter(Boolean)
   const perQueryLimit = Math.max(4, Math.ceil(plan.retrievalBudget / Math.max(1, variants.length)))
-  const memoryCandidates = (options.memorySources ?? []).map((source, index) => toCandidate(source, 'memory', plan.query, index))
+  const { filterCurrentContext, filterCurrentKnowledge } = options
+  const memorySources = [...(options.memorySources ?? [])]
+  const capturedMemories = memorySources.map((source, index) => toCandidate(source, 'memory', plan.query, index))
   const retrievalMode = shouldUseAdvancedIndexes(plan) ? 'advanced' as const : 'baseline' as const
   const embeddingSources = new Set<string>()
   const embeddingFallbackReasons = new Set<string>()
@@ -690,11 +694,18 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
   // Validate before deduplication: the same chunk ID can denote two versions,
   // and a higher-scoring stale hit must not displace the current one.
   let retained: ReadonlySet<RetrievalSource> | undefined
-  if (options.filterCurrentKnowledge && (batches.length > 1 || advancedHits)) {
+  if (filterCurrentContext) {
+    const sources = [...memorySources, ...batches.flatMap(batch => batch.hits)]
+    retained = await filterCurrentContext(sources, retrievalOptions)
+    throwIfAgenticRagCancelled(options.signal)
+  } else if (filterCurrentKnowledge && (batches.length > 1 || advancedHits)) {
     const sources = batches.flatMap(batch => batch.hits)
-    if (sources.length) retained = await options.filterCurrentKnowledge(sources, retrievalOptions)
+    if (sources.length) retained = await filterCurrentKnowledge(sources, retrievalOptions)
     throwIfAgenticRagCancelled(options.signal)
   }
+  const memoryCandidates = filterCurrentContext
+    ? capturedMemories.filter((_, index) => retained?.has(memorySources[index]))
+    : capturedMemories
   const knowledgeCandidates: RagRetrievalCandidate[] = []
   for (const { hits, origin, variant } of batches) {
     hits.forEach((source, index) => {

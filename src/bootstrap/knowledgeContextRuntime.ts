@@ -2,6 +2,7 @@ import { ragEvaluationRepository } from '@/bootstrap/ragEvaluationRepository'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import {
   filterCurrentKnowledgeFtsSources,
+  filterCurrentLocalContextSources,
   searchKnowledgeWithFallback,
 } from '@/bootstrap/knowledgeRetrievalRuntime'
 import {
@@ -11,7 +12,7 @@ import {
   buildExactKnowledgeScope,
   resolveKnowledgeScopeReferences,
   conversationMemoryScopes,
-  type KnowledgeMemoryScope,
+  type KnowledgeMemorySearchHit,
   runAgenticRag,
 } from '@/modules/knowledge'
 import { st } from '@/i18n/service'
@@ -167,21 +168,17 @@ async function retrieveCapturedConversationKnowledgeContext(
   const query = [content, conversation.title]
     .filter(Boolean)
     .join('\n')
-  let memorySources: RetrievalSource[]
-  try {
-    memorySources = settings.memoryEnabled
-      ? await searchMemorySources(
-        query,
-        settings.memoryTopK ?? 4,
-        captured.memoryScopes,
-        signal,
-      )
-      : []
-  } catch (error) {
-    rethrowCancellation(error, signal)
-    throw error
-  }
+  const memoryLimit = settings.memoryTopK ?? 4
+  const memoryHits = settings.memoryEnabled && memoryLimit > 0 && query.trim()
+    ? await knowledgeRepository.searchMemories({ query, limit: memoryLimit, statuses: ['active'], scopes: captured.memoryScopes, signal })
+      .catch(error => { rethrowCancellation(error, signal); throw error })
+    : []
   throwIfCancelled(signal)
+  const memoryHitBySource = new Map(memoryHits.map(hit => [memoryHitToSource(hit), hit] as const))
+  const memorySources = [...memoryHitBySource.keys()]
+  const filterCurrentContext = memorySources.length
+    ? (sources: readonly RetrievalSource[], options: { signal?: AbortSignal }) => filterCurrentLocalContextSources(sources, memoryHitBySource, options)
+    : undefined
 
   // A legacy title can change owners during memory search. Revalidation may only narrow the original IDs.
   if (settings.memoryEnabled && documents?.exact && selectedKnowledge?.some(id => !documents.values.includes(id))) {
@@ -191,7 +188,9 @@ async function retrieveCapturedConversationKnowledgeContext(
     selectedKnowledge = selectedKnowledge.filter(id => current.includes(id))
   }
   if (!documents || selectedKnowledge?.length === 0) {
-    const sources = memorySources.slice(0, MAX_CONTEXT_ITEMS)
+    const retained = await filterCurrentContext?.(memorySources, { signal })
+    throwIfCancelled(signal)
+    const sources = memorySources.filter(source => retained?.has(source)).slice(0, MAX_CONTEXT_ITEMS)
     return {
       sources,
       prompt: formatConversationContextPrompt(sources),
@@ -226,7 +225,8 @@ async function retrieveCapturedConversationKnowledgeContext(
         settings.memoryTopK ?? 4,
         MAX_CONTEXT_ITEMS,
       ),
-      filterCurrentKnowledge: filterCurrentKnowledgeFtsSources,
+      filterCurrentKnowledge: filterCurrentContext ? undefined : filterCurrentKnowledgeFtsSources,
+      filterCurrentContext,
       retrieveKnowledge: (variant, limit, options) => searchKnowledgeWithFallback({
         query: variant,
         limit,
@@ -374,39 +374,21 @@ function formatConversationContextPrompt(sources: RetrievalSource[]): string {
   ].join('\n\n')
 }
 
-async function searchMemorySources(
-  query: string,
-  limit: number,
-  scopes: readonly KnowledgeMemoryScope[],
-  signal?: AbortSignal,
-): Promise<RetrievalSource[]> {
-  if (!query.trim() || limit <= 0) return []
-  const hits = await knowledgeRepository.searchMemories({
-    query,
-    limit,
-    statuses: ['active'],
-    scopes,
-    signal,
-  })
-  throwIfCancelled(signal)
-  return hits.map((memory) => {
-    const reason = [`source=${memory.sourceKind}`]
-    if (memory.confidence !== undefined) {
-      reason.push(`confidence=${Number(memory.confidence.toFixed(2))}`)
-    }
-    if (memory.sourceDetail) reason.push(memory.sourceDetail)
-    return {
-      id: memory.id,
-      type: 'memory' as const,
-      title: memory.status === 'pending'
-        ? st('contextStore.pendingMemory')
-        : st('contextStore.longTermMemory'),
-      content: memory.content,
-      excerpt: memory.content,
-      score: memory.score,
-      sourceReason: reason.join(' · '),
-    }
-  })
+function memoryHitToSource(memory: KnowledgeMemorySearchHit): RetrievalSource {
+  const reason = [`source=${memory.sourceKind}`]
+  if (memory.confidence !== undefined) {
+    reason.push(`confidence=${Number(memory.confidence.toFixed(2))}`)
+  }
+  if (memory.sourceDetail) reason.push(memory.sourceDetail)
+  return {
+    id: memory.id,
+    type: 'memory',
+    title: st('contextStore.longTermMemory'),
+    content: memory.content,
+    excerpt: memory.content,
+    score: memory.score,
+    sourceReason: reason.join(' · '),
+  }
 }
 
 function dedupeSources(sources: RetrievalSource[]): RetrievalSource[] {

@@ -346,6 +346,16 @@ export interface KnowledgeFtsHitFilter {
   ): Promise<readonly KnowledgeFtsSearchHit[]>
 }
 
+export interface KnowledgeContextHits {
+  memoryHits: readonly KnowledgeMemorySearchHit[]
+  ftsHits: readonly KnowledgeFtsSearchHit[]
+}
+
+export interface KnowledgeContextHitFilter {
+  /** Revalidate the original hits against one local snapshot, without recording additional hits. */
+  filterCurrentContextHits(input: KnowledgeContextHits & KnowledgeRepositoryOperationOptions): Promise<KnowledgeContextHits>
+}
+
 export interface KnowledgeDocumentRepository {
   loadSnapshot(
     options?: KnowledgeRepositoryOperationOptions,
@@ -395,7 +405,8 @@ export interface KnowledgeLocalSourceReader {
   ): Promise<KnowledgeLocalSource | undefined>
 }
 
-export type KnowledgeRepository = KnowledgeMemoryRepository & KnowledgeDocumentRepository & KnowledgeFtsSearchPort & KnowledgeFtsHitFilter & KnowledgeLocalSourceReader
+export type KnowledgeRepository = KnowledgeMemoryRepository & KnowledgeDocumentRepository & KnowledgeFtsSearchPort
+  & KnowledgeFtsHitFilter & KnowledgeContextHitFilter & KnowledgeLocalSourceReader
 
 export interface KnowledgeDocumentImportInput {
   title: string

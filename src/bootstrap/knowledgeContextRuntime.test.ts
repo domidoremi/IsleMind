@@ -9,6 +9,7 @@ import type { Settings } from '@/types/settingsContracts'
 
 const mockListDocuments = jest.fn(), mockListMemories = jest.fn(), mockSearchMemories = jest.fn()
 const mockSearchKnowledge = jest.fn(), mockRag = jest.fn(), mockHydrate = jest.fn(), mockRunLocal = jest.fn()
+const mockFilterLocalContext = jest.fn()
 const mockLogEvaluation = jest.fn()
 let mockSettings: Settings, mockProviders: AIProvider[]
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
@@ -20,6 +21,7 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
 }))
 jest.mock('@/bootstrap/knowledgeRetrievalRuntime', () => ({
   filterCurrentKnowledgeFtsSources: jest.fn(),
+  filterCurrentLocalContextSources: (...args: unknown[]) => mockFilterLocalContext(...args),
   searchKnowledgeWithFallback: (...args: unknown[]) => mockSearchKnowledge(...args),
 }))
 jest.mock('@/bootstrap/ragEvaluationRepository', () => ({
@@ -73,6 +75,7 @@ beforeEach(() => {
   mockListDocuments.mockResolvedValue([])
   mockListMemories.mockResolvedValue([])
   mockSearchMemories.mockResolvedValue([])
+  mockFilterLocalContext.mockImplementation(async (sources: unknown[]) => new Set(sources))
   mockSearchKnowledge.mockResolvedValue([])
   mockLogEvaluation.mockResolvedValue(undefined)
   mockHydrate.mockResolvedValue(provider())
@@ -235,10 +238,38 @@ it.each(['off', 'none', 'empty selection'] as const)('keeps memory search indepe
   const signal = new AbortController().signal
   const result = await retrieveConversationKnowledgeContext(chat, message(), signal)
   expect(result.sources).toMatchObject([{ id: 'memory', type: 'memory' }])
+  expect(mockFilterLocalContext).toHaveBeenCalledWith(result.sources, expect.any(Map), { signal })
   expect(mockListMemories).toHaveBeenCalledWith({ signal })
   expect(mockListDocuments).not.toHaveBeenCalled()
   expect(mockSearchKnowledge).not.toHaveBeenCalled()
   expect(mockHydrate).not.toHaveBeenCalled()
+})
+
+it('omits a revoked memory when it was the only source', async () => {
+  mockSettings.knowledgeEnabled = false
+  mockSearchMemories.mockResolvedValueOnce([{ id: 'memory', status: 'active', content: 'Old preference', sourceKind: 'manual' }])
+  mockFilterLocalContext.mockResolvedValueOnce(new Set())
+  await expect(retrieveConversationKnowledgeContext(conversation(), message())).resolves.toEqual({ sources: [], prompt: '' })
+  expect(mockSearchMemories).toHaveBeenCalledTimes(1)
+  expect(mockSearchKnowledge).not.toHaveBeenCalled()
+})
+
+it('discards late memory-only results after cancellation during the final read', async () => {
+  mockSettings.knowledgeEnabled = false
+  mockSearchMemories.mockResolvedValueOnce([{ id: 'memory', status: 'active', content: 'Old preference', sourceKind: 'manual' }])
+  const caller = new AbortController(), admitted = deferred<void>(), finish = deferred<void>()
+  mockFilterLocalContext.mockImplementationOnce(async (hits: unknown[]) => {
+    admitted.resolve()
+    await finish.promise
+    return new Set(hits)
+  })
+  const pending = retrieveConversationKnowledgeContext(conversation(), message(), caller.signal)
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  await admitted.promise
+  caller.abort()
+  finish.resolve()
+  await rejected
+  expect(mockSearchMemories).toHaveBeenCalledTimes(1)
 })
 
 it('still stops before search if an enabled repository fails to initialize', async () => {

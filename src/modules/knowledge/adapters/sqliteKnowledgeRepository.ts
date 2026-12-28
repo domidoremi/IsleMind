@@ -26,6 +26,7 @@ import {
   KNOWLEDGE_MEMORY_RECORD_SCHEMA,
   type KnowledgeChunkHitReference,
   type KnowledgeChunkRecord,
+  type KnowledgeContextHits,
   type KnowledgeDocumentRecord,
   type KnowledgeDocumentMutationOptions,
   type KnowledgeDocumentClearOptions,
@@ -65,7 +66,7 @@ const MAX_DOCUMENT_SOURCE_LENGTH = 2_048
 const MAX_CHUNK_CONTENT_LENGTH = 24_000
 const MAX_METADATA_ITEMS = 64
 const MAX_FTS_QUERY_LENGTH = 16_384
-const FTS_HIT_FILTER_BATCH_SIZE = 400
+const HIT_FILTER_BATCH_SIZE = 400
 
 const MEMORY_SELECT_COLUMNS = `id, content, status, scopeKind, scopeId, subject, factKey, factValue,
   sensitivity, sourceMessageIdsJson, validFrom, validUntil, supersedesId, conflictWithId,
@@ -165,6 +166,8 @@ interface ColumnRow {
 
 type SqliteKnowledgeSearchMode = 'fts5' | 'plain'
 
+type MemoryHitRevision = Pick<KnowledgeMemoryRecord, 'id' | 'validFrom' | 'validUntil'> & { retrievalRevision: string }
+
 interface SqliteCompileOptionRow {
   enabled?: unknown
 }
@@ -201,6 +204,8 @@ export function createSqliteKnowledgeRepository(
   const ids = options.ids ?? createSystemIdGenerator(clock)
   let initialized: Promise<void> | undefined
   let searchMode: SqliteKnowledgeSearchMode = 'fts5'
+  // Keep the storage revision and validity bound to the returned object, out of the public record.
+  const memoryHitRevisions = new WeakMap<KnowledgeMemorySearchHit, MemoryHitRevision>()
 
   async function database(signal?: AbortSignal) {
     throwIfAborted(signal)
@@ -514,7 +519,12 @@ export function createSqliteKnowledgeRepository(
           [now, hit.id, retrievalRevision, now], input.signal)
       }
     })
-    return ranked.map(({ hit }) => hit)
+    throwIfAborted(input.signal)
+    return ranked.map(({ hit, retrievalRevision }) => {
+      const { id, validFrom, validUntil } = hit
+      memoryHitRevisions.set(hit, { id, validFrom, validUntil, retrievalRevision })
+      return hit
+    })
   }
 
   async function importMemories(
@@ -817,18 +827,29 @@ export function createSqliteKnowledgeRepository(
     hits: readonly KnowledgeFtsSearchHit[],
     operation: KnowledgeRepositoryOperationOptions = {},
   ): Promise<readonly KnowledgeFtsSearchHit[]> {
-    const signal = operation.signal
-    const candidates = hits.map(hit => ({ ...hit, id: normalizeIdentifier(hit.id, 'chunk id') }))
-    const chunkIds = [...new Set(candidates.map(hit => hit.id))]
+    const { ftsHits } = await filterCurrentContextHits({ ftsHits: hits, memoryHits: [], signal: operation.signal })
+    return ftsHits
+  }
+
+  async function filterCurrentContextHits({
+    ftsHits, memoryHits, signal,
+  }: KnowledgeContextHits & KnowledgeRepositoryOperationOptions): Promise<KnowledgeContextHits> {
     throwIfAborted(signal)
-    if (!chunkIds.length) return []
+    const candidates = ftsHits.map(hit => ({ ...hit, id: normalizeIdentifier(hit.id, 'chunk id') }))
+    const chunkIds = [...new Set(candidates.map(hit => hit.id))]
+    const memories = memoryHits.flatMap(hit => {
+      const revision = memoryHitRevisions.get(hit)
+      return revision && revision.id === hit.id ? [{ hit, revision }] : []
+    })
+    const memoryIds = [...new Set(memories.map(({ revision }) => revision.id))]
+    if (!chunkIds.length && !memoryIds.length) return { ftsHits: [], memoryHits: [] }
 
     const value = await database(signal)
-    const currentById = await value.transaction(async transaction => {
+    const result = await value.transaction(async transaction => {
       const current = new Map<string, KnowledgeFtsSearchHit>()
-      for (let offset = 0; offset < chunkIds.length; offset += FTS_HIT_FILTER_BATCH_SIZE) {
+      for (let offset = 0; offset < chunkIds.length; offset += HIT_FILTER_BATCH_SIZE) {
         throwIfAborted(signal)
-        const batch = chunkIds.slice(offset, offset + FTS_HIT_FILTER_BATCH_SIZE)
+        const batch = chunkIds.slice(offset, offset + HIT_FILTER_BATCH_SIZE)
         const rows = await transaction.getAll<Record<string, unknown>>(
           `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.retrievalRevision,
                   d.sourceUri, d.rawPath, 0.0 AS score
@@ -843,10 +864,32 @@ export function createSqliteKnowledgeRepository(
           current.set(hit.id, hit)
         }
       }
-      return current
+      const retainedFts = candidates.filter(hit => knowledgeFtsSourceMatches(current.get(hit.id), hit))
+      if (!memoryIds.length) return { ftsHits: retainedFts, memoryHits: [] }
+
+      // Scope and source changes rotate the revision even if the ID and timestamps repeat.
+      const currentMemories = new Map<string, string>()
+      for (let offset = 0; offset < memoryIds.length; offset += HIT_FILTER_BATCH_SIZE) {
+        throwIfAborted(signal)
+        const batch = memoryIds.slice(offset, offset + HIT_FILTER_BATCH_SIZE)
+        const rows = await transaction.getAll<{ id: string; retrievalRevision: string }>(
+          `SELECT id, retrievalRevision FROM memories
+           WHERE id IN (${batch.map(() => '?').join(', ')}) AND status = 'active'`,
+          batch,
+        )
+        throwIfAborted(signal)
+        for (const row of rows) currentMemories.set(row.id, row.retrievalRevision)
+      }
+      const now = assertTimestamp(clock.now(), 'clock timestamp')
+      const retainedMemories = memories.filter(({ revision }) => (
+        currentMemories.get(revision.id) === revision.retrievalRevision
+        && (revision.validFrom === undefined || revision.validFrom <= now)
+        && (revision.validUntil === undefined || revision.validUntil > now)
+      )).map(({ hit }) => hit)
+      return { ftsHits: retainedFts, memoryHits: retainedMemories }
     })
     throwIfAborted(signal)
-    return candidates.filter(hit => knowledgeFtsSourceMatches(currentById.get(hit.id), hit))
+    return result
   }
 
   async function deleteDocument(id: string, operation: KnowledgeDocumentMutationOptions = {}): Promise<void> {
@@ -1035,6 +1078,7 @@ export function createSqliteKnowledgeRepository(
     searchFts,
     markFtsHits,
     filterCurrentFtsHits,
+    filterCurrentContextHits,
     deleteDocument,
     clearDocuments,
     replaceSnapshot,
