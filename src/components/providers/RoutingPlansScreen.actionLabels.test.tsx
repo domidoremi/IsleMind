@@ -82,6 +82,15 @@ it.each(actionCases)('identifies duplicate route names and keeps edit/delete own
   expect(view.getByLabelText(secondEdit)).toBeTruthy()
   expect(view.getByTestId('routing-edit-route-a')).toBeTruthy()
   expect(view.getByTestId('routing-edit-route-b')).toBeTruthy()
+  const deletion = view.getByTestId('routing-delete-route-b')
+  const resources = require('@/i18n/resources/' + language + '.json')
+  await fireEvent.press(deletion)
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: deletion.props.accessibilityLabel, message: 'b · gpt-4o-mini\n\n' + resources.routing.templateHint,
+    confirmLabel: resources.common.delete, cancelLabel: resources.common.cancel, tone: 'danger',
+  }))
+  expect(save).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual(plans)
   await fireEvent.press(view.getByLabelText(secondEdit))
   await fireEvent.changeText(view.getByTestId('routing-name'), 'Changed second')
   await fireEvent.press(view.getByTestId('routing-save'))
@@ -89,7 +98,9 @@ it.each(actionCases)('identifies duplicate route names and keeps edit/delete own
   expect(useSettingsStore.getState().settings.modelRoutingPlans?.map(plan => plan.name)).toEqual(['Research', 'Changed second'])
   expect(view.getByLabelText(firstEdit)).toBeTruthy()
   expect(view.getByTestId('routing-delete-route-b')).toBeTruthy()
+  mockConfirm.mockResolvedValueOnce(true)
   await fireEvent.press(view.getByLabelText(secondDelete))
+  expect(mockConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: secondDelete }))
   await waitFor(() => expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([plans[0]]))
   expect(view.getByLabelText(firstEdit)).toBeTruthy()
   expect(view.queryByTestId('routing-saved-route-b')).toBeNull()
