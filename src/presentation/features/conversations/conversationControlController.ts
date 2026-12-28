@@ -260,12 +260,20 @@ export function createConversationControlController(
       if (!latest?.messages.some(message => message.id === messageId && message.role === 'assistant')) {
         throw new Error('conversation_retry_requires_branch')
       }
-      if (!conversation.messages.some(message => message.role === 'user')) return
+      const request = conversation.messages.findLast(message => message.role === 'user')
+      if (!request) return
+      const tailId = conversation.messages.at(-1)?.id
       assertReplyAttachmentsAvailable(conversation.messages)
       await stop(conversationId)
       assertCanRestart()
-      // The append owner rechecks this exact target after asynchronous stop.
-      // Old messages and their source/request identities are never removed.
+      // Stop can replace the answer's projection, but must not retarget the
+      // restart to another question or let it stop a newer attempt.
+      const current = dependencies.getConversation(conversationId)
+      if (current?.messages.findLast(message => message.role === 'user') !== request
+        || current.messages.at(-1)?.id !== tailId
+        || !current.messages.some(message => message.id === messageId && message.role === 'assistant')) {
+        throw new Error('conversation_answer_target_changed')
+      }
       await dependencies.startAssistantReplyAfterHistoryProjection(conversationId, messageId)
     })().catch(error => {
       if (pendingRestarts.get(conversationId)?.operation === operation && isConversationStoreRevisionCurrent(revision)

@@ -323,6 +323,39 @@ it.each(['retry', 'regenerate'] as const)('rejects %s with an unavailable file b
   expect(fx.message.status).toBe('streaming')
 })
 
+it.each(['retry', 'regenerate'] as const)('does not %s an earlier question if the requested question disappears during Stop', async kind => {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  const older: Message = { id: 'older', role: 'user', content: 'Previous topic', timestamp: 1, status: 'done' }
+  const request = { ...older, id: 'request', content: 'Current topic' }
+  conversation.messages.unshift(older, request)
+  const lookup = Promise.withResolvers<AssistantRun>()
+  jest.mocked(fx.ports.getLatestResponseRun).mockReturnValueOnce(lookup.promise)
+  jest.mocked(fx.ports.recoverProjection).mockImplementationOnce(async () => { fx.message.status = 'cancelled' })
+  const pending = kind === 'retry' ? fx.controller.retry(conversation.id, fx.message.id)
+    : fx.controller.regenerateLastAssistant(conversation.id)
+  expect(fx.ports.getLatestResponseRun).toHaveBeenCalledTimes(1)
+  conversation.messages.splice(1, 1)
+  lookup.resolve(fx.run)
+  await expect(pending).rejects.toThrow('conversation_answer_target_changed')
+  expect(fx.ports.startAssistantReplyAfterHistoryProjection).not.toHaveBeenCalled()
+  expect(conversation.messages).toEqual([older, fx.message])
+})
+
+it('does not stop a newer answer attempt on behalf of a pending restart', async () => {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  conversation.messages.unshift({ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+  const next = { ...fx.message, id: 'next', answerVersionOf: fx.message.id }
+  jest.mocked(fx.ports.recoverProjection).mockImplementationOnce(async () => {
+    fx.message.status = 'cancelled'
+    conversation.messages.push(next)
+  })
+  await expect(fx.controller.retry(conversation.id, fx.message.id)).rejects.toThrow('conversation_answer_target_changed')
+  expect(fx.ports.startAssistantReplyAfterHistoryProjection).not.toHaveBeenCalled()
+  expect(conversation.messages.at(-1)).toBe(next)
+})
+
 it('retries without deleting any answer, and coalesces concurrent restart requests', async () => {
   const fx = fixture()
   const conversation = fx.ports.getConversation('owned-conversation')!
