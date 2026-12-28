@@ -357,6 +357,86 @@ it.each(['added', 'removed'] as const)('requires a fresh review when a model set
   expect(target.importedPlans).toEqual([])
 })
 
+const modelConfigurationChanges: { field: string; value: Partial<AIProvider> }[] = [
+  { field: 'manual models', value: { manualModels: ['new-local-model'] } },
+  { field: 'enabled models', value: { enabledModels: [] } },
+  { field: 'aliases', value: { modelAliases: [{ alias: 'friendly', model: 'new-local-model' }] } },
+  { field: 'parameters', value: { modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: { custom: { maxTokens: 512 } } } } },
+  { field: 'deployment overrides', value: { modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1', models: { custom: { contextWindow: 32768 } } } } },
+]
+
+it.each(modelConfigurationChanges.flatMap(change => [false, true].map(restoreConnections => ({ ...change, restoreConnections }))))(
+  'requires a fresh review when selected $field change (restoring connections: $restoreConnections)', async ({ value, restoreConnections }) => {
+    const live = [provider({ manualModels: ['before-review'] })]
+    const target = runtime([], [], null, live)
+    const { json } = await runtime([], [], null, [provider({ manualModels: ['from-backup'] })]).payloadRuntime.exportJson({
+      selection: { mode: 'selective', categories: restoreConnections ? ['providers', 'models'] : ['models'] },
+    })
+
+    const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+      Object.assign(live[0], value)
+      return true
+    } })
+
+    expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+    expect(target.importedPlans).toEqual([])
+    expect(live[0]).toMatchObject(value)
+  },
+)
+
+it('keeps a detached model configuration snapshot during a restore review', async () => {
+  const live = [provider({ manualModels: ['before-review'] })]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [provider({ manualModels: ['from-backup'] })]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['models'] },
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    live[0].manualModels!.push('new-local-model')
+    return true
+  } })
+
+  expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+  expect(target.importedPlans).toEqual([])
+  expect(live[0].manualModels).toEqual(['before-review', 'new-local-model'])
+})
+
+it('preserves unrelated model edits and current connection metadata during a model restore review', async () => {
+  const live = [provider({ manualModels: ['before-review'] }), provider({ id: 'unrelated', manualModels: ['other-before'] })]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [provider({ manualModels: ['from-backup'] })]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['models'] },
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    live[0] = { ...live[0], name: 'Renamed while reviewing', models: ['fresh-catalog'], lastModelSyncAt: 200 }
+    live[1] = { ...live[1], manualModels: ['other-after'] }
+    return true
+  } })
+
+  expect(result).toMatchObject({ ok: true })
+  expect(target.importedPlans[0].providerMetadata).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: live[0].id, name: live[0].name, models: ['fresh-catalog'], manualModels: ['from-backup'] }),
+    expect.objectContaining({ id: 'unrelated', manualModels: ['other-after'] }),
+  ]))
+})
+
+it('preserves model edits made during a providers-only restore review', async () => {
+  const live = [provider({ manualModels: ['before-review'] })]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [provider()]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['providers'] },
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    live[0] = { ...live[0], manualModels: ['new-local-model'] }
+    return true
+  } })
+
+  expect(result).toMatchObject({ ok: true })
+  expect(target.importedPlans[0].providerMetadata[0].manualModels).toEqual(['new-local-model'])
+})
+
 it('retains the catalog in a full legacy restore that supplies its own credentials', async () => {
   const source = provider({ models: ['old-only'], manualModels: [], credentialGroups: [
     { id: 'a', label: 'A', apiKey: 'synthetic-backup-credential', enabled: true, availableModels: ['old-only'], lastModelSyncStatus: 'ok' },

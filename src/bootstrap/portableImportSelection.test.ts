@@ -263,6 +263,63 @@ it.each([
   expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
 })
 
+it.each(['review', 'waiting for recovery lock'] as const)('preserves model edits made during %s and permits a fresh restore review', async changeAt => {
+  const providersKey = '@islemind/providers'
+  const provider: AIProvider = { id: 'model-owner', name: 'Current connection', type: 'openai-compatible', apiKey: '',
+    baseUrl: 'https://local.example.test/v1', enabled: true, models: [], manualModels: ['before-review'] }
+  mockRecords.set(providersKey, JSON.stringify([provider]))
+  const editedRaw = JSON.stringify([{ ...provider, manualModels: ['saved-during-review'] }])
+  const unused = async () => { throw new Error('Unexpected port call in model-only restore') }
+  const payload = createPortableDataPayloadRuntime({
+    records: { loadSettings: unused, loadProviders: async () => JSON.parse(mockRecords.get(providersKey)!),
+      loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+    conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+    knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+    workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
+    usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+    recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+    now: () => 3, reportFailure: jest.fn(),
+  })
+  const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: 3,
+    conversations: [], settings: null, providers: [{ ...provider, manualModels: ['from-backup'] }],
+  }, { mode: 'selective', categories: ['models'] }, 3)
+  const json = JSON.stringify(backup)
+  let releaseLock = () => {}
+  let holdingLock = Promise.resolve()
+  if (changeAt === 'waiting for recovery lock') {
+    let enteredLock!: () => void
+    const started = new Promise<void>(resolve => { enteredLock = resolve })
+    const gate = new Promise<void>(resolve => { releaseLock = resolve })
+    holdingLock = withSettledPortableImport(async () => { enteredLock(); await gate })
+    await started
+  }
+  let reviewed!: () => void
+  const confirmed = new Promise<void>(resolve => { reviewed = resolve })
+  const pending = payload.importJson(json, { confirmRestore() {
+    if (changeAt === 'review') mockRecords.set(providersKey, editedRaw)
+    reviewed()
+    return true
+  } })
+  try {
+    await confirmed
+    if (changeAt === 'waiting for recovery lock') mockRecords.set(providersKey, editedRaw)
+  } finally {
+    releaseLock()
+    await holdingLock
+  }
+
+  expect(await pending).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+  expect(mockRecords.get(providersKey)).toBe(editedRaw)
+  expect(mockRawWrites).not.toHaveBeenCalledWith(providersKey)
+  expect(mockRawWrites).not.toHaveBeenCalledWith(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)
+  expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+
+  expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+  expect(JSON.parse(mockRecords.get(providersKey)!)).toEqual([expect.objectContaining({ manualModels: ['from-backup'] })])
+  expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+  expect(mockSecureRecords.size).toBe(0)
+})
+
 describe('persisted provider backoff during portable restore', () => {
   const providersKey = '@islemind/providers'
   const provider: AIProvider = {

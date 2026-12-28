@@ -452,6 +452,7 @@ export function createPortableDataPayloadRuntime(
         let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
         let reviewedMcpServers: ReadonlyMap<string, string> | undefined
+        let reviewedProviderModelConfigurations: ReadonlyMap<string, string> | undefined
         let reviewedUsage: UsagePortableSnapshot | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
         if (options.confirmRestore) {
@@ -497,6 +498,9 @@ export function createPortableDataPayloadRuntime(
               .map(conversation => [conversation.id, JSON.stringify(conversation)]))
             if (has('skills')) reviewedSkills = snapshotMatchingRecords(sources.skills, importedSkills)
             if (has('mcp')) reviewedMcpServers = snapshotMatchingRecords(sources.mcpServers, importedMcpServers)
+            if (has('models')) reviewedProviderModelConfigurations = snapshotMatchingRecords(
+              sources.providers, importedProviders, providerModelConfiguration,
+            )
           } else {
             // A full restore can also erase records not present in the backup.
             reviewedFullConversations = sources.conversations
@@ -574,6 +578,8 @@ export function createPortableDataPayloadRuntime(
                   overwritesChangedWorkspaceLink(reviewedWorkspaceLinks, workspaceSource.activeScopeLinks, admittedWorkspaceLinks)) ||
                 (reviewedSkills && !matchesRecordSnapshot(reviewedSkills, snapshotMatchingRecords(current.skills, importedSkills))) ||
                 (reviewedMcpServers && !matchesRecordSnapshot(reviewedMcpServers, snapshotMatchingRecords(current.mcpServers, importedMcpServers))) ||
+                (reviewedProviderModelConfigurations && !matchesRecordSnapshot(reviewedProviderModelConfigurations,
+                  snapshotMatchingRecords(current.providers, importedProviders, providerModelConfiguration))) ||
                 (reviewedDocumentRevisions && !matchesSavedDocumentRevisions(current.documents ?? [], reviewedDocumentRevisions))) return undefined
             }
             throwIfPortableImportCancelled(options.signal)
@@ -762,9 +768,10 @@ function restoreConflictKey({ category, id }: { category: PortableBackupCategory
 function snapshotMatchingRecords<T extends { id: string }>(
   current: readonly T[] | null | undefined,
   incoming: readonly T[],
+  project: (record: T) => object = record => record,
 ): ReadonlyMap<string, string> {
   const incomingIds = new Set(incoming.map(record => record.id))
-  return new Map(current?.filter(record => incomingIds.has(record.id)).map(record => [record.id, JSON.stringify(record)]))
+  return new Map(current?.filter(record => incomingIds.has(record.id)).map(record => [record.id, JSON.stringify(project(record))]))
 }
 
 function matchesRecordSnapshot(reviewed: ReadonlyMap<string, string>, current: ReadonlyMap<string, string>): boolean {
@@ -840,16 +847,22 @@ function createDisconnectedProvider(imported: AIProvider): AIProvider {
   }
 }
 
+function providerModelConfiguration(provider: AIProvider) {
+  return {
+    manualModels: provider.manualModels,
+    enabledModels: provider.enabledModels,
+    modelAliases: provider.modelAliases,
+    modelParameterOverrides: provider.modelParameterOverrides,
+    modelDeploymentOverrides: provider.modelDeploymentOverrides,
+  }
+}
+
 function restoreProviderModelConfiguration(existing: AIProvider, imported: AIProvider): AIProvider {
   const tested = existing.lastTestModel
   const testTargetChanged = tested && resolveProviderModelAlias(existing, tested) !== resolveProviderModelAlias(imported, tested)
   return {
     ...existing,
-    manualModels: imported.manualModels,
-    enabledModels: imported.enabledModels,
-    modelAliases: imported.modelAliases,
-    modelParameterOverrides: imported.modelParameterOverrides,
-    modelDeploymentOverrides: imported.modelDeploymentOverrides,
+    ...providerModelConfiguration(imported),
     ...(testTargetChanged ? {
       lastTestedAt: undefined, lastTestStatus: 'idle' as const, lastTestModel: undefined, lastTestMessage: undefined,
       lastTestCode: undefined, lastModelTestCapabilityChecks: undefined,
