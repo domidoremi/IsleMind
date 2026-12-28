@@ -42,14 +42,12 @@ import { getChatModelCanonicalDisplayName, resolveChatModelDisplayName } from '.
 import { resolveProviderConnectionLabel, resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 import { groupProviderModelsBySource } from '@/utils/providerModelSources'
 import { ProviderModelSourceFilter, ProviderModelPagination, PROVIDER_MODEL_PAGE_SIZE } from '@/components/providers/ProviderModelSourceFilter'
-import { buildChatModelPickerCandidates, filterChatModelPickerCandidates, sortChatModelPickerProviders } from './chatModelPickerPresentation'
-import { ChatConversationModelList, type ModelPickerGroup, type ModelPickerItem } from './ChatConversationModelList'
+import { buildChatModelPickerCandidates, buildUnlistedModelFavorites, filterChatModelPickerCandidates, sortChatModelPickerProviders } from './chatModelPickerPresentation'
+import { ChatConversationModelList, type ModelFavoriteChange, type ModelPickerGroup, type ModelPickerItem } from './ChatConversationModelList'
 import { ChatRoutingPlanPicker } from './ChatRoutingPlanPicker'
 import { useChatModelBrowse, type ChatModelBrowse } from './useChatModelBrowse'
 import { useChatOptionsDraftCommits, type ChatOptionsDraftCommits } from './useChatOptionsDraftCommits'
 import { useModelFavoriteFocus, type ModelFavoriteControl } from './useModelFavoriteFocus'
-
-type FavoriteChange = { providerId: string; modelId: string; favorite: boolean }
 
 export function ChatOptionsPanel({
   conversation,
@@ -113,7 +111,7 @@ export function ChatOptionsPanel({
     setQuery: changeModelQuery, setScope: selectPickerScope, setSourceId: setModelSourceId, setPage: setModelPage } = modelBrowse ?? localModelBrowse
   const modelSearchRef = useRef<TextInput>(null)
   const [favoriteSavePending, setFavoriteSavePending] = useState(false)
-  const [favoriteSaveError, setFavoriteSaveError] = useState<{ change: FavoriteChange; kind: 'storage' | 'limit' | 'connection' } | null>(null)
+  const [favoriteSaveError, setFavoriteSaveError] = useState<{ change: ModelFavoriteChange; kind: 'storage' | 'limit' | 'connection' } | null>(null)
   const [showModelDetails, setShowModelDetails] = useState(false)
   const favoriteSaveSequence = useRef(0)
   const favoriteSaveInFlight = useRef(false)
@@ -159,10 +157,26 @@ export function ChatOptionsPanel({
   const matchingModelCandidates = useMemo(() => filterChatModelPickerCandidates({
     candidates: allQueryMatches, scope: modelPickerScope, query: '', favorites: modelFavorites, sourceId: modelSourceId,
   }), [allQueryMatches, modelPickerScope, modelFavorites, modelSourceId])
-  const currentModelPage = Math.min(modelPage, Math.max(0, Math.ceil(matchingModelCandidates.length / PROVIDER_MODEL_PAGE_SIZE) - 1))
-  const pageModelCandidates = useMemo(() => matchingModelCandidates.slice(currentModelPage * PROVIDER_MODEL_PAGE_SIZE, (currentModelPage + 1) * PROVIDER_MODEL_PAGE_SIZE), [matchingModelCandidates, currentModelPage])
+  const showUnlistedFavorites = modelPickerScope.kind === 'favorites'
+  const missingConnectionLabel = t('routing.connectionMissing')
+  const unlistedFavorites = useMemo(() => showUnlistedFavorites ? buildUnlistedModelFavorites({
+    candidates: allModelCandidates, providers: configuredProviders, favorites: modelFavorites,
+    displayAliases: modelDisplayAliases, providerFallbackName, missingConnectionLabel,
+  }) : [], [showUnlistedFavorites, allModelCandidates, configuredProviders, modelFavorites, modelDisplayAliases, providerFallbackName, missingConnectionLabel])
+  const matchingUnlistedFavorites = useMemo(() => {
+    const terms = normalizedQuery.split(' ').filter(Boolean)
+    return unlistedFavorites.filter((item) => terms.every((term) => item.searchText.includes(term)))
+  }, [unlistedFavorites, normalizedQuery])
+  const matchingModelCount = matchingModelCandidates.length + matchingUnlistedFavorites.length
+  const currentModelPage = Math.min(modelPage, Math.max(0, Math.ceil(matchingModelCount / PROVIDER_MODEL_PAGE_SIZE) - 1))
+  const pageStart = currentModelPage * PROVIDER_MODEL_PAGE_SIZE
+  const pageEnd = pageStart + PROVIDER_MODEL_PAGE_SIZE
+  const pageModelCandidates = useMemo(() => matchingModelCandidates.slice(pageStart, pageEnd), [matchingModelCandidates, pageStart, pageEnd])
+  const pageUnlistedFavorites = matchingUnlistedFavorites.slice(
+    Math.max(0, pageStart - matchingModelCandidates.length), Math.max(0, pageEnd - matchingModelCandidates.length),
+  )
   const favoriteFocus = useModelFavoriteFocus(JSON.stringify([conversation.id, modelPickerScope, modelPickerQuery, modelSourceId]),
-    pageModelCandidates.map(item => item.key), favoriteSavePending, modelSearchRef)
+    [...pageModelCandidates, ...pageUnlistedFavorites].map(item => item.key), favoriteSavePending, modelSearchRef)
   useEffect(() => {
     if (modelPage !== currentModelPage) setModelPage(currentModelPage)
   }, [modelPage, currentModelPage, setModelPage])
@@ -253,10 +267,10 @@ export function ChatOptionsPanel({
   const pickerEmptyTitle = noSwitchableProviderCandidates
     ? switchableProviders.length ? t('chat.noAvailableModels') : t('chat.noProviderConnected')
     : t('chat.noProviderModelMatches')
-  const modelEmptyTitle = noSwitchableProviderCandidates ? pickerEmptyTitle : normalizedQuery || modelSourceId !== null
-    ? t('chat.noProviderModelMatches') : modelPickerScope.kind === 'favorites' ? t('chat.noFavoriteModels')
-    : selectedProvider ? t('chat.noModelsForSelectedProvider', { provider: resolveProviderDisplayName(selectedProvider, providerFallbackName) }) : t('chat.noAvailableModels')
-  const needsConnectionAction = (!selectedModels.length && noSwitchableProviderCandidates)
+  const modelEmptyTitle = showUnlistedFavorites ? t(normalizedQuery ? 'chat.noProviderModelMatches' : 'chat.noFavoriteModels')
+    : noSwitchableProviderCandidates ? pickerEmptyTitle : normalizedQuery || modelSourceId !== null ? t('chat.noProviderModelMatches')
+      : selectedProvider ? t('chat.noModelsForSelectedProvider', { provider: resolveProviderDisplayName(selectedProvider, providerFallbackName) }) : t('chat.noAvailableModels')
+  const needsConnectionAction = (!showUnlistedFavorites && !selectedModels.length && noSwitchableProviderCandidates)
     || (selectedModels.length > 0 && selectedModels.every(model => !!model.blockedReason))
   const reasoningModel = currentProvider ? resolveProviderModelAlias(currentProvider, conversation.model ?? '') : conversation.model ?? ''
   const reasoningOptions = getReasoningEffortOptions(currentProvider, conversation.model ?? '')
@@ -328,7 +342,7 @@ export function ChatOptionsPanel({
 
   useEffect(() => () => { favoriteSaveSequence.current += 1 }, [])
 
-  async function saveFavorite(change: FavoriteChange, control?: ModelFavoriteControl) {
+  async function saveFavorite(change: ModelFavoriteChange, control?: ModelFavoriteControl) {
     if (favoriteSaveInFlight.current) return
     favoriteFocus.request(getSettingsModelIdentityKey(change.providerId, change.modelId), control)
     favoriteSaveInFlight.current = true
@@ -340,7 +354,7 @@ export function ChatOptionsPanel({
     } catch (error) {
       if (sequence === favoriteSaveSequence.current) setFavoriteSaveError({
         change, kind: error instanceof SettingsModelFavoriteLimitError ? 'limit'
-          : !useSettingsStore.getState().providers.some((item) => item.id === change.providerId) ? 'connection' : 'storage',
+          : change.favorite && !useSettingsStore.getState().providers.some((item) => item.id === change.providerId) ? 'connection' : 'storage',
       })
     } finally {
       favoriteSaveInFlight.current = false
@@ -479,6 +493,8 @@ export function ChatOptionsPanel({
             providerFallbackName={providerFallbackName}
             pickerScope={modelPickerScope}
             selectedModelGroups={selectedModelGroups}
+            unlistedFavorites={pageUnlistedFavorites}
+            hasFavorites={favoriteKeys.size > 0}
             connectionOptions={orderedProviders}
             showModelDetails={showModelDetails}
             onToggleDetails={() => setShowModelDetails(value => !value)}
@@ -495,10 +511,10 @@ export function ChatOptionsPanel({
               if (selected && !selected.blockedReason) onSwitchModel(selected.provider, selected.id)
             }}
             favoriteSavePending={favoriteSavePending}
-            onToggleFavorite={(model, control) => { void saveFavorite({ providerId: model.provider.id, modelId: model.id, favorite: !model.favorite }, control) }}
+            onToggleFavorite={(change, control) => { void saveFavorite(change, control) }}
             t={t}
           />
-        <ProviderModelPagination total={matchingModelCandidates.length} page={currentModelPage} onChange={page => { favoriteFocus.cancel(); setModelPage(page) }} colors={colors} />
+        <ProviderModelPagination total={matchingModelCount} page={currentModelPage} onChange={page => { favoriteFocus.cancel(); setModelPage(page) }} colors={colors} />
         {favoriteSaveError ? (
           <View testID="chat-model-favorite-save-error" style={{ marginTop: 8, gap: 4 }}>
             <Text accessibilityRole="alert" style={{ color: colors.textSecondary, fontSize: 12 }}>

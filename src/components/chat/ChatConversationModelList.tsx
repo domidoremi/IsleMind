@@ -8,7 +8,7 @@ import type { useAppTheme } from '@/hooks/useAppTheme'
 import { resolveProviderConnectionLabel } from '@/presentation/features/settings/providerPresentation'
 import type { AIProvider } from '@/types/providerContracts'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
-import type { ChatModelPickerScope } from './chatModelPickerPresentation'
+import type { ChatModelPickerScope, UnlistedModelFavorite } from './chatModelPickerPresentation'
 import type { ModelFavoriteControl } from './useModelFavoriteFocus'
 
 export interface ModelPickerItem {
@@ -32,6 +32,8 @@ export interface ModelPickerGroup {
   models: ModelPickerItem[]
 }
 
+export type ModelFavoriteChange = { providerId: string; modelId: string; favorite: boolean }
+
 type ModelListProps = {
   family: CanonicalThemeId
   colors: ReturnType<typeof useAppTheme>['colors']
@@ -43,13 +45,15 @@ type ModelListProps = {
   sourceFilter: ReactNode
   emptyAction: ReactNode
   selectedModelGroups: ModelPickerGroup[]
+  unlistedFavorites: readonly UnlistedModelFavorite[]
+  hasFavorites: boolean
   conversationProviderId: string | null
   conversationModel: string
   modelEmptyTitle: string
   onSelectScope: (scope: ChatModelPickerScope) => void
   onSwitchModel: (model: ModelPickerItem) => void
   favoriteSavePending: boolean
-  onToggleFavorite: (model: ModelPickerItem, control?: ModelFavoriteControl) => void
+  onToggleFavorite: (change: ModelFavoriteChange, control?: ModelFavoriteControl) => void
   t: TFunction
 }
 
@@ -59,6 +63,7 @@ export function ChatConversationModelList(props: ModelListProps) {
   const filteredProvider = pickerScope.kind === 'provider' && connectionOptions.find(item => item.id === pickerScope.providerId)
   const connectionName = (provider: AIProvider) => resolveProviderConnectionLabel(provider, connectionOptions, providerFallbackName)
   const connectionLabel = filteredProvider ? connectionName(filteredProvider) : t('chat.allModelConnections')
+  const empty = !props.selectedModelGroups.length && !props.unlistedFavorites.length
   const filter = (key: string, title: string, active: boolean, onPress: () => void) => <IslePressable key={key}
     testID={`chat-model-${key}`} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ selected: active }}
     {...(Platform.OS === 'web' ? { 'aria-pressed': active } : {})} onPress={onPress}
@@ -67,7 +72,7 @@ export function ChatConversationModelList(props: ModelListProps) {
   </IslePressable>
 
   return <View testID={`chat-model-picker-${props.family}`} style={{ minWidth: 0 }}>
-    {connectionOptions.length ? <View style={styles.filters}>
+    {connectionOptions.length || props.hasFavorites || pickerScope.kind === 'favorites' ? <View style={styles.filters}>
       {filter('scope-all', t('chat.allModels'), pickerScope.kind === 'all', () => { setShowConnections(false); onSelectScope({ kind: 'all' }) })}
       {filter('scope-favorites', t('chat.favoriteModels'), pickerScope.kind === 'favorites', () => { setShowConnections(false); onSelectScope({ kind: 'favorites' }) })}
       <View style={{ flex: 1 }} />
@@ -104,11 +109,31 @@ export function ChatConversationModelList(props: ModelListProps) {
         {group.models.map(model => <ModelOption key={model.key} model={model} groupLabel={group.label}
           showDetails={props.showModelDetails} active={props.conversationProviderId === model.provider.id && props.conversationModel === model.id}
           colors={colors} t={t} favoriteSavePending={props.favoriteSavePending}
-          onPress={() => props.onSwitchModel(model)} onToggleFavorite={control => props.onToggleFavorite(model, control)} />)}
+          onPress={() => props.onSwitchModel(model)}
+          onToggleFavorite={control => props.onToggleFavorite({ providerId: model.provider.id, modelId: model.id, favorite: !model.favorite }, control)} />)}
       </View>
     })}
-    {!props.selectedModelGroups.length || props.emptyAction ? <View style={styles.empty}>
-      {!props.selectedModelGroups.length ? <Text style={{ color: colors.textSecondary, fontSize: 14, textAlign: 'center' }}>{props.modelEmptyTitle}</Text> : null}
+    {props.unlistedFavorites.length ? <View style={{ minWidth: 0, marginTop: 8 }}>
+      <Text accessibilityRole="header" style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, paddingHorizontal: 10, paddingVertical: 4 }}>
+        {t('modelStatus.notAdvertised')}
+      </Text>
+      {props.unlistedFavorites.map(({ key, providerId, modelId, displayName, connectionLabel }) => {
+        const name = displayName && displayName !== modelId ? `${displayName} · ${modelId}` : modelId
+        return <View key={key} style={[styles.modelRow, { borderBottomColor: colors.ui.section.divider }]}>
+          <View style={styles.modelAction}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text numberOfLines={2} style={{ color: colors.text, fontSize: 14, fontWeight: '500' }}>{name}</Text>
+              <Text numberOfLines={2} style={{ color: colors.textSecondary, fontSize: 12 }}>{connectionLabel}</Text>
+            </View>
+          </View>
+          <ModelFavoriteButton modelKey={key} name={name} connectionLabel={connectionLabel} favorite
+            colors={colors} t={t} busy={props.favoriteSavePending}
+            onToggle={control => props.onToggleFavorite({ providerId, modelId, favorite: false }, control)} />
+        </View>
+      })}
+    </View> : null}
+    {empty || props.emptyAction ? <View style={styles.empty}>
+      {empty ? <Text style={{ color: colors.textSecondary, fontSize: 14, textAlign: 'center' }}>{props.modelEmptyTitle}</Text> : null}
       {props.emptyAction}
     </View> : null}
   </View>
@@ -134,20 +159,29 @@ function ModelOption({ model, groupLabel, showDetails, active, colors, t, favori
         </View>
         {active ? <AppIcon name="check" size={17} color={colors.ui.icon.accentForeground} /> : null}
       </IslePressable>
-      <IslePressable testID={`chat-model-favorite-${model.key}`} haptic onPress={event => onToggleFavorite(event?.currentTarget)}
-        disabled={favoriteSavePending} accessibilityRole="button"
-        accessibilityLabel={t(model.favorite ? 'chat.removeModelFavorite' : 'chat.addModelFavorite', { provider: model.connectionLabel, model: name })}
-        accessibilityHint={t('chat.modelFavoriteAccessibilityHint')}
-        accessibilityState={{ selected: model.favorite, disabled: favoriteSavePending, busy: favoriteSavePending }}
-        {...(Platform.OS === 'web' ? { 'aria-pressed': model.favorite } : {})} style={styles.iconAction}>
-        <AppIcon name="star" color={model.favorite ? colors.ui.icon.accentForeground : colors.textTertiary} fill={model.favorite ? colors.ui.icon.accentForeground : 'none'} size={18} />
-      </IslePressable>
+      <ModelFavoriteButton modelKey={model.key} name={name} connectionLabel={model.connectionLabel} favorite={model.favorite}
+        colors={colors} t={t} busy={favoriteSavePending} onToggle={onToggleFavorite} />
     </View>
     {showDetails ? <View testID={`chat-model-details-${model.key}`} style={{ gap: 3, padding: 10 }}>
       <Text selectable textBreakStrategy="simple" style={{ color: colors.textSecondary, fontSize: 11 }}>{model.details}</Text>
       {model.capabilities.length ? <Text style={{ color: colors.textSecondary, fontSize: 11 }}>{model.capabilities.join(' · ')}</Text> : null}
     </View> : null}
   </View>
+}
+
+function ModelFavoriteButton({ modelKey, name, connectionLabel, favorite, colors, t, busy, onToggle }: {
+  modelKey: string; name: string; connectionLabel: string; favorite: boolean
+  colors: ModelListProps['colors']; t: TFunction; busy: boolean
+  onToggle: (control?: ModelFavoriteControl) => void
+}) {
+  return <IslePressable testID={`chat-model-favorite-${modelKey}`} haptic onPress={event => onToggle(event?.currentTarget)}
+    disabled={busy} accessibilityRole="button"
+    accessibilityLabel={t(favorite ? 'chat.removeModelFavorite' : 'chat.addModelFavorite', { provider: connectionLabel, model: name })}
+    accessibilityHint={t('chat.modelFavoriteAccessibilityHint')}
+    accessibilityState={{ selected: favorite, disabled: busy, busy }}
+    {...(Platform.OS === 'web' ? { 'aria-pressed': favorite } : {})} style={styles.iconAction}>
+    <AppIcon name="star" color={favorite ? colors.ui.icon.accentForeground : colors.textTertiary} fill={favorite ? colors.ui.icon.accentForeground : 'none'} size={18} />
+  </IslePressable>
 }
 
 const styles = StyleSheet.create({

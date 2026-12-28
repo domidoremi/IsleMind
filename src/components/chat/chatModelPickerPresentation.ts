@@ -4,7 +4,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias, SettingsModelFavorite } from '@/types/settingsContracts'
 import { createProviderModelAliasResolver } from '@/utils/providerModels'
 import { normalizeSearchText } from '@/utils/text'
-import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
+import { resolveProviderConnectionLabel, resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 
 export type ChatModelPickerScope =
   | { kind: 'all' }
@@ -20,6 +20,19 @@ export interface ChatModelPickerCandidate {
   searchText: string
 }
 
+export interface UnlistedModelFavorite extends SettingsModelFavorite {
+  key: string
+  displayName?: string
+  connectionLabel: string
+  searchText: string
+}
+
+function createDisplayAliasMap(aliases: readonly SettingsModelDisplayAlias[] | undefined) {
+  return new Map(normalizeSettingsModelDisplayAliases(aliases)?.map((alias) => [
+    getSettingsModelIdentityKey(alias.providerId, alias.modelId), alias.displayName,
+  ]))
+}
+
 /** Search local catalog metadata once; capability/evidence projection is limited
  * to the visible page. Requested aliases stay separate from upstream targets. */
 export function buildChatModelPickerCandidates(input: {
@@ -29,9 +42,7 @@ export function buildChatModelPickerCandidates(input: {
   displayAliases?: readonly SettingsModelDisplayAlias[]
   providerFallbackName: string
 }): ChatModelPickerCandidate[] {
-  const displayAliases = new Map(normalizeSettingsModelDisplayAliases(input.displayAliases)?.map((alias) => [
-    getSettingsModelIdentityKey(alias.providerId, alias.modelId), alias.displayName,
-  ]))
+  const displayAliases = createDisplayAliasMap(input.displayAliases)
   const candidates: ChatModelPickerCandidate[] = []
   const seen = new Set<string>()
   for (const provider of input.providers) {
@@ -63,6 +74,34 @@ export function buildChatModelPickerCandidates(input: {
     }
   }
   return candidates
+}
+
+/** Retain favorites removed from the catalog for explicit removal, never selection. */
+export function buildUnlistedModelFavorites(input: {
+  candidates: readonly ChatModelPickerCandidate[]
+  providers: readonly AIProvider[]
+  favorites: readonly SettingsModelFavorite[] | undefined
+  displayAliases?: readonly SettingsModelDisplayAlias[]
+  providerFallbackName: string
+  missingConnectionLabel: string
+}): UnlistedModelFavorite[] {
+  const favorites = normalizeSettingsModelFavorites(input.favorites)
+  if (!favorites?.length) return []
+  const listed = new Set(input.candidates.map((item) => item.key))
+  const providers = new Map(input.providers.map((provider) => [provider.id, provider]))
+  const displayAliases = createDisplayAliasMap(input.displayAliases)
+  return favorites.flatMap((favorite) => {
+    const key = getSettingsModelIdentityKey(favorite.providerId, favorite.modelId)
+    if (listed.has(key)) return []
+    const provider = providers.get(favorite.providerId)
+    const displayName = displayAliases.get(key)
+    const connectionLabel = provider
+      ? resolveProviderConnectionLabel(provider, input.providers, input.providerFallbackName)
+      : `${input.missingConnectionLabel} · ${favorite.providerId}`
+    return [{ ...favorite, key, displayName, connectionLabel, searchText: normalizeSearchText(
+      `${connectionLabel} ${favorite.providerId} ${provider?.baseUrl ?? ''} ${favorite.modelId} ${displayName ?? ''}`,
+    ) }]
+  })
 }
 
 export function filterChatModelPickerCandidates(input: {
