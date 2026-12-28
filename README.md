@@ -45,15 +45,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.439.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.440.md)
 
 ### What’s new in the source
 
+- Workflows and model tools respect the requested number of local sources, including zero. Replaying a new task no longer restores text excluded by that limit.
+- When chat finds more than eight sources, quality reports count the sources actually included and list the candidate count separately.
+- If a scheduled task cannot start because resources are unavailable, only that occurrence fails. Later runs remain scheduled.
 - Compare changes to the title and body of a document against the saved version before saving. The original stays available for comparison if saving fails or a conflict occurs.
 - The chat slash menu shows the model or connection assigned to each regular skill when multiple skills share a name.
-- Chat and agents now exclude memories disabled, deleted, replaced, or expired during retrieval from answers and citations.
-- If it’s unclear whether a schedule was created, checking looks up only the original record. If it’s missing, your draft and time are kept until you confirm creation again.
-- When a main assistant task’s outcome is uncertain, refresh its history or details to check the original result and receipts without rerunning the task.
 
 ## Documentation
 

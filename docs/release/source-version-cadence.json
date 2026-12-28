@@ -17,27 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.439",
-  "sourceAndroidVersionCode": 564,
-  "includedThroughCommit": "401bd6de32ea21aa1c9b369d64cb19fb44a430db",
+  "sourceVersion": "1.1.440",
+  "sourceAndroidVersionCode": 565,
+  "includedThroughCommit": "d8c2262fd94ffc70987480f2c5ce11b4d7b842f9",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.438",
-    "previousVersionCommit": "247246b482780b31c43f816e0486e0cf563a66c6",
-    "previousIncludedThroughCommit": "825037a0c1ecd53ee8c41ac991aa38260f2c1080",
+    "previousVersion": "1.1.439",
+    "previousVersionCommit": "d76e286e7b8320b53e73716d8d95ce814baebcbb",
+    "previousIncludedThroughCommit": "401bd6de32ea21aa1c9b369d64cb19fb44a430db",
     "verifiedLatestPushes": [
-      "0e5f0c1524abe49e6acf0209b56f088c42f053c7",
-      "f76ba115df81d448292a6b00e9eff4d7f810cdab",
-      "9233ae48a2073b2440914f45e9e69af2bf7f79b6",
-      "238432faeccb363207472c627e637720bf6ccce4",
-      "abeda422c2ce5b05292b421eb7cbd0c2437097b6",
-      "0e9ce6d607725d637490736f5c5bf88d4125c313",
-      "3bdd95304359c6e48417c55f11800e5a49874e44",
-      "d4a2a0bd76fd49ac6a9b14c7beafac978d2cc145",
-      "17b5040db2da0fef24be165fda6dc6eafd78007e",
-      "401bd6de32ea21aa1c9b369d64cb19fb44a430db"
+      "4d78268dfa8caa5b8cb99df42a423bc19ae97171",
+      "22057a4fd06234e9ebb0cafd68fa86e6e7f8cc91",
+      "d8c2262fd94ffc70987480f2c5ce11b4d7b842f9"
     ],
-    "checkpointReason": "对话与工作流等待检索时，记忆可能已被停用、删除、替换、转到其他范围或过期。现按原命中与资料一同复验，避免旧记忆出现在提示词和引用中。宿主内存 SQLite 探针修复前 22 项中 16 项失败，修复后 22 项及 4 个对照通过。Jest 10 套 200 项、SQLite 回归 97 项、记忆确认 66 项、会话知识和两项 RAG 离线检查通过。同期文档对照、技能、计划与任务等改动通过 1003 项宿主检查，迟到回执另通过 4 项，计划停止和启动状态相关回归 447 项、工作产物 15 项及中断取证脚本 140 项通过；类型和六项移动端、架构检查通过。Android 真机生命周期、原生性能、真实 ONNX 与远端模型还没验证。"
+    "checkpointReason": "工作流回放曾带入条数上限以外的正文，模型工具在上限为零时仍返回资料，影响检索和后续对话的正确性。已用离线 SQLite 核对工作流、任务回放、后续历史及模型工具在默认、1 条和 0 条限制下的正文与引用，并核对聊天 10 个候选只采纳 8 条的统计。检索与配置 202 项、定时任务资源拒绝与恢复 113 项、用量样本校验 106 项、检索评估、工作流兼容、统一上下文、会话知识、类型及六项产品与架构检查通过。真机及真实模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
