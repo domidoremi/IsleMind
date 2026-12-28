@@ -45,15 +45,15 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 ## Releases
 
-[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.441.md)
+[Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.442.md)
 
 ### What’s new in the source
 
+- When recording fails or the system resets audio services, voice input now lets you retry instead of staying in recording mode.
+- Interrupted or empty recordings are no longer sent for transcription. Your existing draft stays intact.
+- A confirmed failure before a scheduled run is created no longer blocks the next occurrence if the confirmation arrives late and no other worker has taken over.
 - Workflows now search local sources using the requested retrieval profile. Replays show the profile used and the reason for it.
 - Retrieval token budgets now include instructions and citation labels. With a zero budget, workflows include no documents or memories in the answer context.
-- Refreshing scheduled tasks now shows completed results without waiting for other tasks to finish preparing.
-- When the runner explicitly rejects a scheduled run before creation, that occurrence now shows as failed instead of remaining unconfirmed.
-- Workflows and model tools respect the requested number of local sources, including zero. Replaying a new task no longer restores text excluded by that limit.
 
 ## Documentation
 

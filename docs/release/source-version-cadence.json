@@ -17,21 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.441",
-  "sourceAndroidVersionCode": 566,
-  "includedThroughCommit": "7fc3f90e2413c743a292b230252f59e8bbf326ee",
+  "sourceVersion": "1.1.442",
+  "sourceAndroidVersionCode": 567,
+  "includedThroughCommit": "2b1930553f15a36eae3f6fabb53076a625f3e55b",
   "lastUpdate": {
     "date": "2026-12-28",
-    "previousVersion": "1.1.440",
-    "previousVersionCommit": "ff36a3e72ed5ed43c421d2bc94cb574be155dc75",
-    "previousIncludedThroughCommit": "d8c2262fd94ffc70987480f2c5ce11b4d7b842f9",
+    "previousVersion": "1.1.441",
+    "previousVersionCommit": "21e6e4f1925e14df669fa29bd1be528e42fdfcbf",
+    "previousIncludedThroughCommit": "7fc3f90e2413c743a292b230252f59e8bbf326ee",
     "verifiedLatestPushes": [
-      "1aa9d7031bc8bc6e85096fe3e681d4aa32b10004",
-      "93e9085eef89d450c1510491b9a0bd25b4815abd",
-      "1fa1311d2c0980d81ce2ac90929b7cf31fc3c9d1",
-      "7fc3f90e2413c743a292b230252f59e8bbf326ee"
+      "89be9c26bd37b507f5850a95339cda88016c1151",
+      "79851a41f3156df2e0d2da94a9c289d4912f114d",
+      "2b1930553f15a36eae3f6fabb53076a625f3e55b"
     ],
-    "checkpointReason": "工作流保存时会误删检索预算，实际检索也可能忽略指定档位，导致零预算仍带入资料与记忆。离线内存 SQLite 验证 7 档预算下的 21 个任务、14 次工作流回放和后续历史，覆盖保存审批、禁用再启用、档位与设置相反的情形。检索与配置 206 项、定时任务 282 项、原生采样脚本宿主回归 341 项、工作流兼容与任务适配、工具策略、会话知识、统一上下文、类型及六项产品与架构检查通过。真机和真实模型还没验证。"
+    "checkpointReason": "录音失败后仍显示正在录音，停止时还可能提交中断或空的音频。按已安装的 Expo 原生事件形状复现并验证 Android 录音错误与大小限制、iOS 编码错误与媒体服务重置、清理、取消、重录和草稿保留。语音与输入框 381 项、定时任务 212 项、原生生命周期采样脚本宿主 70 项通过，覆盖超时拒绝回执的接管保护和重启前旧暂停记录的排除。类型及六项产品与架构检查通过。真机录音、中断和真实转写服务还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-28",
