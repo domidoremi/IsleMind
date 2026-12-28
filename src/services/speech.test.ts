@@ -974,6 +974,25 @@ describe('transcription audio size limit', () => {
     return 'AAAA'.repeat(Math.floor(size / 3)) + (size % 3 === 1 ? 'AA==' : size % 3 === 2 ? 'AAA=' : '')
   }
 
+  it('rejects an empty recording before selecting a provider or reading its contents', async () => {
+    mockGetInfo.mockResolvedValueOnce({ exists: true, size: 0 })
+    mockGetPrimaryConfiguredProvider.mockResolvedValueOnce(provider)
+
+    await expect(transcribeLocalAudio(uri)).rejects.toThrow('Audio recording is empty')
+    expect(mockGetPrimaryConfiguredProvider).not.toHaveBeenCalled()
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockTranscribe).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 3])('does not send an empty read even when the reported size is %s', async size => {
+    mockGetInfo.mockResolvedValueOnce({ exists: true, size })
+    mockRead.mockResolvedValueOnce('')
+
+    await expect(transcribeLocalAudio(uri, provider)).rejects.toThrow('Audio recording is empty')
+    expect(mockRead).toHaveBeenCalledTimes(1)
+    expect(mockTranscribe).not.toHaveBeenCalled()
+  })
+
   it.each(['unavailable', 'missing', 'unknown', 'underreported'] as const)(
     'rejects oversized audio before transcription when file information is %s', async information => {
       if (information === 'unavailable') mockGetInfo.mockRejectedValueOnce(new Error('File information is unavailable'))

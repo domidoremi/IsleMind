@@ -73,6 +73,39 @@ export function useComposerVoiceInput({
 
   const isActive = useCallback(() => composerVoiceIsBusy(stateRef.current) || stateRef.current.phase === 'recording', [])
 
+  const discard = useCallback(async (interrupted: boolean) => {
+    if (!mountedRef.current) return
+    const previousState = stateRef.current
+    if (previousState.phase === 'idle' || previousState.phase === 'cancelling') return
+
+    const operation = operationRef.current + 1
+    operationRef.current = operation
+    transcriptionAbortRef.current?.abort()
+    transcriptionAbortRef.current = null
+    transition({ type: 'cancel' })
+
+    const shouldStopRecorder = previousState.phase === 'recording'
+    const recording = activeRecordingRef.current
+    activeRecordingRef.current = null
+    const preparation = previousState.phase === 'permission-request' ? preparationRef.current : null
+    if (recording) {
+      await cleanupRecording(recording)
+    } else if (preparation) {
+      preparation.controller.abort()
+      await preparation.settled.catch(() => undefined)
+    } else if (previousState.phase === 'stopping' && stopCompletionRef.current) {
+      // The invalidated stop will clean up locally without starting transcription.
+      await stopCompletionRef.current
+    } else if (shouldStopRecorder) {
+      await cancelLocalAudioRecording(recorder, true)
+    }
+    if (isCurrentOperation(operation)) {
+      transition(interrupted ? { type: 'fail', kind: 'recording' } : { type: 'reset' })
+    }
+  }, [isCurrentOperation, recorder, transition])
+
+  const cancel = useCallback(() => discard(false), [discard])
+
   const begin = useCallback(async () => {
     if (!mountedRef.current || !enabled || activeRecordingRef.current || isActive()) return
 
@@ -97,7 +130,10 @@ export function useComposerVoiceInput({
 
       const controller = new AbortController()
       const settled = (async () => {
-        await startLocalAudioRecording(recorder, controller.signal)
+        await startLocalAudioRecording(recorder, controller.signal, () => {
+          // An in-flight stop checks the interruption itself and already owns cleanup.
+          if (isCurrentOperation(operation) && stateRef.current.phase !== 'stopping') void discard(true)
+        })
         if (!isCurrentOperation(operation)) {
           await cancelLocalAudioRecording(recorder, true)
           return
@@ -112,7 +148,7 @@ export function useComposerVoiceInput({
         transition({ type: 'fail', kind: 'recording' })
       }
     }
-  }, [enabled, isActive, isCurrentOperation, recorder, transition])
+  }, [discard, enabled, isActive, isCurrentOperation, recorder, transition])
 
   const stopAndTranscribe = useCallback(async (operation: number) => {
     let uri: string | null = null
@@ -165,35 +201,6 @@ export function useComposerVoiceInput({
     try { await completion }
     finally { if (stopCompletionRef.current === completion) stopCompletionRef.current = null }
   }, [stopAndTranscribe, transition])
-
-  const cancel = useCallback(async () => {
-    if (!mountedRef.current) return
-    const previousState = stateRef.current
-    if (previousState.phase === 'idle' || previousState.phase === 'cancelling') return
-
-    const operation = operationRef.current + 1
-    operationRef.current = operation
-    transcriptionAbortRef.current?.abort()
-    transcriptionAbortRef.current = null
-    transition({ type: 'cancel' })
-
-    const shouldStopRecorder = previousState.phase === 'recording'
-    const recording = activeRecordingRef.current
-    activeRecordingRef.current = null
-    const preparation = previousState.phase === 'permission-request' ? preparationRef.current : null
-    if (recording) {
-      await cleanupRecording(recording)
-    } else if (preparation) {
-      preparation.controller.abort()
-      await preparation.settled.catch(() => undefined)
-    } else if (previousState.phase === 'stopping' && stopCompletionRef.current) {
-      // The invalidated stop will clean up locally without starting transcription.
-      await stopCompletionRef.current
-    } else if (shouldStopRecorder) {
-      await cancelLocalAudioRecording(recorder, true)
-    }
-    if (isCurrentOperation(operation)) transition({ type: 'reset' })
-  }, [isCurrentOperation, recorder, transition])
 
   const openSettings = useCallback(async () => {
     const current = stateRef.current
