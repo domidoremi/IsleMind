@@ -3,6 +3,7 @@ import { Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDi
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { useTranslation } from 'react-i18next'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useIsFocused } from 'expo-router'
 import { Modal } from '@/components/ui/AppModal'
 import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { Text, TextInput } from '@/components/ui/AppText'
@@ -19,6 +20,9 @@ const PASSAGES_PER_PAGE = 8
 
 export function SourceExcerptAction({ source, refreshing }: { source: SourceExcerptInput; refreshing?: boolean }) {
   const { t } = useTranslation()
+  const focused = useIsFocused()
+  // Covered stack screens stay mounted; retire their modal and add callbacks on blur.
+  if (!focused) return null
   // Retire the old picker and its callbacks without collapsing every measured section.
   if (refreshing) return source.availableText.trim()
     ? <IsleButton compact disabled accessibilityState={{ busy: true }} label={t('source.excerpt.choose')} /> : null

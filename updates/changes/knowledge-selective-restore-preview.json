@@ -1,0 +1,27 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-selective-restore-preview",
+  "createdAtMs": 1798315578693,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/bootstrap/portableImportRecovery.ts",
+    "src/bootstrap/portableImportSelection.test.ts",
+    "src/modules/data-management/application/portableDataPayload.test.ts",
+    "src/modules/data-management/application/portableDataPayload.ts",
+    "src/modules/knowledge/adapters/sqliteKnowledgeFtsLifecycle.test.ts",
+    "src/modules/knowledge/adapters/sqliteKnowledgeMem0Import.test.ts",
+    "src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts",
+    "src/modules/knowledge/application/portableKnowledgeSnapshot.ts"
+  ],
+  "texts": {
+    "en": "Selective restores now require a new preview if a memory or knowledge document being merged or replaced changes before confirmation. Unrelated additions are kept.",
+    "zh-CN": "选择性恢复时，若待合并或替换的记忆、知识文档在确认期间发生变化，需重新预览。其他新增内容会保留。",
+    "ja": "選択復元の確認中に、統合または置換するメモリやナレッジ文書が変更された場合は、再度プレビューが必要です。対象外の追加内容は保持されます。"
+  }
+}

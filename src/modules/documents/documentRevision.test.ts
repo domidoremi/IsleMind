@@ -2,7 +2,7 @@ import { describe, expect, it } from '@jest/globals'
 import type { Conversation } from '@/types/chatContracts'
 import type { KnowledgeLocalSource } from '@/modules/knowledge'
 import { documentDraftFromMessage } from './document'
-import { createDocumentRevisionService, DOCUMENT_REVISION_INPUT_LIMIT, type DocumentRevisionTarget } from './documentRevision'
+import { createDocumentRevisionService, DOCUMENT_REVISION_INPUT_LIMIT, previewDocumentRevisionInput, type DocumentRevisionTarget } from './documentRevision'
 
 function fixture() {
   const conversation: Conversation = {
@@ -254,6 +254,29 @@ describe('explicit source-backed document revisions (host)', () => {
     expect(JSON.parse(f.requests[0].userPrompt).sources).toEqual([])
     await expect(f.service.propose({ draft: f.draft, instruction: 'Reuse source', sources: [selected], target: f.target }, signal())).rejects.toMatchObject({ code: 'sourceUnavailable' })
     expect(f.requests).toHaveLength(1)
+  })
+
+  it('previews the same serialized request limit as dispatch without resolving sources again', async () => {
+    const f = fixture()
+    const source = await f.service.readSource(f.draft.origin!, 'citation', signal())
+    const instruction = '  Revise “notes”\n\tand \\paths.  '
+    const request = { draft: f.draft, instruction, sources: [source], target: f.target }
+    await f.service.propose(request, signal())
+    const { systemPrompt, userPrompt } = f.requests[0]
+    const remaining = DOCUMENT_REVISION_INPUT_LIMIT - systemPrompt.length - userPrompt.length
+    const draft = { ...f.draft, body: f.draft.body + 'x'.repeat(remaining) }
+    const tooLong = { ...draft, body: draft.body + 'y' }
+    expect(previewDocumentRevisionInput(draft, instruction, [source]).characters).toBe(DOCUMENT_REVISION_INPUT_LIMIT)
+    expect(previewDocumentRevisionInput(tooLong, instruction, [source]).error).toBe('inputTooLong')
+    expect(previewDocumentRevisionInput(f.draft, instruction, [source, source]).error).toBe('invalidRequest')
+    const selection = Array.from({ length: 13 }, (_, i) => ({ ...source, documentId: 'doc-' + i }))
+    expect(previewDocumentRevisionInput(f.draft, instruction, selection).error).toBe('invalidRequest')
+    expect(f.reads).toHaveLength(2)
+    expect(f.requests).toHaveLength(1)
+    await expect(f.service.propose({ ...request, draft: tooLong }, signal())).rejects.toMatchObject({ code: 'inputTooLong' })
+    expect(f.reads).toHaveLength(2)
+    await f.service.propose({ ...request, draft }, signal())
+    expect(f.requests[1].systemPrompt.length + f.requests[1].userPrompt.length).toBe(DOCUMENT_REVISION_INPUT_LIMIT)
   })
 
   it('bounds input and distinct source count rather than silently compressing or duplicating', async () => {

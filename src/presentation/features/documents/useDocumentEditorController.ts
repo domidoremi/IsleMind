@@ -61,6 +61,7 @@ type RecoverySession = {
   conflicted: boolean
 }
 type EditorConfirmation = { kind: 'editor' | 'leave'; controller: AbortController }
+export type DocumentMarkdownShare = (body: string, filename: string, options: { signal: AbortSignal }) => Promise<void>
 type EditorSession = {
   scope: EditorScope
   lifetime: AbortController
@@ -113,6 +114,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const copyFeedback = useActionFeedback()
   const resetCopyFeedback = copyFeedback.reset
   const [state, setState] = useState<EditorState>(() => ({ scope, ...emptyContent }))
+  const [sharing, setSharing] = useState(false)
+  const shareOperation = useRef<AbortController | null>(null)
   const latestState = useRef(state)
   // Native events can queue edits and a command before React renders either one.
   const publishState = useCallback((next: EditorState) => {
@@ -129,6 +132,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const sessionRef = useRef<EditorSession | null>(null)
   useFocusEffect(useCallback(() => () => {
     cancelConfirmation(sessionRef.current, 'editor')
+    shareOperation.current?.abort()
     resetCopyFeedback({ preservePendingOperation: true })
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
@@ -143,7 +147,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const resumeWriting = useRef<{ focus: boolean; reveal?: boolean } | null>(null)
   const { dirty, canSave, status: saveStatus } = resolveDocumentDraftState({ draft, saved, initialDraft })
   const guardLeave = dirty || busy || !!clearingRecovery
-  useAppUpdateBlocker(loading || guardLeave || view.panel !== null, 'document-edit')
+  useAppUpdateBlocker(loading || guardLeave || sharing || view.panel !== null, 'document-edit')
 
   useEffect(() => {
     if (view.panel === 'sources' && view.sourceTab === 'review' && !draft?.reviewContext) dispatchView({ type: 'close-panel' })
@@ -159,6 +163,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     } else {
       sessionRef.current = null
       cancelConfirmation(session)
+      shareOperation.current?.abort()
       session?.lifetime.abort()
       session = { scope, lifetime: new AbortController(), allowLeave: false }
     }
@@ -177,7 +182,15 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const session = sessionRef.current
     sessionRef.current = null
     cancelConfirmation(session)
+    shareOperation.current?.abort()
     session?.lifetime.abort()
+  }, [])
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', status => {
+      if (status !== 'active') shareOperation.current?.abort()
+    })
+    return () => subscription.remove()
   }, [])
 
   function isCurrent(session: EditorSession) { return sessionRef.current === session }
@@ -778,6 +791,38 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     dialog.toast({ title: t('messageBubble.export'), message: t('messageBubble.multiSelectExportDownloadPrepared'), tone: 'info' })
   }
 
+  async function shareText(share: DocumentMarkdownShare) {
+    const session = currentSession()
+    const current = latestState.current
+    if (Platform.OS === 'web' || !session || session.confirmation || !navigation.isFocused() || current.loading
+      || !current.draft?.body.length || shareOperation.current) return
+    const { title, body } = current.draft
+    const untitled = !current.saved && title === t('documents.untitled')
+    const controller = new AbortController()
+    shareOperation.current = controller
+    setSharing(true)
+    try {
+      // Export only this click's body, not origin/review material or later edits.
+      await share(body, documentMarkdownFilename(untitled ? '' : title), { signal: controller.signal })
+      // Dismissing a share sheet is not a receipt from its receiving app.
+    } catch {
+      if (!controller.signal.aborted && isCurrent(session) && navigation.isFocused()) {
+        dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), tone: 'amber' })
+      }
+    } finally {
+      if (shareOperation.current === controller) {
+        shareOperation.current = null
+        if (sessionRef.current) setSharing(false)
+      }
+    }
+  }
+
+  // Native edits update latestState before the panel renders the new preview.
+  function canRequestRevision() {
+    const session = currentSession()
+    return !!session && !session.confirmation && !latestState.current.operation && matchesSnapshot(session, draft, saved)
+  }
+
   async function acceptRevision(base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]): Promise<boolean> {
     const session = currentSession()
     if (!session || !matchesSnapshot(session, base.draft, base.saved) || !begin(session, 'accept')) return false
@@ -846,7 +891,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, selectBodyText, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
-    save, reload, remove, copyText, downloadText, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
+    save, reload, remove, copyText, downloadText, shareText, sharing, canRequestRevision, acceptRevision, restoreReview, removeReview, returnFromEditor, retryRead,
     undoRevision: beforeRevision ? { run: undoRevision, disabled: busy } : undefined,
     retryRecovery, recoveryRetrying,
   }

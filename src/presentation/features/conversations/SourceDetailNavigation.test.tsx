@@ -12,6 +12,7 @@ import type { MessageCitation } from '@/types/contextContracts'
 import { redirectSystemPath } from '../../../../app/+native-intent'
 import SourceDetailScreen from './SourceDetailScreen'
 import { openSourceExcerptLink } from './sourceExcerptNavigation'
+import { registerConversationDraftAppender } from './conversationComposerDraftCommand'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { title?: string }) => values?.title ?? key }) }))
@@ -21,8 +22,10 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
 } }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = require('react-native')
-  const Button = ({ label, onPress, ...props }: { label: string; onPress: () => void } & PressableProps) =>
-    <Pressable {...props} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} />
+  const Button = ({ label, onPress, ...props }: { label: string; onPress: () => void } & PressableProps) => {
+    if (props.testID === 'source-excerpt-add') mockExcerptAdd.current = onPress
+    return <Pressable {...props} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} />
+  }
   return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IslePanel: View, IsleChip: Text,
     IsleButton: Button, IsleIconButton: Button, useIsleDialog: () => ({ toast: jest.fn() }) }
 })
@@ -44,6 +47,7 @@ jest.mock('@/store/chatStore', () => ({ useChatStore: (select: (state: unknown) 
 jest.mock('react-native-webview', () => ({ WebView: () => null }))
 
 const mockLoad = jest.fn(async () => undefined)
+const mockExcerptAdd: { current?: () => void } = {}
 const selected = { id: 'citation%2F', documentId: 'document%2F', chunkId: 'original-section', type: 'knowledge', title: 'Selected source', excerpt: 'Selected excerpt' } satisfies MessageCitation
 const other = { ...selected, id: 'citation/', documentId: 'document/', title: 'Other source', excerpt: 'Other excerpt' }
 const conversationId = 'conversation%2F'
@@ -85,7 +89,7 @@ const routes = {
   },
 }
 
-beforeEach(() => { jest.clearAllMocks(); jest.mocked(Clipboard.setStringAsync).mockReset() })
+beforeEach(() => { jest.clearAllMocks(); jest.mocked(Clipboard.setStringAsync).mockReset(); mockExcerptAdd.current = undefined })
 afterEach(() => { jest.restoreAllMocks() })
 
 it('opens the exact captured citation and can switch back to it from another source', async () => {
@@ -186,6 +190,62 @@ function deferredCopy() {
   const promise = new Promise<boolean>((success, failure) => { resolve = success; reject = failure })
   return { promise, resolve, reject }
 }
+
+it('closes a captured excerpt sheet when another route covers the still-mounted source', async () => {
+  const unmounted = jest.fn()
+  function SourceRoute() {
+    useEffect(() => () => { unmounted() }, [])
+    return <SourceDetailScreen readLocalSource={readLocalSource} />
+  }
+  const query = new URLSearchParams({ conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(messageId),
+    citationId: encodeURIComponent(selected.id), excerptScope: 'captured' })
+  const view = await renderRouter({ ...routes, source: SourceRoute, covered: () => <Text>Covering source</Text> }, { initialUrl: `/source?${query}` })
+  await view.findByText(selected.excerpt)
+  await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+  await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+  expect(view.getByTestId('source-excerpt-sheet')).toBeOnTheScreen()
+
+  await act(() => router.push('/covered'))
+  expect(view.getByText('Covering source')).toBeOnTheScreen()
+  expect(unmounted).not.toHaveBeenCalled()
+  expect(view.queryByTestId('source-excerpt-sheet', { includeHiddenElements: true })).toBeNull()
+  await act(() => router.back())
+  expect(await view.findByText(selected.excerpt)).toBeOnTheScreen()
+  expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
+  expect(readLocalSource).not.toHaveBeenCalled()
+})
+
+it.each(['while covered', 'after return'] as const)('retires a captured excerpt add callback %s', async timing => {
+  const append = jest.fn()
+  const unregister = registerConversationDraftAppender(conversationId, append)
+  try {
+    const query = new URLSearchParams({ conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(messageId),
+      citationId: encodeURIComponent(selected.id), excerptScope: 'captured' })
+    const view = await renderRouter({ ...routes, covered: () => <Text>Covering source</Text> }, { initialUrl: `/source?${query}` })
+    await view.findByText(selected.excerpt)
+    await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+    await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+    const previousAdd = mockExcerptAdd.current!
+    expect(previousAdd).toBeDefined()
+    await act(() => router.push('/covered'))
+    if (timing === 'after return') {
+      await act(() => router.back())
+      await view.findByText(selected.excerpt)
+    }
+    await act(() => previousAdd())
+    expect(append).not.toHaveBeenCalled()
+    if (timing === 'while covered') {
+      await act(() => router.back())
+      await view.findByText(selected.excerpt)
+    }
+    await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+    await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+    await fireEvent.press(view.getByTestId('source-excerpt-add'))
+    expect(append).toHaveBeenCalledTimes(1)
+    expect(append.mock.calls[0][0]).toContain('> Selected excerpt')
+    expect(readLocalSource).not.toHaveBeenCalled()
+  } finally { unregister() }
+})
 
 it.each((['success', 'false', 'rejection'] as const).flatMap(outcome =>
   (['while covered', 'after return'] as const).map(timing => ({ outcome, timing })),

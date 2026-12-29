@@ -1,9 +1,13 @@
 import { createKnowledgeDocumentImporter } from './knowledgeDocumentImporter'
+import { KnowledgeDocumentImportCancelledError } from './knowledgeDocumentImport'
+import { splitTextIntoSentenceChunks } from '../domain/knowledgeSentenceSegmentation'
 import { KnowledgeRepositoryConflictError, type KnowledgeDocumentImporterDependencies } from '../contracts'
 
 const segmenterDescriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter')
 
 afterEach(() => {
+  jest.useRealTimers()
+  jest.restoreAllMocks()
   if (segmenterDescriptor) Object.defineProperty(Intl, 'Segmenter', segmenterDescriptor)
   else Reflect.deleteProperty(Intl, 'Segmenter')
 })
@@ -42,12 +46,13 @@ function importCapture(targetChunkLength = 1_200, index?: KnowledgeDocumentImpor
     index,
   })
   return {
+    importer,
     saveDocument,
     updateDocumentStatus,
-    async import(text: string) {
+    async import(text: string, signal = new AbortController().signal) {
       const result = await importer.import({
         title: 'notes.txt', mimeType: 'text/plain', size: text.length, text,
-      }, { signal: new AbortController().signal })
+      }, { signal })
       return { result, chunks: saveDocument.mock.calls[0][1] }
     },
   }
@@ -204,4 +209,74 @@ it('refuses whitespace-only fallback text before saving a document', async () =>
   const capture = importCapture()
   await expect(capture.import(' \r\n\r\n\t ')).rejects.toThrow('no indexable text')
   expect(capture.saveDocument).not.toHaveBeenCalled()
+})
+
+it.each(['Intl', 'fallback'] as const)('lets host events run during large %s preparation while retaining chunk content and ranges', async mode => {
+  jest.useFakeTimers()
+  let elapsed = 0
+  jest.spyOn(performance, 'now').mockImplementation(() => (elapsed += 0.05))
+  if (mode === 'fallback') fallback('missing')
+  const text = '保留原文及段落。🟦 The original note stays intact.\n\n'.repeat(2_048)
+  const expected = splitTextIntoSentenceChunks(text)
+  const capture = importCapture()
+  let hostEventHandled = false
+  capture.saveDocument.mockImplementationOnce(async () => { expect(hostEventHandled).toBe(true) })
+  setTimeout(() => { hostEventHandled = true }, 0)
+  const pending = capture.import(text)
+  // Also observe a failure before advancing timers so a failed assertion is not an unhandled rejection.
+  void pending.catch(() => undefined)
+  await jest.runAllTimersAsync()
+  const { result, chunks } = await pending
+  expect(chunks.map(({ content, sentenceStart, sentenceEnd }) => ({ content, sentenceStart, sentenceEnd }))).toEqual(expected)
+  expect(result).toMatchObject({ chunkCount: expected.length })
+  expect(capture.saveDocument).toHaveBeenCalledTimes(1)
+})
+
+it.each(['Intl', 'fallback'] as const)('cancels large %s preparation before any persistent write and allows a fresh import', async mode => {
+  jest.useFakeTimers()
+  let elapsed = 0
+  jest.spyOn(performance, 'now').mockImplementation(() => (elapsed += 0.05))
+  if (mode === 'fallback') fallback('missing')
+  const capture = importCapture()
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 0)
+  const check = expect(capture.import('原文保持完整。'.repeat(2_048), controller.signal))
+    .rejects.toBeInstanceOf(KnowledgeDocumentImportCancelledError)
+  void check.catch(() => undefined)
+  await jest.runAllTimersAsync()
+  await check
+  expect(capture.saveDocument).not.toHaveBeenCalled()
+  expect(capture.updateDocumentStatus).not.toHaveBeenCalled()
+  await expect(capture.import('A fresh import.')).resolves.toMatchObject({ result: { chunkCount: 1 } })
+  expect(capture.saveDocument).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the admitted source fields across cooperative preparation', async () => {
+  jest.useFakeTimers()
+  let elapsed = 0
+  jest.spyOn(performance, 'now').mockImplementation(() => (elapsed += 0.05))
+  fallback('missing')
+  const capture = importCapture()
+  const text = 'The admitted source sentence。'.repeat(2_048)
+  const input = { title: 'admitted.txt', mimeType: 'text/plain', size: text.length, text, sourceUri: 'admitted-source.txt' }
+  const pending = capture.importer.import(input, { signal: new AbortController().signal })
+  input.title = 'changed.txt'; input.mimeType = 'changed/type'; input.size = 1
+  input.text = 'Changed source text.'; input.sourceUri = 'changed-source.txt'
+  await jest.runAllTimersAsync()
+  await pending
+  const [document, chunks] = capture.saveDocument.mock.calls[0]
+  expect(document).toMatchObject({ title: 'admitted.txt', mimeType: 'text/plain', size: text.length, sourceUri: 'admitted-source.txt' })
+  expect(chunks.every(chunk => chunk.title === 'admitted.txt' && chunk.content.includes('admitted source'))).toBe(true)
+})
+
+it('discards partial Intl output before retrying fallback segmentation', async () => {
+  Object.defineProperty(Intl, 'Segmenter', {
+    configurable: true,
+    value: class {
+      segment() { return { *[Symbol.iterator]() { yield { segment: 'Partial discarded output.' }; throw new Error('Segment iteration failed') } } }
+    },
+  })
+  const text = '第一段。\n\n第二段。'
+  const { chunks } = await importCapture().import(text)
+  expect(chunks.map(chunk => chunk.content)).toEqual([text])
 })

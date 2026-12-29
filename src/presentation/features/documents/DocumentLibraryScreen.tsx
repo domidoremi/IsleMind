@@ -16,12 +16,16 @@ import { DocumentCatalogCommands } from './DocumentCatalogCommands'
 import { DocumentCatalogItem } from './DocumentCatalogItem'
 import { DocumentContextToggle } from './DocumentEditorTools'
 import { describeSameTitleDocuments } from './documentLibraryPresentation'
+import { useDocumentTextImport, type DocumentTextFilePicker } from './useDocumentTextImport'
 
-export default function DocumentLibraryScreen({ repository }: { repository: DocumentRepository }) {
+export default function DocumentLibraryScreen({ repository, pickTextFile }: { repository: DocumentRepository; pickTextFile?: DocumentTextFilePicker }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
   const navigation = useNavigation()
+  const textImport = useDocumentTextImport(repository, pickTextFile, t('documents.untitled'), id => {
+    router.push({ pathname: '/documents/edit', params: { id: encodeURIComponent(id) } })
+  })
   const controller = useDocumentCatalogController(repository)
   const { documents, rows, query, openedId, visible, retainingRows, status, language } = controller
   const distinctions = useMemo(() => describeSameTitleDocuments(documents, language,
@@ -71,12 +75,33 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
     controller.retry()
   }
 
+  const importStatusKey = textImport.phase === 'saving' ? 'documents.saving'
+    : textImport.phase === 'cancelling' ? 'documents.importCancelling' : 'documents.importing'
+  const importButton = pickTextFile ? <IsleButton testID="document-import" compact
+    label={t(textImport.phase === 'idle' ? 'documents.importText' : importStatusKey)}
+    disabled={textImport.phase !== 'idle'} onPress={() => { void textImport.start() }} /> : null
+  const importErrorKey = textImport.error ? {
+    'unsupported-type': 'documents.importUnsupported', 'too-large': 'documents.importTooLarge',
+    'read-failed': 'documents.importReadFailed', 'save-failed': 'documents.importSaveFailed',
+  }[textImport.error] : undefined
+
   return <ThemeDetailFrame kind="documents" navigationMode="workspace" title={t('documents.title')} titleRef={titleRef} backLabel={t('common.back')}
     onBack={() => router.canGoBack() ? router.back() : router.replace('/conversations')}
-    actions={!emptyCatalog ? <IsleButton testID="document-new" label={t('documents.new')} compact tone="primary"
-      icon={color => <AppIcon name="add" size={16} color={color} />} onPress={create} /> : undefined}>
+    actions={!emptyCatalog ? <View style={styles.actions}>{importButton}<IsleButton testID="document-new" label={t('documents.new')} compact tone="primary"
+      icon={color => <AppIcon name="add" size={16} color={color} />} onPress={create} /></View> : undefined}>
     <View testID={retainingRows ? 'document-library-catalog' : undefined}
       style={[styles.workspace, { paddingHorizontal: layout.gutter, maxWidth: WORKSPACE_LIST_MAX_WIDTH }]}>
+      {textImport.phase !== 'idle' || importErrorKey ? <View style={styles.importStatus}>
+        <Text accessibilityRole={importErrorKey ? 'alert' : undefined} accessibilityLiveRegion="polite"
+          accessibilityState={{ busy: textImport.phase !== 'idle' }}
+          style={[typography.body, { color: importErrorKey ? colors.ui.tone.danger.foreground : colors.textSecondary, flex: 1 }]}>
+          {t(importErrorKey ?? importStatusKey)}
+        </Text>
+        {textImport.phase === 'reading' || textImport.phase === 'cancelling' ? <IsleButton testID="document-import-cancel" compact
+          label={t('common.cancel')} disabled={textImport.phase === 'cancelling'} onPress={textImport.cancel} /> : null}
+        {textImport.error === 'save-failed' ? <IsleButton testID="document-import-refresh" compact
+          label={t('documents.refreshLibrary')} onPress={controller.retry} /> : null}
+      </View> : null}
       {!emptyCatalog ? <View ref={setCommandsHost} testID="document-library-commands" style={styles.commands}>
         <DocumentCatalogCommands controller={controller} searchRef={searchRef} onClearFocus={focusAfterClear} />
         {status === 'error' ? <View testID="document-library-read-error" style={styles.readError}>
@@ -118,6 +143,7 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
                 label={t(query.trim() ? 'common.clearSearch' : 'documents.new')} tone={query.trim() ? 'soft' : 'primary'}
                 icon={query.trim() ? undefined : color => <AppIcon name="add" size={16} color={color} />}
                 style={{ alignSelf: 'center' }} onPress={query.trim() ? clearUnmatchedSearch : create} />
+              {!query.trim() ? importButton : null}
             </IsleMotionFrame> : null}
           </View>}
           ListFooterComponent={<View style={styles.footer}>
@@ -147,6 +173,8 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
 const styles = StyleSheet.create({
   workspace: { flex: 1, minHeight: 0, minWidth: 0, width: '100%', alignSelf: 'center', paddingTop: 8, paddingBottom: 12, gap: 8 },
   commands: { minWidth: 0, gap: 12 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  importStatus: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8 },
   reading: { flex: 1, minHeight: 0 },
   canvas: { flexGrow: 1, paddingBottom: 12 },
   group: { paddingHorizontal: 8, paddingTop: 12, paddingBottom: 4 },

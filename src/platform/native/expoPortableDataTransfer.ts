@@ -93,47 +93,70 @@ export function createExpoPortableDataTransferPort(
     async selectJsonFile(
       selectionOptions: { signal?: AbortSignal } = {},
     ): Promise<ExpoPortableDataTransferSelectionResult> {
-      if (selectionOptions.signal?.aborted) return cancelledSelection()
-      if (Platform.OS === 'web') return selectBrowserJsonFile(options.maxImportBytes, selectionOptions.signal)
+      const { signal } = selectionOptions
+      if (signal?.aborted) return cancelledSelection()
+      if (Platform.OS === 'web') return selectBrowserJsonFile(options.maxImportBytes, signal)
 
-      let picked: DocumentPicker.DocumentPickerResult
-      try {
-        picked = await DocumentPicker.getDocumentAsync({
-          copyToCacheDirectory: true,
-          type: ['application/json', 'text/json', 'text/plain'],
+      const selection = selectNativeJsonFile(options.maxImportBytes, signal)
+      if (!signal) return selection
+      // Native pickers and reads cannot be interrupted. Release the caller now,
+      // but leave the worker responsible for cleanup after its read has settled.
+      return new Promise((resolve, reject) => {
+        const abort = () => resolve(cancelledSelection())
+        signal.addEventListener('abort', abort, { once: true })
+        if (signal.aborted) abort()
+        selection.then(result => {
+          signal.removeEventListener('abort', abort)
+          resolve(result)
+        }, error => {
+          signal.removeEventListener('abort', abort)
+          reject(error)
         })
-      } catch {
-        return selectionOptions.signal?.aborted ? cancelledSelection() : { ok: false, reason: 'picker_failed' }
-      }
-
-      const asset = Array.isArray(picked.assets) ? picked.assets[0] : undefined
-      if (!asset || typeof asset.uri !== 'string' || !asset.uri.trim()) {
-        return selectionOptions.signal?.aborted ? cancelledSelection() : { ok: false, reason: 'selection_cancelled' }
-      }
-      if (picked.canceled) {
-        await deleteTemporaryImportCopy(asset.uri, { assumeTemporaryCopy: true })
-        return selectionOptions.signal?.aborted ? cancelledSelection() : { ok: false, reason: 'selection_cancelled' }
-      }
-
-      try {
-        if (selectionOptions.signal?.aborted) return cancelledSelection()
-        const json = await readUtf8ImportFile(asset.uri, {
-          size: asset.size,
-          limitBytes: options.maxImportBytes,
-          file: asset.file,
-          signal: selectionOptions.signal,
-        })
-        if (selectionOptions.signal?.aborted) return cancelledSelection()
-        return { ok: true, json }
-      } catch (error) {
-        if (selectionOptions.signal?.aborted) return cancelledSelection()
-        if (isFileTooLargeError(error)) return { ok: false, reason: 'file_too_large' }
-        return { ok: false, reason: 'read_failed' }
-      } finally {
-        await deleteTemporaryImportCopy(asset.uri, { assumeTemporaryCopy: true })
-      }
+      })
     },
   })
+}
+
+async function selectNativeJsonFile(
+  limitBytes: number,
+  signal?: AbortSignal,
+): Promise<ExpoPortableDataTransferSelectionResult> {
+  let picked: DocumentPicker.DocumentPickerResult
+  try {
+    picked = await DocumentPicker.getDocumentAsync({
+      copyToCacheDirectory: true,
+      type: ['application/json', 'text/json', 'text/plain'],
+    })
+  } catch {
+    return signal?.aborted ? cancelledSelection() : { ok: false, reason: 'picker_failed' }
+  }
+
+  const asset = Array.isArray(picked.assets) ? picked.assets[0] : undefined
+  if (!asset || typeof asset.uri !== 'string' || !asset.uri.trim()) {
+    return signal?.aborted ? cancelledSelection() : { ok: false, reason: 'selection_cancelled' }
+  }
+  if (picked.canceled) {
+    await deleteTemporaryImportCopy(asset.uri, { assumeTemporaryCopy: true })
+    return signal?.aborted ? cancelledSelection() : { ok: false, reason: 'selection_cancelled' }
+  }
+
+  try {
+    if (signal?.aborted) return cancelledSelection()
+    const json = await readUtf8ImportFile(asset.uri, {
+      size: asset.size,
+      limitBytes,
+      file: asset.file,
+      signal,
+    })
+    if (signal?.aborted) return cancelledSelection()
+    return { ok: true, json }
+  } catch (error) {
+    if (signal?.aborted) return cancelledSelection()
+    if (isFileTooLargeError(error)) return { ok: false, reason: 'file_too_large' }
+    return { ok: false, reason: 'read_failed' }
+  } finally {
+    await deleteTemporaryImportCopy(asset.uri, { assumeTemporaryCopy: true })
+  }
 }
 
 function selectBrowserJsonFile(

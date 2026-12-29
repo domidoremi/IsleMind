@@ -41,7 +41,7 @@ const onAccept = jest.fn(), onDelete = jest.fn(), onRemoveReview = jest.fn()
 function Workspace({ initialView = INITIAL_DOCUMENT_EDITOR_VIEW } = {}) {
   const [view, dispatch] = useReducer(documentEditorViewReducer, initialView)
   return <DocumentWorkspaceContext draft={draft} saved={null} busy={false} view={view} dispatch={dispatch}
-    revision={revision} routeKey="saved" wide onAccept={onAccept} onDelete={onDelete} onRemoveReview={onRemoveReview} />
+    revision={revision} routeKey="saved" wide canRequestRevision={() => true} onAccept={onAccept} onDelete={onDelete} onRemoveReview={onRemoveReview} />
 }
 
 beforeEach(() => {

@@ -37,7 +37,11 @@ import {
   type TavernWorkspaceRestoreSource,
   type TavernWorkspaceRestoreSourceOptions,
 } from '@/modules/workspaces'
-import { assertPortableKnowledgeSnapshot, KnowledgeRepositoryCancelledError, type PortableKnowledgeSnapshot } from '@/modules/knowledge'
+import {
+  assertPortableKnowledgeSnapshot, KnowledgeImportOwnershipError, KnowledgeRepositoryCancelledError,
+  selectiveKnowledgeRestoreTargets,
+  type KnowledgeRestoreRevisionOptions, type PortableKnowledgeSnapshot, type SelectiveKnowledgeRestoreTargets,
+} from '@/modules/knowledge'
 import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
 import { assertCapturedTextAttachments, parseDocumentTextSnapshot, hasValidConversationAnswerVersions, normalizeConversationContextPolicy, normalizeConversationResourceScope, normalizeConversationScenePlanSource, normalizeMessageUsageExecution, normalizeResponseLifecycle } from '@/modules/conversations'
 import { parseProviderCredentialSelection, parseProviderModelParameterConfiguration } from '@/modules/providers'
@@ -120,7 +124,7 @@ export interface PortableDataConversationSourcePort {
 }
 
 export interface PortableDataKnowledgePort {
-  loadRestoreRevision(options?: Pick<PortableDataImportOptions, 'signal'>): Promise<string>
+  loadRestoreRevision(options?: KnowledgeRestoreRevisionOptions): Promise<string>
   exportSnapshot(options?: Pick<PortableDataExportOptions, 'signal'>): Promise<PortableKnowledgeSnapshot>
   importMemoriesForReview(
     memories: ReturnType<typeof importMem0Memories>,
@@ -160,11 +164,13 @@ export interface PortableDataApplicationImportPlan {
   /** Incoming records. Selective restoration merges them when capturing the rollback snapshot. */
   readonly knowledge?: Partial<PortableKnowledgeSnapshot>
   readonly reviewedKnowledgeRevision?: string
+  readonly reviewedKnowledgeTargets?: SelectiveKnowledgeRestoreTargets
   readonly usage?: UsagePortableSnapshot
   readonly reviewedUsage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
   readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
+  readonly reviewedAgentDefinitions?: readonly AgentDefinition[]
   readonly tavernEntries: readonly {
     readonly scopeId?: string
     readonly snapshot: Partial<TavernSnapshot> | undefined
@@ -457,6 +463,7 @@ export function createPortableDataPayloadRuntime(
         let reviewedConversations: Map<string, string> | undefined
         let reviewedFullConversations: readonly Conversation[] | undefined
         let reviewedKnowledgeRevision: string | undefined
+        let reviewedKnowledgeTargets: SelectiveKnowledgeRestoreTargets | undefined
         let reviewedWorkspaceSnapshots: ReadonlyMap<string, string> | undefined
         let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
@@ -464,9 +471,11 @@ export function createPortableDataPayloadRuntime(
         let reviewedProviderModelConfigurations: ReadonlyMap<string, string> | undefined
         let reviewedUsage: UsagePortableSnapshot | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
+        let reviewedAgentDefinitions: readonly AgentDefinition[] | undefined
         if (options.confirmRestore) {
           const sources = await loadPortableRestoreSources(dependencies, selection, {
             includeDocuments: importedDocuments !== undefined,
+            includeAgentDefinitions: importedAgents !== undefined,
             workspacePreview: {
               reviewLinks: selective && importedLinkCount > 0,
               options: { reviewScopeIds: workspaceReviewScopeIds, signal: options.signal },
@@ -513,9 +522,13 @@ export function createPortableDataPayloadRuntime(
           } else {
             // A full restore can also erase records not present in the backup.
             reviewedFullConversations = sources.conversations
-            if (knowledge !== undefined) {
-              reviewedKnowledgeRevision = await dependencies.knowledge.loadRestoreRevision({ signal: options.signal })
-            }
+          }
+          if (has('knowledge') && knowledge !== undefined) {
+            if (selective) reviewedKnowledgeTargets = selectiveKnowledgeRestoreTargets(knowledge, dependencies.now())
+            reviewedKnowledgeRevision = await dependencies.knowledge.loadRestoreRevision({
+              signal: options.signal,
+              selective: reviewedKnowledgeTargets,
+            })
           }
           if (has('usage') && importedUsage) {
             try {
@@ -533,6 +546,13 @@ export function createPortableDataPayloadRuntime(
             reviewedDocumentRevisions = selective
               ? new Map(importedDocuments.map(({ id }) => [id, revisions.get(id) ?? null]))
               : revisions
+          }
+          if (sources.agentDefinitions && importedAgents) {
+            const incomingIds = new Set(importedAgents.map(({ id }) => id))
+            // Clone the reviewed data: Agent revisions can be reused after deletion.
+            reviewedAgentDefinitions = parseAgentDefinitions(selective
+              ? sources.agentDefinitions.filter(({ id }) => incomingIds.has(id))
+              : sources.agentDefinitions)
           }
           throwIfPortableImportCancelled(options.signal)
           const confirmed = await options.confirmRestore(preview)
@@ -630,11 +650,13 @@ export function createPortableDataPayloadRuntime(
               mcpServerMergeBase: current?.mcpServers,
               knowledge,
               reviewedKnowledgeRevision,
+              reviewedKnowledgeTargets,
               usage: importedUsage,
               reviewedUsage,
               savedDocuments: importedDocuments,
               reviewedDocumentRevisions,
               agentDefinitions: importedAgents,
+              reviewedAgentDefinitions,
               tavernEntries,
               tavernActiveScopeLinks,
               tavernMergeBaseRevision: workspaceSource?.repositoryRevision,
@@ -680,6 +702,9 @@ export function createPortableDataPayloadRuntime(
           ...(recovery.settingsRefreshPending ? { settingsRefreshPending: true as const } : {}),
         }
       } catch (error) {
+        if (error instanceof KnowledgeImportOwnershipError) {
+          return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
+        }
         await dependencies.reportFailure({
           operation: 'import',
           detail: 'portableDataPayload:persistence',
@@ -732,13 +757,13 @@ export function createPortableDataPayloadRuntime(
 async function loadPortableRestoreSources(
   dependencies: PortableDataPayloadRuntimeDependencies,
   selection: Required<PortableBackupSelection>,
-  options: { includeDocuments: boolean; workspacePreview?: {
+  options: { includeDocuments: boolean; includeAgentDefinitions?: boolean; workspacePreview?: {
     reviewLinks: boolean; options: TavernWorkspaceRestoreSourceOptions
   } },
 ) {
   const has = (category: PortableBackupCategory) => selection.categories.includes(category)
   const workspacePreview = options.workspacePreview
-  const [providers, conversations, workspaces, skills, mcpServers, documents] = await Promise.all([
+  const [providers, conversations, workspaces, skills, mcpServers, documents, agentDefinitions] = await Promise.all([
     has('providers') || has('models') ? dependencies.records.loadProviders() : undefined,
     has('conversations') ? dependencies.conversations.loadReplacementSnapshot() : undefined,
     has('workspaces') && workspacePreview
@@ -749,11 +774,12 @@ async function loadPortableRestoreSources(
     has('skills') ? dependencies.records.loadSkills() : undefined,
     has('mcp') ? dependencies.records.loadMcpServers() : undefined,
     has('documents') && options.includeDocuments ? dependencies.documents.loadSnapshot() : undefined,
+    has('settings') && options.includeAgentDefinitions ? dependencies.records.loadAgentDefinitions?.() : undefined,
   ])
   return {
     providers, conversations, workspaceIds: workspaces?.scopeIds, workspaceReviewSnapshots: workspaces?.reviewSnapshots,
     workspaceActiveScopeLinks: workspaces?.activeScopeLinks,
-    skills, mcpServers, documents,
+    skills, mcpServers, documents, agentDefinitions,
   }
 }
 

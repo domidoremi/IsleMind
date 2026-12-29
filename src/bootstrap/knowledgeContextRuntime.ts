@@ -315,7 +315,8 @@ export async function retrieveConversationFlareContext(input: {
   try {
     const hits = await executionResources.runLocal(signal ?? new AbortController().signal, () => searchKnowledgeWithFallback({
       query,
-      limit,
+      // Leave room for cited chunks so they cannot consume the supplemental slots.
+      limit: limit + excluded.size,
       // Supplemental retrieval is not a separate model-attempt authorization.
       // Local FTS needs no provider credentials or model initialization.
       ragMode: 'fts',

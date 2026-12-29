@@ -536,14 +536,14 @@ describe('persisted provider backoff during portable restore', () => {
   })
 })
 
-function settingsBackupRuntime(agents: ReturnType<typeof createAgentDefinition>[] = []) {
+function settingsBackupRuntime(agents?: ReturnType<typeof createAgentDefinition>[]) {
   const unused = async () => { throw new Error('Unexpected port call in settings-only restore') }
   return createPortableDataPayloadRuntime({
     records: {
       loadSettings: async () => JSON.parse(mockRecords.get('@islemind/settings') ?? 'null'),
       // Also the fallback returned by a non-strict language read on failure.
       loadLanguagePreferenceSource: async () => 'system',
-      loadAgentDefinitions: async () => agents,
+      loadAgentDefinitions: async () => agents ?? mockSqliteAgents?.loadSnapshot() ?? [],
       loadProviders: unused, loadSkills: unused, loadMcpServers: unused,
     },
     conversations: { loadAll: unused, loadReplacementSnapshot: unused },
@@ -573,7 +573,8 @@ it('does not let restored Agent instructions inherit an earlier schedule, includ
     const payload = settingsBackupRuntime([replacement, other])
     mockRecords.delete('@islemind/settings')
     const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
-    expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+    // Review the actual local snapshot, not the separate backup used for export.
+    expect(await settingsBackupRuntime().importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
     expect(await mockSqliteAgents.get(agent.id)).toEqual({ ...replacement, revision: updated.revision + 1 })
     expect(await mockSqliteAgents.get(other.id)).toEqual(other)
     expect(await plans.listAll({})).toEqual([once, weekly])
@@ -597,7 +598,7 @@ it.each([1, Number.MAX_SAFE_INTEGER])('preserves a newer local revision or refus
     const payload = settingsBackupRuntime([original])
     mockRecords.delete('@islemind/settings')
     const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
-    const result = await payload.importJson(json, { confirmRestore: () => true })
+    const result = await settingsBackupRuntime().importJson(json, { confirmRestore: () => true })
     if (pin === Number.MAX_SAFE_INTEGER) {
       expect(result).toMatchObject({ ok: false, reason: 'persistence_failed' })
       expect(await mockSqliteAgents.get(local.id)).toEqual(local)
@@ -620,10 +621,12 @@ it.each([false, true])('keeps local preferences when the selected backup has no 
   const agent = createAgentDefinition({ id: 'research', name: 'Research', providerId: 'provider', modelId: 'model' })
   const fixture = openSqliteImportFixture()
   mockSqliteAgents = createSqliteAgentDefinitionRepository(fixture.provider)
-  const payload = settingsBackupRuntime(withAgent ? [agent] : [])
+  const payload = settingsBackupRuntime()
   try {
+    if (withAgent) await mockSqliteAgents.save(agent)
     mockRecords.delete(settingsKey)
     const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
+    if (withAgent) await mockSqliteAgents.remove(agent)
     mockRecords.set(settingsKey, local)
     mockRecords.set(languageKey, 'user')
     const confirmRestore = jest.fn(() => true)
@@ -637,6 +640,63 @@ it.each([false, true])('keeps local preferences when the selected backup has no 
     expect(mockRawWrites).not.toHaveBeenCalledWith(settingsKey)
     expect(mockRawWrites).not.toHaveBeenCalledWith(languageKey)
     expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally {
+    mockSqliteAgents = undefined
+    fixture.close()
+  }
+})
+
+it.each([
+  'edited during review', 'deleted during review', 'created during review', 'recreated with the same revision',
+  'edited after approval', 'unrelated edit', 'unchanged',
+] as const)('binds a selective Agent restore to the reviewed configuration: %s', async change => {
+  const fixture = openSqliteImportFixture()
+  const agents = createSqliteAgentDefinitionRepository(fixture.provider)
+  mockSqliteAgents = agents
+  const original = createAgentDefinition({ id: 'research', name: 'Research', providerId: 'provider', modelId: 'model' })
+  const neighbor = { ...original, id: 'neighbor', name: 'Other agent' }
+  const json = JSON.stringify(createPortableBackupEnvelope({
+    app: 'islemind', version: 2, exportedAt: 3, conversations: [], providers: [], settings: null,
+    agentDefinitions: [{ ...original, instructions: 'Instructions from the backup' }],
+  }, { mode: 'selective', categories: ['settings'] }, 3))
+  const payload = settingsBackupRuntime()
+  try {
+    if (change !== 'created during review') await agents.save(original)
+    await agents.save(neighbor)
+    const edit = async () => {
+      if (change === 'deleted during review' || change === 'recreated with the same revision') await agents.remove(original)
+      if (change !== 'deleted during review') {
+        const edited = change === 'unrelated edit' ? neighbor : original
+        await agents.save({ ...edited, instructions: 'Saved while reviewing the backup' },
+          change === 'created during review' || change === 'recreated with the same revision' ? undefined : edited)
+      }
+    }
+    let expected = await agents.loadSnapshot()
+    const confirmRestore = jest.fn(async () => {
+      if (change === 'edited after approval') mockBeforeEnvelopeWrite.mockImplementationOnce(async () => {
+        await edit()
+        expected = await agents.loadSnapshot()
+      })
+      else if (change !== 'unchanged') await edit()
+      if (change !== 'edited after approval') expected = await agents.loadSnapshot()
+      return true
+    })
+    const result = await payload.importJson(json, { confirmRestore })
+    expect(confirmRestore).toHaveBeenCalledTimes(1)
+    if (change === 'unchanged' || change === 'unrelated edit') {
+      expect(result).toMatchObject({ ok: true })
+      expect(await agents.get(original.id)).toMatchObject({ instructions: 'Instructions from the backup' })
+      expect(await agents.get(neighbor.id)).toEqual(expected.find(agent => agent.id === neighbor.id))
+    } else {
+      expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+      expect(await agents.loadSnapshot()).toEqual(expected)
+      expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
+      // A fresh review can apply the same backup without a stuck recovery.
+      expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+      expect(await agents.get(original.id)).toMatchObject({ instructions: 'Instructions from the backup' })
+    }
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+    expect([...mockRecords.keys()].some(key => key.startsWith(PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX))).toBe(false)
   } finally {
     mockSqliteAgents = undefined
     fixture.close()
@@ -904,6 +964,78 @@ it('retains local knowledge after a damaged backup and accepts a corrected resto
     expect(await payload.importJson(backup('Restored notes'))).toMatchObject({ ok: true, kind: 'islemind' })
     expect(await repository.listChunks(document.id)).toMatchObject([{ content: 'Restored notes' }])
     expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally { close() }
+})
+
+it.each([
+  'edited memory', 'deleted memory', 'new memory with same ID', 'new duplicate text', 'new equivalent fact',
+  'superseded fact', 'edited document', 'new document', 'deleted document', 'changed after planning',
+  'other scope', 'unrelated additions', 'retrieval only',
+] as const)('selective knowledge restore checks the reviewed merge targets: %s', async change => {
+  const { repository, payload, selection, close } = openKnowledgeDateFixture()
+  const memory = { id: 'selected', content: 'Stored memory', status: 'active', sourceKind: 'manual', createdAt: 1, updatedAt: 1 } as const
+  const note = { schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: 'saved note', title: 'Notes', mimeType: 'text/plain',
+    size: 10, chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1 } as const
+  const passage = { schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: 'old', documentId: note.id,
+    title: note.title, content: 'Stored text', ordinal: 0, createdAt: 1 } as const
+  const fact = { ...memory, id: 'other', subject: 'User', key: 'Home-city', value: 'Kyoto' }
+  const incoming = { ...memory, id: ' selected ', content: 'Restored   memory' }
+  const incomingFact = { ...fact, id: 'incoming', subject: 'ＵＳＥＲ', key: 'home city', value: 'KYOTO' }
+  const json = JSON.stringify(createPortableBackupEnvelope({
+    app: 'islemind', version: 2, exportedAt: 2, conversations: [], providers: [], settings: null,
+    context: {
+      memories: [incoming, change === 'superseded fact' ? { ...incomingFact, value: 'Tokyo', supersedesId: fact.id } : incomingFact],
+      documents: [{ ...note, id: ' saved   note ' }], chunks: [{ ...passage, id: 'new', content: 'Restored text' }],
+    },
+  }, selection))
+  try {
+    if (change !== 'new memory with same ID') await repository.saveMemory(memory)
+    if (change !== 'new document') await repository.saveDocument(note, [passage])
+    let expected = await repository.loadSnapshot()
+    const confirmRestore = jest.fn(async () => {
+      if (change === 'edited memory' || change === 'new memory with same ID') {
+        await repository.saveMemory({ ...memory, content: 'Local edit' })
+      }
+      if (change === 'deleted memory') await repository.deleteMemory(memory.id)
+      if (change === 'new duplicate text') {
+        await repository.saveMemory({ ...memory, id: 'other', content: 'Restored memory', status: 'disabled' })
+      }
+      if (change === 'new equivalent fact' || change === 'superseded fact') await repository.saveMemory(fact)
+      if (change === 'edited document' || change === 'new document') {
+        await repository.saveDocument(note, [{ ...passage, content: 'Local edit' }])
+      }
+      if (change === 'deleted document') await repository.deleteDocument(note.id)
+      if (change === 'changed after planning') mockBeforeEnvelopeWrite.mockImplementationOnce(async () => {
+        await repository.updateMemoryStatus(memory.id, 'disabled')
+        expected = await repository.loadSnapshot()
+      })
+      if (change === 'other scope') await repository.saveMemory({ ...fact, conversationId: 'other-chat' })
+      if (change === 'unrelated additions') {
+        await repository.saveMemory({ ...fact, key: 'country' })
+        await repository.saveDocument({ ...note, id: 'another' }, [{ ...passage, id: 'another-0', documentId: 'another' }])
+      }
+      if (change === 'retrieval only') await repository.markFtsHits(await repository.searchFts({ query: 'Stored', limit: 1 }))
+      expected = await repository.loadSnapshot()
+      return true
+    })
+    const result = await payload.importJson(json, { confirmRestore })
+    expect(confirmRestore).toHaveBeenCalledTimes(1)
+    if (change === 'other scope' || change === 'unrelated additions' || change === 'retrieval only') {
+      expect(result).toMatchObject({ ok: true })
+      const after = await repository.loadSnapshot()
+      expect(after.memories).toContainEqual(expect.objectContaining({ id: memory.id, content: 'Restored memory' }))
+      expect(after.chunks).toContainEqual(expect.objectContaining({ id: 'new', content: 'Restored text' }))
+      if (change !== 'retrieval only') expect(after.memories).toContainEqual(expected.memories.find(item => item.id === 'other'))
+      if (change === 'unrelated additions') expect(after.documents).toContainEqual(expect.objectContaining({ id: 'another' }))
+      if (change === 'retrieval only') expect(expected.chunks[0].lastHitAt).toBe(40)
+    } else {
+      expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+      expect(mockBeforeKnowledgeReplacement).not.toHaveBeenCalled()
+      expect(await repository.loadSnapshot()).toEqual(expected)
+      if (change === 'edited document') expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
+    }
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+    expect(mockSecureRecords.size).toBe(0)
   } finally { close() }
 })
 
@@ -2069,6 +2201,7 @@ it.each([
   'document deleted', 'first document', 'legacy without documents',
   'memory added', 'memory edited', 'chunk edited', 'knowledge deleted', 'knowledge metadata',
   'knowledge added after plan', 'retrieval only', 'explicit empty knowledge', 'legacy without knowledge',
+  'agent unchanged', 'agent edited', 'agent created', 'agent deleted', 'first agent', 'legacy without agents',
 ] as const)(
   'binds full restore to the local data seen in the preview: %s', async change => {
     const fixture = openSqliteImportFixture()
@@ -2077,10 +2210,15 @@ it.each([
     mockSqliteKnowledge = repository
     mockPortableKnowledge = createPortableKnowledgeSnapshotService({ repository, clock: { now: () => 40 },
       replaceSnapshot: repository.replaceSnapshot, fallbackChunkTitle: () => 'Retained section' })
+    const agents = createSqliteAgentDefinitionRepository(fixture.provider)
+    mockSqliteAgents = agents
+    const agent = createAgentDefinition({ id: 'research', name: 'Research', providerId: 'provider', modelId: 'model' })
+    const agentChange = change.includes('agent')
+    const legacyAgents = change === 'legacy without agents'
     const unused = async () => { throw new Error('Unexpected port call during full restore') }
     const payload = createPortableDataPayloadRuntime({
       records: { loadSettings: unused, loadProviders: async () => [], loadSkills: async () => [],
-        loadMcpServers: async () => [], loadLanguagePreferenceSource: unused },
+        loadMcpServers: async () => [], loadLanguagePreferenceSource: unused, loadAgentDefinitions: () => agents.loadSnapshot() },
       conversations,
       knowledge: { exportSnapshot: unused, importMemoriesForReview: unused, loadRestoreRevision: repository.loadRestoreRevision },
       workspaces: { listScopeIds: async () => [], exportWorkspaceState: unused, loadRestoreSource: unused },
@@ -2099,7 +2237,9 @@ it.each([
     const legacy = change === 'legacy without documents'
     const absentKnowledge = change === 'legacy without knowledge'
     const incoming: PortableDataExportPayload = { app: 'islemind', version: 2, exportedAt: 4,
-      conversations: [conversationFromBackup], providers: [], settings: null, context: { memories: [], documents: [], chunks: [] } }
+      conversations: [conversationFromBackup], providers: [], settings: null, context: { memories: [], documents: [], chunks: [] },
+      ...(agentChange && !legacyAgents ? { agentDefinitions: [] } : {}),
+    }
     const json = JSON.stringify(absentKnowledge ? { ...incoming, version: 1, context: undefined, savedDocuments: [] }
       : legacy ? incoming : createPortableBackupEnvelope({ ...incoming, savedDocuments: [] }, { mode: 'full' }, 4))
     try {
@@ -2116,9 +2256,11 @@ it.each([
         await repository.saveDocument(note, [chunk])
       }
       let expectedKnowledge = await repository.loadSnapshot()
+      if (agentChange && change !== 'first agent') await agents.save(agent)
       if (change === 'first document') mockDocuments = []
       let expectedChats: readonly Conversation[] = []
       let expectedDocuments: SavedDocument[] = []
+      let expectedAgents = await agents.loadSnapshot()
       const confirmRestore = jest.fn(async () => {
         if (change === 'memory added') await repository.saveMemory(memory)
         if (change === 'memory edited') await repository.saveMemory({ ...memory, content: 'Newer memory' })
@@ -2144,13 +2286,20 @@ it.each([
         if (change === 'document created' || change === 'first document' || legacy) {
           mockDocuments.push({ ...document, id: 'z-new-note', revision: 'new-note-revision' })
         }
+        if (change === 'agent edited') await agents.save({ ...agent, instructions: 'Saved during review' }, agent)
+        if (change === 'agent deleted') await agents.remove(agent)
+        if (change === 'agent created' || change === 'first agent' || legacyAgents) {
+          await agents.save({ ...agent, id: 'new-agent', name: 'New agent' })
+        }
         expectedChats = await conversations.loadReplacementSnapshot()
         expectedDocuments = structuredClone(mockDocuments)
+        expectedAgents = await agents.loadSnapshot()
         return true
       })
       const result = await payload.importJson(json, { confirmRestore })
       expect(confirmRestore).toHaveBeenCalledTimes(1)
-      if (legacy || absentKnowledge || change === 'unchanged' || change === 'retrieval only' || change === 'explicit empty knowledge') {
+      if (legacy || absentKnowledge || legacyAgents || change === 'unchanged' || change === 'agent unchanged'
+        || change === 'retrieval only' || change === 'explicit empty knowledge') {
         expect(result).toMatchObject({ ok: true })
         expect((await conversations.loadRecord(conversationBeforeImport.id))?.messages[0].content).toBe('imported answer')
         expect(mockDocuments).toEqual(legacy ? expectedDocuments : [])
@@ -2160,27 +2309,31 @@ it.each([
           expect(expectedKnowledge.memories[0].lastHitAt).toBe(40)
           expect(expectedKnowledge.chunks[0].lastHitAt).toBe(40)
         }
+        expect(await agents.loadSnapshot()).toEqual(legacyAgents ? expectedAgents : [])
       } else {
         expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
         expect(await conversations.loadReplacementSnapshot()).toEqual(expectedChats)
         expect(await repository.loadSnapshot()).toEqual(expectedKnowledge)
         expect(mockBeforeKnowledgeReplacement).not.toHaveBeenCalled()
         expect(mockDocuments).toEqual(expectedDocuments)
+        expect(await agents.loadSnapshot()).toEqual(expectedAgents)
         expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
         expect(mockDocumentWrite).not.toHaveBeenCalled()
       }
       expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
       expect(mockSecureRecords.size).toBe(0)
-      if (change === 'reply finished' || change === 'document created' || change === 'chunk edited') {
+      if (change === 'reply finished' || change === 'document created' || change === 'chunk edited' || change === 'agent created') {
         expect(await payload.importJson(json, { confirmRestore: () => true })).toMatchObject({ ok: true })
         expect((await conversations.loadRecord(conversationBeforeImport.id))?.messages[0].content).toBe('imported answer')
         expect(mockDocuments).toEqual([])
         expect(await repository.loadSnapshot()).toEqual({ memories: [], documents: [], chunks: [] })
+        expect(await agents.loadSnapshot()).toEqual([])
         expect(mockSecureRecords.size).toBe(0)
       }
     } finally {
       mockSqliteKnowledge = undefined
       mockPortableKnowledge = undefined
+      mockSqliteAgents = undefined
       fixture.close()
     }
   },

@@ -22,6 +22,8 @@ import { providerModelAvailabilityRuntime } from './providerModelAvailabilityRun
 import { providerCredentialStorage } from './secureCredentialStorage'
 import { initializeSettingsStorePersistence, settingsStorePersistence } from './settingsStorePersistence'
 import { agentTaskScheduling } from './agentTaskScheduling'
+import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
+import { beginKnowledgeImport } from './knowledgeImportLifecycle'
 
 // Keep the settings store, record ownership and secure storage real. The other
 // reset participants do not need databases, filesystem access or a UI here.
@@ -450,6 +452,40 @@ it('keeps the connection and credential available for retry if clearing model ev
 
   await portableDataApplication.clearAllData()
   await expectConnectionCleared(readCredential)
+})
+
+it('releases knowledge and portable import guards while reset failure diagnostics remain pending', async () => {
+  const id = 'qa-reset-diagnostics-pending'
+  const credential = 'synthetic-reset-diagnostics-fixture'
+  const readCredential = () => providerCredentialStorage.getProviderCredential(id)
+  await store().addProvider({ id, name: 'Offline reset diagnostics fixture', type: 'openai-compatible',
+    presetId: 'custom-endpoint', wireProtocol: 'openai-compatible', baseUrl: 'https://reset.invalid/v1',
+    apiKey: credential, enabled: false, models: [] })
+  await store().flushProviderPersistence()
+  const reporting = barrier(), diagnostics = barrier()
+  jest.mocked(providerModelAvailabilityRuntime.clear).mockRejectedValueOnce(new Error('Model evidence storage unavailable'))
+  jest.mocked(logStorageOperationFailure).mockImplementationOnce(async () => {
+    reporting.release()
+    await diagnostics.reached
+  })
+  const outcomes: unknown[] = []
+  const clearing = portableDataApplication.clearAllData().catch(error => { outcomes.push(error) })
+  try {
+    await reporting.reached
+    await jest.advanceTimersByTimeAsync(0)
+    expect(outcomes).toEqual([new Error('Application data could not be cleared completely.')])
+    expect(await readCredential()).toBe(credential)
+    expect(store().providers.map(provider => provider.id)).toContain(id)
+    const importLifetime = beginKnowledgeImport(new AbortController().signal)
+    try { expect(importLifetime.signal.aborted).toBe(false) } finally { importLifetime.close() }
+    await expect(withSettledPortableImport(async () => 'available')).resolves.toBe('available')
+
+    await portableDataApplication.clearAllData()
+    await expectConnectionCleared(readCredential)
+  } finally {
+    diagnostics.release()
+    await clearing
+  }
 })
 
 it('waits for scheduling suspension before starting any destructive reset participant', async () => {

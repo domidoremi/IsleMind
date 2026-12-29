@@ -14,6 +14,7 @@ const Content = createLazyComponent(async () => {
       id: encodeDynamicRouteParam(conversationId), ...(messageId ? { messageId: encodeURIComponent(messageId) } : {}), returnTo: 'tasks',
     } })}
     onFreshRun={(conversationId) => router.push({ pathname: '/agent', params: { conversationId: encodeURIComponent(conversationId) } })}
+    onOpenDocument={(id) => router.push({ pathname: '/documents/edit', params: { id: encodeURIComponent(id) } })}
     onOpenRun={(id) => router.push({ pathname: '/agent/run/[runId]', params: { runId: encodeDynamicRouteParam(id) } })} /> }
 })
 /** Stable notification target. Navigation is deliberately not an approval/resume action. */

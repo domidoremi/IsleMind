@@ -27,6 +27,16 @@ function setReading(next?: Reading) {
   for (const listener of listeners) listener()
 }
 
+function currentReadingStop(conversationId: string, owner: AbortSignal, messageId?: string) {
+  return reading?.conversationId === conversationId && reading.owner === owner &&
+    (messageId === undefined || reading.messageId === messageId) ? reading.stop : undefined
+}
+
+export function useChatSpeechStop(conversationId: string, getOwner: () => AbortSignal, messageId?: string) {
+  const currentStop = () => currentReadingStop(conversationId, getOwner(), messageId)
+  return useSyncExternalStore(subscribe, currentStop, currentStop)
+}
+
 // A recycled row cannot observe deletion or a version change elsewhere in the list.
 export function useChatSpeechVisibility(
   conversationId: string, display: ConversationDisplay<Message>, getOwner: () => AbortSignal, multiSelectActive: boolean,
@@ -48,9 +58,7 @@ export function useChatMessageSpeech(
   conversationId: string, messageId: string, getOwner: () => AbortSignal,
   provider: AIProvider | undefined, onFailure: () => void, rowId = messageId,
 ) {
-  const currentStop = () => reading?.conversationId === conversationId && reading.messageId === messageId &&
-    reading.owner === getOwner() ? reading.stop : undefined
-  const onStopSpeaking = useSyncExternalStore(subscribe, currentStop, currentStop)
+  const onStopSpeaking = useChatSpeechStop(conversationId, getOwner, messageId)
   const currentStart = useRef<typeof onSpeak | null>(null)
   useLayoutEffect(() => {
     currentStart.current = onSpeak
@@ -64,7 +72,7 @@ export function useChatMessageSpeech(
   function onSpeak(text: string) {
     if (currentStart.current !== onSpeak) return
     const owner = getOwner()
-    if (owner.aborted || !text.trim() || currentStop()) return
+    if (owner.aborted || !text.trim() || currentReadingStop(conversationId, owner, messageId)) return
     reading?.stop()
     const id = ++generation
     const finish = () => {

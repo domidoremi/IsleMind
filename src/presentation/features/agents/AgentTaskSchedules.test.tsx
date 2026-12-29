@@ -19,14 +19,14 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: {
   ui: { section: { divider: '#dddddd' }, tone: { danger: { foreground: '#aa0000' } } },
 } }) }))
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => ({ confirm: mockConfirm }), IsleButton: (props: {
-  label: string; testID: string; disabled?: boolean; busy?: boolean; onPress(): void
+  label: string; testID: string; disabled?: boolean; busy?: boolean; accessibilityState?: object; onPress(): void
 }) => {
   const React = require('react')
   const { View, Text } = require('react-native')
   // Expose the application handler for captured-handler/double-press tests.
   return React.createElement(View, { testID: props.testID, onPress: props.onPress,
     disabled: props.disabled || props.busy, accessibilityRole: 'button',
-    accessibilityState: { disabled: props.disabled || props.busy, busy: props.busy } },
+    accessibilityState: { ...props.accessibilityState, disabled: props.disabled || props.busy, busy: props.busy } },
   React.createElement(Text, null, props.label))
 } }))
 
@@ -101,6 +101,84 @@ function fixture(initial: readonly AgentTaskExecutionPlan[] = [plan()], observat
 }
 const localTime = (timestamp = DUE, language = mockLanguage) =>
   new Date(timestamp).toLocaleString(language, { timeZone: 'America/New_York' })
+
+describe('saved schedule request review', () => {
+  const fullRequest = ['Review the saved document.', 'Keep the original scope.', 'Preserve the source references.',
+    'This fourth line must be reviewable before the future run.', '', 'Do not publish or contact anyone.'].join('\n')
+
+  it('expands the complete selectable saved request and collapses it without changing or executing the plan', async () => {
+    const fx = fixture([plan({ text: fullRequest })], [])
+    const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+    await view.findByText(fullRequest)
+    expect(view.getByText(fullRequest).props.numberOfLines).toBe(3)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-review-plan-a'))
+    expect(view.getByText(fullRequest).props.numberOfLines).toBeUndefined()
+    expect(view.getByText(fullRequest).props.selectable).toBe(true)
+    expect(view.getByTestId('agent-task-schedule-review-plan-a').props.accessibilityState.expanded).toBe(true)
+    expect(view.getByText('agentSchedules.collapseRequest')).toBeTruthy()
+    await fireEvent.press(view.getByTestId('agent-task-schedule-review-plan-a'))
+    expect(view.getByText(fullRequest).props.numberOfLines).toBe(3)
+    expect(view.getByTestId('agent-task-schedule-review-plan-a').props.accessibilityState.expanded).toBe(false)
+    expect(fx.mocks.newPlanId).not.toHaveBeenCalled()
+    expect(fx.mocks.create).not.toHaveBeenCalled()
+    expect(fx.mocks.setEnabled).not.toHaveBeenCalled()
+    expect(fx.mocks.withdrawClaimedOnce).not.toHaveBeenCalled()
+  })
+
+  it('expands only the selected plan while preserving the full original text', async () => {
+    const second = plan({ id: 'plan-b', text: fullRequest + '\nSecond request' })
+    const fx = fixture([plan({ text: fullRequest }), second], [])
+    const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+    await view.findByText(fullRequest)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-review-plan-a'))
+    await fireEvent.press(view.getByTestId('agent-task-schedule-review-plan-b'))
+    expect(view.getByText(fullRequest).props.numberOfLines).toBe(3)
+    expect(view.getByText(second.text).props.numberOfLines).toBeUndefined()
+    expect(view.getByText(second.text).props.selectable).toBe(true)
+  })
+
+  it.each(['conversation', 'port'] as const)('does not transfer a request expansion across a %s change', async change => {
+    const fx = fixture([plan({ text: fullRequest }), plan({ id: 'plan-b', conversationId: 'chat-b', text: 'Other request' })], [])
+    const other = fixture([plan({ text: 'Replaced source request' })], [])
+    const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+    await view.findByText(fullRequest)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-review-plan-a'))
+    await view.rerender(<AgentTaskSchedules port={change === 'port' ? other.port : fx.port}
+      conversationId={change === 'conversation' ? 'chat-b' : 'chat-a'} onOpenRun={jest.fn()} />)
+    const current = change === 'conversation' ? 'Other request' : 'Replaced source request'
+    await view.findByText(current)
+    expect(view.getByText(current).props.numberOfLines).toBe(3)
+    expect(view.queryByText(fullRequest)).toBeNull()
+  })
+
+  it.each(['blur', 'disabled'] as const)('ignores a retained review event after %s', async change => {
+    const fx = fixture([plan({ text: fullRequest })], [])
+    const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+    await view.findByText(fullRequest)
+    const review = view.getByTestId('agent-task-schedule-review-plan-a').props.onPress
+    if (change === 'blur') mockFocused = false
+    await view.rerender(<AgentTaskSchedules port={fx.port} conversationId="chat-a" disabled={change === 'disabled'} onOpenRun={jest.fn()} />)
+    await act(() => review())
+    expect(view.getByText(fullRequest).props.numberOfLines).toBe(3)
+  })
+
+  it('shows the current full request after refresh and retains the reviewed snapshot when a read fails', async () => {
+    const fx = fixture([plan({ text: fullRequest })], [])
+    const view = await render(<AgentTaskSchedules port={fx.port} conversationId="chat-a" onOpenRun={jest.fn()} />)
+    await view.findByText(fullRequest)
+    await fireEvent.press(view.getByTestId('agent-task-schedule-review-plan-a'))
+    fx.mocks.list.mockRejectedValueOnce(new Error('Read unavailable'))
+    await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+    await view.findByText('agentSchedules.loadFailed')
+    expect(view.getByText(fullRequest).props.numberOfLines).toBeUndefined()
+    const nextText = fullRequest + '\nUpdated future instructions'
+    fx.replace([plan({ text: nextText, revision: 2 })])
+    await fireEvent.press(view.getByTestId('agent-task-schedules-refresh'))
+    await view.findByText(nextText)
+    expect(view.getByText(nextText).props.numberOfLines).toBeUndefined()
+    expect(view.queryByText(fullRequest)).toBeNull()
+  })
+})
 
 it('reads a bounded page and its latest persisted observation without creating or executing anything', async () => {
   const fx = fixture(), open = jest.fn()

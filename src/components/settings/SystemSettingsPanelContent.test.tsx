@@ -846,8 +846,9 @@ it('serializes data operations and exposes a retryable export failure', async ()
   expect(screen.getByRole('button', { name: 'settings.exportJson' })).not.toBeDisabled()
 })
 
-it('cancels a waiting Web picker and keeps file-selection cancellation out of restore review', async () => {
-  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+it.each(['web', 'android', 'ios'] as const)('cancels a waiting %s picker and keeps file-selection cancellation out of restore review', async os => {
+  mockImportData.mockReset()
+  const platform = jest.replaceProperty(Platform, 'OS', os)
   const abortedResult = { ok: false, kind: 'invalid', reason: 'operation_cancelled' }
   const read = deferred<void>()
   const review = deferred<boolean>()
@@ -885,6 +886,9 @@ it('cancels a waiting Web picker and keeps file-selection cancellation out of re
     await act(() => review.resolve(false))
     expect(importButton()).toBeEnabled()
   } finally {
+    read.resolve()
+    review.resolve(false)
+    mockImportData.mockReset()
     platform.restore()
   }
 })
@@ -934,8 +938,9 @@ it.each([
   }
 })
 
-it('cancels a confirmed Web restore only while the recovery lock is waiting', async () => {
-  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+it.each(['web', 'android', 'ios'] as const)('cancels a confirmed %s restore only while the recovery lock is waiting', async os => {
+  mockImportData.mockReset()
+  const platform = jest.replaceProperty(Platform, 'OS', os)
   const store = createAsyncStoragePortableImportRecoveryStore()
   const holderEntered = deferred<void>()
   const releaseHolder = deferred<void>()
@@ -1012,6 +1017,7 @@ it('cancels a confirmed Web restore only while the recovery lock is waiting', as
     releaseHolder.resolve()
     finishApply.resolve()
     await active
+    mockImportData.mockReset()
     platform.restore()
   }
 })

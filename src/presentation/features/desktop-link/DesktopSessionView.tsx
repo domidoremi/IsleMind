@@ -9,6 +9,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import type { AdapterReconcileObservation, ApprovalRequestedEvent, BridgeMessage, CommandReceipt, DesktopAction, DesktopLinkPort, DesktopNativeView, MaterializedItem, ModelOptionsPage, SessionSnapshot, UnknownCommandsPage } from '@/modules/desktop-link'
 import { DesktopQuestionForm } from './DesktopQuestionForm'
+import { useDesktopDraftLeave } from './useDesktopDraftLeave'
 
 const decode = (bytes: ReadonlyArray<number>) => new TextDecoder('utf-8', { fatal: false }).decode(Uint8Array.from(bytes))
 const modelNeedsReview = (model: SessionSnapshot['modelConfiguration']) => model?.selectors.some(selector => !!selector.reasonCode && selector.reasonCode !== 'UNOBSERVABLE_AGENT_DEFAULT') === true
@@ -106,7 +107,21 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
   const draft = state.drafts.find(d => d.sessionId === session.sessionId || (d.binding.destination.type === 'existing' && d.binding.destination.target.sessionId === session.sessionId))
   const [text, setText] = useState(draft?.text ?? '')
   const textRef = useRef(text)
-  const updateText = (value: string) => { textRef.current = value; setText(value) }
+  const draftSnapshot = useRef({})
+  const savedDraft = useRef({ draft, sessionId: session.sessionId })
+  const previousDraft = savedDraft.current.draft
+  if (savedDraft.current.sessionId !== session.sessionId || previousDraft?.id !== draft?.id
+    || previousDraft?.revision !== draft?.revision || previousDraft?.text !== draft?.text) draftSnapshot.current = {}
+  savedDraft.current = { draft, sessionId: session.sessionId }
+  const updateText = (value: string) => {
+    if (textRef.current !== value) draftSnapshot.current = {}
+    textRef.current = value; setText(value)
+  }
+  const leave = useDesktopDraftLeave(
+    () => ({ blocked: textRef.current.length > 0 && textRef.current !== (savedDraft.current.draft?.text ?? ''), snapshot: draftSnapshot.current }),
+    () => updateText(savedDraft.current.draft?.text ?? ''),
+    back,
+  )
   const [history, setHistory] = useState<{ viewId: string; connection: number; items: ReadonlyArray<MaterializedItem> }>({ viewId: '', connection: 0, items: [] })
   const { items } = history
   const [cursor, setCursor] = useState(''); const [models, setModels] = useState<ModelOptionsPage>(); const [unknowns, setUnknowns] = useState<UnknownCommandsPage>()
@@ -329,7 +344,12 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
           throw new Error('Session changed before submitting')
         }
         beforeSubmit = current
-        preparedAction = write
+        // Consume exactly the reviewed saved text in Native Core's draft/outbox transaction.
+        // A revision conflict must not fall back to creating another command.
+        preparedAction = write.type === 'send' && draft && !draft.createCommandId && draft.text === write.text
+          ? { type: 'sendDraft', sessionId: write.sessionId, sessionRevision: write.sessionRevision,
+            modelRevision: write.modelRevision, draftId: draft.id, draftRevision: draft.revision }
+          : write
       }
       const result = await port.execute(preparedAction) as BridgeMessage
       const message = result?.message
@@ -449,7 +469,7 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
   return <View style={{ flex: 1, minHeight: 0, width: '100%', alignSelf: 'center', maxWidth: layout.maxWidth, paddingHorizontal: layout.gutter }}>
     <View style={{ gap: 8, paddingTop: 8 }}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-        <IsleButton label={t('desktopAgent.back')} compact onPress={back} />
+        <IsleButton label={t('desktopAgent.back')} compact onPress={() => { void leave(back) }} />
         <Text accessibilityLiveRegion="polite" style={style}>{t(statusKey)}</Text>
         {missingStop ? <IsleButton label={t('desktopAgent.checkStop')} compact multiline disabled={busy || !state.connected} onPress={() => { void run({ type: 'status', commandId: missingStop.commandId }) }} />
           : canStop && session.activeTurnId && [3, 4].includes(session.state) ? <IsleButton label={t('desktopAgent.stop')} compact disabled={!state.connected || stopBlocksTurn} onPress={() => { void run({ type: 'stop', ...intent, turnId: session.activeTurnId! }) }} /> : null}

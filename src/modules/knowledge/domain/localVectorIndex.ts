@@ -34,8 +34,12 @@ export function normalizeKnowledgeVector(vector: number[]): number[] {
 export function knowledgeCosineSimilarity(left: number[], right: number[]): number {
   if (!isKnowledgeEmbedding(left) || !isKnowledgeEmbedding(right) || left.length !== right.length) return 0
   // Providers need not return unit vectors. Scale first to avoid overflow.
-  const leftScale = Math.max(...left.map(Math.abs))
-  const rightScale = Math.max(...right.map(Math.abs))
+  let leftScale = 0
+  let rightScale = 0
+  for (let index = 0; index < left.length; index += 1) {
+    leftScale = Math.max(leftScale, Math.abs(left[index]))
+    rightScale = Math.max(rightScale, Math.abs(right[index]))
+  }
   if (!leftScale || !rightScale) return 0
   let sum = 0
   let leftNorm = 0

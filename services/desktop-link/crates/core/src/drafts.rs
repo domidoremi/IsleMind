@@ -199,6 +199,62 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn existing_session_draft_is_consumed_once_with_its_reviewed_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), &[1; 32], &[2; 32]).unwrap();
+        let id = crate::new_id();
+        let target = ExistingSessionTarget {
+            device_id: "pc".into(),
+            project_id: "project".into(),
+            session_id: "session".into(),
+            expected_session_revision: 7,
+            ..Default::default()
+        };
+        let binding = Binding {
+            client_device_id: "phone".into(),
+            pairing_epoch: "epoch".into(),
+            destination: Destination::Existing {
+                target: target.clone(),
+            },
+        };
+        store.save_draft(&id, None, &binding, "hello").unwrap();
+        let revision = store.save_draft(&id, Some(1), &binding, "hello").unwrap();
+        let send = seal_command(RemoteCommand {
+            command_id: crate::new_id(),
+            client_device_id: "phone".into(),
+            pairing_epoch: "epoch".into(),
+            body: Some(remote_command::Body::SendMessage(SendMessageCommand {
+                target: Some(ExistingSessionTarget {
+                    expected_session_revision: 9,
+                    ..target
+                }),
+                payload: Some(SendMessage {
+                    text: "hello".into(),
+                    expected_model_revision: 3,
+                    ..Default::default()
+                }),
+            })),
+            ..Default::default()
+        });
+        assert!(store.promote_draft(&id, 1, &send).is_err());
+        let drafts = store.drafts().unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].text, "hello");
+        assert_eq!(drafts[0].revision, revision.to_string());
+        assert!(store.outbox().unwrap().is_empty());
+
+        store.promote_draft(&id, revision, &send).unwrap();
+        assert!(store.drafts().unwrap().is_empty());
+        assert_eq!(store.outbox().unwrap().len(), 1);
+        drop(store);
+
+        let mut reopened = Store::open(dir.path(), &[1; 32], &[2; 32]).unwrap();
+        assert!(reopened.drafts().unwrap().is_empty());
+        reopened.promote_draft(&id, revision, &send).unwrap();
+        assert_eq!(reopened.outbox().unwrap().len(), 1);
+    }
+
+    #[test]
     fn create_keeps_draft_and_send_requires_the_authenticated_created_session() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path(), &[1; 32], &[2; 32]).unwrap();
