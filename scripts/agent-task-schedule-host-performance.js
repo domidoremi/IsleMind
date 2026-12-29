@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { summarize } = require('./provider-performance-baseline')
 
-const SCHEMA = 'islemind.agent-task-schedule-host-performance.v5'
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v6'
 const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
 const repeats = ['once', 'daily', 'weekly']
 const root = path.resolve(__dirname, '..')
@@ -17,7 +17,8 @@ const inputFiles = ['package.json', 'bun.lock', 'scripts/agent-task-schedule-hos
   'src/modules/tasks/adapters/sqliteAgentTaskExecutionPlanRepository.ts',
   'src/modules/tasks/adapters/sqliteAgentTaskScheduleSchema.ts',
   'src/modules/tasks/adapters/sqliteAgentTaskScheduleStore.ts', 'src/modules/assistant-runtime/runtime.ts',
-  'src/modules/assistant-runtime/agentDefinition.ts', 'src/modules/assistant-runtime/adapters/sqliteAgentDefinitionRepository.ts',
+  'src/core/contentDigest.ts', 'src/modules/assistant-runtime/agentDefinition.ts',
+  'src/modules/assistant-runtime/adapters/sqliteAgentDefinitionRepository.ts',
   'src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts',
   'src/platform/storage/expoSqliteDatabase.ts']
 
@@ -30,7 +31,7 @@ function collectScenarios(output) {
     if (scenario.schema !== SCHEMA || scenario.scope !== 'host-synthetic-not-android' || scenario.nativeQualified !== false
       || scenario.samples !== 30 || scenario.warmups !== 5 || scenario.retainedTerminalClaims !== 1000
       || scenario.priorRevisionClaims !== 500 || scenario.latestOrder !== 'plan-revision'
-      || scenario.definitionSource !== 'sqlite' || scenario.admissionDefinitionReads !== 2
+      || scenario.definitionSource !== 'sqlite' || scenario.definitionBinding !== 'revision-and-digest' || scenario.admissionDefinitionReads !== 2
       || scenario.managementSavedPlans !== 100 || scenario.managementPageSize !== 20 || scenario.managementPeerTextLength !== 1024) {
       throw new Error('Unknown schedule host measurement conditions')
     }
@@ -88,7 +89,7 @@ function runHostBenchmark() {
       priorRevisionClaims: 500, latestOrder: 'plan-revision',
       history: '500 later deadlines on the prior revision after clock rollback; 500 results across ten other plans',
       repository: { driver: 'node:sqlite', journalMode: 'WAL', synchronous: 'FULL', fixture: 'fresh disposable database per sample' },
-      definition: 'one synthetic Agent seeded before timing; two SQLite reads and decodes during admission, including the pre-dispatch recheck',
+      definition: 'one synthetic Agent; all saved plans pin revision and digest before timing; admission includes digest verification and two SQLite reads and decodes, including the pre-dispatch recheck',
       preparation: 'synthetic conversation, settings, context and one immediate provider turn; no user data or network',
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',

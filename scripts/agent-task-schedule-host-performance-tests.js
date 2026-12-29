@@ -7,7 +7,7 @@ function fixture() {
   return ['once', 'daily', 'weekly'].map(repeat => ({ schema: SCHEMA, repeat,
     scope: 'host-synthetic-not-android', nativeQualified: false, samples: 30, warmups: 5, retainedTerminalClaims: 1000,
     priorRevisionClaims: 500, latestOrder: 'plan-revision',
-    definitionSource: 'sqlite', admissionDefinitionReads: 2,
+    definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads: 2,
     managementSavedPlans: 100, managementPageSize: 20, managementPeerTextLength: 1024,
     metrics: Object.fromEntries(['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation', 'planManagement'].map(name => {
       const latencySamplesMs = Array.from({ length: 30 }, (_, index) => index + 1)
@@ -50,6 +50,17 @@ test('rejects in-memory Agent lookups or records without the SQLite admission co
   scenarios[1].definitionSource = 'memory'
   assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
   delete scenarios[1].definitionSource
+  assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
+})
+
+test('rejects a missing or revision-only Agent binding and pre-digest measurements', () => {
+  const scenarios = fixture()
+  delete scenarios[2].definitionBinding
+  assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
+  scenarios[2].definitionBinding = 'revision-only'
+  assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
+  scenarios[2].definitionBinding = 'revision-and-digest'
+  scenarios[2].schema = 'islemind.agent-task-schedule-host-performance.v5'
   assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
 })
 

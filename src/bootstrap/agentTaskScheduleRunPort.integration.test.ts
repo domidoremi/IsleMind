@@ -2533,7 +2533,10 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         expect(await mockDatabase.getFirst(`SELECT COUNT(DISTINCT planId) AS plans,
           SUM(planId = ? AND planRevision = 1 AND dueAt > ?) AS prior FROM agent_task_schedule_claims`,
         [plan.id, dueAt])).toEqual({ plans: 11, prior: priorRevisionClaims })
-        await f.plans().save({ ...plan, repeat }, 1, { now: dueAt - 1 })
+        // A newly saved plan includes the selected Agent's digest. Capture it
+        // outside the timer, but leave the launcher's verification inside.
+        const digest = agentDefinitionDigest(mockDefinition)
+        await f.plans().save({ ...plan, repeat, agentDefinitionDigest: digest }, 1, { now: dueAt - 1 })
         f.release.resolve(undefined)
         let definitionReads = 0
         mockDefinitionRead = id => { definitionReads++; return definitions.get(id) }
@@ -2543,7 +2546,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const admissionMs = performance.now() - started
         const readsAtAdmission = definitionReads
         const [latest] = await first.claims.listLatestOccurrences(page)
-        if (latest?.occurrence.planRevision !== 2 || latest.occurrence.dueAt !== dueAt) {
+        if (admitted.accepted !== 1 || latest?.occurrence.planRevision !== 2 || latest.occurrence.dueAt !== dueAt) {
           throw new Error('Host schedule measurement did not admit its revised occurrence')
         }
         await f.entered.promise
@@ -2566,7 +2569,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
           // only this settled read stage, outside its timer and memory endpoints.
           const peers: AgentTaskExecutionPlanInput[] = Array.from({ length: managementSavedPlans - 1 }, (_, index) => ({
             ...plan, id: index < 10 ? `host-old-plan-${index}` : `z-host-saved-${String(index).padStart(2, '0')}`,
-            conversationId: `host-management-source-${index % 8}`, enabled: false,
+            conversationId: `host-management-source-${index % 8}`, enabled: false, agentDefinitionDigest: digest,
             firstDueAt: dueAt + (index < 10 ? -600 : 30) * 86_400_000,
             repeat: index < 10 ? 'daily' : (['once', 'daily', 'weekly'] as const)[index % 3],
             text: 'Synthetic saved management plan'.padEnd(managementPeerTextLength, '.'),
@@ -2585,6 +2588,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
           expect(rows).toHaveLength(managementPageSize + 1)
           expect(displayed).toHaveLength(managementPageSize)
           expect(displayed.map(row => row.id)).toContain(plan.id)
+          expect(rows.every(row => row.agentDefinitionDigest === digest)).toBe(true)
           expect(displayed.filter(row => row.id !== plan.id).every(row => row.text.length === managementPeerTextLength && !row.enabled)).toBe(true)
           expect(observations).toHaveLength(11)
           expect(observations.find(row => row.occurrence.planId === plan.id)).toEqual(observed)
@@ -2594,7 +2598,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         // window. At the first deadline all three schedules can look identical.
         const nextDueAt = repeat === 'once' ? null : dueAt + 86_400_000 * (repeat === 'daily' ? 1 : 7)
         expect(await f.plans().get(plan.id)).toMatchObject({ revision: 2, repeat, enabled: true,
-          timeZone: 'UTC', firstDueAt: dueAt, nextDueAt })
+          agentDefinitionDigest: digest, timeZone: 'UTC', firstDueAt: dueAt, nextDueAt })
         expect(await reopened.claims.readNextWakeAt({ now: dueAt })).toBe(nextDueAt)
         expect(admitted).toMatchObject({ dispatched: 1, accepted: 1, claimed: 1 })
         expect(readsAtAdmission).toBe(admissionDefinitionReads)
@@ -2612,8 +2616,11 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
           expect(reconciled).toMatchObject({ dispatched: 0, reconciled: 1 })
           expect(observed).toEqual(beforeRestart)
         }
-        expect((await f.persistence().get(asAssistantRunId(latest.claim.runId)))?.result?.outputText).toBe('Synthetic completed result')
+        const savedRun = await f.persistence().get(asAssistantRunId(latest.claim.runId))
+        expect(savedRun?.result?.outputText).toBe('Synthetic completed result')
+        expect(savedRun?.agentDefinition).toEqual(mockDefinition)
         expect(f.start).toHaveBeenCalledTimes(1)
+        expect(f.start.mock.calls[0][1]?.agentDefinitionDigest).toBe(digest)
         expect(f.stream).toHaveBeenCalledTimes(1)
         expect((await f.persistence().list(asAssistantRunId(latest.claim.runId))).filter(entry => entry.type === 'run.created')).toHaveLength(1)
         expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
@@ -2630,7 +2637,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
     }
     console.log(`${REPORT_PREFIX}${JSON.stringify({ schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
       repeat, samples, warmups, retainedTerminalClaims, priorRevisionClaims, latestOrder: page.order,
-      definitionSource: 'sqlite', admissionDefinitionReads,
+      definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads,
       managementSavedPlans, managementPageSize, managementPeerTextLength,
       gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
       metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation, interruptedReconciliation, planManagement })
