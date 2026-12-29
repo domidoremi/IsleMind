@@ -2831,6 +2831,76 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [false, true]
   }, 10_000,
 )
 
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['claimed', 'dispatching'] as const).map(stage => ({ repeat, stage }))))(
+  'real $repeat preparation refusal survives a transient $stage settlement write failure without replay', async ({ repeat, stage }) => {
+    const f = await fixture('succeeded', false, repeat)
+    const error = new Error('Controlled preparation receipt write failure')
+    try {
+      const first = await f.coordinator()
+      let failedWrite = false
+      if (stage === 'claimed') {
+        mockProviderAvailable = false
+        const settle = first.claims.settlePreparationFailure
+        jest.spyOn(first.claims, 'settlePreparationFailure').mockImplementationOnce(async () => {
+          failedWrite = true
+          throw error
+        }).mockImplementation(settle)
+      } else {
+        const compare = first.claims.compareAndSet
+        jest.spyOn(first.claims, 'compareAndSet').mockImplementation(async (...args) => {
+          const [, update] = args
+          if (update.state === 'failed' && update.reason === 'preparation-failed' && !failedWrite) {
+            failedWrite = true
+            throw error
+          }
+          const saved = await compare(...args)
+          if (update.state === 'dispatching') executionResources.setPressure(true)
+          return saved
+        })
+      }
+      let initialError: unknown
+      await first.scheduler.tick().catch(error => { initialError = error })
+      expect(failedWrite).toBe(true)
+      expect(f.stream).not.toHaveBeenCalled()
+      executionResources.setPressure(false)
+      mockProviderAvailable = true
+      await f.reopen()
+      f.setNow(dueAt + 101)
+      const restarted = await f.coordinator('preparation-receipt-recovered')
+      await restarted.scheduler.tick()
+      const [failed] = await f.claims()
+      expect(failed).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(initialError).toBeUndefined()
+      expect(f.start).toHaveBeenCalledTimes(1)
+      expect(f.stream).not.toHaveBeenCalled()
+      expect(await f.persistence().list(asAssistantRunId(failed.runId))).toEqual([])
+      expect((await restarted.claims.listLatestOccurrences({ planIds: [plan.id] }))[0]).toMatchObject({
+        claim: { runId: failed.runId, state: 'failed' }, reason: 'preparation-failed',
+      })
+
+      f.setNow(dueAt + (repeat === 'weekly' ? 7 : 1) * 86_400_000)
+      const next = await restarted.scheduler.tick()
+      if (repeat === 'once') expect(next).toMatchObject({ claimed: 0, dispatched: 0 })
+      else {
+        expect(next).toMatchObject({ claimed: 1, accepted: 1 })
+        const [, following] = await f.claims()
+        expect(following.runId).not.toBe(failed.runId)
+        f.release.resolve(undefined)
+        await f.waitForTerminal(following.runId)
+        expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+        expect((await f.claims())[1]).toMatchObject({ state: 'succeeded' })
+      }
+      expect((await f.claims())[0]).toEqual(failed)
+      expect(f.start).toHaveBeenCalledTimes(repeat === 'once' ? 1 : 2)
+      expect(f.stream).toHaveBeenCalledTimes(repeat === 'once' ? 0 : 1)
+    } finally {
+      executionResources.setPressure(false)
+      await f.dispose()
+    }
+  }, 10_000,
+)
+
 test.each(['once', 'daily', 'weekly'] as const)(
   'real %s Harness admission survives a failed initial schedule acknowledgement and re-arm without replay', async repeat => {
     const f = await fixture('succeeded', false, repeat)

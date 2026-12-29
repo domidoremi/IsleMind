@@ -425,11 +425,45 @@ describe('agent task scheduler failure and recovery', () => {
     expect(h.launch).toHaveBeenCalledTimes(1)
   })
 
-  it('a failed preparation receipt write remains uncertain after recovery rather than replaying the run', async () => {
+  it.each([undefined, 'agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)(
+    'retries only the matching preparation receipt (%s) after a transient write failure', async reason => {
+      const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+      h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId, reason })
+      h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(new Error('transient receipt failure'))
+      expect(await h.scheduler.tick()).toMatchObject({ accepted: 0, needsReview: 0, conflicts: 0 })
+      expect(h.claims.current()).toMatchObject({ state: 'failed', reason: reason ?? 'preparation-failed' })
+      expect(h.claims.compareAndSet.mock.calls[2][0]).toEqual(h.claims.compareAndSet.mock.calls[1][0])
+      await h.another().tick()
+      expect(h.launch).toHaveBeenCalledTimes(1)
+      expect(h.snapshots.size).toBe(0)
+    },
+  )
+
+  it.each(['committed', 'taken-over'] as const)('a preparation receipt retry cannot overwrite a %s revision', async change => {
     const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    const error = new Error('lost preparation receipt')
     h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
-    h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(new Error('preparation receipt write failed'))
-    await expect(h.scheduler.tick()).rejects.toThrow('preparation receipt write failed')
+    h.claims.compareAndSet.mockImplementationOnce(compare).mockImplementationOnce(async (...args) => {
+      if (change === 'committed') await compare(...args)
+      else {
+        const current = h.claims.current()
+        h.claims.records.set(current.id, { ...current, revision: current.revision + 1, state: 'accepted' })
+      }
+      throw error
+    })
+    await expect(h.scheduler.tick()).rejects.toBe(error)
+    expect(h.claims.current()).toMatchObject({ state: change === 'committed' ? 'failed' : 'accepted', revision: 3 })
+    expect(h.claims.compareAndSet.mock.calls[2][0]).toEqual(h.claims.compareAndSet.mock.calls[1][0])
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('repeated preparation receipt write failures remain uncertain after recovery rather than replaying the run', async () => {
+    const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    const errors = [new Error('preparation receipt write failed'), new Error('receipt retry failed')]
+    h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId })
+    h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(errors[0]).mockRejectedValueOnce(errors[1])
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors })
+    expect(h.claims.compareAndSet).toHaveBeenCalledTimes(3)
     expect(h.claims.current().state).toBe('dispatching')
     h.environment.now += 1001
     await h.another().tick()

@@ -231,11 +231,31 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           if (recovered) { counts.reconciled += 1; reconciledClaimIds.push(claim.id) }
         }
 
+        async function writePreparationReceipt<Value>(write: () => Promise<Value>): Promise<Value> {
+          try { return await write() }
+          catch (error) {
+            // A matching no-creation receipt is already authoritative. Retry
+            // only its exact revision's terminal write, never preparation or
+            // launch. A lost commit reply or takeover must still defeat CAS.
+            let retried: Value
+            try { retried = await write() }
+            catch (retry) { throw new AggregateError([error, retry], 'Scheduled preparation receipt writes failed.') }
+            if (!retried) throw error
+            return retried
+          }
+        }
+
         async function recordPreparation(claim: AgentTaskSchedulerClaim, update: AgentTaskSchedulerClaimUpdate,
           options: AgentTaskSchedulerOperationOptions) {
           let expected = claim
           async function write(request: AgentTaskSchedulerOperationOptions) {
-            try { return await dependencies.claims.compareAndSet(expected, update, request) }
+            try {
+              if (isAgentTaskPreparationFailure(update)) {
+                return await writePreparationReceipt(() => dependencies.claims.compareAndSet(expected, update,
+                  { ...request, now: dependencies.clock.now() }))
+              }
+              return await dependencies.claims.compareAndSet(expected, update, request)
+            }
             catch (error) {
               // A failed binding read or interrupted transaction can leave an
               // unstarted lease behind. Only yield the exact pre-write revision:
@@ -304,7 +324,8 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           // A dispatch barrier still requires the ordinary live-lease CAS.
           const options = { now: dependencies.clock.now() }
           if (claim.state === 'claimed' && dependencies.claims.settlePreparationFailure) {
-            const settled = await dependencies.claims.settlePreparationFailure(claim, options, reason)
+            const settled = await writePreparationReceipt(() => dependencies.claims.settlePreparationFailure!(claim,
+              { now: dependencies.clock.now() }, reason))
             if (!settled) counts.conflicts += 1
             return settled
           }
