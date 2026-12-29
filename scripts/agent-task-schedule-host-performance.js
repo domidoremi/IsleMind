@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { summarize } = require('./provider-performance-baseline')
 
-const SCHEMA = 'islemind.agent-task-schedule-host-performance.v6'
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v7'
 const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
 const repeats = ['once', 'daily', 'weekly']
 const root = path.resolve(__dirname, '..')
@@ -20,6 +20,8 @@ const inputFiles = ['package.json', 'bun.lock', 'scripts/agent-task-schedule-hos
   'src/core/contentDigest.ts', 'src/modules/assistant-runtime/agentDefinition.ts',
   'src/modules/assistant-runtime/adapters/sqliteAgentDefinitionRepository.ts',
   'src/modules/assistant-runtime/adapters/sqliteAssistantRunStore.ts',
+  'src/modules/conversations/adapters/sqliteConversationRepository.ts',
+  'src/modules/conversations/domain/conversationContextPolicy.ts',
   'src/platform/storage/expoSqliteDatabase.ts']
 
 function collectScenarios(output) {
@@ -32,6 +34,8 @@ function collectScenarios(output) {
       || scenario.samples !== 30 || scenario.warmups !== 5 || scenario.retainedTerminalClaims !== 1000
       || scenario.priorRevisionClaims !== 500 || scenario.latestOrder !== 'plan-revision'
       || scenario.definitionSource !== 'sqlite' || scenario.definitionBinding !== 'revision-and-digest' || scenario.admissionDefinitionReads !== 2
+      || scenario.conversationSource !== 'sqlite' || scenario.conversationMessages !== 128 || scenario.conversationMessageTextLength !== 512
+      || scenario.admissionConversationReads !== 1 || scenario.admissionConversationSummaryReads !== 1
       || scenario.managementSavedPlans !== 100 || scenario.managementPageSize !== 20 || scenario.managementPeerTextLength !== 1024) {
       throw new Error('Unknown schedule host measurement conditions')
     }
@@ -90,7 +94,8 @@ function runHostBenchmark() {
       history: '500 later deadlines on the prior revision after clock rollback; 500 results across ten other plans',
       repository: { driver: 'node:sqlite', journalMode: 'WAL', synchronous: 'FULL', fixture: 'fresh disposable database per sample' },
       definition: 'one synthetic Agent; all saved plans pin revision and digest before timing; admission includes digest verification and two SQLite reads and decodes, including the pre-dispatch recheck',
-      preparation: 'synthetic conversation, settings, context and one immediate provider turn; no user data or network',
+      conversation: '128 synthetic alternating messages of 512 UTF-16 code units each seeded outside timing; admission includes one full SQLite read and a metadata-only recheck before dispatch',
+      preparation: 'synthetic settings, operation session, context and one immediate provider turn; no user data or network',
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',
       recoveryObservation: 'read a previously settled occurrence after SQLite reopen',

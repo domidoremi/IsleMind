@@ -2545,16 +2545,27 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
   test.each(['once', 'daily', 'weekly'] as const)('host-only durable schedule %s baseline', async repeat => {
     const samples = 30, warmups = 5, retainedTerminalClaims = 1000, priorRevisionClaims = 500
     const admissionDefinitionReads = 2
+    const conversationMessages = 128, conversationMessageTextLength = 512
+    const admissionConversationReads = 1, admissionConversationSummaryReads = 1
     const managementSavedPlans = 100, managementPageSize = 20, managementPeerTextLength = 1024
     const page = { planIds: [plan.id], order: 'plan-revision' } as const
     const admission: number[] = [], settlement: number[] = [], recoveryObservation: number[] = [], interruptedReconciliation: number[] = [], planManagement: number[] = []
     const memorySamples: { rssBefore: number; rssAfter: number; heapUsedBefore: number; heapUsedAfter: number }[] = []
     async function measureRestart(interrupted: boolean, record: boolean) {
       const f = await fixture('succeeded', false, 'daily')
+      const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
+      const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
+      const recheck = jest.spyOn(conversationPersistence, 'loadContextSummary').mockImplementation(conversations.loadContextSummary)
       try {
         const first = await f.coordinator('host-baseline-owner')
         const definitions = createSqliteAgentDefinitionRepository({ get: async () => mockDatabase })
         await definitions.replaceSnapshot([mockDefinition], [[]])
+        await conversations.save({ id: plan.conversationId, title: 'Synthetic host conversation', providerId: null, model: null,
+          systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - conversationMessages, updatedAt: dueAt - 1,
+          messages: Array.from({ length: conversationMessages }, (_, index) => ({
+            id: 'host-message-' + index, role: index % 2 === 0 ? 'user' : 'assistant', status: 'done',
+            timestamp: dueAt - conversationMessages + index, content: ('Synthetic turn ' + index).padEnd(conversationMessageTextLength, '.'),
+          })) })
         await first.claims.readRecoveryClaimIds({ now: dueAt })
         await f.persistence().get(asAssistantRunId('host-baseline-initialize'))
         // Seed in one statement outside the timer. After a clock rollback the
@@ -2586,6 +2597,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const admitted = await first.scheduler.tick()
         const admissionMs = performance.now() - started
         const readsAtAdmission = definitionReads
+        const conversationReads = read.mock.calls.length, summaryReads = recheck.mock.calls.length
         const [latest] = await first.claims.listLatestOccurrences(page)
         if (admitted.accepted !== 1 || latest?.occurrence.planRevision !== 2 || latest.occurrence.dueAt !== dueAt) {
           throw new Error('Host schedule measurement did not admit its revised occurrence')
@@ -2644,6 +2656,17 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         expect(admitted).toMatchObject({ dispatched: 1, accepted: 1, claimed: 1 })
         expect(readsAtAdmission).toBe(admissionDefinitionReads)
         expect(definitionReads).toBe(readsAtAdmission)
+        expect(conversationReads).toBe(admissionConversationReads)
+        expect(summaryReads).toBe(admissionConversationSummaryReads)
+        expect(read).toHaveBeenCalledTimes(conversationReads)
+        expect(recheck).toHaveBeenCalledTimes(summaryReads)
+        expect(read.mock.calls[0][0]).toBe(plan.conversationId)
+        expect(recheck.mock.calls[0][0]).toBe(plan.conversationId)
+        const source = jest.mocked(createConversationModelOperationSession).mock.calls[0][0].conversation
+        expect(source.id).toBe(plan.conversationId)
+        expect(source.messages).toHaveLength(conversationMessages)
+        expect(source.messages.every((message, index) => message.id === 'host-message-' + index
+          && message.role === (index % 2 === 0 ? 'user' : 'assistant') && message.content.length === conversationMessageTextLength)).toBe(true)
         expect(latest.previousResult).toBeUndefined()
         expect(terminal.status).toBe('succeeded')
         expect(beforeRestart).toMatchObject({ occurrence: latest.occurrence,
@@ -2671,7 +2694,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
           admission.push(admissionMs); settlement.push(settlementMs); recoveryObservation.push(recoveryMs); planManagement.push(managementMs)
           memorySamples.push({ rssBefore: before.rss, rssAfter: after.rss, heapUsedBefore: before.heapUsed, heapUsedAfter: after.heapUsed })
         }
-      } finally { await f.dispose() }
+      } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
     }
     for (const interrupted of [false, true]) {
       for (let index = 0; index < samples + warmups; index++) await measureRestart(interrupted, index >= warmups)
@@ -2679,6 +2702,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
     console.log(`${REPORT_PREFIX}${JSON.stringify({ schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
       repeat, samples, warmups, retainedTerminalClaims, priorRevisionClaims, latestOrder: page.order,
       definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads,
+      conversationSource: 'sqlite', conversationMessages, conversationMessageTextLength, admissionConversationReads, admissionConversationSummaryReads,
       managementSavedPlans, managementPageSize, managementPeerTextLength,
       gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
       metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation, interruptedReconciliation, planManagement })
