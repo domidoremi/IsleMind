@@ -1528,9 +1528,7 @@ test.each(['once', 'daily', 'weekly'] as const)('%s root restart after a post-ad
     await f.runtime.setForeground(true)
     expect((await f.rows())[0].state).toBe('dispatching')
 
-    // The hydrated Root can explicitly re-arm a failed initial start on the
-    // next foreground return. Lease expiry still fences durable observation.
-    f.time.now += 101
+    // Explicit re-arm must observe the fixed run without a lease-length wait.
     await f.runtime.start(true)
     expect((await f.rows())[0]).toMatchObject({ runId: pending.runId, state: 'running' })
     expect(f.start).toHaveBeenCalledTimes(1)
@@ -1560,8 +1558,7 @@ test('re-arming after a failed acknowledgement immediately runs only the unstart
     expect([...f.runs.keys()]).toEqual([uncertain.runId])
 
     await f.runtime.start(true)
-    expect(await f.rows()).toEqual([uncertain, { ...tail, state: 'accepted' }])
-    f.time.now += 101
+    expect(await f.rows()).toEqual([{ ...uncertain, state: 'running' }, { ...tail, state: 'accepted' }])
     await f.runtime.refresh()
     expect((await f.rows()).map(row => row.state)).toEqual(['running', 'running'])
     expect(f.start.mock.calls.map(([, scheduled]) => scheduled?.runId)).toEqual([uncertain.runId, tail.runId])

@@ -124,8 +124,8 @@ export interface AgentTaskSchedulerClaimsPort {
   reclaimObservation?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<AgentTaskSchedulerClaim | undefined>
-  /** Yield only this recovery reader's unchanged post-dispatch lease. Preserve
-   * the fixed run, state and reason. This never restores launch authority. */
+  /** Yield only this owner's unchanged post-dispatch lease after launch returns
+   * or during recovery. Preserve the fixed run, state and reason; never relaunch. */
   releaseObservation?(expected: AgentTaskSchedulerClaim): Promise<boolean>
   /** Only the invocation that committed this barrier and knows it never
    * started Harness may yield it, even after expiry. Settle revoked admission
@@ -370,13 +370,18 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             return blocked(signal)
           }
           stop = blocked(signal)
-          if (stop) return stop
+          if (stop) {
+            // The invocation has settled, not necessarily the run. Even a lost
+            // reply leaves the dispatch barrier intact for the next reader.
+            await releaseObservation(current)
+            return stop
+          }
           const update: AgentTaskSchedulerClaimUpdate = !acknowledgement || !dispatching
             ? { state: 'needs-review', reason: 'launch-unconfirmed' }
             : acknowledgement.runId !== claim.runId
               ? { state: 'needs-review', reason: 'run-id-mismatch' }
               : { state: 'accepted' }
-          const recorded = await dependencies.claims.compareAndSet(current, update, operationOptions())
+          const recorded = await writeObservation(current, update)
           if (recorded) {
             recordProgress(claim, recovered)
             if (update.state === 'accepted') counts.accepted += 1
@@ -392,30 +397,31 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           if (!await dependencies.claims.releaseObservation(claim)) counts.conflicts += 1
         }
 
+        async function writeObservation(expected: AgentTaskSchedulerClaim, update: AgentTaskSchedulerClaimUpdate) {
+          try { return await dependencies.claims.compareAndSet(expected, update, operationOptions()) }
+          catch (error) {
+            // Use the exact revision sent to SQLite. A lost commit receipt
+            // or a takeover must defeat cleanup, including after renewal.
+            try { await releaseObservation(expected) }
+            catch (cleanup) { throw new AggregateError([error, cleanup], 'Scheduled result write and lease release failed.') }
+            throw error
+          }
+        }
+
         async function observe(claim: AgentTaskSchedulerClaim, snapshot: AgentTaskSchedulerRunSnapshot | null) {
           const update: AgentTaskSchedulerClaimUpdate = !snapshot
             ? { state: 'needs-review', reason: 'missing-run' }
             : snapshot.runId !== claim.runId
               ? { state: 'needs-review', reason: 'run-id-mismatch' }
               : { state: snapshot.status === 'queued' ? 'accepted' : snapshot.status }
-          async function write(expected: AgentTaskSchedulerClaim) {
-            try { return await dependencies.claims.compareAndSet(expected, update, operationOptions()) }
-            catch (error) {
-              // Use the exact revision sent to SQLite. A lost commit receipt
-              // or a takeover must defeat cleanup, including after renewal.
-              try { await releaseObservation(expected) }
-              catch (cleanup) { throw new AggregateError([error, cleanup], 'Scheduled result write and lease release failed.') }
-              throw error
-            }
-          }
-          let recorded = await write(claim)
+          let recorded = await writeObservation(claim, update)
           if (!recorded && !blocked(signal)) {
             // All claims in this batch share a deadline. Later reads may never
             // fit it. Retry this observation once, not the read or the launch.
             const fresh = await dependencies.claims.reclaimObservation?.(claim, operationOptions())
             if (fresh) {
               if (blocked(signal)) return releaseObservation(fresh)
-              recorded = await write(fresh)
+              recorded = await writeObservation(fresh, update)
             }
           }
           if (recorded) {

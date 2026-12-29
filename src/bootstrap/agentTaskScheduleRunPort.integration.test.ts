@@ -1211,15 +1211,46 @@ test.each(['daily', 'weekly'] as const)('a missing %s run after a dispatch crash
   } finally { await f.dispose() }
 }, 10_000)
 
-test('background loss of a real admission reply remains uncertain and never restores or replays its running Harness', async () => {
+test.each(['committed', 'taken over'] as const)('a failed admission write reply cannot yield a %s revision', async state => {
+  const f = await fixture(), error = new Error('Controlled schedule admission receipt failure')
+  try {
+    const first = await f.coordinator('admission-write'), peer = await f.coordinator('admission-peer')
+    const compare = first.claims.compareAndSet
+    jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(compare).mockImplementationOnce(async (...args) => {
+      if (state === 'committed') await compare(...args)
+      else {
+        f.setNow(dueAt + 101)
+        expect(await peer.claims.claimUnsettled({ now: f.now(), limit: 1 })).toHaveLength(1)
+      }
+      throw error
+    })
+    await expect(first.scheduler.tick()).rejects.toBe(error)
+    await f.entered.promise
+    const [original] = await f.claims()
+    expect(original.state).toBe(state === 'committed' ? 'accepted' : 'dispatching')
+    if (state === 'taken over') {
+      expect(await first.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 0 })
+      f.setNow(f.now() + 101)
+    }
+    f.release.resolve(undefined)
+    await f.waitForExecution(0)
+    expect(await peer.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    expect(await f.claims()).toEqual([{ ...original, state: 'succeeded' }])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+  } finally { await f.dispose() }
+}, 10_000)
+
+test.each(['confirmed', 'lost'] as const)('background during a real %s admission reply permits observation only after launch returns', async receipt => {
   const f = await fixture(), admitted = deferred<void>(), reply = deferred<void>()
   const state = { active: true, foreground: true }, controller = new AbortController()
   f.start.mockImplementationOnce(async (...args) => {
-    await agentTaskRuntime.start(...args)
+    const run = await agentTaskRuntime.start(...args)
     await f.entered.promise
     admitted.resolve(undefined)
     await reply.promise
-    throw new Error('Controlled lost reply after actual Harness admission')
+    if (receipt === 'lost') throw new Error('Controlled lost reply after actual Harness admission')
+    return run
   })
   const first = await f.coordinator('integration-accepted-background', state)
   const tick = first.scheduler.tick({ signal: controller.signal })
@@ -1228,13 +1259,15 @@ test('background loss of a real admission reply remains uncertain and never rest
     const [original] = await f.claims()
     state.foreground = false
     controller.abort()
+    const foreground = await f.coordinator('integration-accepted-foreground')
+    expect(await foreground.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 0 })
     reply.resolve(undefined)
     expect(await tick).toMatchObject({ kind: 'cancelled', dispatched: 1, accepted: 0 })
     expect((await f.claims())[0].state).toBe('dispatching')
     expect((await f.persistence().get(asAssistantRunId(original.runId)))?.status).toBe('running')
-    state.foreground = true
-    f.setNow(dueAt + 101)
-    const foreground = await f.coordinator('integration-accepted-foreground', state)
+    // Once the invocation has returned, even a lost reply needs only a read
+    // of the fixed run. Do not advance the clock to expire its lease.
+    expect(await foreground.claims.readNextWakeAt({ now: dueAt, recoveryClaimIds: [original.id] })).toBe(dueAt)
     expect(await foreground.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
     expect((await f.claims())[0]).toMatchObject({ runId: original.runId, state: 'running' })
     f.release.resolve(undefined)
@@ -2802,12 +2835,12 @@ test.each(['once', 'daily', 'weekly'] as const)(
   'real %s Harness admission survives a failed initial schedule acknowledgement and re-arm without replay', async repeat => {
     const f = await fixture('succeeded', false, repeat)
     const error = new Error('Controlled schedule acknowledgement storage failure')
-    let failScheduleRead = false, now = dueAt
+    let failScheduleRead = false
     const application = createAgentTaskScheduling({ provider: { async get() {
       if (failScheduleRead) { failScheduleRead = false; throw error }
       return mockDatabase
     } }, tasks: { ...agentTaskRuntime, start: f.start },
-    clock: { now: () => now }, ids: { next: prefix => `${prefix}-rearm-${repeat}` }, leaseMs: 100, onError: jest.fn() })
+    clock: { now: f.now }, ids: { next: prefix => `${prefix}-rearm-${repeat}` }, leaseMs: 100, onError: jest.fn() })
     f.start.mockImplementationOnce(async (...args) => {
       const accepted = await agentTaskRuntime.start(...args)
       // Only the schedule's next storage observation fails. The real Harness
@@ -2826,7 +2859,6 @@ test.each(['once', 'daily', 'weekly'] as const)(
       await application.setForeground(true)
       expect((await f.claims())[0].state).toBe('dispatching')
 
-      now += 101
       await application.start(true)
       expect((await f.claims())[0]).toMatchObject({ runId: claim.runId, state: 'running' })
       f.release.resolve(undefined)
@@ -2835,7 +2867,6 @@ test.each(['once', 'daily', 'weekly'] as const)(
       await application.refresh()
       expect((await f.claims())[0]).toMatchObject({ runId: claim.runId, state: 'succeeded' })
       application.stop()
-      f.setNow(now)
       await f.reopen()
       const reopened = await f.coordinator(`rearm-reopened-${repeat}`)
       expect(await reopened.scheduler.tick()).toMatchObject({ dispatched: 0, claimed: 0 })

@@ -366,6 +366,18 @@ describe('agent task scheduler failure and recovery', () => {
     expect(h.launch).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps both errors if releasing the observation lease after a failed launch receipt also fails', async () => {
+    const h = harness(), compare = h.claims.compareAndSet.getMockImplementation()!
+    const failure = new Error('receipt'), cleanup = new Error('cleanup')
+    const release = jest.fn(async (_claim: AgentTaskSchedulerClaim) => true).mockRejectedValueOnce(cleanup)
+    Object.assign(h.claims, { releaseObservation: release })
+    h.claims.compareAndSet.mockImplementationOnce(compare).mockRejectedValueOnce(failure)
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors: [failure, cleanup] })
+    expect(release.mock.calls).toEqual([[h.claims.current()]])
+    expect(h.claims.current().state).toBe('dispatching')
+    expect(h.launch).toHaveBeenCalledTimes(1)
+  })
+
   it.each([undefined, 'agent-unavailable', 'conversation-unavailable', 'conversation-scope-changed'] as const)('settles a preparation failure (%s) without an accepted run or a retry', async reason => {
     const h = harness()
     h.launch.mockResolvedValueOnce({ kind: 'preparation-failed', runId: occurrence.runId, reason })
