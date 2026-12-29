@@ -32,6 +32,7 @@ import {
   type AssistantRunFailure,
   type AssistantRunPersistence,
   type AssistantRunStatus,
+  type AssistantRunSummary,
   type PendingModelOperation,
   type RunJournalEntry,
   type RunJournalEventType,
@@ -515,8 +516,9 @@ export function createSqliteAssistantRunPersistence(
       })
     },
 
-    async listRuns({ conversationId, limit = 20, before } = {}) {
+    async listRuns({ conversationId, limit = 20, before, statuses } = {}) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 51 || conversationId !== undefined && !isNonEmptyString(conversationId)
+        || statuses !== undefined && (!Array.isArray(statuses) || !statuses.length || statuses.length > 7 || !statuses.every(isRunStatus))
         || before && (!isNonNegativeInteger(before.createdAt) || !isNonEmptyString(before.id))) throw new Error('Invalid run history query')
       // Emit only the active predicates so SQLite can seek on the ordered index.
       const predicates: string[] = []
@@ -525,13 +527,19 @@ export function createSqliteAssistantRunPersistence(
         predicates.push('conversationId = ?')
         parameters.push(conversationId)
       }
+      if (statuses) {
+        predicates.push(`status IN (${statuses.map(() => '?').join(', ')})`)
+        parameters.push(...statuses)
+      }
       if (before) {
         predicates.push('(createdAt, id) < (?, ?)')
         parameters.push(before.createdAt, before.id)
       }
-      const rows = await (await database()).getAll<Pick<AssistantRunRow, 'id' | 'conversationId' | 'status' | 'createdAt' | 'cancellationRequestedAt' | 'providerId' | 'model' | 'schema'> & { ownershipJson: string; agentName: string | null }>(
+      const rows = await (await database()).getAll<Pick<AssistantRunRow, 'id' | 'conversationId' | 'status' | 'createdAt' | 'cancellationRequestedAt' | 'providerId' | 'model' | 'schema'> & { ownershipJson: string; agentName: string | null; phase: string | null; recovery: string | null }>(
         `SELECT id, conversationId, status, createdAt, cancellationRequestedAt, providerId, model, schema,
           json_extract(harnessStateJson, '$.agentDefinition.name') AS agentName,
+          json_extract(harnessStateJson, '$.lifecycleCheckpoint.phase') AS phase,
+          json_extract(harnessStateJson, '$.lifecycleCheckpoint.recovery') AS recovery,
           json_object('rootRunId', json_extract(harnessStateJson, '$.rootRunId'),
             'parentRunId', json_extract(harnessStateJson, '$.parentRunId'), 'taskKind', json_extract(harnessStateJson, '$.taskKind')) AS ownershipJson FROM assistant_runs
          ${predicates.length ? `WHERE ${predicates.join(' AND ')}` : ''}
@@ -549,11 +557,22 @@ export function createSqliteAssistantRunPersistence(
           throw new AssistantRunPersistenceDataError('Invalid recorded agent name')
         }
         for (const key of Object.keys(ownership)) if (ownership[key] === null) delete ownership[key]
+        const harness = row.schema === HARNESS_RUN_SCHEMA || row.schema === HARNESS_STREAM_RUN_SCHEMA
+        let progress: AssistantRunSummary['progress']
+        if (harness && row.status === 'running') {
+          if (cancellationRequestedAt === undefined && (row.phase === 'provider' || row.phase === 'operation')) progress = row.phase
+        } else if (harness && row.recovery === 'reconciliation-required') {
+          progress = 'review'
+        } else if (harness && row.status === 'paused' && !ownership.parentRunId && cancellationRequestedAt === undefined
+          && row.recovery === 'resumable' && (row.phase === 'ready' || row.phase === 'provider')) {
+          progress = row.agentName ? 'paused' : 'chatPaused'
+        }
         return { ...decodeHarnessState(JSON.stringify(ownership)), id: asAssistantRunId(row.id), conversationId: row.conversationId, status: row.status,
+          ...(progress ? { progress } : {}),
           createdAt: row.createdAt, providerId: row.providerId, model: row.model,
           ...(cancellationRequestedAt === undefined ? {} : { cancellationRequestedAt }),
           ...(row.agentName === null ? {} : { agentName: row.agentName }),
-          ...(row.schema === HARNESS_RUN_SCHEMA || row.schema === HARNESS_STREAM_RUN_SCHEMA ? { engineVersion: HARNESS_ENGINE_VERSION } : {}) }
+          ...(harness ? { engineVersion: HARNESS_ENGINE_VERSION } : {}) }
       })
     },
 

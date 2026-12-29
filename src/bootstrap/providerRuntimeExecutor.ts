@@ -96,7 +96,7 @@ import { resolveProviderContextManagement } from '@/modules/providers'
 import { classifyHttpStatus } from '@/modules/providers'
 import { formatProviderHttpError } from '@/bootstrap/providerResponsePolicies'
 import { prepareHttpJsonRequest, prepareProviderRuntimePipeline, prepareStatelessProviderChatHttpSample, type ProviderRuntimePipelineReady, type ProviderRuntimeRouteResolver } from '@/bootstrap/providerRuntimePipeline'
-import { deriveSessionAffinityKey, invalidateSessionAffinityBinding, readSessionAffinityBinding, rotateSessionAffinityBinding, sessionAffinityFailureShouldInvalidate, type SessionAffinityBinding } from '@/modules/providers'
+import { deriveProviderSessionIdentityKey, deriveSessionAffinityKey, invalidateSessionAffinityBinding, readSessionAffinityBinding, rotateSessionAffinityBinding, sessionAffinityFailureShouldInvalidate, type SessionAffinityBinding } from '@/modules/providers'
 import { acquireProviderSessionLease } from '@/bootstrap/providerSessionLeasePool'
 import type { ResponsesWebSocketTransport } from '@/modules/providers'
 import { emitRuntimeEvent } from '@/services/runtimeEvents'
@@ -600,7 +600,12 @@ async function acquireWebSocketLease(input: ProviderRuntimeChatExecutionInput): 
   const { effectiveReq, runtimeReq, credentialGroupId } = input.pipeline
   try {
     const lease = await acquireProviderSessionLease({
-      key: `${runtimeReq.provider.id}:${runtimeReq.model}:${effectiveReq.conversationId ?? 'global'}:${effectiveReq.sessionId ?? 'default'}`,
+      key: deriveProviderSessionIdentityKey({
+        providerId: runtimeReq.provider.id,
+        model: runtimeReq.model,
+        conversationId: effectiveReq.conversationId,
+        sessionId: effectiveReq.sessionId,
+      }),
       limit: effectiveReq.settings?.sessionConcurrencyLimit,
       timeoutMs: effectiveReq.settings?.sessionQueueTimeoutMs,
       signal: input.controller.signal,
@@ -619,7 +624,6 @@ async function acquireWebSocketLease(input: ProviderRuntimeChatExecutionInput): 
         requestedModel: runtimeReq.requestedModel,
         upstreamModel: runtimeReq.model,
         status: 'acquired',
-        key: lease.key,
       },
       legacyEvent: 'session.lease',
       legacyData: {
@@ -629,7 +633,6 @@ async function acquireWebSocketLease(input: ProviderRuntimeChatExecutionInput): 
         requestedModel: runtimeReq.requestedModel,
         upstreamModel: runtimeReq.model,
         status: 'acquired',
-        key: lease.key,
       },
       options: runtimeLogOptions(effectiveReq),
     })

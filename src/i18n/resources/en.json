@@ -590,11 +590,68 @@
     "discard": "Discard and leave",
     "keepEditing": "Keep editing"
   },
+  "taskScope": {
+    "scheduleInputUnsupported": "Automatic schedules do not include the selected document or manual analysis-only option. Remove the document and turn off this option, or start this task manually.",
+    "choose": "Reference a saved document",
+    "use": "Use this revision",
+    "remove": "Remove document",
+    "selected": "{{title}} · Full saved text sent on start. Reminders keep only the task text.",
+    "hint": "Choose one saved document. Its full text is sent to the selected model only when you start. Tools and other assistants are disabled for this task.",
+    "previewLimited": "Preview of the beginning only. The whole saved revision will be sent when you start.",
+    "reselect": "The saved document changed or is unavailable. Remove it and select it again.",
+    "pauseChanged": "This task has changed. Refresh and check the current pause before continuing.",
+    "agentChanged": "The assistant changed or is unavailable. Refresh and check the execution scope before starting.",
+    "model": "{{model}} · Skills: {{skills}}",
+    "limit": "Configured tools: {{tools}} · Delegates: {{delegates}}. Actual access depends on permissions.",
+    "review": "Independent review enabled",
+    "analysisOnly": "Analysis only",
+    "isolated": "Single assistant, no tools or delegation",
+    "requiresReview": "This assistant requires a separate reviewer. For analysis only or a saved document, choose an assistant without a reviewer.",
+    "inputDocument": "Saved document at start: {{title}}",
+    "inputUnavailable": "The record of task inputs could not be read. Refresh to try again."
+  },
+  "taskPlans": {
+    "title": "Task reminders",
+    "summary": "Save the current task text to load later",
+    "scope": "Reminders appear only on this device when you open the new task page for this conversation. Only the task text is saved. Nothing is sent, run in the background or authorized automatically. Load the text manually when due. Repeating reminders skip missed occurrences.",
+    "time": "Local time (YYYY-MM-DD HH:mm)",
+    "frequency": "Repeat",
+    "once": "Once",
+    "daily": "Daily",
+    "weekly": "Weekly",
+    "save": "Set reminder for current text",
+    "saved": "Reminder saved. The text is still in the input field.",
+    "next": "Next reminder: {{time}}",
+    "due": "Reminder due: {{time}}",
+    "missed": "Missed reminder: {{time}}",
+    "load": "Load task text",
+    "clearDraft": "Before loading a reminder, keep a copy of your text, clear the field and remove any document.",
+    "cancel": "Cancel reminder",
+    "invalidTime": "Enter a valid future local time in YYYY-MM-DD HH:mm format.",
+    "readFailed": "Could not read reminders. Please try again.",
+    "changeFailed": "Could not change the reminder. Check the time and input field, then try again.",
+    "updateFailed": "Text loaded, but the reminder was not updated. Check the list before loading again.",
+    "full": "Reminder storage is full. Cancel an old reminder or shorten the text."
+  },
   "taskExperience": {
+    "progress": {
+      "provider": "Waiting for the model",
+      "operation": "Processing an operation",
+      "review": "Check the outcome before retrying",
+      "paused": "Review and continue",
+      "chatPaused": "Check the original chat"
+    },
+    "waiting": "Instructions waiting for the next turn: {{count}}",
+    "openDocument": "Open saved document: {{title}}",
+    "sourceCount": "Sources: {{count}}",
+    "childCount": "Subtasks: {{count}}",
+    "delegate": "Research",
+    "reviewer": "Review",
+    "scope": "The task uses your request and the selected assistant’s instructions. It does not copy earlier chat messages.",
     "launchPendingTitle": "A task request is being processed",
     "launchPendingMessage": "Wait for the task or plan confirmation before leaving this page. Your instructions are kept.",
     "discardLaunchTitle": "Leave these task drafts?",
-    "discardLaunchMessage": "Unsubmitted instructions in this task page will be cleared. Tasks already started will continue.",
+    "discardLaunchMessage": "Unsubmitted instructions and document selections will be cleared. Tasks already started will continue.",
     "discardLaunch": "Discard drafts and leave",
     "taskKind": "Task type",
     "taskOptions": "Task options",
@@ -625,6 +682,8 @@
     "filter": {
       "all": "All",
       "attention": "Needs attention",
+      "approval": "Awaiting approval",
+      "paused": "Paused",
       "active": "Active",
       "completed": "Completed",
       "cancelled": "Cancelled"
@@ -779,7 +838,20 @@
     "confirmationScope": "Approve only this action and these parameters, not the entire queue. Permissions are checked again. Sensitive values are hidden.",
     "queuePosition": "This turn: {{position}} of {{total}} actions",
     "runError": "Task error",
+    "activityHint": {
+      "calendar": "Review and save the event in your calendar.",
+      "reminder": "Check the to-do and reminder time in your calendar, then save.",
+      "notifications": "Check or change notifications in system settings.",
+      "installer": "The system installer opened. Confirm installation and check the result there.",
+      "alarm": "The request was sent to the clock app. Check whether the alarm is set and save it if needed.",
+      "waiting": "This action will not run until you confirm it.",
+      "running": "Waiting for the tool to return a result.",
+      "verify": "Check the result before retrying to avoid repeating a change.",
+      "error": "Expand the log for failure details. Check for changes before retrying."
+    },
     "activityState": {
+      "handoff": "Handed off to system",
+      "requested": "Request sent",
       "notExecuted": "Not executed",
       "running": "Running",
       "waiting": "Waiting for confirmation",
@@ -853,7 +925,7 @@
     "decline": "Decline",
     "steer": "Additional instruction",
     "sendSteering": "Send instruction",
-    "steered": "Instruction saved for the next safe turn.",
+    "steered": "Instruction saved. It will be used on the next turn if the task continues.",
     "output": "Output",
     "documentTitle": "Document title",
     "saveDocument": "Save as document",
@@ -1868,8 +1940,10 @@
     "androidNetworkRecoveredMessage": "No request was replayed automatically. Retry only when you are ready.",
     "responseStillGenerating": "The current reply is still generating",
     "cancelStreamingIntent": "Return to editing",
-    "intentGuide": "Guide",
-    "intentGuideDescription": "Send after reply",
+    "intentGuide": "Guide this task",
+    "intentGuideDescription": "Add instructions for the next turn. Actions already taken are not undone.",
+    "guideSaving": "Saving instructions…",
+    "guideUnavailable": "Could not add instructions to this task. Your draft is still here.",
     "intentQueue": "Send after reply",
     "intentQueueDescription": "Wait for the current reply, then send in this chat.",
     "intentInterrupt": "Stop and send",
@@ -2585,6 +2659,42 @@
       "recoveryPending": "No conversations were deleted by this request. Refresh this page or reopen IsleMind to recover the previous import, then try again."
     }
   },
+  "deviceCapabilities": {
+    "title": "Device tools and permissions",
+    "scope": "These statuses reflect device support and the Automatic actions settings above. Viewing this list does not request or check system permissions or check other apps. Your model and task can further limit use.",
+    "androidOnly": "These tools are available only on Android. They cannot run on this platform.",
+    "status": {
+      "unavailable": "Unsupported on this device",
+      "readDisabled": "Search and inspection off",
+      "writeDisabled": "Editing tools off",
+      "picker": "Confirm, then choose a folder",
+      "handoff": "Confirm each action, then finish in Android",
+      "confirm": "Confirm each action",
+      "readOnly": "Read only"
+    },
+    "files": { "title": "Folders", "hint": "Only folders you authorize in Android are in scope. Preview changes first. File deletion is not supported." },
+    "apk": { "title": "App packages", "hint": "Confirm installation in the system installer. Opening it does not mean the app was installed." },
+    "storage": { "title": "Storage and cache", "hint": "Cleanup only affects IsleMind’s cache, not personal files or other apps." },
+    "alarm": { "title": "Alarms", "hint": "The clock app may create the alarm directly or ask you to save it. Check the result in the clock app." },
+    "calendar": { "title": "Calendar and reminders", "hint": "Opens the calendar editor without reading existing events. Save the entry in your calendar." },
+    "notifications": { "title": "Notifications", "hint": "Only opens IsleMind’s notification settings. You decide whether to allow notifications in Android." },
+    "android": {
+      "files": {
+        "request_directory_access": "Request folder access",
+        "scan": "List files",
+        "propose_structure": "Suggest folders",
+        "preview_operations": "Preview changes",
+        "apply_operations": "Apply changes",
+        "undo_operations": "Undo reversible moves"
+      },
+      "apk": { "inspect": "Inspect APK file", "open_installer": "Open installer" },
+      "storage": { "audit": "Check storage", "propose_cleanup": "Suggest cleanup", "clear_app_cache": "Clear app cache" },
+      "alarm": { "open_create_intent": "Request an alarm" },
+      "calendar": { "open_create_event": "Add event" },
+      "reminder": { "open_create_todo": "Add to-do" },
+      "notifications": { "open_settings": "Open notification settings" }
+    }
+  },
   "settings": {
     "title": "Settings",
     "controlAi": "AI",
@@ -3260,6 +3370,36 @@
   },
   "skills": {
     "create": "Create Skill",
+    "personalTemplates": {
+      "examples": "Start with a meeting, weekly report, or résumé template.",
+      "choose": "Fill in from a personal template",
+      "sourceRules": "Use only material the user provides and relevant knowledge sources explicitly authorized and available for this task. Cite each key fact with its source and a page, section, or timestamp when available. Separate inferences from facts and flag missing or conflicting information for verification. Return a draft in chat only. Ask for separate confirmation for each action such as writing a file, adding an event, or sending a message.",
+      "meeting": {
+        "name": "Meeting action items",
+        "description": "Extract decisions, tasks, owners, and deadlines from meeting notes.",
+        "prompt": "Separate decisions from proposals and unresolved issues in the meeting notes. Sort action items by due date and list the task, owner, deadline, and dependencies for each. Leave unassigned owners and dates open and end with follow-up questions."
+      },
+      "weekly": {
+        "name": "Weekly project update",
+        "description": "Turn project logs, meetings, and delivery records into a weekly update.",
+        "prompt": "Establish the reporting period and project scope first. Merge duplicate entries by project. Cover completed deliverables, work in progress, blockers and support needed, and plans for next week. Distinguish plans from actual deliveries and do not invent completion percentages."
+      },
+      "resume": {
+        "name": "Job and résumé match",
+        "description": "Match job requirements to evidence in a résumé and project records.",
+        "prompt": "Separate required from preferred qualifications in the job posting. Match each one to résumé and project evidence as supported, partially supported, or lacking evidence. Do not attribute team results to an individual or invent experience or metrics. List questions for the applicant and show original résumé lines alongside evidence-based edits."
+      },
+      "compare": {
+        "name": "Compare document versions",
+        "description": "Identify additions, removals, revisions, and their practical impact.",
+        "prompt": "Identify the old and new versions. Ask if the order is unclear. Align sections and list additions, deletions, and revisions with brief excerpts, locations in both versions, and impact. Distinguish wording changes from substantive ones. Check amounts, dates, responsibilities, and restrictions. Note anything that could not be compared."
+      },
+      "planner": {
+        "name": "Weekly schedule review",
+        "description": "Combine an attached schedule or notes with project information in your knowledge base.",
+        "prompt": "Cross-check the calendar export or notes the user picked and attached from their device against authorized project materials. Establish the date range and time zone, then list fixed commitments, suggested time slots, conflicts, and gaps by day. If no schedule is available, ask the user to attach or paste one. Do not assume device calendar access or claim reminders were set."
+      }
+    },
     "createSubtitle": "Pure JSON Schema, importable/exportable as .isleskill.",
     "createNew": "Create",
     "createCollapsedDescription": "Create a skill only when you need a reusable prompt, tool set, or workflow handoff.",

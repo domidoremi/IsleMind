@@ -87,6 +87,9 @@ interface ActiveRun {
   agentResolver?: import('./contracts').AssistantAgentResolver
   pauseRequested?: boolean
   completingTurn?: boolean
+  externalTurn?: boolean
+  pendingSteering?: number
+  steeringSequence?: number
   operationDispatched?: boolean
   operationSession?: AssistantModelOperationSession
   exactSummaryRecovery?: { persistenceFailure?: PersistenceFailure }
@@ -131,22 +134,36 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     start(input) {
       return launch((onPersisted) => runtime.execute({ ...input, onPersisted }), input.onPersisted)
     },
+    getSteerableResponse(conversationId, responseMessageId) {
+      for (const active of activeRuns.values()) {
+        const run = active.run
+        if (run.conversationId === conversationId && run.responseMessageId === responseMessageId
+          && run.status === 'running' && canSteer(active)) return run.id
+      }
+    },
+    canSteerLiveRun(runId) {
+      const active = activeRuns.get(runId)
+      return !!active && active.run.status === 'running' && canSteer(active)
+    },
     async steer(runId, text) {
       if (typeof text !== 'string' || !text.trim() || text.length > 8_000) {
         return err('run_not_active', 'Steering must contain 1–8000 characters.', { retryable: false })
       }
       return controlRun(runId, async (active) => {
-        const checkpoint = active.run.lifecycleCheckpoint
-        if (active.cancellationRequested || active.run.cancellationRequestedAt !== undefined
-          || !checkpoint || checkpoint.summaryRecovery || active.exactSummaryRecovery
-          || checkpoint.steering.length >= 64 || active.run.status === 'awaiting-confirmation'
-          || active.run.status === 'running' && active.completingTurn) {
+        if (!canSteer(active)) {
           return err('run_not_active', 'This run cannot accept steering at this boundary.', { retryable: false })
         }
-        const entry = { id: `steer:${active.run.id}:${active.run.journalSequence + 1}`, text: text.trim(), createdAt: dependencies.clock.now() }
-        return ok(await record(active, 'run.steered', { steeringId: entry.id }, (run) => ({
-          lifecycleCheckpoint: { ...run.lifecycleCheckpoint!, steering: [...run.lifecycleCheckpoint!.steering, entry] },
-        })))
+        // Reserve capacity and a distinct message ID before yielding to the journal.
+        active.pendingSteering = (active.pendingSteering ?? 0) + 1
+        active.steeringSequence = Math.max(active.steeringSequence ?? 0, active.run.journalSequence) + 1
+        const entry = { id: `steer:${runId}:${active.steeringSequence}`, text: text.trim(), createdAt: dependencies.clock.now() }
+        try {
+          const saved = await record(active, 'run.steered', { steeringId: entry.id }, (run) => ({
+            lifecycleCheckpoint: { ...run.lifecycleCheckpoint!, steering: [...run.lifecycleCheckpoint!.steering, entry] },
+          }))
+          return saved.lifecycleCheckpoint?.steering.some(item => item.id === entry.id)
+            ? ok(saved) : err('run_not_active', 'This run no longer accepts steering.', { retryable: false })
+        } finally { active.pendingSteering-- }
       })
     },
     async pause(runId, reason = 'caller_requested') {
@@ -406,6 +423,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       const active: ActiveRun = {
         controller: new AbortController(),
         now: dependencies.clock.now,
+        // A compatibility executor can finish without returning to a provider turn.
+        externalTurn: true,
         run: { ...createQueuedActivityRun(runId, input, dependencies.clock.now()),
           ...(capturedRequest ? { lifecycleCheckpoint: createHarnessCheckpoint({ request: capturedRequest, stepIndex: 0,
             outputText: '', streamEventCount: 0, phase: 'provider', effectCertainty: 'none', recovery: 'resumable',
@@ -1102,12 +1121,12 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
   }
 
   async function collaborationFence(active: ActiveRun, request: StartAssistantRunInput['request'], stepIndex: number, outputStart: number) {
-    await record(active, 'run.checkpointed', { phase: 'operation', collaboration: true }, {
+    await record(active, 'run.checkpointed', { phase: 'operation', collaboration: true }, (run) => ({
       lifecycleCheckpoint: captureCheckpoint(active.text, { request, stepIndex, outputText: active.outputText.slice(0, outputStart),
         streamEventCount: active.streamEventCount, phase: 'operation', effectCertainty: 'uncertain',
         recovery: 'reconciliation-required', requiresOperationSession: !!active.operationSession,
-        steering: active.run.lifecycleCheckpoint?.steering ?? [] }),
-    })
+        steering: run.lifecycleCheckpoint?.steering ?? [] }),
+    }))
     active.operationDispatched = true
   }
 
@@ -1216,6 +1235,17 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     return { text: createText(stopping), controller: new AbortController(), now: dependencies.clock.now, run,
       outputText: run.checkpoint?.outputText ?? '', streamEventCount: run.checkpoint?.streamEventCount ?? 0,
       cancellationRequested: false, writeTail: Promise.resolve(), onPersisted }
+  }
+
+  function canSteer(active: ActiveRun): boolean {
+    const { run } = active
+    const checkpoint = run.lifecycleCheckpoint
+    return !run.parentRunId && !active.cancellationRequested && run.cancellationRequestedAt === undefined
+      && !!checkpoint && !checkpoint.summaryRecovery && !active.exactSummaryRecovery
+      && checkpoint.steering.length + (active.pendingSteering ?? 0) < 64
+      && (run.status === 'paused' && checkpoint.recovery === 'resumable'
+        || run.status === 'running' && activeRuns.get(run.id) === active && !active.externalTurn
+          && !active.controller.signal.aborted && !active.completingTurn && !active.pauseRequested)
   }
 
   async function controlRun(
@@ -1430,6 +1460,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     let request = initialRequest
     let stepIndex = initialStepIndex
     let initialTurn = activity?.initialTurn
+    active.externalTurn = false
     let operationBatch = active.run.lifecycleCheckpoint?.operationBatch
     if (initialTurn) active.text.retainJson('turn', initialTurn)
     active.operationSession = modelOperationSession
@@ -1536,13 +1567,13 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         providerStateBinding: { providerId: route.providerId, model: route.model } })
       // Evaluation can dispatch a tool. Persist the uncertain-effect fence BEFORE
       // entering Tasks, including structured actions not visible as tool calls.
-      await record(active, 'run.checkpointed', { phase: 'operation', stepIndex }, {
+      await record(active, 'run.checkpointed', { phase: 'operation', stepIndex }, (run) => ({
         lifecycleCheckpoint: captureCheckpoint(active.text, { request, stepIndex,
           ...(operationBatch ? { operationBatch } : {}),
           outputText: active.outputText.slice(0, outputStart), streamEventCount: active.streamEventCount,
           phase: 'operation', effectCertainty: 'uncertain', recovery: 'reconciliation-required',
-          requiresOperationSession: true, steering: active.run.lifecycleCheckpoint?.steering ?? [] }),
-      })
+          requiresOperationSession: true, steering: run.lifecycleCheckpoint?.steering ?? [] }),
+      }))
       if (active.cancellationRequested) return cancelledResult(active)
       if (active.pauseRequested) return await pausedResult(active)
       active.text.assertAdmission()
@@ -1558,10 +1589,10 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       if (active.pauseRequested) return await settlePausedOperation(active, outcome, stepIndex)
       active.text.retainJson('outcome', outcome)
       if (outcome.kind === 'no-operation') {
-        await record(active, 'run.checkpointed', { phase: 'ready', noOperation: true }, {
-          lifecycleCheckpoint: captureCheckpoint(active.text, { ...active.run.lifecycleCheckpoint!, phase: 'ready',
+        await record(active, 'run.checkpointed', { phase: 'ready', noOperation: true }, (run) => ({
+          lifecycleCheckpoint: captureCheckpoint(active.text, { ...run.lifecycleCheckpoint!, phase: 'ready',
             effectCertainty: 'none', recovery: 'resumable' }),
-        })
+        }))
         active.operationDispatched = false
         if (active.pauseRequested) return await pausedResult(active)
         const steered = await nextSteeredRequest(active, request, turnOutput ?? '', outputStart)
@@ -1584,12 +1615,12 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         return ok(await record(active, 'run.awaiting-confirmation', {
           callId: outcome.pending.callId, operationId: outcome.pending.operationId,
           catalogRevision: outcome.pending.catalogRevision, receipt: outcome.receipt,
-        }, { status: 'awaiting-confirmation', pendingModelOperation: outcome.pending,
+        }, (run) => ({ status: 'awaiting-confirmation', pendingModelOperation: outcome.pending,
           checkpoint: { outputText: active.outputText, streamEventCount: active.streamEventCount },
-          lifecycleCheckpoint: captureCheckpoint(active.text, { ...active.run.lifecycleCheckpoint!,
+          lifecycleCheckpoint: captureCheckpoint(active.text, { ...run.lifecycleCheckpoint!,
             ...(outcome.operationBatch ? { operationBatch: outcome.operationBatch } : {}),
             phase: 'confirmation', effectCertainty: 'none', recovery: 'resumable' }),
-        }))
+        })))
       }
       await recordCompletedOperation(active, outcome, stepIndex + 1)
       if (active.pauseRequested) return await pausedResult(active)
@@ -1777,6 +1808,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       if (isTerminal(active.run) && !(receiptAfterStop && type === 'model-operation.selected'
         && active.run.status === 'cancelled' && active.operationDispatched && activeRuns.get(active.run.id) === active)) return active.run
       if (type === 'run.succeeded' && (active.pauseRequested || active.cancellationRequested)) return active.run
+      if (type === 'run.steered' && (active.run.status === 'awaiting-confirmation' || active.cancellationRequested)) return active.run
       const previous = active.run
       const entry: RunJournalEntry = {
         schema: 'islemind.assistant-run-journal-entry.v1',

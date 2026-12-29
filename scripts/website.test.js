@@ -30,7 +30,7 @@ test('settings display keeps installed build identity and uses Expo versionCode 
   expect(snapshot().buildVersion).toBe(String(json('app.json').expo.android.versionCode))
 })
 
-test('source identity stays separate from the APK candidate shown by metadata, website and READMEs', () => {
+test('current source identity and release details do not advertise an available APK', () => {
   const pkg = json('package.json')
   const app = json('app.json').expo
   const update = json('updates/android.json')
@@ -45,13 +45,25 @@ test('source identity stays separate from the APK candidate shown by metadata, w
   expect(update.publishedAt).toBeNull()
   expect(site.releaseDate).toBeNull()
   expect(update.releaseUrl).toBe(`https://github.com/domidoremi/IsleMind/releases/tag/v${update.versionName}`)
-  for (const name of ['README.md', 'README.zh.md', 'README.ja.md']) {
-    expect(read(name)).toContain(`| \`${update.versionName}\` |`)
-    expect(read(name)).toContain(`| \`${update.versionCode}\` |`)
-    expect(read(name)).toContain(`\`${pkg.version}\``)
-    expect(read(name)).toContain(`\`${app.android.versionCode}\``)
-    expect(read(name)).toContain(update.releaseUrl)
-    expect(read(name)).not.toMatch(/releases\/download\//)
+  for (const [name, missingAssetsNotice, sourceOnlyNotice] of [
+    ['README.md', 'The update metadata records no publication date or assets',
+      'the source version does not identify an available APK'],
+    ['README.zh.md', '更新元数据尚未记录此 APK 候选的发布日期和附件',
+      '源码版本号不代表已有对应 APK 可供下载'],
+    ['README.ja.md', '公開日と添付ファイルがまだ記録されていません',
+      'ソースのバージョン番号は、対応する APK がダウンロード可能であることを示しません'],
+  ]) {
+    const readme = read(name)
+    expect(readme).toContain(`| \`${update.versionName}\` |`)
+    expect(readme).toContain(`| \`${update.versionCode}\` |`)
+    expect(readme).toContain(`\`${pkg.version}\``)
+    expect(readme).toContain(`\`${app.android.versionCode}\``)
+    expect(readme).toContain(`docs/release/v${pkg.version}.md`)
+    expect(readme).toContain('https://github.com/domidoremi/IsleMind/releases/latest')
+    expect(readme).toContain(update.releaseUrl)
+    expect(readme).toContain(missingAssetsNotice)
+    expect(readme).toContain(sourceOnlyNotice)
+    expect(readme).not.toMatch(/releases\/download\//)
   }
 })
 

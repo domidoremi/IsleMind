@@ -139,6 +139,20 @@ it('keeps field-level matches out of category lists', async () => {
   expect(screen.queryByTestId('settings-entry-governance.proxyBaseUrl')).toBeNull()
 })
 
+it('opens device tool details directly from settings, tools and a calendar search', async () => {
+  const screen = await render(<SettingsNavigationContent />)
+  const destination = { pathname: '/settings/preferences', params: { section: 'device-capabilities', locate: expect.any(String), returnTo: 'settings' } }
+  await fireEvent.press(screen.getByTestId('settings-entry-device-capabilities'))
+  expect(router.push).toHaveBeenLastCalledWith(destination)
+  await screen.rerender(<SettingsNavigationContent category="tools" />)
+  await fireEvent.press(screen.getByTestId('settings-entry-device-capabilities'))
+  expect(router.push).toHaveBeenLastCalledWith(destination)
+  await fireEvent.changeText(screen.getByLabelText('settings.search'), '日历')
+  await fireEvent.press(await screen.findByTestId('settings-result-device-capabilities'))
+  expect(router.push).toHaveBeenCalledTimes(3)
+  expect(router.push).toHaveBeenLastCalledWith(destination)
+})
+
 it('keeps the result count in search, not in the settings groups', async () => {
   const screen = await render(<SettingsNavigationContent />)
   expect(screen.queryByText('1 matching destination')).toBeNull()
@@ -213,9 +227,9 @@ it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as 
   const screen = await render(<SettingsNavigationContent />)
   const entries = screen.getAllByTestId(/^settings-entry-/).map(row => row.props.testID)
   expect(entries.slice(0, 3)).toEqual(['settings-entry-providers', 'settings-entry-appearance', 'settings-entry-preferences'])
-  expect(entries).toHaveLength(19)
-  expect(new Set(entries).size).toBe(19)
-  expect(entries).toEqual(expect.arrayContaining(['settings-entry-routing', 'settings-entry-scenes', 'settings-entry-danger']))
+  expect(entries).toHaveLength(20)
+  expect(new Set(entries).size).toBe(20)
+  expect(entries).toEqual(expect.arrayContaining(['settings-entry-routing', 'settings-entry-scenes', 'settings-entry-device-capabilities', 'settings-entry-danger']))
   for (const id of ['general', 'assistant', 'connections', 'system']) {
     expect(screen.getByTestId(`settings-group-${id}`)).toHaveStyle({ width: '100%' })
     expect(screen.getAllByText(`settingsUx.sections.${id}`)).toHaveLength(1)

@@ -1966,6 +1966,8 @@ function assertSourceIntegration() {
   assert.doesNotMatch(localBuildSource, /--js-engine|jsEngine|\bjsc\b/, 'local release builds do not expose the unsupported Worklets JSC cell')
   assert.match(localBuildSource, /path\.join\(onnxruntimeAndroidDir, '\.cxx'\)/, 'local release builds discard stale ONNX Runtime CMake configuration')
   assert.match(localBuildSource, /path\.join\(onnxruntimeAndroidDir, 'build'\)/, 'local release builds discard stale ONNX Runtime native outputs and versioned AAR extractions')
+  assert.match(localBuildSource, /path\.join\(reactNativeAndroidDir, 'build'\)/, 'local release builds discard stale React Native composite-build outputs')
+  assert.match(localBuildSource, /-Dorg\.gradle\.project\.reactNativeArchitectures=\$\{pass\.reactNativeArchitectures\}/, 'local release builds propagate the selected ABI into the React Native included build')
 
   assertReleaseWorkflowIntegration()
 

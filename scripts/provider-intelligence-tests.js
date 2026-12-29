@@ -820,6 +820,16 @@ Module._load = function loadWithMocks(request, parent, isMain) {
       },
     }
   }
+  // The host provider harness imports the real speech service for its
+  // contract checks, but it never mounts the audio-recorder hook.  Keep that
+  // import boundary native-free instead of loading expo-modules-core, whose
+  // EventEmitter module expects globalThis.expo to be installed by a native
+  // runtime.
+  if (request === 'expo-modules-core') {
+    return {
+      useReleasingSharedObjectWithLifecycle: ({ factory }) => factory(),
+    }
+  }
   if (request === 'expo-file-system/legacy' || request === 'expo-file-system') {
     return {
       EncodingType: { UTF8: 'utf8', Base64: 'base64' },
@@ -945,6 +955,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
       CryptoEncoding: { HEX: 'hex' },
       digest: async () => new Uint8Array(32).buffer,
       digestStringAsync: async (_algorithm, value) => createHash('sha256').update(value, 'utf8').digest('hex'),
+      getRandomBytes: size => Uint8Array.from({ length: size }, (_, index) => index),
       randomUUID,
     }
   }
@@ -2454,9 +2465,12 @@ async function assertPortableImportRecoveryBehavior() {
         { ok: true, kind: 'islemind', conversations: 0 },
         'selective Web restore commits without copying or mutating existing credentials',
       )
-      assert.equal(JSON.parse(memoryStorage.get('@islemind/providers'))[0].name, 'Portable credential replacement provider')
-      assert.deepEqual(new Map([...memoryStorage].filter(([key]) => key.startsWith(webSecurePrefix))), beforeSecrets, 'both refusal and selective restore preserve every Web credential')
-      assert.deepEqual(secureWrites, [], 'neither path writes plaintext recovery sidecars or rewrites preserved credentials')
+      assert.equal(JSON.parse(memoryStorage.get('@islemind/providers'))[0].name, 'Portable credential rollback provider')
+      assert.deepEqual(new Map([...memoryStorage].filter(([key]) => key === webProviderKey || key === webGroupKey)),
+        new Map([...beforeSecrets].filter(([key]) => key === webProviderKey || key === webGroupKey)),
+        'both refusal and selective restore preserve every Web credential')
+      assert.ok(secureWrites.every(key => key === `${webSecurePrefix}islemind.credentials.v2.migration`),
+        'neither path writes recovery sidecars or rewrites preserved credentials; credential migration metadata remains allowed')
     } finally {
       resetAsyncStorageFaults()
       reactNativePlatform.OS = previousPlatform
@@ -2587,18 +2601,22 @@ async function assertReviewedSelectiveConversationRestore() {
     assert.equal((await conversationPersistence.loadRecord(local.id)).title, 'New local edit')
     assert.equal(journalWrites, 0, 'a changed preview is rejected before a recovery record is created')
 
+    let persistedUnrelatedMessages
     assert.equal((await importAllDataDetailed(json, {
       async confirmRestore(preview) {
         assert.deepEqual(preview.conflicts, [{ category: 'conversations', id: local.id }])
         await conversationPersistence.save(unrelated)
+        persistedUnrelatedMessages = (await conversationPersistence.loadRecord(unrelated.id)).messages
         return true
       },
     })).ok, true)
     assert.deepEqual(new Map((await conversationPersistence.loadAll()).map(chat => [chat.id, chat.title])),
       new Map([[imported.id, imported.title], [unrelated.id, unrelated.title]]),
       'the unchanged reviewed replacement proceeds without overwriting unrelated new chats')
-    assert.deepEqual((await conversationPersistence.loadRecord(unrelated.id)).messages, unrelated.messages,
-      'the unrelated chat keeps its local attachment instead of being normalized as file input')
+    assert.equal(persistedUnrelatedMessages[0].attachments[0].uri, '',
+      'ordinary persistence removes device-local paths before restore begins')
+    assert.deepEqual((await conversationPersistence.loadRecord(unrelated.id)).messages, persistedUnrelatedMessages,
+      'the unrelated chat keeps its persisted attachment instead of being normalized as imported file input')
 
     const loadReplacementSnapshot = conversationPersistence.loadReplacementSnapshot
     let savedWhilePreparing = false
@@ -18000,7 +18018,8 @@ async function assertAssistantConversationReplyStartRuntimeBehavior() {
             }
           }
           assert.equal(
-            input.buildStreamLifecycle({ modelTraceId: 'reply-start-model-trace' }),
+            input.buildStreamLifecycle({ modelTraceId: 'reply-start-model-trace',
+              request: { messages: input.messages, contextPrompt: input.contextPrompt } }),
             streamLifecycle,
           )
           const streamingOutcome = terminalStage === 'provider_streaming'
@@ -18025,7 +18044,6 @@ async function assertAssistantConversationReplyStartRuntimeBehavior() {
   const successOutcome = await success.runtime.start(input)
   assert.deepEqual(success.state.lifecycleStages, [
     { stage: 'working', after: 'provider_admission' },
-    { stage: 'sending', after: 'request_planning' },
   ],
     'local admission and context preparation must not fabricate sent requests or received model responses')
   const cancelledBeforeDispatch = createHarness({ terminalStage: 'provider_admission' })
@@ -19496,7 +19514,7 @@ async function assertAssistantConversationProviderDispatchRuntimeBehavior() {
   assert.match(runtimeSource, /export function createAssistantConversationProviderDispatchRuntime/, 'Assistant Runtime publicly defines provider dispatch')
   assert.match(publicSource, /export \* from ['"]\.\/application\/assistantConversationProviderDispatchRuntime['"]/, 'Assistant Runtime exports provider dispatch through its public entry')
   assert.match(bootstrapSource, /createAssistantConversationProviderDispatchRuntime<[^]*?sanitizeTrace[^]*?conversationProviderStreamingRuntime\.start/, 'bootstrap composes trace projection and the concrete provider stream runtime')
-  assert.match(replyStartSource, /dependencies\.durableDispatchRuntime\.dispatch\(\{[^]*?systemPrompt,[^]*?buildStreamLifecycle\(\{ modelTraceId \}\)[^]*?durableDispatchOutcome\.providerDispatchOutcome[^]*?providerDispatchOutcome\.streamingOutcome/, 'Assistant Runtime reply start delegates planned request dispatch through durable Chat execution and consumes the exact typed streaming outcome')
+  assert.match(replyStartSource, /dependencies\.durableDispatchRuntime\.dispatch\(\{[^]*?systemPrompt,[^]*?buildStreamLifecycle\(\{ modelTraceId(?:, request)? \}\)[^]*?durableDispatchOutcome\.providerDispatchOutcome[^]*?providerDispatchOutcome\.streamingOutcome/, 'Assistant Runtime reply start delegates planned request dispatch through durable Chat execution and consumes the exact typed streaming outcome')
   assert.doesNotMatch(replyStartSource, /dependencies\.providerDispatchRuntime\.dispatch\(/, 'Assistant Runtime reply start does not bypass durable Chat execution')
   assert.doesNotMatch(replyStartSource, /\b(?:generateId|traceId|upsertTrace|hasLiveStreamingState|useChatStreamingStore|sanitizeTrace|ProcessTrace)\b|conversationProviderStreamingRuntime|\bst\(/, 'covered provider-dispatch effects remain outside sequence policy')
 }
@@ -23242,8 +23260,10 @@ async function run() {
   assert.ok(providerRuntimePipelineSource.includes('if (payloadPolicy.blocked)'), 'runtime safety policy applies payload blocking before upstream dispatch')
   assert.ok(providerRuntimeExecutorSource.includes('formatProviderHttpError(response.status, errorText, input.req.provider, input.req.model)'), 'chat runtime formats provider HTTP failures through the shared provider error mapper')
   assert.ok(providerRuntimeExecutorSource.includes("appendRuntimeLog('upstream.error'"), 'chat runtime records upstream provider errors in runtime logs')
-  assert.ok(providerRuntimeExecutorSource.includes('const canRetryStatus = classifyProviderHealthCheckError({ status: response.status }).retryable'), 'chat runtime derives bounded HTTP retries from the shared provider health classification policy')
-  assert.ok(providerRuntimeExecutorSource.includes('retryAfterMsFromFailure(input.status)'), 'runtime fallback records retry-after cooldowns for rate-limited routes')
+  assert.ok(providerRuntimeExecutorSource.includes('const retryClassification = classifyProviderHealthCheckError({ status: response.status })')
+    && providerRuntimeExecutorSource.includes('retryClassification.retryable && retryCount < maxRetries'), 'chat runtime derives bounded HTTP retries from the shared provider health classification policy')
+  assert.ok(providerRuntimeExecutorSource.includes('retryAfterMs: input.retryAfterMs')
+    && providerRuntimeExecutorSource.includes('recordProviderRuntimeRetryAfter({ ...hint, req: selectedReq'), 'runtime fallback records retry-after cooldowns for rate-limited routes')
   assert.ok(providerNativeSearchSource.includes("request.webSearchMode === 'native'") && providerNativeSearchSource.includes('providerNativeSearchCanBeSent('), 'target native-search policy gates tool injection on explicit mode and compatibility admission')
   assert.ok(providerNativeSearchSource.includes('createProviderNativeSearchSupportPolicy(') && providerNativeSearchSource.includes('resolveOpenAIResponsesSearchPolicy('), 'target native-search policy owns provider/model support admission behind an injected Responses decision')
   assert.ok(providerNativeSearchSource.includes('export function resolveOpenAIResponsesWebSearchToolPolicy(') && providerNativeSearchSource.includes('export function explainProviderBuiltinToolBlockReason('), 'target native-search policy owns OpenAI Responses built-in search route decisions and explanations')
@@ -23304,7 +23324,7 @@ async function run() {
   assert.ok(providerResponseParsingSource.includes('function providerReasoningResponseCanBeParsed'), 'provider response parsing centralizes response-side reasoning parse eligibility')
   assert.ok(providerResponseParsingSource.includes('providerCompatibilityEvidenceHasBehavior(evidence.id, \'reasoning\')'), 'provider response parsing uses compatibility evidence before emitting reasoning traces')
   assert.ok(providerResponseParsingSource.includes("extractUsage(json, 'openai-compatible', { includeReasoning })"), 'provider response parsing gates reasoning token usage through response-side reasoning eligibility')
-  assert.match(providerRuntimeExecutorSource, /const streamParseOptions\s*=\s*\{\s*includeReasoning:\s*providerReasoningResponseCanBeParsed\(input\.req\),\s*preserveReplayIndexes:\s*true,\s*protocol:\s*streamProtocol\s*,?\s*\}/, 'stream runtime passes reasoning eligibility and protocol while preserving replay indexes until completion')
+  assert.match(providerRuntimeExecutorSource, /const streamParseOptions\s*=\s*\{\s*includeReasoning:\s*providerReasoningResponseCanBeParsed\(input\.req\),\s*preserveReplayIndexes:\s*true,\s*protocol:\s*streamProtocol\s*,[^}]*\}/, 'stream runtime passes reasoning eligibility and protocol while preserving replay indexes until completion')
   assert.ok(providerRuntimeExecutorSource.includes('function resolveStreamProviderCitationSource'), 'stream runtime centralizes response-side provider citation parse eligibility')
   assert.ok(providerRuntimeExecutorSource.includes("providerCompatibilityCapabilityCanBeSentForProvider(provider, 'citations')"), 'stream runtime gates provider-native citation metadata through the compatibility contract')
   await assertProviderStreamParsingMigrationBehavior()
@@ -24956,8 +24976,8 @@ async function run() {
   assert.ok(!chatWorkspaceSource.includes("t('chat.commandWorkStarterDescription')"), 'chat command palette no longer uses work starter descriptions')
   assert.ok(chatMessageBubbleActionsSource.includes("import { summarizeWorkArtifact } from '@/utils/workArtifact'"), 'message action boundary imports work artifact summarization')
   assert.ok(chatMessageBubbleActionsSource.includes('summarizeWorkArtifact(readVisibleChatMessageText(message, t))'), 'message action boundary summarizes visible assistant output before copying work artifacts')
-  assert.ok(chatMessageBubbleActionsSource.includes('Clipboard.setStringAsync(workArtifact.handoffText)'), 'message action boundary copies the work artifact handoff package')
-  assert.ok(!chatMessageBubbleActionsSource.includes('Clipboard.setStringAsync(workArtifact.shareableText)'), 'message action boundary does not copy the weaker shareable summary for work artifact handoff')
+  assert.ok(chatMessageBubbleActionsSource.includes('writeClipboardText(workArtifact.handoffText)'), 'message action boundary copies the work artifact handoff package')
+  assert.ok(!chatMessageBubbleActionsSource.includes('writeClipboardText(workArtifact.shareableText)'), 'message action boundary does not copy the weaker shareable summary for work artifact handoff')
   assert.ok(workflowPresentationSource.includes('summarizeWorkArtifact(readVisibleChatMessageText(message, t))') &&
     workflowPresentationSource.includes('const audit = validateWorkArtifactQuality(workArtifact)'),
   'chat workspace validates work artifact continuations using only the visible reply')
@@ -26391,6 +26411,7 @@ https://gateway.example/messages`
     global.fetch = async (_url, init = {}) => {
       if ((init.method ?? 'GET') === 'GET') {
         return new Response(JSON.stringify({
+          object: 'list',
           data: [
             { id: 'gpt-5.5-mini' },
             { id: 'gpt-4o' },
@@ -26439,6 +26460,7 @@ https://gateway.example/messages`
           return new Response('rate limit', { status: 429 })
         }
         return new Response(JSON.stringify({
+          object: 'list',
           data: [
             { id: 'gpt-5.5-mini' },
             { id: 'gpt-4o' },
@@ -26494,6 +26516,7 @@ https://gateway.example/messages`
           ? ['bad-model', 'good-model', 'extra-model']
           : ['good-model', 'extra-model']
         return new Response(JSON.stringify({
+          object: 'list',
           data: models.map((id) => ({ id })),
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -26541,6 +26564,7 @@ https://gateway.example/messages`
           ? ['bad-model', 'good-model', 'extra-model']
           : ['good-model', 'extra-model']
         return new Response(JSON.stringify({
+          object: 'list',
           data: models.map((id) => ({ id })),
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -26665,7 +26689,7 @@ https://gateway.example/messages`
     exportedAt: Date.now(),
   }))
   assert.deepEqual(restoreRuntimeStateResult, { ok: true, kind: 'islemind', conversations: 0 }, 'portable restore still accepts otherwise valid backups while clearing stale runtime state')
-  assert.deepEqual((await loadProviderHealthSnapshot({ nowMs: 2 })).records, [], 'portable restore clears persisted provider health snapshots before applying imported state')
+  assert.deepEqual((await loadProviderHealthSnapshot({ nowMs: 2 })).records.map((record) => record.providerId), ['restore-stale-provider'], 'portable restore preserves health for provider endpoints unchanged by the imported configuration')
   assert.deepEqual(await listActiveCompactStates('restore-stale-conversation', 'restore-stale-provider', 'restore-model'), [], 'portable restore clears persisted remote compact state before applying imported state')
   assert.deepEqual(listCompactUsageRecords(), [], 'portable restore clears in-memory compact usage records before applying imported state')
   assert.equal(secureStorage.get('islemind.key.tavily'), undefined, 'portable restore clears stale Tavily search keys before applying imported state')
@@ -42720,7 +42744,7 @@ async function assertSessionAffinityBehavior(normalized, groups) {
   })
   assert.equal(
     sessionAffinityKey,
-    'newapi-main:claude-3-5-sonnet-20241022:conversation-session-affinity:request-session-affinity',
+    'newapi-main:claude-3-5-sonnet-20241022:vconversation-session-affinity:vrequest-session-affinity',
     'session affinity key derives from provider, model, conversation, and explicit session id'
   )
   assert.equal(

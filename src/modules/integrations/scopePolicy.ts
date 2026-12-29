@@ -76,16 +76,30 @@ export function normalizeHostLiteral(value: string): string {
 export function isLocalNetworkHost(host: string): boolean {
   const value = normalizeHostLiteral(host.toLowerCase())
   if (value === 'localhost' || value === '127.0.0.1' || value === '::1' || value.endsWith('.local') || value.endsWith('.lan')) return true
+  const mappedIpv4 = parseMappedIpv4(value)
+  if (mappedIpv4) return isLocalIpv4(mappedIpv4)
   const ipv4 = parseIpv4Octets(value)
-  if (ipv4) {
-    if (ipv4[0] === 127) return true
-    if (ipv4[0] === 10) return true
-    if (ipv4[0] === 192 && ipv4[1] === 168) return true
-    return ipv4[0] === 172 && ipv4[1] >= 16 && ipv4[1] <= 31
-  }
+  if (ipv4) return isLocalIpv4(ipv4)
   const ipv6FirstHextet = parseIpv6FirstHextet(value)
   if (ipv6FirstHextet === undefined) return false
   return (ipv6FirstHextet >= 0xfc00 && ipv6FirstHextet <= 0xfdff) || (ipv6FirstHextet >= 0xfe80 && ipv6FirstHextet <= 0xfebf)
+}
+
+function parseMappedIpv4(value: string): [number, number, number, number] | undefined {
+  const mapped = /^::ffff:(.+)$/i.exec(value)?.[1]
+  if (!mapped) return undefined
+  const dotted = parseIpv4Octets(mapped)
+  if (dotted) return dotted
+  const groups = mapped.split(':')
+  if (groups.length !== 2 || groups.some(group => !/^[0-9a-f]{1,4}$/i.test(group))) return undefined
+  const [high, low] = groups.map(group => Number.parseInt(group, 16))
+  return [high! >> 8, high! & 0xff, low! >> 8, low! & 0xff]
+}
+
+function isLocalIpv4([first, second]: [number, number, number, number]): boolean {
+  if (first === 127 || first === 10) return true
+  if (first === 192 && second === 168) return true
+  return first === 172 && second >= 16 && second <= 31
 }
 
 function scopeListCoversAll(

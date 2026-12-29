@@ -3,7 +3,7 @@ import type { Attachment } from '@/types/chatContracts'
 export type ComposerDraftKey = string | number
 
 /** A queued draft has left the editor without committing a user message. */
-export type ComposerSendResult = false | 'queued' | void
+export type ComposerSendResult = false | 'queued' | 'steered' | void
 
 export interface ComposerExternalSubmission {
   readonly content: string

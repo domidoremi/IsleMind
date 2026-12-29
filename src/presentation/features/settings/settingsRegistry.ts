@@ -32,6 +32,8 @@ export const SETTINGS_DESTINATIONS: readonly SettingsDestination[] = [
   { id: 'mcp', category: 'tools', titleKey: 'settings.mcp', route: '/settings/mcp', helpTopic: 'tools', keywords: ['MCP server endpoint tools 工具 地址 サーバー ツール'] },
   { id: 'mcp-add', fieldOnly: true, category: 'tools', titleKey: 'mcp.addServer', route: '/settings/mcp', section: 'mcp-add', helpTopic: 'tools', keywords: ['add server 添加服务器 サーバーを追加'] },
   { id: 'agents', category: 'tools', titleKey: 'settingsWorkspace.agents', route: '/settings/agents', helpTopic: 'tools', keywords: ['agent automation 自动化 智能体 エージェント'] },
+  { id: 'device-capabilities', category: 'tools', titleKey: 'deviceCapabilities.title', route: '/settings/preferences', section: 'device-capabilities', helpTopic: 'tools',
+    keywords: ['Android device tools permissions folder files calendar reminder alarm cache notifications APK 设备工具 权限 授权 文件夹 日历 提醒 闹钟 缓存 通知 端末 ツール 権限 フォルダ カレンダー リマインダー アラーム キャッシュ 通知'] },
   { id: 'workflow', fieldOnly: true, category: 'tools', titleKey: 'preferences.agentWorkflow', route: '/settings/preferences', section: 'workflow', helpTopic: 'tools', keywords: ['workflow steps limits 工作流 步数 调用上限 ワークフロー'] },
   { id: 'appearance', category: 'personalization', titleKey: 'settingsWorkspace.appearance', route: '/settings/system/appearance', helpTopic: 'personalization', keywords: ['theme background language 主题 背景 语言 液态玻璃 テーマ 言語'], searchKeys: ['settings.appearance'] },
   { id: 'appearance-accent', fieldOnly: true, category: 'personalization', titleKey: 'settings.themeAccent', route: '/settings/system/appearance', section: 'accent', helpTopic: 'personalization', keywords: ['accent color 强调色 アクセントカラー'] },

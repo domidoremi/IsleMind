@@ -4,6 +4,7 @@ import { clearAllData } from './portableDataReset'
 import { clearToolchainRegistrationRecords } from './toolchainControlPlane'
 import { clearConversationSkillRecords } from './conversationSkills'
 import { clearMcpServerRecords } from './mcpCatalog'
+import { agentTaskPlans } from './agentTaskPlans'
 
 // Keep the reset composition and participant runtime real. Unrelated reset ports
 // do not need provider runtimes, stores, native files, or databases in this suite.
@@ -58,6 +59,7 @@ jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { clear:
 jest.mock('./toolchainControlPlane', () => ({ clearToolchainRegistrationRecords: jest.fn() }))
 jest.mock('./conversationSkills', () => ({ clearConversationSkillRecords: jest.fn() }))
 jest.mock('./mcpCatalog', () => ({ clearMcpServerRecords: jest.fn() }))
+jest.mock('./agentTaskPlans', () => ({ agentTaskPlans: { clear: jest.fn() } }))
 
 function barrier() {
   let release!: () => void
@@ -69,6 +71,7 @@ const catalogResets = [
   { name: 'toolchain registrations', key: APPLICATION_DATA_STORAGE_KEYS.TOOLCHAIN_REGISTERED_CATALOG, clear: clearToolchainRegistrationRecords },
   { name: 'skills', key: APPLICATION_DATA_STORAGE_KEYS.SKILLS, clear: clearConversationSkillRecords },
   { name: 'MCP servers', key: APPLICATION_DATA_STORAGE_KEYS.MCP_SERVERS, clear: clearMcpServerRecords },
+  { name: 'task reminders', key: APPLICATION_DATA_STORAGE_KEYS.AGENT_TASK_PLANS, clear: agentTaskPlans.clear },
 ]
 const records = new Map<string, string>()
 

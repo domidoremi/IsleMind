@@ -20,10 +20,13 @@ import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { describeSameTitleDocuments } from '@/presentation/features/documents/documentLibraryPresentation'
 import { documentDateLabel } from '@/presentation/features/documents/documentDatePresentation'
 
-/** A disposable local read. Selection retains identity only; Send captures the committed revision. */
-export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repository = documentLibrary }: {
+type DocumentSelection =
+  | { onSelect(attachment: Attachment): void; onSelectRevision?: never }
+  | { onSelect?: never; onSelectRevision(value: Pick<SavedDocumentTextSnapshot, 'documentId' | 'revision' | 'title'>): void }
+
+/** A disposable local read. Only the task flow pins a revision; neither draft retains text. */
+export function SavedDocumentPicker({ onClose, onSelect, onSelectRevision, selectedIds = [], repository = documentLibrary }: DocumentSelection & {
   onClose: () => void
-  onSelect: (attachment: Attachment) => void
   selectedIds?: readonly string[]
   repository?: Pick<DocumentRepository, 'list' | 'get'>
 }) {
@@ -45,7 +48,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
   const [previewChanged, setPreviewChanged] = useState(false)
   const [checkingAttach, setCheckingAttach] = useState(false)
   const previewReader = useRef<{ confirm(candidate: SavedDocumentTextSnapshot): void; dispose(): void } | undefined>(undefined)
-  const attachTarget = useRef({ onSelect, selectedIds })
+  const attachTarget = useRef({ onSelect, onSelectRevision, selectedIds })
   const headerAction = useRef<View>(null)
   const heading = useRef<Text>(null)
   const previewNotice = useRef<Text>(null)
@@ -61,7 +64,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
   // In a short reading viewport, reserve fixed space only for returning or closing.
   const shortAndroid = android && (availableHeight - Math.max(16, insets.bottom)) / Math.max(1, fontScale) < 240
   const listObscured = android && selection !== undefined
-  useLayoutEffect(() => { attachTarget.current = { onSelect, selectedIds } }, [onSelect, selectedIds])
+  useLayoutEffect(() => { attachTarget.current = { onSelect, onSelectRevision, selectedIds } }, [onSelect, onSelectRevision, selectedIds])
   useLayoutEffect(() => {
     if (android && returnedDocument.current !== undefined) {
       // The focused control is no longer exposed when switching panes.
@@ -124,10 +127,12 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
           return items.map(item => item === previous ? { ...item, title: value.title, updatedAt: value.updatedAt } : item)
         })
         if (!candidate) return
-        // The draft keeps only an ID, so show a replacement revision before accepting it.
+        // Show a replacement revision before accepting it.
         if (candidate.revision !== value.revision) { setPreviewChanged(true); return }
         const target = attachTarget.current
-        if (!target.selectedIds.includes(value.documentId)) target.onSelect({
+        if (target.selectedIds.includes(value.documentId)) return
+        if (target.onSelectRevision) return target.onSelectRevision({ documentId: value.documentId, title: value.title, revision: value.revision })
+        target.onSelect?.({
           id: savedDocumentAttachmentId(value.documentId), type: 'text', uri: '', name: value.title,
           mimeType: 'text/plain', size: 0, savedDocumentId: value.documentId,
         })
@@ -203,13 +208,13 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
     if (!preview || preview.documentId !== selection || selectedIds.includes(selection)) return
     previewReader.current?.confirm(preview)
   }
-  const hint = <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('chat.savedDocuments.hint')}</Text>
+  const hint = <Text style={[typography.caption, { color: colors.textSecondary }]}>{t(onSelectRevision ? 'taskScope.hint' : 'chat.savedDocuments.hint')}</Text>
   const changeNotice = preview && previewChanged ? <Text ref={android ? previewNotice : undefined} accessible={android || undefined}
     accessibilityRole="alert" accessibilityLiveRegion={android ? undefined : 'polite'}
     style={[typography.body, { color: colors.text }]}>{t('chat.savedDocuments.previewChanged')}</Text> : null
   const focusPreviewError = android && previewError?.duringAttach
   const retryPreview = previewError ? <IsleButton label={t('common.retry')} onPress={event => retry('preview', event)} /> : null
-  const attach = <IsleButton testID="saved-document-attach" label={t('chat.savedDocuments.attach')}
+  const attach = <IsleButton testID="saved-document-attach" label={t(onSelectRevision ? 'taskScope.use' : 'chat.savedDocuments.attach')}
     busy={checkingAttach} disabled={!preview || (selection !== undefined && selectedIds.includes(selection))} onPress={select} />
   const searchInput = <TextInput ref={search} testID="saved-document-search" value={query} onChangeText={setQuery} editable={!listObscured}
     accessibilityLabel={t('chat.savedDocuments.search')} placeholder={t('chat.savedDocuments.search')}
@@ -251,7 +256,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
                   {shortAndroid ? hint : null}
                   <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('chat.savedDocuments.preview', { count: preview.text.length })}</Text>
                   <Text selectable testID="saved-document-preview" style={[typography.body, { color: colors.text }]}>{preview.text.slice(0, 1600)}</Text>
-                  {preview.text.length > 1600 ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('chat.savedDocuments.previewLimited')}</Text> : null}
+                  {preview.text.length > 1600 ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{t(onSelectRevision ? 'taskScope.previewLimited' : 'chat.savedDocuments.previewLimited')}</Text> : null}
                 </> : previewError ? <>
                   <Text ref={focusPreviewError ? previewNotice : undefined} accessible={focusPreviewError || undefined}
                     accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`chat.savedDocuments.${previewError.message}`, { count: DOCUMENT_ATTACHMENT_TEXT_LIMIT })}</Text>

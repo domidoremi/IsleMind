@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
-import { AccessibilityInfo, Platform, type View } from 'react-native'
+import { AccessibilityInfo, Platform, Text, type View } from 'react-native'
 import { AgentTasksScreen } from './AgentTasksScreen'
 import { AgentRunScreen } from './AgentRunScreen'
 import { agentConfirmationExpiry } from './agentRunPresentation'
@@ -61,12 +61,13 @@ function fixture(patch: Partial<AssistantRun> = {}) {
     activities: jest.fn(async (): Promise<OperationActivityPage> => ({ entries: [] })),
     effects: { list: jest.fn(async (): Promise<TaskEffectPage> => ({ entries: [] })), subscribe: jest.fn(() => () => {}) },
     subscribe: jest.fn((listener: AssistantRunProjection) => { projections.add(listener); return () => { projections.delete(listener); unsubscribe() } }),
+    canSteerLiveRun: jest.fn(() => true),
     subscribeExecutionCheck: (listener: (id: string) => void) => { checks.add(listener); return () => { checks.delete(listener) } },
     hasUnconfirmedExecution: jest.fn((_id: string, _status: AssistantRun['status']) => false),
     backgroundEnabled: jest.fn(() => false), setBackground: jest.fn(async () => {}),
     start: jest.fn(async () => run), resume: jest.fn(async () => run), approve: jest.fn(async () => run),
     pause: jest.fn(async () => ({ ok: true, value: run })), cancel: jest.fn(async () => ({ ok: true, value: run })),
-    steer: jest.fn(async () => ({ ok: true, value: run })), saveDocument: jest.fn(async () => ({})),
+    steer: jest.fn(async () => ({ ok: true, value: run })), saveDocument: jest.fn(async () => ({ id: 'saved-result', title: 'Summary' })),
   }
   return { runtime: runtime as unknown as AgentTaskPort, mocks: runtime, run, unsubscribe,
     check: (id: string) => { for (const listener of checks) listener(id) },
@@ -377,6 +378,72 @@ it('allows acknowledgement of the same unconfirmed plan after its deadline inste
   await view.unmount()
 })
 
+it.each(['document', 'analysis-only'] as const)('does not widen a %s request into an automatic plan', async scope => {
+  const fx = fixture(), schedules = scheduleFixture()
+  const document = { documentId: 'selected', revision: 'r1', title: 'Agenda' }
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} scheduling={schedules.port} conversationId="chat"
+    onOpenRun={jest.fn()} onManageAgents={jest.fn()}
+    DocumentPicker={({ onSelectRevision }) => <Text testID="pick" onPress={() => onSelectRevision(document)}>Select</Text>} />)
+  await view.findByTestId('agent-task-agent')
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Review the selected scope')
+  await fireEvent.press(view.getByTestId('agent-task-schedules-toggle'))
+  await fireEvent.changeText(view.getByTestId('agent-task-schedule-time'), formatAgentTaskScheduleLocalTime(Date.UTC(2099, 0, 3)))
+  const create = () => view.getByTestId('agent-task-schedule-create')
+  expect(create()).toBeEnabled()
+  if (scope === 'document') {
+    await fireEvent.press(view.getByTestId('agent-task-pick-document'))
+    await fireEvent.press(view.getByTestId('pick'))
+  } else {
+    await fireEvent.press(view.getByTestId('agent-task-options-toggle'))
+    await fireEvent.press(view.getByRole('switch', { name: /taskScope\.analysisOnly/ }))
+  }
+  expect(create()).toBeDisabled()
+  expect(view.getByText('taskScope.scheduleInputUnsupported')).toBeOnTheScreen()
+  expect(view.getByRole('switch', { name: /agentSchedules\.analysisOnly/ }).props.accessibilityState).toMatchObject({ checked: true })
+  await fireEvent.press(create())
+  expect(schedules.port.newPlanId).not.toHaveBeenCalled(); expect(schedules.port.create).not.toHaveBeenCalled()
+  expect(fx.mocks.start).not.toHaveBeenCalled()
+  if (scope === 'document') await fireEvent.press(view.getByTestId('agent-task-remove-document'))
+  else await fireEvent.press(view.getByRole('switch', { name: /taskScope\.analysisOnly/ }))
+  expect(create()).toBeEnabled()
+  expect(view.queryByText('taskScope.scheduleInputUnsupported')).toBeNull()
+  expect(view.getByRole('switch', { name: /agentSchedules\.analysisOnly/ }).props.accessibilityState).toMatchObject({ checked: true })
+  expect(schedules.port.newPlanId).not.toHaveBeenCalled(); expect(schedules.port.create).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+async function renderDocumentLaunch() {
+  const fx = fixture()
+  const document = { documentId: 'selected', revision: 'r1', title: 'Agenda' }
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()}
+    DocumentPicker={({ onSelectRevision }) => <Text testID="pick" onPress={() => onSelectRevision(document)}>Select</Text>} />)
+  await waitFor(() => expect(view.getByTestId('agent-task-scope')).toHaveTextContent('taskScope.model · taskScope.limit'))
+  return { view, fx, document }
+}
+
+it('previews the narrowed scope and protects an unsent document until removed', async () => {
+  const { view } = await renderDocumentLaunch()
+  await fireEvent.press(view.getByTestId('agent-task-pick-document'))
+  await fireEvent.press(view.getByTestId('pick'))
+  expect(view.getByTestId('agent-task-scope')).toHaveTextContent('taskScope.model · taskScope.isolated')
+  await act(async () => { await mockBrowserLeave(jest.fn()) })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByTestId('agent-task-remove-document'))
+  expect(view.queryByTestId('agent-task-document')).toBeNull()
+  expect(view.getByTestId('agent-task-scope')).toHaveTextContent('taskScope.model · taskScope.limit')
+})
+
+it('attaches only the reviewed identity to this launch and clears it on success', async () => {
+  const { view, fx, document } = await renderDocumentLaunch()
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Find action items')
+  await fireEvent.press(view.getByTestId('agent-task-pick-document'))
+  await fireEvent.press(view.getByTestId('pick'))
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.start' }))
+  expect(fx.mocks.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', agentRevision: 1, text: 'Find action items',
+    document, background: false, taskKind: 'chat' })
+  expect(view.queryByTestId('agent-task-document')).toBeNull()
+})
+
 function workspaceEditProposal(name: string): NonNullable<AssistantRun['pendingModelOperation']> {
   const operationId = 'builtin:islemind-builtins:edit_file'
   return { schema: 'islemind.pending-model-operation.v1', runId: asAssistantRunId('run-1'), callId: `call-${name}`,
@@ -638,7 +705,7 @@ it.each(['pending', 'failed'])('starts from a valid source when reading task his
   expect(start).toBeEnabled()
   await fireEvent.press(start)
   expect(fx.mocks.start).toHaveBeenCalledTimes(1)
-  expect(fx.mocks.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', text: 'Summarize the decisions', background: false, taskKind: 'chat' })
+  expect(fx.mocks.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', agentRevision: 1, text: 'Summarize the decisions', background: false, taskKind: 'chat' })
   expect(open).toHaveBeenCalledWith('run-1')
   expect(fx.mocks.resume).not.toHaveBeenCalled()
   expect(fx.mocks.approve).not.toHaveBeenCalled()
@@ -685,27 +752,30 @@ it.each([50, 51])('paginates %i stored runs without counting or searching the lo
   }
 })
 
-it('filters the current page and reaches older records without dispatching or losing the query', async () => {
+it('filters status before paging and resets the cursor but retains local search when switching groups', async () => {
   const fx = fixture(); const open = jest.fn()
-  const rows = Array.from({ length: 50 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`record-${index}`),
-    model: `model-${index}`, createdAt: 100 - index, status: index === 0 ? 'paused' as const : 'succeeded' as const }))
-  const older = { ...rows[49], id: asAssistantRunId('older'), status: 'paused' as const }
-  fx.mocks.listRuns.mockResolvedValue([...rows, older])
+  const rows = Array.from({ length: 102 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`record-${index}`),
+    model: `model-${index}`, createdAt: 200 - index, status: index % 2 ? 'succeeded' as const : 'paused' as const }))
+  const paused = ['paused']
+  fx.mocks.listRuns.mockImplementation(async (_source?: string, before?: { createdAt: number }, statuses?: readonly string[]) =>
+    rows.filter(row => (!statuses || statuses.includes(row.status)) && (!before || row.createdAt < before.createdAt)).slice(0, 51))
   const view = await render(<AgentTasksScreen runtime={fx.runtime} onOpenRun={open} onManageAgents={() => {}} />)
   await waitFor(() => expect(view.getByTestId('agent-task-record-0')).toBeTruthy())
-  await fireEvent.press(view.getByTestId('agent-task-filter-attention'))
+  await fireEvent.press(view.getByTestId('agent-task-filter-paused'))
   expect(view.queryByTestId('agent-task-record-1')).toBeNull()
   await fireEvent.press(view.getByTestId('agent-task-record-0'))
   expect(open).toHaveBeenCalledWith('record-0')
-  await fireEvent.changeText(view.getByTestId('agent-task-search'), 'model-49')
+  await fireEvent.changeText(view.getByTestId('agent-task-search'), 'model-100')
   expect(view.getByText('taskExperience.noMatches')).toBeTruthy()
-  fx.mocks.listRuns.mockResolvedValueOnce([older])
   await fireEvent.press(view.getByTestId('agent-tasks-older'))
-  await waitFor(() => expect(view.getByTestId('agent-task-older')).toBeTruthy())
-  expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, { createdAt: 51, id: 'record-49' })
-  expect(view.getByTestId('agent-task-search').props.value).toBe('model-49')
-  await fireEvent.press(view.getByTestId('agent-tasks-latest'))
-  await waitFor(() => expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, undefined))
+  await view.findByTestId('agent-task-record-100')
+  expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, { createdAt: 102, id: 'record-98' }, paused)
+  await fireEvent.press(view.getByTestId('agent-task-filter-approval'))
+  expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, undefined, ['awaiting-confirmation'])
+  expect(view.getByTestId('agent-task-search').props.value).toBe('model-100')
+  expect(view.queryByTestId('agent-tasks-older')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-task-filter-paused'))
+  expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, undefined, ['paused'])
   expect(fx.mocks.start).not.toHaveBeenCalled()
   expect(fx.mocks.approve).not.toHaveBeenCalled()
   expect(fx.mocks.resume).not.toHaveBeenCalled()
@@ -749,13 +819,15 @@ it.each(['running', 'queued'] as const)('rechecks a %s Agent after scope loss wi
     expect(view.getByTestId('agent-run-status')).toHaveProp('accessibilityState', { busy: status === 'running' })
     await act(async () => fx.check('another-run'))
     expect(fx.mocks.get).toHaveBeenCalledTimes(1)
-    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(1)
+    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(2)
+    expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, undefined, ['queued', 'running'])
 
     // No journal event: the final write rolled back and the original scope ended.
     fx.mocks.hasUnconfirmedExecution.mockReturnValue(true)
     await act(async () => fx.check(run.id))
     expect(view.queryByTestId('agent-task-run-1')).toBeNull()
     await fireEvent.press(view.getByTestId('agent-task-filter-attention'))
+    expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, undefined)
     const label = 'agentSchedules.state.needs-review'
     expect(view.getByTestId('agent-task-run-1').props.accessibilityLabel).toContain(label)
     const details = view.getByTestId('agent-run-status')
@@ -793,14 +865,16 @@ it('rechecks a retained history row after a failed refresh, only while focused',
     expect(view.getByTestId('agent-task-run-1')).toBeOnTheScreen()
     fx.mocks.hasUnconfirmedExecution.mockReturnValue(true)
     await act(async () => fx.check(row.id))
-    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(3)
+    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(4)
     expect(view.queryByText('agentTasks.historyLoadFailed')).toBeNull()
     expect(view.queryByTestId('agent-task-run-1')).toBeNull()
     await fireEvent.press(view.getByTestId('agent-task-filter-attention'))
     expect(view.getByText('agentSchedules.state.needs-review')).toBeOnTheScreen()
+    expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, undefined)
+    const readsBeforeBlur = fx.mocks.listRuns.mock.calls.length
     mockFocused = false; await view.rerender(screen())
     await act(async () => fx.check(row.id))
-    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(3)
+    expect(fx.mocks.listRuns).toHaveBeenCalledTimes(readsBeforeBlur)
   } finally { await view.unmount() }
 })
 
@@ -872,7 +946,7 @@ it('shows the same cancellation progress in task history and run details', async
     expect(view.queryByRole('button', { name: 'agentTasks.sendSteering' })).toBeNull()
 
     const stopped = { ...stopping, status: 'cancelled' as const, completedAt: 1, journalSequence: 4 }
-    fx.mocks.listRuns.mockResolvedValue([stopped])
+    fx.mocks.listRuns.mockResolvedValueOnce([]).mockResolvedValue([stopped])
     await act(async () => fx.emit(stopped, { type: 'run.cancelled' }))
     expect(view.queryByTestId('agent-task-run-1')).toBeNull()
     await fireEvent.press(view.getByTestId('agent-task-filter-cancelled'))
@@ -1642,7 +1716,7 @@ it('launches only after a user command, defaults to no background permission, an
   await fireEvent.press(view.getByRole('button', { name: 'agentTasks.start' }))
   await fireEvent.press(view.getByRole('button', { name: 'agentTasks.start' }))
   expect(fx.mocks.start).toHaveBeenCalledTimes(1)
-  expect(fx.mocks.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', text: 'Find sources', background: false, taskKind: 'chat' })
+  expect(fx.mocks.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', agentRevision: 1, text: 'Find sources', background: false, taskKind: 'chat' })
   await act(async () => finish(fx.run))
   expect(open).toHaveBeenCalledWith('run-1')
   await view.unmount(); expect(fx.unsubscribe).toHaveBeenCalled()
@@ -1698,8 +1772,8 @@ it('allows an explicit launch retry after correcting the original draft without 
   expect(view.getByRole('button', { name: 'agentTasks.start' })).not.toBeDisabled()
   await fireEvent.press(view.getByRole('button', { name: 'agentTasks.start' }))
   await waitFor(() => expect(open).toHaveBeenCalledWith('run-1'))
-  expect(fx.mocks.start).toHaveBeenNthCalledWith(1, { conversationId: 'chat', agentId: 'agent', text: 'Initial task', background: false, taskKind: 'chat' })
-  expect(fx.mocks.start).toHaveBeenNthCalledWith(2, { conversationId: 'chat', agentId: 'agent', text: 'Corrected task', background: false, taskKind: 'chat' })
+  expect(fx.mocks.start).toHaveBeenNthCalledWith(1, { conversationId: 'chat', agentId: 'agent', agentRevision: 1, text: 'Initial task', background: false, taskKind: 'chat' })
+  expect(fx.mocks.start).toHaveBeenNthCalledWith(2, { conversationId: 'chat', agentId: 'agent', agentRevision: 1, text: 'Corrected task', background: false, taskKind: 'chat' })
   await view.unmount()
 })
 
@@ -1762,7 +1836,7 @@ it.each(['catalog completes first', 'launch fails first'])('requires an explicit
   await fireEvent.press(start())
   await waitFor(() => expect(open).toHaveBeenCalledWith('run-1'))
   expect(fx.mocks.start).toHaveBeenCalledTimes(2)
-  expect(fx.mocks.start).toHaveBeenLastCalledWith({ conversationId: 'chat', agentId: 'replacement', text: 'Keep this task draft', background: false, taskKind: 'chat' })
+  expect(fx.mocks.start).toHaveBeenLastCalledWith({ conversationId: 'chat', agentId: 'replacement', agentRevision: replacement.revision, text: 'Keep this task draft', background: false, taskKind: 'chat' })
   await view.unmount()
 })
 
@@ -2016,7 +2090,7 @@ it('notification landing reads only; explicit resume calls the facade once', asy
   expect(view.getByText('[source-1] Official source\nhttps://example.com/')).toBeTruthy()
   expect(fx.mocks.resume).not.toHaveBeenCalled(); expect(fx.mocks.approve).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled()
   await fireEvent.press(view.getByRole('button', { name: 'agentTasks.resume' }))
-  expect(fx.mocks.resume).toHaveBeenCalledWith('run-1')
+  expect(fx.mocks.resume.mock.calls).toEqual([['run-1', fx.run.journalSequence]])
   await view.unmount()
 })
 
@@ -2288,6 +2362,38 @@ it('retains an instruction draft without sending it while the task record is una
   await view.unmount()
 })
 
+it('shows a live operation and queued guidance without treating an in-flight effect as a recovery incident', async () => {
+  const checkpoint: Partial<NonNullable<AssistantRun['lifecycleCheckpoint']>> = { phase: 'operation', effectCertainty: 'uncertain',
+    steering: [{ id: 'guide-1', text: 'Keep it brief', createdAt: 1 }] }
+  const fx = fixture({ status: 'running', lifecycleCheckpoint: checkpoint as AssistantRun['lifecycleCheckpoint'] })
+  fx.mocks.canSteerLiveRun.mockReturnValue(false)
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await waitFor(() => expect(view.getByText('taskExperience.progress.operation')).toBeTruthy())
+  expect(view.getByText('taskExperience.waiting')).toBeTruthy()
+  expect(view.queryByTestId('agent-run-recovery')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-run-adjust-toggle'))
+  expect(view.queryByLabelText('agentTasks.steer')).toBeNull()
+  await view.unmount()
+})
+
+it('distinguishes a calendar handoff from a confirmed file write without expanding technical evidence', async () => {
+  const fx = fixture({ status: 'succeeded', lifecycleCheckpoint: undefined })
+  fx.mocks.activities.mockResolvedValue({ entries: [{ sequence: 1, firstSequence: 1,
+    trace: { id: 'calendar', type: 'tool', title: 'calendar-tool', status: 'done', metadata: { toolId: 'android:calendar.open_create_event' } } }] })
+  fx.mocks.effects.list.mockResolvedValue({ entries: [{ ...localEffectEntry('notes.txt'), state: 'succeeded',
+    receipt: { id: 'notes.txt', status: 'succeeded', effect: 'applied', bytesCopied: 128, targetUri: 'content://p/out' } }] })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  expect(await view.findByText('agentTasks.activityState.handoff')).toBeTruthy()
+  expect(view.getByText('agentTasks.activityHint.calendar')).toBeTruthy()
+  expect(view.queryByText('agentTasks.activityState.done')).toBeNull()
+  expect(await view.findByText('notes.txt')).toBeTruthy()
+  expect(view.getByText('agentTasks.fileEffect.applied')).toBeTruthy()
+  expect(view.queryByText('content://p/out')).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-effects-toggle'))
+  expect(view.getByText('content://p/out')).toBeTruthy()
+  await view.unmount()
+})
+
 it('keeps each receipt independent of overall success and updates only the matching activity', async () => {
   const fx = fixture({ status: 'running', lifecycleCheckpoint: undefined })
   const entries: OperationActivityPage['entries'] = ['done', 'error', 'cancelled', 'pending', 'skipped', 'running'].map((status, index) => ({
@@ -2440,7 +2546,9 @@ it('shows a checkpoint without offering to save it as a completed result', async
 
 it('legacy and uncertain runs never offer resume; completed output saves only after explicit action', async () => {
   const fx = fixture({ engineVersion: undefined, status: 'succeeded', result: { outputText: 'A sourced draft [1]', streamEventCount: 1 } })
-  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  const openDocument = jest.fn()
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} onOpenDocument={openDocument} />)
+  expect(view.queryByTestId('agent-run-open-document')).toBeNull()
   await waitFor(() => expect(view.getByText('agentTasks.legacy')).toBeTruthy())
   expect(view.queryByRole('button', { name: 'agentTasks.resume' })).toBeNull()
   expect(fx.mocks.saveDocument).not.toHaveBeenCalled()
@@ -2449,6 +2557,8 @@ it('legacy and uncertain runs never offer resume; completed output saves only af
   await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), 'Reviewed result')
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
   expect(fx.mocks.saveDocument).toHaveBeenCalledWith('run-1', 'Reviewed result')
+  await fireEvent.press(await view.findByTestId('agent-run-open-document'))
+  expect(openDocument).toHaveBeenCalledWith('saved-result')
   await view.unmount()
   const uncertain = fixture({ lifecycleCheckpoint: { recovery: 'reconciliation-required', effectCertainty: 'uncertain' } as AssistantRun['lifecycleCheckpoint'] })
   const other = await render(<AgentRunScreen runtime={uncertain.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)

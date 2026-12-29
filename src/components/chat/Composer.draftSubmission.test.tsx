@@ -73,9 +73,10 @@ jest.mock('react-i18next', () => ({ useTranslation: () => ({
     ? `Remove attachment ${params?.name}` : key,
   i18n: { language: 'en' },
 }) }))
-jest.mock('@/hooks/useAppTheme', () => ({
-  useAppTheme: () => ({ colors: jest.requireActual('@/theme/colors').getColors('light', 'minimal'), canonicalThemeId: 'minimal' }),
-}))
+jest.mock('@/hooks/useAppTheme', () => {
+  const colors = jest.requireActual<typeof import('@/theme/colors')>('@/theme/colors').getColors('light', 'minimal')
+  return { useAppTheme: () => ({ colors, canonicalThemeId: 'minimal' }) }
+})
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = require('react-native')
   return {
@@ -117,14 +118,19 @@ jest.mock('./CodeWorkspaceSheet', () => {
 })
 jest.mock('@/platform/native/restoreAccessibilityFocus', () => ({ restoreAccessibilityFocus: jest.fn() }))
 jest.mock('./SavedDocumentPicker', () => {
-  const { Pressable } = require('react-native')
+  const native = require('react-native') as typeof import('react-native')
+  const { Pressable } = native
+  // Resolve RN's lazy picker imports in suite setup, outside the first pending-selection race.
+  void native.Modal
+  void native.KeyboardAvoidingView
   const { SavedDocumentPicker: ActualSavedDocumentPicker } = jest.requireActual<typeof import('./SavedDocumentPicker')>('./SavedDocumentPicker')
   return {
     SavedDocumentPicker: (props: Parameters<typeof import('./SavedDocumentPicker')['SavedDocumentPicker']>[0]) => {
-      if (mockUseActualSavedDocumentPicker) return <ActualSavedDocumentPicker {...props} />
+      const { onSelect } = props
+      if (mockUseActualSavedDocumentPicker || !onSelect) return <ActualSavedDocumentPicker {...props} />
       return <>
         <Pressable accessibilityRole="button" accessibilityLabel="Close picker" onPress={props.onClose} />
-        <Pressable accessibilityRole="button" accessibilityLabel="Add saved note" onPress={() => props.onSelect({
+        <Pressable accessibilityRole="button" accessibilityLabel="Add saved note" onPress={() => onSelect({
           id: 'saved-document:note', savedDocumentId: 'note', type: 'text', name: 'Saved note.txt', uri: '', mimeType: 'text/plain', size: 0,
         })} />
       </>
@@ -1965,6 +1971,53 @@ it.each(['with a batched background event', 'before the background event arrives
     }
   },
 )
+
+it.each(['steered', 'streaming_guide_unavailable'] as const)('keeps the draft until the streaming guide settles: %s', async outcome => {
+  const key = 'streaming-guide-' + outcome
+  const text = 'Focus on the conclusion.'
+  const { restart, finishRead } = delayDraftRead(key, text, [])
+  const persistence = restart()
+  const onSend = jest.fn()
+  let finishGuide!: () => void
+  const pending = new Promise<void>(resolve => { finishGuide = resolve })
+  const onSendWhileStreaming = jest.fn(async () => {
+    await pending
+    if (outcome === 'streaming_guide_unavailable') throw new Error(outcome)
+    return 'steered' as const
+  })
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  mockToast.mockClear()
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} streaming onSend={onSend} onStop={jest.fn()}
+      onSendWhileStreaming={onSendWhileStreaming} viewportHeight={800} horizontalPadding={12} safeAreaTop={0}
+      safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    await act(finishRead)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.sendMessage' }))
+    expect(onSendWhileStreaming).toHaveBeenCalledWith(text, [], expect.any(String))
+    expect(input()).toHaveProp('value', text)
+    expect(mockToast).not.toHaveBeenCalled()
+
+    await act(() => finishGuide())
+    expect(onSend).not.toHaveBeenCalled()
+    if (outcome === 'steered') {
+      expect(input()).toHaveProp('value', '')
+      expect(mockToast).toHaveBeenCalledWith({ title: 'agentTasks.steered', tone: 'success' })
+      expect(await restart().load(key)).toBeNull()
+    } else {
+      expect(input()).toHaveProp('value', text)
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'chat.guideUnavailable', tone: 'warning' }))
+      await expect(restart().load(key)).resolves.toMatchObject({ content: text })
+    }
+  } finally {
+    await act(finishRead)
+    await act(() => finishGuide())
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
 
 it.each(['cancel', 'queue', 'return queued draft', 'queue save failure', 'cold reopen after queue', 'cold reopen during dispatch',
   'same-ID restore after queue', 'same-ID restore during queue save', 'reopen without choosing',

@@ -26,7 +26,7 @@ function runtimeFixture() {
     definitions: { list: async () => [] }, listRuns: async () => [], get: async () => undefined,
     budget: async () => undefined, sources: async () => [], activities: async () => ({ entries: [] }),
     effects: { list: async () => ({ entries: [] }), subscribe: () => () => {} },
-    subscribe: () => () => {}, backgroundEnabled: () => false, setBackground: unexpected,
+    subscribe: () => () => {}, canSteerLiveRun: () => false, backgroundEnabled: () => false, setBackground: unexpected,
     subscribeExecutionCheck: () => () => {}, hasUnconfirmedExecution: () => false,
     start: jest.fn<ReturnType<AgentTaskPort['start']>, Parameters<AgentTaskPort['start']>>(unexpected),
     resume: unexpected, approve: unexpected, pause: unexpected, cancel: unexpected, steer: unexpected, saveDocument: unexpected,
@@ -37,7 +37,7 @@ const launchActions = { start: async () => {} }
 function Launch({ runtime }: { runtime: AgentTaskPort }) {
   const launch = useAgentTaskLaunch(runtime, 'source-chat', mockOpenRun)
   useEffect(() => { launch.acceptAgents(['agent']) }, [launch.acceptAgents])
-  launchActions.start = launch.start
+  launchActions.start = () => launch.start({ id: 'agent', revision: 1 })
   return <TextInput testID="request" value={launch.draft.text} onChangeText={text => launch.change({ text })} />
 }
 

@@ -419,6 +419,18 @@ it.each(['route recorded', 'stream started', 'cancellation requested', 'invalid 
   },
 )
 
+it('keeps the existing streamed answer until instructions are consumed by a new provider turn', async () => {
+  const projection = createPlainChatProjection({ conversation: { id: 'conversation-gap' }, assistantMessageId: 'message-gap' } as PlainChatProjectionInput, jest.fn())
+  const active = { ...run, status: 'running' as const }
+  await projection({ conversationId: run.conversationId, run: active,
+    journalEntry: { ...pauseEvent().journalEntry, sequence: 9, type: 'run.steered' } })
+  expect(mockResetContent).not.toHaveBeenCalled()
+  await projection({ conversationId: run.conversationId, run: { ...active,
+    lifecycleCheckpoint: { ...pausedRun().lifecycleCheckpoint!, phase: 'provider', outputText: 'baseline', steering: [] } },
+    journalEntry: { ...pauseEvent().journalEntry, sequence: 10, type: 'run.checkpointed' } })
+  expect(mockResetContent).toHaveBeenCalledWith('conversation-gap', 'message-gap', 'baseline')
+})
+
 it.each(['', 'Completed tool summary'])('resets interrupted text to the durable resume baseline %j', async outputText => {
   mockMessage.content = 'Interrupted provider partial'
   mockMessage.responseLifecycle = { stage: 'paused', startedAt: 10, stageStartedAt: 40, history: [] }

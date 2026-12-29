@@ -15,6 +15,7 @@ const { selectAndroidJavaHome, assertQualifiedNodeRuntime } = require('./android
 
 const projectRoot = path.resolve(__dirname, '..')
 const androidDir = path.join(projectRoot, 'android')
+const reactNativeAndroidDir = path.join(projectRoot, 'node_modules', 'react-native', 'ReactAndroid')
 const onnxruntimeAndroidDir = path.join(projectRoot, 'node_modules', 'onnxruntime-react-native', 'android')
 const androidManifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml')
 const outputDir = path.join(projectRoot, apkOutputDirName)
@@ -236,6 +237,8 @@ function isRetryableRemoveError(error) {
 function removeNativeBuildOutputs(buildType) {
   const dirs = [
     path.join(androidDir, 'app', '.cxx'),
+    path.join(reactNativeAndroidDir, '.cxx'),
+    path.join(reactNativeAndroidDir, 'build'),
     path.join(onnxruntimeAndroidDir, '.cxx'),
     path.join(onnxruntimeAndroidDir, 'build'),
     path.join(androidDir, 'app', 'build', 'intermediates', 'merged_native_libs', buildType),
@@ -561,6 +564,7 @@ function buildVariant(variant, args, artifactBuildType, previousInputs) {
       `-PislemindEnableAbiSplits=${pass.enableAbiSplits ?? 'true'}`,
       `-PislemindUniversalApk=${pass.universalApk}`,
       `-PreactNativeArchitectures=${pass.reactNativeArchitectures}`,
+      `-Dorg.gradle.project.reactNativeArchitectures=${pass.reactNativeArchitectures}`,
       '-PhermesEnabled=true',
       ...releaseOptimization.gradleArgs,
     ], {

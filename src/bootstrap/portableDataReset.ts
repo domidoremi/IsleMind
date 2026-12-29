@@ -30,6 +30,7 @@ import {
 } from './secureCredentialStorage'
 import { clearTavernSnapshot } from './tavernWorkspace'
 import { clearConversationComposerDraftPersistence } from './conversationComposerDrafts'
+import { agentTaskPlans } from './agentTaskPlans'
 import { documentLibrary } from './documentLibrary'
 import { assistantRunBudgetStore } from './assistantRunGovernance'
 import { clearToolchainRegistrationRecords } from './toolchainControlPlane'
@@ -53,6 +54,7 @@ const RESET_RAW_STORAGE_KEYS = Object.freeze([
   ...Object.values(APPLICATION_DATA_STORAGE_KEYS).filter(key => (
     key !== APPLICATION_DATA_STORAGE_KEYS.ACTIVE_CONVERSATION
     && key !== APPLICATION_DATA_STORAGE_KEYS.COMPOSER_DRAFTS
+    && key !== APPLICATION_DATA_STORAGE_KEYS.AGENT_TASK_PLANS
     && key !== APPLICATION_DATA_STORAGE_KEYS.PROVIDERS
     && key !== APPLICATION_DATA_STORAGE_KEYS.SETTINGS
     && key !== APPLICATION_DATA_STORAGE_KEYS.TOOLCHAIN_REGISTERED_CATALOG
@@ -114,6 +116,10 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
     {
       id: 'assistant-runs',
       clear: async () => assistantRunPersistence.clear(),
+    },
+    {
+      id: 'agent-task-plans',
+      clear: agentTaskPlans.clear,
     },
     {
       id: 'agent-definitions',

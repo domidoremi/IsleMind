@@ -95,7 +95,11 @@ function directProductionImports(root, packageNames) {
 }
 
 function evaluateAdvisories(raw, { ledger, inventory, patches, directImports, now = Date.now() }) {
-  const issues = [], reviewed = [], exceptions = ledger?.security?.exceptions
+  const issues = [], reviewed = [], invalidExceptions = new Set(), exceptions = ledger?.security?.exceptions
+  const invalidate = (key, issue) => {
+    invalidExceptions.add(key)
+    issues.push(issue)
+  }
   if (!Array.isArray(exceptions)) throw new Error('Maintenance ledger has no explicit exception inventory')
   const keys = new Set()
   for (const exception of exceptions) {
@@ -104,29 +108,29 @@ function evaluateAdvisories(raw, { ledger, inventory, patches, directImports, no
       || !Array.isArray(exception.versions) || !exception.versions.length
       || new Set(exception.versions).size !== exception.versions.length
       || exception.versions.some(version => !semver.valid(version))) {
-      issues.push(`Malformed or duplicate exception: ${key}`)
+      invalidate(key, `Malformed or duplicate exception: ${key}`)
       continue
     }
     keys.add(key)
     if (exception.versions.some(version => !inventory.versions[exception.package]?.includes(version))) {
-      issues.push(`Exception versions no longer match the lock; refresh the ledger: ${key}`)
+      invalidate(key, `Exception versions no longer match the lock; refresh the ledger: ${key}`)
     }
     for (const field of ['owner', 'scope', 'mitigation', 'limitations', 'nextAction']) {
-      if (typeof exception[field] !== 'string' || !exception[field].trim()) issues.push(`Missing ${field}: ${key}`)
+      if (typeof exception[field] !== 'string' || !exception[field].trim()) invalidate(key, `Missing ${field}: ${key}`)
     }
     const reviewedAt = Date.parse(exception.reviewedAt), expiresAt = Date.parse(exception.expiresAt)
     const nextReview = Date.parse(exception.nextReview)
     if (!Number.isFinite(reviewedAt) || reviewedAt > now || !Number.isFinite(expiresAt) || expiresAt <= now
       || !Number.isFinite(nextReview) || nextReview < reviewedAt || nextReview > expiresAt || nextReview <= now) {
-      issues.push(`Expired, overdue, or invalid review dates: ${key}`)
+      invalidate(key, `Expired, overdue, or invalid review dates: ${key}`)
     }
-    if (!['low', 'moderate', 'high', 'critical'].includes(exception.severity)) issues.push(`Invalid severity: ${key}`)
+    if (!['low', 'moderate', 'high', 'critical'].includes(exception.severity)) invalidate(key, `Invalid severity: ${key}`)
     if (!Array.isArray(exception.expectedConsumers) || JSON.stringify([...exception.expectedConsumers].sort())
       !== JSON.stringify(inventory.consumers[exception.package] ?? [])) {
-      issues.push(`Locked consumer set changed; repeat reachability review: ${key}`)
+      invalidate(key, `Locked consumer set changed; repeat reachability review: ${key}`)
     }
     if (!Array.isArray(directImports[exception.package]) || directImports[exception.package].length) {
-      issues.push(`Direct production import invalidates tooling-scoped exception: ${key}`)
+      invalidate(key, `Direct production import invalidates tooling-scoped exception: ${key}`)
     }
     if (exception.patch) {
       // A multi-version exception may carry a backport for one explicitly named
@@ -137,10 +141,10 @@ function evaluateAdvisories(raw, { ledger, inventory, patches, directImports, no
         || (exception.versions.length !== 1 && (exception.patch.version === undefined
           || exception.scope !== 'unpatched-tooling-static-review'))
         || expectedPatch?.file !== exception.patch.file || expectedPatch?.sha256 !== exception.patch.sha256) {
-        issues.push(`Patch registration or SHA-256 mismatch: ${key}`)
+        invalidate(key, `Patch registration or SHA-256 mismatch: ${key}`)
       }
     } else if (exception.scope !== 'unpatched-tooling-static-review') {
-      issues.push(`An unpatched exception must explicitly identify its remaining tooling risk: ${key}`)
+      invalidate(key, `An unpatched exception must explicitly identify its remaining tooling risk: ${key}`)
     }
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Malformed registry audit response')
@@ -164,7 +168,10 @@ function evaluateAdvisories(raw, { ledger, inventory, patches, directImports, no
         const key = `${id}:${name}@${version}`
         if (seen.has(key)) continue
         seen.add(key)
-        const accepted = exception?.versions.includes(version) && exception.severity === advisory.severity
+        const exceptionKey = `${id}:${name}`
+        const accepted = Array.isArray(exception?.versions) && exception.versions.includes(version)
+          && exception.severity === advisory.severity
+          && !invalidExceptions.has(exceptionKey)
         if (!accepted) issues.push(`Unreviewed advisory/version/severity: ${key}`)
         reviewed.push({ id, package: name, version, severity: advisory.severity,
           decision: accepted ? 'time-bounded-exception' : 'needs-review',

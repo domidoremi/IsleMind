@@ -19,10 +19,10 @@ import { WORKSPACE_LIST_MAX_WIDTH } from '@/presentation/layout/workspaceLayout'
 import { WorkspaceHeader } from '@/presentation/layout/WorkspaceHeader'
 
 const icons: Record<SettingsCategory, AppIconName> = { models: 'bot', knowledge: 'network', tools: 'command', personalization: 'sun', privacy: 'shield', maintenance: 'settings-sliders' }
-const entryIcons: Record<string, AppIconName> = { providers: 'model', scenes: 'layers', routing: 'network', generation: 'preferences-sliders', appearance: 'sun', interaction: 'toggle-on', identity: 'bot', mcp: 'mcp-network', skills: 'skills-sparkles', agents: 'reasoning', workflow: 'workflow', knowledge: 'knowledge', memory: 'memory-brain', context: 'search', usage: 'chart', data: 'layers', governance: 'shield', notifications: 'device', help: 'source', diagnostics: 'health', updates: 'download', danger: 'delete' }
+const entryIcons: Record<string, AppIconName> = { providers: 'model', scenes: 'layers', routing: 'network', generation: 'preferences-sliders', appearance: 'sun', interaction: 'toggle-on', identity: 'bot', mcp: 'mcp-network', skills: 'skills-sparkles', agents: 'reasoning', 'device-capabilities': 'device', workflow: 'workflow', knowledge: 'knowledge', memory: 'memory-brain', context: 'search', usage: 'chart', data: 'layers', governance: 'shield', notifications: 'device', help: 'source', diagnostics: 'health', updates: 'download', danger: 'delete' }
 const settingGroups = [
   { id: 'general', entries: ['providers', 'appearance', 'preferences', 'notifications'] },
-  { id: 'assistant', entries: ['agents', 'scenes', 'skills', 'mcp', 'knowledge', 'memory', 'context'] },
+  { id: 'assistant', entries: ['agents', 'scenes', 'skills', 'mcp', 'device-capabilities', 'knowledge', 'memory', 'context'] },
   { id: 'connections', entries: ['routing', 'usage', 'governance'] },
   { id: 'system', entries: ['data', 'help', 'updates', 'diagnostics', 'danger'] },
 ]

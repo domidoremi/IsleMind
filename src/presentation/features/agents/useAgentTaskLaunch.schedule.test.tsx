@@ -40,7 +40,7 @@ function fixture() {
     budget: async () => undefined, sources: async () => [], activities: async () => ({ entries: [] }),
     effects: { list: async () => ({ entries: [] }), subscribe: () => () => {} },
     subscribe: () => () => {}, backgroundEnabled: () => false, setBackground: unexpected,
-    subscribeExecutionCheck: () => () => {}, hasUnconfirmedExecution: () => false,
+    subscribeExecutionCheck: () => () => {}, hasUnconfirmedExecution: () => false, canSteerLiveRun: () => false,
     start: jest.fn(async () => run), resume: unexpected, approve: unexpected,
     pause: unexpected, cancel: unexpected, steer: unexpected, saveDocument: unexpected,
   } satisfies AgentTaskPort
@@ -80,7 +80,7 @@ it('shares the pending command with manual start and saves a pinned plan without
   await fill()
   let pending: Promise<AgentTaskExecutionPlan | undefined> | undefined
   await act(() => { pending = actions().schedule(fx.port, agent, timing) })
-  await act(async () => { await actions().schedule(fx.port, agent, timing); await actions().start() })
+  await act(async () => { await actions().schedule(fx.port, agent, timing); await actions().start(agent) })
   expect(fx.port.create).toHaveBeenCalledTimes(1)
   expect(fx.port.create).toHaveBeenCalledWith({ id: 'synthetic-plan-1', conversationId: 'chat', agentId: 'agent',
     agentRevision: 7, agentDefinitionDigest: agentDefinitionDigest(agent), text: 'Synthetic read-only task', ...timing })
@@ -106,14 +106,32 @@ it('does not generate or save a plan while a manual start owns the same source c
   fx.runtime.start.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   const view = await render(<Launch runtime={fx.runtime} />); await fill()
   let pending: Promise<void> | undefined
-  await act(() => { pending = actions().start() })
+  await act(() => { pending = actions().start(agent) })
   await act(async () => { await actions().schedule(fx.port, agent, timing) })
   expect(actions()).toMatchObject({ startingBusy: true, schedulingBusy: false })
   expect(fx.port.newPlanId).not.toHaveBeenCalled(); expect(fx.port.create).not.toHaveBeenCalled()
-  expect(fx.runtime.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent',
+  expect(fx.runtime.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', agentRevision: 7,
     text: 'Synthetic read-only task', taskKind: 'chat', background: false })
   await act(async () => { finish?.(fx.run); await pending })
   expect(mockOpen).toHaveBeenCalledWith(fx.run.id)
+  await view.unmount()
+})
+
+it.each([
+  { name: 'document', patch: { document: { documentId: 'selected', revision: 'r1', title: 'Agenda' } } },
+  { name: 'analysis-only', patch: { analysisOnly: true } },
+])('keeps a $name draft out of automatic plans, including an earlier create callback', async ({ patch }) => {
+  const fx = fixture()
+  const view = await render(<Launch runtime={fx.runtime} />); await fill()
+  const earlierCreate = actions().schedule
+  await act(() => actions().change(patch))
+  await act(async () => {
+    await earlierCreate(fx.port, agent, timing)
+    await actions().schedule(fx.port, agent, timing)
+  })
+  expect(fx.port.newPlanId).not.toHaveBeenCalled(); expect(fx.port.create).not.toHaveBeenCalled()
+  expect(fx.port.findCreated).not.toHaveBeenCalled(); expect(fx.runtime.start).not.toHaveBeenCalled()
+  expect(actions().draft).toMatchObject(patch)
   await view.unmount()
 })
 
