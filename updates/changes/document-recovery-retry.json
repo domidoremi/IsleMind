@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "document-recovery-retry",
+  "createdAtMs": 1798244786071,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/presentation/features/documents/useDocumentEditorController.ts",
+    "src/presentation/features/documents/DocumentEditorScreen.test.tsx",
+    "src/presentation/features/documents/DocumentEditorScreen.tsx"
+  ],
+  "texts": {
+    "en": "Retrying a document draft no longer writes the same draft twice. You can keep editing during the retry, and saving waits for it to finish.",
+    "zh-CN": "重试保存文档草稿时，不再重复写入同一份草稿。重试期间仍可继续编辑，保存文档会等草稿写入完成。",
+    "ja": "文書の下書きの保存を再試行しても、同じ下書きを重複して書き込まなくなりました。再試行中も編集を続けられ、文書の保存は下書きの書き込み完了を待ちます。"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "document-library-navigation-focus",
+  "createdAtMs": 1798213695702,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/presentation/features/documents/DocumentLibraryScreen.tsx",
+    "src/presentation/features/documents/DocumentLibraryScreen.test.tsx"
+  ],
+  "texts": {
+    "en": "After you leave the document library, a delayed tap on a document or New no longer opens the editor or changes the selection. You can open or create a document when you return.",
+    "zh-CN": "离开文档库后，延迟响应的文档或新建按钮点击不再打开编辑器或改变选中项。返回文档库后仍可正常打开或新建文档。",
+    "ja": "文書ライブラリを離れた後に、文書や新規作成のタップが遅れて処理されても、エディターは開かず、選択も変わりません。戻ると通常どおり文書を開いたり新規作成したりできます。"
+  }
+}

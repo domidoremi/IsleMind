@@ -566,11 +566,14 @@ async function applyOperationsTool(
   for (const operation of operations) {
     throwIfAndroidToolCancelled(options.signal, progress())
     const recordReceipt = async (receipt: AndroidFileOperationReceipt, admitted: boolean) => {
-      receipts.push({ ...receipt, operationId: operation.id })
+      const skipped = receipt.status === 'succeeded' && receipt.data?.status === 'skipped'
+      // SAF reports a name conflict inside data, which compact receipts omit.
+      const reason = receipt.reason ?? (skipped && receipt.data?.reason === 'target_exists' ? 'target_exists' : undefined)
+      receipts.push({ ...receipt, operationId: operation.id, reason })
       if (admitted) await options.effects!.settle({ id: receipt.requestId,
-        status: receipt.status === 'succeeded' && receipt.data?.status === 'skipped' ? 'skipped' : receipt.status, effect: receipt.effect,
+        status: skipped ? 'skipped' : receipt.status, effect: receipt.effect,
         bytesCopied: receipt.bytesCopied, ...(receipt.targetUri ? { targetUri: receipt.targetUri } : {}),
-        ...(receipt.completedSteps ? { completedSteps: receipt.completedSteps } : {}), ...(receipt.reason ? { reason: receipt.reason } : {}) })
+        ...(receipt.completedSteps ? { completedSteps: receipt.completedSteps } : {}), ...(reason ? { reason } : {}) })
       // Retain the just-completed effect, but do not dispatch more I/O when receipts grow large.
       if (JSON.stringify(progress().fileOperationReceipts).length > 24_000) {
         throw androidToolError('step_limit_reached', 'File receipt budget reached. Review recorded effects before continuing.')
@@ -624,7 +627,8 @@ async function applyOperationsTool(
         }, options.signal, recordReceipt, options.effects) as unknown as NativeOperationResult
         results.push({ ...result, operationId: operation.id })
         if (!result.ok) throw androidToolError('policy_denied', 'File operation was skipped; dependent operations were not dispatched.', 'skipped')
-        if (result.ok && result.targetUri) {
+        // Reversing an undo would be a redo, not another undo of the original move.
+        if (!undo && result.targetUri) {
           undoOperations.push({
             id: `undo-${operation.id}`,
             action: 'move',

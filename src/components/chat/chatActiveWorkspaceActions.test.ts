@@ -152,7 +152,9 @@ it.each([true, false])('acknowledges asynchronous Stop only after persistence se
   else fail(new Error('durable cancellation failed'))
   await expect(stopped).resolves.toBe(success)
   if (success) expect(mockError).not.toHaveBeenCalled()
-  else expect(mockError).toHaveBeenCalledWith('chat.stopFailedMessage')
+  else expect(mockError).toHaveBeenCalledWith('chat.stopFailedMessage', {
+    conversationId: 'conversation', restoreRevision: expect.any(Number),
+  })
 })
 
 it('blocks dependent actions without reporting a superseded Stop as a current failure', async () => {

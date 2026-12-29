@@ -34,12 +34,55 @@ function fixture(locations: Pick<KnowledgeDocumentRecord, 'rawPath' | 'sourceUri
 }
 
 describe.each(['prepare', 'import'] as const)('%s knowledge backup', route => {
-  async function restore(f: ReturnType<typeof fixture>, snapshot: PortableKnowledgeSnapshot) {
+  async function restore(f: ReturnType<typeof fixture>, snapshot: Partial<PortableKnowledgeSnapshot>) {
     if (route === 'prepare') return f.service.prepareImportSnapshot(snapshot)
     await f.service.importSnapshot(snapshot)
     expect(f.replaceSnapshot).toHaveBeenCalledTimes(1)
     return f.replaceSnapshot.mock.calls[0][0]
   }
+
+  it.each(['empty content', 'missing ID', 'orphan', 'missing chunk', 'duplicate ordinal', 'duplicate chunk ID',
+    'duplicate document ID', 'invalid ordinal', 'missing title', 'blank memory'])(
+    'rejects a damaged snapshot without replacing existing data: %s', async damage => {
+      const f = fixture({})
+      const snapshot = await f.service.exportSnapshot()
+      const chunk = { id: 'c1', documentId: 'document-1', title: 'Notes', content: 'Retained', ordinal: 0, createdAt: 1_000 }
+      snapshot.documents[0].chunkCount = 1
+      snapshot.chunks.push(chunk)
+      if (damage === 'empty content') chunk.content = ''
+      if (damage === 'missing ID') chunk.id = ' '
+      if (damage === 'orphan') chunk.documentId = 'unknown'
+      if (damage === 'missing chunk') snapshot.chunks = []
+      if (damage === 'invalid ordinal') chunk.ordinal = -1
+      if (damage === 'duplicate document ID') snapshot.documents.push({ ...snapshot.documents[0], id: ' document-1 ' })
+      if (damage === 'duplicate ordinal' || damage === 'duplicate chunk ID') {
+        snapshot.documents[0].chunkCount = 2
+        snapshot.chunks.push(damage === 'duplicate ordinal' ? { ...chunk, id: 'c2' } : { ...chunk, id: ' c1 ', ordinal: 1 })
+      }
+      if (damage === 'missing title') snapshot.documents[0].title = ' '
+      if (damage === 'blank memory') snapshot.memories.push({ id: 'm1', content: '', status: 'pending', createdAt: 1, updatedAt: 1 })
+
+      await expect(restore(f, snapshot)).rejects.toThrow(TypeError)
+      expect(f.replaceSnapshot).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not interpret an array as an empty snapshot', async () => {
+    const f = fixture({})
+    await expect(restore(f, JSON.parse('[]'))).rejects.toThrow(TypeError)
+    expect(f.replaceSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('allows an empty or partial library and legacy chunks with a blank title', async () => {
+    const f = fixture({})
+    const snapshot = await f.service.exportSnapshot()
+    snapshot.documents[0].chunkCount = 1
+    snapshot.chunks.push({ id: 'chunk-1', documentId: 'document-1', title: '', content: 'Legacy notes', ordinal: 0, createdAt: 1_000 })
+    expect((await restore(f, snapshot)).chunks[0]).toMatchObject({ title: 'Imported document', content: 'Legacy notes' })
+    const empty = { documents: [], memories: [], chunks: [] }
+    expect(await restore(fixture({}), empty)).toEqual(empty)
+    expect(await restore(fixture({}), { memories: [] })).toEqual(empty)
+  })
 
   it.each([
     {

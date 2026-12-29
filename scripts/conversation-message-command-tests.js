@@ -850,6 +850,7 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
     let conversation = initialConversation
     let restartFailure = options.restartFailure
     let manifestRelease
+    let finalManifestRelease
     let restartRelease
     const events = []
     const manifestCalls = []
@@ -858,6 +859,9 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
     const manifestPromise = options.deferManifests
       ? new Promise((resolve) => { manifestRelease = resolve })
       : Promise.resolve([{ id: 'android.device_status' }])
+    const finalManifestPromise = options.deferFinalManifests
+      ? new Promise((resolve) => { finalManifestRelease = resolve })
+      : manifestPromise
     const restartPromise = options.deferRestart
       ? new Promise((resolve) => { restartRelease = resolve })
       : Promise.resolve()
@@ -875,7 +879,7 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
       async listToolManifests(...args) {
         manifestCalls.push(args)
         events.push('list')
-        return manifestPromise
+        return manifestCalls.length === 1 ? manifestPromise : finalManifestPromise
       },
       resolveConfirmedTool({ pendingAction, manifests }) {
         events.push('resolve')
@@ -910,7 +914,7 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
           throw failure
         }
         events.push('check-start')
-        if (!lifecycle.canStart()) return
+        if (!await lifecycle.canStart()) return
         assert.ok(conversation.messages.some((message) => message.id === 'assistant-confirm'), 'the confirmation remains available before replacement projection')
         assert.equal(nextConversation.messages.some((message) => message.id === 'assistant-confirm'), false, 'the submitted request omits the confirmation response')
         const response = { id: 'replacement-response', role: 'assistant', content: '', status: 'streaming', timestamp: 4 }
@@ -938,6 +942,9 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
       },
       releaseManifests(manifests = [{ id: 'android.device_status' }]) {
         manifestRelease?.(manifests)
+      },
+      releaseFinalManifests(manifests = [{ id: 'android.device_status' }]) {
+        finalManifestRelease?.(manifests)
       },
       releaseRestart() {
         restartRelease?.()
@@ -994,6 +1001,29 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
     assert.equal(fixture.events.some((event) => event.startsWith('stop:') || event.startsWith('remove:') || event === 'start'), false, `${label} drift performs no destructive transition`)
   }
 
+  const finalAdmissionFixture = createConfirmationFixture(makeConversation(), { deferFinalManifests: true })
+  let finalAdmissionSettled = false
+  const finalAdmission = finalAdmissionFixture.controller
+    .confirm('conversation-confirm', 'assistant-confirm')
+    .then((result) => {
+      finalAdmissionSettled = true
+      return result
+    })
+  let finalAdmissionResult
+  try {
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(finalAdmissionFixture.manifestCalls.length, 2, 'startup requests a final catalog after the initial confirmation discovery')
+    assert.equal(finalAdmissionSettled, false, 'confirmation waits for pending final admission before reporting success')
+    assert.ok(finalAdmissionFixture.getConversation().messages.some((message) => message.id === 'assistant-confirm'), 'pending final admission retains the confirmation')
+    assert.equal(finalAdmissionFixture.events.some((event) => event === 'project-reply' || event.startsWith('remove:') || event === 'start'), false, 'pending final admission projects no reply, consumes no confirmation, and starts no run')
+  } finally {
+    finalAdmissionFixture.releaseFinalManifests([])
+    finalAdmissionResult = await finalAdmission
+  }
+  assert.equal(finalAdmissionResult, false, 'a tool missing from the final catalog prevents startup')
+  assert.ok(finalAdmissionFixture.getConversation().messages.some((message) => message.id === 'assistant-confirm'), 'denied final admission retains the confirmation for retry')
+  assert.equal(finalAdmissionFixture.events.some((event) => event === 'project-reply' || event.startsWith('remove:') || event === 'start'), false, 'denied final admission projects no reply, consumes no confirmation, and starts no run')
+
   const successFixture = createConfirmationFixture(makeConversation(), { deferRestart: true })
   let successSettled = false
   const successfulConfirmation = successFixture.controller
@@ -1016,7 +1046,9 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
       'limits',
       'prepare',
       'check-start',
+      'list',
       'get:4',
+      'resolve',
       'project-reply',
       'get:5',
       'remove:conversation-confirm:assistant-confirm',
@@ -1025,8 +1057,8 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
     ],
     'confirmation revalidates after stop, projects its replacement before exact removal, checks remaining history, and awaits restart',
   )
-  assert.equal(successFixture.resolvedActions.length, 1, 'the current action is validated once against the resolved manifest snapshot')
-  assert.deepEqual(successFixture.manifestCalls, [[]], 'successful confirmation discovers one mode-free catalog snapshot')
+  assert.equal(successFixture.resolvedActions.length, 2, 'the current action is validated against both initial and final manifest snapshots')
+  assert.deepEqual(successFixture.manifestCalls, [[], []], 'successful confirmation refreshes the mode-free catalog before reply projection')
   assert.equal(successFixture.starts.length, 1)
   assert.equal(successFixture.starts[0].content, 'Inspect my Android device.', 'the prior user content is preserved exactly')
   assert.deepEqual(successFixture.starts[0].options, {
@@ -1041,7 +1073,7 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
   delete missingModeConversation.messages[0].productMode
   const missingModeFixture = createConfirmationFixture(missingModeConversation)
   assert.equal(await missingModeFixture.controller.confirm('conversation-confirm', 'assistant-confirm'), true)
-  assert.deepEqual(missingModeFixture.manifestCalls, [[]], 'missing historical mode still uses parameterless catalog discovery')
+  assert.deepEqual(missingModeFixture.manifestCalls, [[], []], 'missing historical mode still uses parameterless initial and final catalog discovery')
   assert.equal(Object.hasOwn(missingModeFixture.starts[0].options, 'productMode'), false, 'missing historical mode cannot enter the confirmed restart contract')
 
   const disappearedFixture = createConfirmationFixture(makeConversation(), { removeConversation: true })

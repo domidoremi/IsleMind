@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "conversation-context-live-save-admission",
+  "createdAtMs": 1798164924032,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/settings/ConversationContextWorkspace.tsx",
+    "src/components/settings/ConversationContextWorkspace.browser.test.tsx"
+  ],
+  "texts": {
+    "en": "Protect conversation context settings from leaving as soon as the current editor starts saving, before its busy state renders. Let admitted saves settle and retain failed thresholds for explicit retry without replaying an earlier navigation request. A save owned by an earlier conversation does not block the new conversation. Controlled component and host route checks do not replace device acceptance.",
+    "zh-CN": "当前编辑会话开始保存上下文设置后立即保护离页，不等待忙碌状态渲染。已准入的保存继续结算，失败阈值保留供显式重试，不自动重放旧导航。旧会话的保存不阻塞新会话。受控组件与主机路由检查不替代设备验收。",
+    "ja": "現在の編集セッションがコンテキスト設定の保存を開始すると、処理中の描画を待たずに画面移動を防ぎます。許可済みの保存は完了まで継続し、失敗したしきい値は明示的な再試行のために保持します。以前の移動要求は自動実行せず、旧会話の保存は新しい会話を妨げません。制御されたコンポーネントとホスト上のルート検証は端末での検証に代わるものではありません。"
+  }
+}

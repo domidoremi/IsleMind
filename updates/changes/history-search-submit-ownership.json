@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "history-search-submit-ownership",
+  "createdAtMs": 1798147619249,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/main/ConversationsScreenContent.tsx",
+    "src/components/main/ConversationsScreenContent.test.tsx"
+  ],
+  "texts": {
+    "en": "Bind history-search Enter to the latest input even when text changes and submit share a render batch. Wait for the new query's complete results, clear empty submissions, and retain immediate opening for equivalent completed queries. Preserve failed/incomplete-result, blur and search-context guards. Controlled component tests are not real-device or full visual acceptance.",
+    "zh-CN": "历史搜索的输入变化与 Enter 同批次发生时，提交绑定最新输入，等待新查询完整结果，不再打开旧查询的会话。空提交清除搜索，同归一化的完整查询仍可立即打开；保留失败／不完整结果、失焦及检索上下文的归属保护。受控组件回归不代表真实设备或完整视觉验收。",
+    "ja": "履歴検索の入力変更と Enter が同じ描画バッチで発生しても、最新の入力に送信を紐付け、新しい検索の完全な結果を待ちます。空の送信は検索を消去し、正規化後に同一の完了済み検索は直ちに開けます。失敗・不完全な結果、フォーカス解除、検索コンテキストの保護を維持します。制御されたコンポーネントテストは実機や全表示の受け入れ検証ではありません。"
+  }
+}

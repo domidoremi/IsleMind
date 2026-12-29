@@ -40,7 +40,8 @@ export interface ConversationChatWorkflowReplyStartOptions {
 }
 
 export interface ConversationChatWorkflowReplyStartLifecycle {
-  canStart(): boolean
+  /** Refreshes confirmation admission after Stop, before projecting a reply. */
+  canStart(): boolean | Promise<boolean>
   onReplyProjected(responseMessageId: string): boolean
 }
 
@@ -209,7 +210,12 @@ export function createConversationChatWorkflowReplyStarter(
     await dependencies.stopConversation(conversation.id)
     assertCanStart?.()
     if (!isCurrentRequest()) return
-    if (lifecycle?.canStart() === false) return
+    if (lifecycle) {
+      const admission = lifecycle.canStart()
+      if ((typeof admission === 'boolean' ? admission : await admission) === false) return
+      assertCanStart?.()
+      if (!isCurrentRequest()) return
+    }
 
     const startedAt = dependencies.clock.now()
     const assistantMessage: Message = {

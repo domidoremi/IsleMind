@@ -45,7 +45,10 @@ async function run() {
   try {
     targetUrl = await listen(target)
     const originUrl = await listen(origin)
-    for (const transport of [fetchProviderWithTimeout, fetchProviderStreamWithTimeout]) {
+    for (const { transport, timeoutErrorName } of [
+      { transport: fetchProviderWithTimeout, timeoutErrorName: 'TimeoutError' },
+      { transport: fetchProviderStreamWithTimeout, timeoutErrorName: 'AbortError' },
+    ]) {
       for (const requestedRedirect of [undefined, 'follow', 'error', 'manual']) {
         await transport(async (_input, init) => {
           assert.equal(init.redirect, requestedRedirect === 'manual' ? 'manual' : 'error')
@@ -65,7 +68,7 @@ async function run() {
       assert.equal(redirectedRequests, 0, 'neither credentials nor request bodies may reach a redirected origin')
       const response = await transport(fetch, `${originUrl}/success`, undefined, 1000)
       assert.equal(await response.text(), 'ok')
-      await assert.rejects(transport(fetch, `${originUrl}/pending`, undefined, 30), { name: 'AbortError' })
+      await assert.rejects(transport(fetch, `${originUrl}/pending`, undefined, 30), { name: timeoutErrorName })
 
       const caller = new AbortController()
       const pending = transport(fetch, `${originUrl}/pending`, { signal: caller.signal }, 1000)

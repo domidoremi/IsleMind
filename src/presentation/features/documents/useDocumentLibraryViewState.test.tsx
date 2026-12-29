@@ -83,6 +83,46 @@ it('ignores older save results after an intervening save or deletion of the same
   expect(view.result.current.documents).toEqual([])
 })
 
+it.each(['another document changes', 'the catalog order changes'] as const)(
+  'keeps a pending save valid when %s without changing its document', async change => {
+    const original = { id: 'report', title: 'Original', createdAt: 1, updatedAt: 1 }
+    const other = { id: 'other', title: 'Other document', createdAt: 2, updatedAt: 2 }
+    const refreshed = change === 'another document changes'
+      ? [{ ...other, title: 'Updated other document', updatedAt: 3 }, { ...original }]
+      : [{ ...other }, { ...original }]
+    const list = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
+      .mockResolvedValueOnce([original, other]).mockResolvedValueOnce(refreshed)
+    const repository = { list } as unknown as DocumentRepository
+    const view = await renderHook(() => useDocumentLibraryViewState(repository))
+    const { signal } = new AbortController()
+    await act(() => view.result.current.refreshDocuments(signal))
+    const commit = captureDocumentCatalogSave(repository, original.id)
+
+    await act(() => view.result.current.refreshDocuments(signal))
+    const saved = { ...original, title: 'Saved report', updatedAt: 4 }
+    await act(() => commit(saved))
+
+    expect(view.result.current.documents).toEqual([saved, refreshed[0]])
+  },
+)
+
+it.each(['changed', 'removed'] as const)('rejects a pending save after its own document is %s by a refresh', async change => {
+  const original = { id: 'report', title: 'Original', createdAt: 1, updatedAt: 1 }
+  const refreshed = change === 'changed' ? [{ ...original, title: 'Newer report', updatedAt: 3 }] : []
+  const list = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
+    .mockResolvedValueOnce([original]).mockResolvedValueOnce(refreshed)
+  const repository = { list } as unknown as DocumentRepository
+  const view = await renderHook(() => useDocumentLibraryViewState(repository))
+  const { signal } = new AbortController()
+  await act(() => view.result.current.refreshDocuments(signal))
+  const commit = captureDocumentCatalogSave(repository, original.id)
+
+  await act(() => view.result.current.refreshDocuments(signal))
+  await act(() => commit({ ...original, title: 'Late save', updatedAt: 2 }))
+
+  expect(view.result.current.documents).toEqual(refreshed)
+})
+
 it('keeps a deleted row out of the catalog when a read started before deletion finishes', async () => {
   const deleted = { id: 'deleted', title: 'Deleted', createdAt: 1, updatedAt: 1 }
   const retained = { id: 'retained', title: 'Retained', createdAt: 2, updatedAt: 2 }

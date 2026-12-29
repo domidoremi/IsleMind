@@ -8,12 +8,18 @@ const ANDROID_UNDO_OPERATION_PROMPT_MAX_ITEMS = 20
 const ANDROID_UNDO_PROMPT_TEXT_LIMIT = 1400
 const ANDROID_UNDO_PROMPT_FIELD_LIMIT = 360
 
+export function hasAndroidUndoDraftOperations(message: Message): boolean {
+  return fitAndroidUndoOperationsForPrompt(collectAndroidUndoOperationsFromMessage(message).operations).length > 0
+}
+
 export function buildAndroidUndoPromptContext(message: Message, emptyResponse: string): string {
   const undoTrace = findAndroidUndoFollowUpTrace(message)
   const metadata = undoTrace?.metadata
-  const summary = safeChatPromptText(metadata?.androidUndoSummary, ANDROID_UNDO_PROMPT_FIELD_LIMIT)
   const manifest = collectAndroidUndoOperationsFromMessage(message)
   const undoOperations = fitAndroidUndoOperationsForPrompt(manifest.operations)
+  const summary = undoOperations.length && metadata?.androidUndoOperationCount === undoOperations.length
+    ? safeChatPromptText(metadata.androidUndoSummary, ANDROID_UNDO_PROMPT_FIELD_LIMIT)
+    : ''
   const undoOperationsJson = undoOperations.length
     ? JSON.stringify(undoOperations, null, 2)
     : ''
@@ -24,7 +30,7 @@ export function buildAndroidUndoPromptContext(message: Message, emptyResponse: s
     : 'android.files.undo_operations'
   return [
     `Undo tool: ${toolName}`,
-    manifest.totalCount > 0 ? `Undo operations: ${undoOperations.length}` : typeof metadata?.androidUndoOperationCount === 'number' ? `Undo operations: ${Math.max(0, Math.floor(metadata.androidUndoOperationCount))}` : '',
+    `Undo operations: ${undoOperations.length}`,
     omittedCount > 0 ? `Undo operations included: ${undoOperations.length} of ${manifest.totalCount}; ${omittedCount} omitted from this bounded draft. Only prepare the listed operations; do not infer omitted operations. Review the full receipt for complete details of the remaining operations.` : '',
     undoOperationsJson ? 'Undo operations JSON:' : '',
     undoOperationsJson,
@@ -55,6 +61,11 @@ function collectAndroidUndoOperationsFromMessage(message: Message): { operations
       return { operations: safeMetadataOperations, totalCount: metadataOperations.length }
     }
     const parsed = parseJsonObject(trace.content)
+    if (parsed && (
+      (parsed.source !== undefined && parsed.source !== 'android') ||
+      (parsed.toolId !== undefined && parsed.toolId !== 'android:files.apply_operations') ||
+      (parsed.mode !== undefined && parsed.mode !== 'apply')
+    )) continue
     const undoOperations = parsed ? readArray(parsed.undoOperations) : undefined
     const safeOperations = sanitizeAndroidUndoOperationsForPrompt(undoOperations)
     if (undoOperations && safeOperations.length) return { operations: safeOperations, totalCount: undoOperations.length }
@@ -109,7 +120,8 @@ function isAndroidUndoOperationManifestTrace(trace: ProcessTrace): boolean {
   const metadata = trace.metadata
   return trace.type === 'tool' &&
     metadata?.source === 'android' &&
-    metadata?.toolId === 'android:files.apply_operations'
+    metadata?.toolId === 'android:files.apply_operations' &&
+    (metadata.mode === undefined || metadata.mode === 'apply')
 }
 
 function isAgentWorkflowEnvelopeTrace(trace: ProcessTrace): boolean {

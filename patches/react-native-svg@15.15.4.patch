@@ -1,0 +1,45 @@
+diff --git a/src/css/css.tsx b/src/css/css.tsx
+--- a/src/css/css.tsx
++++ b/src/css/css.tsx
+@@ -190,11 +190,8 @@ const cssSelectOpts: Options<XmlAST | string, XmlAST> = {
+   xmlMode: true,
+   adapter: {
+     removeSubsets,
+-    existsOne,
+     getSiblings,
+     hasAttrib,
+-    findOne,
+-    findAll,
+     isTag,
+     getParent,
+     getChildren,
+diff --git a/lib/commonjs/css/css.js b/lib/commonjs/css/css.js
+--- a/lib/commonjs/css/css.js
++++ b/lib/commonjs/css/css.js
+@@ -160,11 +160,8 @@ const cssSelectOpts = {
+   xmlMode: true,
+   adapter: {
+     removeSubsets,
+-    existsOne,
+     getSiblings,
+     hasAttrib,
+-    findOne,
+-    findAll,
+     isTag,
+     getParent,
+     getChildren,
+diff --git a/lib/module/css/css.js b/lib/module/css/css.js
+--- a/lib/module/css/css.js
++++ b/lib/module/css/css.js
+@@ -150,11 +150,8 @@ const cssSelectOpts = {
+   xmlMode: true,
+   adapter: {
+     removeSubsets,
+-    existsOne,
+     getSiblings,
+     hasAttrib,
+-    findOne,
+-    findAll,
+     isTag,
+     getParent,
+     getChildren,

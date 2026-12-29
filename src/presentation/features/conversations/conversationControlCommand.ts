@@ -24,7 +24,7 @@ import {
   createConversationControlController,
   isSupersededConversationStop,
 } from './conversationControlController'
-import { captureConversationFeedbackGuard } from './conversationFeedback'
+import { captureConversationFeedbackGuard, reportConversationStopFailure } from './conversationFeedback'
 import { cancelConversationResponseRunRuntime, getLatestConversationResponseRunRuntime, resumePausedConversationResponseRuntime, startConversationReplyAfterHistoryProjectionRuntime } from './conversationMessageRuntimeBinding'
 import { getPausedConversationResponseAction } from './pausedConversationResponseAction'
 import { recoverChatProjection } from './plainChatProjection'
@@ -140,7 +140,7 @@ export const stopConversationMessage = (conversationId: string): void | Promise<
   // Shutdown callers may be synchronous; keep failures visible even when they
   // cannot await. Interactive callers still receive the original rejection.
   if (stopping) void stopping.catch(() => {
-    if (!isSupersededConversationStop(stopping) && canReport()) useChatStore.getState().setError(st('chat.stopFailedMessage'))
+    if (!isSupersededConversationStop(stopping) && canReport()) reportConversationStopFailure(conversationId, st('chat.stopFailedMessage'))
   })
   return stopping
 }

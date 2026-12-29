@@ -38,7 +38,10 @@ Module._load = function loadWithMcpCatalogFakes(request, parent, isMain) {
     }
   }
   if (conversationMcpContextBootstrapFakes && request === '@/bootstrap/mcpCatalog') {
-    return { listMcpServers: conversationMcpContextBootstrapFakes.listMcpServers }
+    return conversationMcpContextBootstrapFakes
+  }
+  if (conversationMcpContextBootstrapFakes && request === '@/i18n/service') {
+    return require('../src/i18n/service.ts')
   }
   if (conversationMcpBootstrapFakes) {
     const fakes = conversationMcpBootstrapFakes
@@ -339,11 +342,13 @@ async function runMcpConversationContextPolicyTests() {
 }
 
 async function runConversationMcpContextBootstrapTest() {
+  const catalog = createMcpCatalogPolicy(withMcpCatalogPolicyPorts({ builtinServerId: 'builtin', now: () => 1000 }))
   const state = {
     listCalls: [],
     implementation: async () => createMcpContextServers(),
   }
   conversationMcpContextBootstrapFakes = {
+    needsMcpManifestRefresh: catalog.needsManifestRefresh,
     listMcpServers(options) {
       state.listCalls.push(options)
       return state.implementation(options)
@@ -370,6 +375,41 @@ async function runConversationMcpContextBootstrapTest() {
   assert.equal(connected.traces.length, 1, 'bootstrap MCP context projects one manifest trace')
   assert.equal(connected.traces[0].id, 'mcp-manifest-fixture', 'bootstrap MCP context preserves the manifest trace prefix')
   assert.deepEqual(connected.traces[0].metadata, { connected: 1, offline: 1 }, 'bootstrap MCP context preserves connected/offline trace counts')
+
+  const { getServiceLanguage, setServiceLanguage, st } = require('../src/i18n/service.ts')
+  const language = getServiceLanguage()
+  const servers = createMcpContextServers()
+  Object.assign(servers[0], { manifestCachedAt: 999, manifestTtlMs: 10 })
+  Object.assign(servers[2], { manifestCachedAt: 1000, manifestExpiresAt: 1000 })
+  state.implementation = async () => servers
+  const resolveTrace = enabledTools => bootstrapModule.resolveConversationMcpContext({
+    conversation: { enabledTools }, mcpEnabled: true, toolCallTag: MCP_TOOL_CALL_TAG,
+    signal: controller.signal, traceId: prefix => prefix + '-freshness',
+  })
+  try {
+    for (const locale of ['zh-CN', 'en', 'ja']) {
+      setServiceLanguage(locale)
+      const last = st('settingsSubsystem.lastConnection', { status: st('mcp.status.connected') })
+      assert.doesNotMatch(last, /settingsSubsystem|mcp\.status/)
+      const mixed = await resolveTrace(['github:search', 'gitlab:search', 'playwright:browser.goto'])
+      assert.deepEqual(mixed.tools.map(item => item.server.id), ['github', 'gitlab'])
+      assert.deepEqual(mixed.traces[0].metadata, { connected: 2, offline: 1 })
+      assert.equal(mixed.traces[0].content, [
+        st('chatRunner.trace.mcpConnectedTools', { count: 1, tools: 'GitHub/search' }),
+        last + ' · GitLab/search',
+        st('chatRunner.trace.mcpOfflineTools', { count: 1, tools: 'Playwright/browser.goto' }),
+      ].join('\n'), 'a zero-TTL manifest read from storage is historical, not current or offline')
+      const stale = await resolveTrace(['gitlab:search'])
+      assert.equal(stale.traces[0].content, last + ' · GitLab/search')
+      assert.equal(stale.traces[0].status, 'done')
+      assert.equal(stale.tools.length, 1)
+      const offline = await resolveTrace(['playwright:browser.goto'])
+      assert.equal(offline.traces[0].content, [st('chatRunner.trace.mcpNoOnlineTools'),
+        st('chatRunner.trace.mcpOfflineTools', { count: 1, tools: 'Playwright/browser.goto' })].join('\n'))
+    }
+  } finally {
+    setServiceLanguage(language)
+  }
 
   state.implementation = async () => { throw new Error('private catalog failure') }
   const failed = await bootstrapModule.resolveConversationMcpContext({

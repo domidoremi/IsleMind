@@ -8,8 +8,9 @@ import { useIsleDialog } from '@/components/ui/isle'
 import { NavigationLeaveBoundary } from '@/presentation/app-shell/AppNavigationContext'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 
-type Editor = { dirty: boolean; busy: boolean; readDirty?: () => boolean; revision: () => object; discard: () => void }
+type Editor = { dirty: boolean; busy: boolean; readDirty?: () => boolean; readBusy?: () => boolean; revision: () => object; discard: () => void }
 const isEditorDirty = (editor: Editor) => editor.readDirty?.() ?? editor.dirty
+const isEditorBusy = (editor: Editor) => editor.readBusy?.() ?? editor.busy
 const EditorContext = createContext<{ register: (id: string, editor: Editor) => () => void; leave: (action: () => void) => Promise<void> } | null>(null)
 
 export function useSettingsLifetime() {
@@ -50,20 +51,20 @@ export function SettingsEditBoundary({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
   const register = useCallback((id: string, editor: Editor) => {
     editors.current.set(id, editor)
-    const update = () => { if (!lifetime.current?.signal.aborted) setBlocked([...editors.current.values()].some(item => isEditorDirty(item) || item.busy)) }
+    const update = () => { if (!lifetime.current?.signal.aborted) setBlocked([...editors.current.values()].some(item => isEditorDirty(item) || isEditorBusy(item))) }
     update()
     return () => { editors.current.delete(id); update() }
   }, [])
   const leave = useCallback(async (action: () => void, stageApproval?: StageBrowserApproval) => {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || confirming.current || [...editors.current.values()].some(item => item.busy)) return
+    if (signal?.aborted || confirming.current || [...editors.current.values()].some(isEditorBusy)) return
     confirmation.current?.abort()
     const controller = new AbortController()
     confirmation.current = controller
     const reviewed = [...editors.current].map(([id, editor]) => ({ id, revision: editor.revision() }))
     const isCurrent = () => !signal?.aborted && !controller.signal.aborted && reviewed.length === editors.current.size
       && reviewed.every(item => editors.current.get(item.id)?.revision() === item.revision)
-      && ![...editors.current.values()].some(item => item.busy)
+      && ![...editors.current.values()].some(isEditorBusy)
     if (![...editors.current.values()].some(isEditorDirty)) { stageApproval?.(isCurrent); action(); return }
     confirming.current = true
     try {
@@ -80,7 +81,7 @@ export function SettingsEditBoundary({ children }: { children: ReactNode }) {
   }, [dialog, t])
   usePreventRemove(blocked, ({ data }) => { void leave(() => navigation.dispatch(data.action)) })
   const guardPendingAndroidEdit = useEffectEvent((action: NavigationAction, preventDefault: () => void) => {
-    if (blocked || ![...editors.current.values()].some(item => isEditorDirty(item) || item.busy)) return
+    if (blocked || ![...editors.current.values()].some(item => isEditorDirty(item) || isEditorBusy(item))) return
     preventDefault()
     void leave(() => navigation.dispatch(action))
   })
@@ -91,25 +92,26 @@ export function SettingsEditBoundary({ children }: { children: ReactNode }) {
       if (!event.defaultPrevented) guardPendingAndroidEdit(event.data.action, event.preventDefault)
     })
   }, [navigation])
-  useSettingsBrowserLeave(blocked, leave, () => [...editors.current.values()].some(item => isEditorDirty(item) || item.busy))
+  useSettingsBrowserLeave(blocked, leave, () => [...editors.current.values()].some(item => isEditorDirty(item) || isEditorBusy(item)))
   return <EditorContext.Provider value={{ register, leave }}><NavigationLeaveBoundary leave={leave}>{children}</NavigationLeaveBoundary></EditorContext.Provider>
 }
 
-/** Stable snapshot and dirty readers can expose input changes before React renders them. */
-export function useSettingsDraft(dirty: boolean, busy: boolean, discard: () => void, snapshot?: unknown, readSnapshot?: () => unknown, readDirty?: () => boolean) {
+/** Live readers expose draft and admitted operation changes before React renders them. */
+export function useSettingsDraft(dirty: boolean, busy: boolean, discard: () => void, snapshot?: unknown, readSnapshot?: () => unknown, readDirty?: () => boolean, readBusy?: () => boolean) {
   useAppUpdateBlocker(dirty || busy, 'settings-draft')
   const context = useContext(EditorContext)
   const id = useId()
-  const latest = useRef({ dirty, busy, discard, snapshot, readSnapshot, readDirty })
-  latest.current = { dirty, busy, discard, snapshot, readSnapshot, readDirty }
+  const latest = useRef({ dirty, busy, discard, snapshot, readSnapshot, readDirty, readBusy })
+  latest.current = { dirty, busy, discard, snapshot, readSnapshot, readDirty, readBusy }
   const revision = useRef({ dirty, busy, snapshot })
   const readRevision = useCallback(() => {
-    const { dirty, busy, snapshot, readSnapshot, readDirty } = latest.current
+    const { dirty, busy, snapshot, readSnapshot, readDirty, readBusy } = latest.current
     const currentDirty = readDirty?.() ?? dirty
+    const currentBusy = readBusy?.() ?? busy
     const currentSnapshot = readSnapshot ? readSnapshot() : snapshot
-    if (revision.current.dirty !== currentDirty || revision.current.busy !== busy || !Object.is(revision.current.snapshot, currentSnapshot)) {
+    if (revision.current.dirty !== currentDirty || revision.current.busy !== currentBusy || !Object.is(revision.current.snapshot, currentSnapshot)) {
       // A changed-and-restored draft still requires fresh consent.
-      revision.current = { dirty: currentDirty, busy, snapshot: currentSnapshot }
+      revision.current = { dirty: currentDirty, busy: currentBusy, snapshot: currentSnapshot }
     }
     return revision.current
   }, [])
@@ -119,13 +121,15 @@ export function useSettingsDraft(dirty: boolean, busy: boolean, discard: () => v
   const { confirmation, pending } = useSettingsConfirmation()
   const lifetime = useSettingsLifetime()
   const hasLiveDirty = !!readDirty
+  const hasLiveBusy = !!readBusy
   // Content revisions remain current through the ref without registering the editor again.
   useEffect(() => context?.register(id, { dirty, busy, revision: readRevision,
     readDirty: hasLiveDirty ? () => latest.current.readDirty?.() ?? latest.current.dirty : undefined,
-    discard: () => latest.current.discard() }), [context?.register, id, dirty, busy, readRevision, hasLiveDirty])
+    readBusy: hasLiveBusy ? () => latest.current.readBusy?.() ?? latest.current.busy : undefined,
+    discard: () => latest.current.discard() }), [context?.register, id, dirty, busy, readRevision, hasLiveDirty, hasLiveBusy])
   return async (action: () => void) => {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || latest.current.busy || pending.current) return
+    if (signal?.aborted || (latest.current.readBusy?.() ?? latest.current.busy) || pending.current) return
     confirmation.current?.abort()
     const controller = new AbortController()
     confirmation.current = controller
@@ -133,7 +137,7 @@ export function useSettingsDraft(dirty: boolean, busy: boolean, discard: () => v
     pending.current = true
     try {
       const approved = !reviewed.dirty || await dialog.confirm({ title: t('settingsWorkspace.discardTitle'), message: t('settingsWorkspace.discardMessage'), confirmLabel: t('settingsWorkspace.discard'), cancelLabel: t('settingsWorkspace.keepEditing'), tone: 'danger', signal: controller.signal }).catch(() => false)
-      if (approved && reviewed === readRevision() && !signal?.aborted && !controller.signal.aborted && !latest.current.busy) {
+      if (approved && reviewed === readRevision() && !signal?.aborted && !controller.signal.aborted && !(latest.current.readBusy?.() ?? latest.current.busy)) {
         latest.current.discard()
         action()
       }

@@ -7,9 +7,11 @@ import type { Settings } from '@/types/settingsContracts'
 import { createConversationModelOperationCatalog } from './modelOperationCatalogRuntime'
 import { listConversationToolManifests } from './conversationToolCatalog'
 import { createTaskRuntime } from '@/bootstrap/taskRuntime'
+import { executeExternalTaskBoundTool, executeTaskBoundTool } from '@/bootstrap/taskBoundToolRuntime'
 
 jest.mock('./conversationToolCatalog', () => ({ listConversationToolManifests: jest.fn() }))
 jest.mock('@/bootstrap/taskRuntime', () => ({ createTaskRuntime: jest.fn() }))
+jest.mock('@/bootstrap/taskBoundToolRuntime', () => ({ executeExternalTaskBoundTool: jest.fn(), executeTaskBoundTool: jest.fn() }))
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void
@@ -171,35 +173,88 @@ it('deeply detaches catalog schemas and metadata as data rather than shallow-fre
   expect(result.catalog.manifests[0].metadata).toEqual({ executor: { id: 'original' } })
 })
 
-it.each(['unstarted-cancelled', 'started-cancelled', 'incomplete-cancellation'] as const)(
-  'closes a declined durable confirmation only when its task never executed (%s)', async scenario => {
-    const f = fixture()
-    f.input.settings.mcpEnabled = true
-    const manifest = { ...f.manifest, id: 'builtin:fixture:read', serverId: 'fixture' }
-    jest.mocked(listConversationToolManifests).mockResolvedValueOnce([manifest as never]).mockResolvedValueOnce([manifest as never])
-    f.createCatalog.mockImplementation(settings => createConversationModelOperationCatalog(settings as Settings) as never)
-    f.executeExternal.mockResolvedValueOnce({
-      observation: { ok: false, status: 'skipped', output: 'Confirm first', errorCode: 'permission_required',
-        metadata: { taskId: 'task-1', taskStatus: 'awaiting-confirmation' } },
-    } as never)
-    const initial = await admitted(f)
-    f.ragBarrier.resolve()
-    const waiting = await initial.evaluateTurn(turn(f, initial))
-    if (waiting.kind !== 'awaiting-confirmation') throw new Error('Expected pending confirmation')
-    const input = f.executeExternal.mock.calls[0][0] as { modelOperationAuthorization: { attestation: { idempotencyKey: string } } }
-    const expire = jest.fn(async () => ({ ok: false as const, error: { code: 'cancelled', message: 'The task was cancelled.' } }))
-    jest.mocked(createTaskRuntime).mockReturnValueOnce({
-      async getTask() {
-        return { id: 'task-1', runId: f.run.id, toolId: manifest.id, idempotencyKey: input.modelOperationAuthorization.attestation.idempotencyKey,
-          status: scenario === 'incomplete-cancellation' ? 'awaiting-confirmation' : 'cancelled',
-          ...(scenario === 'started-cancelled' ? { startedAt: 10 } : {}) }
-      },
-      expire,
-    } as never)
-    const defaultSession = (await createConversationModelOperationSession(f.input))!
-    const resumed = await defaultSession.resume({ run: f.run, pending: waiting.pending, approved: false, signal: f.controller.signal })
-    if (resumed.kind !== 'continue') throw new Error('Expected declined receipt')
-    expect(resumed.receipt.status).toBe(scenario === 'started-cancelled' ? 'failed' : 'rejected')
-    expect(expire).toHaveBeenCalledTimes(scenario === 'incomplete-cancellation' ? 1 : 0)
+async function pendingDecline() {
+  const f = fixture()
+  f.input.settings.mcpEnabled = true
+  const manifest = { ...f.manifest, id: 'builtin:fixture:read', serverId: 'fixture' }
+  jest.mocked(listConversationToolManifests).mockResolvedValueOnce([manifest as never]).mockResolvedValueOnce([manifest as never])
+  f.createCatalog.mockImplementation(settings => createConversationModelOperationCatalog(settings as Settings) as never)
+  f.executeExternal.mockResolvedValueOnce({
+    observation: { ok: false, status: 'skipped', output: 'Confirm first', errorCode: 'permission_required',
+      metadata: { taskId: 'task-1', taskStatus: 'awaiting-confirmation' } },
+  } as never)
+  const initial = await admitted(f)
+  f.ragBarrier.resolve()
+  const waiting = await initial.evaluateTurn(turn(f, initial))
+  if (waiting.kind !== 'awaiting-confirmation') throw new Error('Expected pending confirmation')
+  const input = f.executeExternal.mock.calls[0][0] as { modelOperationAuthorization: { attestation: { idempotencyKey: string } } }
+  const task = { id: 'task-1', runId: f.run.id, toolId: manifest.id,
+    idempotencyKey: input.modelOperationAuthorization.attestation.idempotencyKey, status: 'awaiting-confirmation' }
+  const getTask = jest.fn().mockResolvedValueOnce(task)
+  const expire = jest.fn().mockResolvedValue({ ok: false, error: { code: 'task_not_active' } })
+  jest.mocked(createTaskRuntime).mockReturnValueOnce({ getTask, expire } as never)
+  const session = (await createConversationModelOperationSession(f.input))!
+  const resume = (authorizationExpired = false) => session.resume({ run: f.run, pending: waiting.pending,
+    approved: authorizationExpired, authorizationExpired, signal: f.controller.signal })
+  return { task, getTask, expire, resume }
+}
+
+it.each([
+  { status: 'cancelled', expected: 'rejected' },
+  { status: 'expired', expected: 'rejected' },
+  { status: 'cancelled', startedAt: 10, expected: 'failed' },
+  { status: 'expired', startedAt: 0, expected: 'failed' },
+  { status: 'cancelled', id: 'another-task', expected: 'failed' },
+  { status: 'awaiting-confirmation', startedAt: 0, expected: 'failed' },
+])('checks the first task read on decline: %j', async ({ expected, ...fields }) => {
+  const { task, getTask, expire, resume } = await pendingDecline()
+  getTask.mockReset().mockResolvedValueOnce({ ...task, ...fields })
+  await expect(resume()).resolves.toMatchObject({ kind: 'continue', receipt: { status: expected } })
+  expect(expire).not.toHaveBeenCalled()
+})
+
+it.each(['expired', 'cancelled'])('accepts a confirmed %s transition on decline without reading again', async status => {
+  const { task, getTask, expire, resume } = await pendingDecline()
+  expire.mockResolvedValueOnce(status === 'expired' ? { ok: true, value: { ...task, status } } : { ok: false, error: { code: status } })
+  await expect(resume()).resolves.toMatchObject({ kind: 'continue', receipt: { status: 'rejected', code: 'confirmation_declined' } })
+  expect(expire).toHaveBeenCalledTimes(1)
+  expect(getTask).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { status: 'cancelled', expected: 'confirmation_declined' },
+  { status: 'expired', expected: 'confirmation_declined' },
+  { status: 'expired', authorizationExpired: true, expected: 'confirmation_expired' },
+  { status: 'cancelled', startedAt: 0, expected: 'execution_failed' },
+  { status: 'expired', startedAt: 10, expected: 'execution_failed' },
+  { status: 'expired', id: 'other', expected: 'execution_failed' },
+  { status: 'cancelled', runId: 'other', expected: 'execution_failed' },
+  { status: 'expired', toolId: 'other', expected: 'execution_failed' },
+  { status: 'cancelled', idempotencyKey: 'other', expected: 'execution_failed' },
+  { status: 'awaiting-confirmation', expected: 'execution_failed' },
+  { status: 'running', expected: 'execution_failed' },
+  { status: 'succeeded', expected: 'execution_failed' },
+])('checks the durable task after concurrent decline: %j', async ({ expected, authorizationExpired, ...fields }) => {
+  const { task, getTask, expire, resume } = await pendingDecline()
+  getTask.mockResolvedValueOnce({ ...task, ...fields })
+  await expect(resume(authorizationExpired)).resolves.toMatchObject({ kind: 'continue',
+    receipt: { status: expected === 'execution_failed' ? 'failed' : 'rejected', code: expected } })
+  await expect(resume()).resolves.toMatchObject({ receipt: { code: 'confirmation_already_consumed' } })
+  expect(getTask.mock.calls).toEqual([['task-1'], ['task-1']])
+  expect(expire).toHaveBeenCalledTimes(1)
+  expect(executeExternalTaskBoundTool).not.toHaveBeenCalled()
+  expect(executeTaskBoundTool).not.toHaveBeenCalled()
+})
+
+it.each(['initial read', 'readback', 'missing', 'persistence failure'])(
+  'keeps an unverified decline as failed without retrying (%s)', async scenario => {
+    const { getTask, expire, resume } = await pendingDecline()
+    if (scenario === 'initial read') getTask.mockReset().mockRejectedValueOnce(new Error('read failed'))
+    if (scenario === 'readback') getTask.mockRejectedValueOnce(new Error('read failed'))
+    if (scenario === 'missing') getTask.mockResolvedValueOnce(undefined)
+    if (scenario === 'persistence failure') expire.mockResolvedValueOnce({ ok: false, error: { code: 'persistence_failed' } })
+    await expect(resume()).resolves.toMatchObject({ kind: 'continue', receipt: { status: 'failed', code: 'execution_failed' } })
+    expect(getTask).toHaveBeenCalledTimes(scenario === 'readback' || scenario === 'missing' ? 2 : 1)
+    expect(expire).toHaveBeenCalledTimes(scenario === 'initial read' ? 0 : 1)
   },
 )
