@@ -124,6 +124,9 @@ export interface AgentTaskSchedulerClaimsPort {
   reclaimObservation?(
     expected: AgentTaskSchedulerClaim, options: AgentTaskSchedulerOperationOptions,
   ): Promise<AgentTaskSchedulerClaim | undefined>
+  /** Yield only this recovery reader's unchanged post-dispatch lease. Preserve
+   * the fixed run, state and reason. This never restores launch authority. */
+  releaseObservation?(expected: AgentTaskSchedulerClaim): Promise<boolean>
   /** Only the invocation that committed this barrier and knows it never
    * started Harness may yield it, even after expiry. Settle revoked admission
    * instead of restoring a reservation. Never renew or launch. */
@@ -435,9 +438,14 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           // prevent the others from yielding or hide the original failure.
           for (; next < limit; next++) {
             const claim = batch[next]
-            if (claim.state !== 'claimed') continue
-            try { await releaseUnstarted(claim) }
-            catch (error) { errors.push(error) }
+            try {
+              if (claim.state === 'claimed') await releaseUnstarted(claim)
+              else if (recovery && dependencies.claims.releaseObservation) {
+                // A failed read is not a result. The next foreground or manual
+                // refresh can observe the same run without a lease-length wait.
+                if (!await dependencies.claims.releaseObservation(claim)) counts.conflicts += 1
+              }
+            } catch (error) { errors.push(error) }
           }
           if (errors.length === 1) throw errors[0]
           if (errors.length > 1) throw new AggregateError(errors, 'Multiple scheduled task batch errors.')

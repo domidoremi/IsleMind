@@ -39,6 +39,7 @@ export interface SqliteAgentTaskSchedulePlansPort {
 export interface SqliteAgentTaskScheduleStore extends AgentTaskSchedulerClaimsPort, AgentTaskScheduleReadPort {
   reclaimPrepared: NonNullable<AgentTaskSchedulerClaimsPort['reclaimPrepared']>
   reclaimObservation: NonNullable<AgentTaskSchedulerClaimsPort['reclaimObservation']>
+  releaseObservation: NonNullable<AgentTaskSchedulerClaimsPort['releaseObservation']>
   releaseUnstartedDispatch: NonNullable<AgentTaskSchedulerClaimsPort['releaseUnstartedDispatch']>
   settlePreparationFailure: NonNullable<AgentTaskSchedulerClaimsPort['settlePreparationFailure']>
   /** A bounded snapshot lets one lifecycle/event reconcile the entire initial
@@ -446,6 +447,19 @@ export function createSqliteAgentTaskScheduleStore(
       return reclaimExpired(expected, input)
     },
     reclaimObservation: reclaimExpired,
+    async releaseObservation(expected) {
+      if (expected.state === 'claimed' || isTerminalScheduleClaim(expected.state)) return false
+      // No state transition or plan lookup: in particular, an uncertain
+      // dispatch stays dispatching. A takeover or settled receipt wins the CAS.
+      const result = await (await database()).run(
+        `UPDATE agent_task_schedule_claims SET revision = ?, leaseOwner = NULL, leaseExpiresAt = NULL
+         WHERE id = ? AND revision = ? AND state = ? AND leaseOwner = ?
+           AND planId = ? AND occurrenceId = ? AND runId = ?`,
+        [v.parse(positiveInteger, expected.revision + 1), expected.id, expected.revision, expected.state,
+          options.ownerId, expected.planId, expected.occurrenceId, expected.runId],
+      )
+      return result.changes === 1
+    },
     releaseUnstartedDispatch: (expected, request) => finishUnstarted(expected, request, 'release'),
     async settlePreparationFailure(expected, request, reason = 'preparation-failed') {
       return finishUnstarted(expected, request, v.parse(v.picklist(AGENT_TASK_PREPARATION_FAILURES), reason))

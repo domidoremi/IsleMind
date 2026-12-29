@@ -673,7 +673,7 @@ describe('agent task scheduler foreground and late results', () => {
     expect(h.claims.current().state).toBe('dispatching')
   })
 
-  it('on an interrupted recovery read only yields claimed leases, never an admitted or uncertain run', async () => {
+  it('without a dedicated observation release, an interrupted read only yields claimed leases', async () => {
     const h = harness(), controller = new AbortController(), error = new Error('interrupted read')
     h.claims.seed('claimed')
     for (const state of ['accepted', 'dispatching', 'claimed'] as const) {
@@ -688,6 +688,19 @@ describe('agent task scheduler foreground and late results', () => {
     }
     expect(h.launch).not.toHaveBeenCalled()
     expect(h.claims.claimDue).not.toHaveBeenCalled()
+  })
+
+  it('reports both the interrupted observation and its failed cleanup but still yields the rest of the cohort', async () => {
+    const h = harness(), readError = new Error('run read'), cleanupError = new Error('observation cleanup')
+    h.claims.seed('accepted')
+    h.claims.seed('dispatching', { id: 'tail', planId: 'other', runId: 'other-run' })
+    const release = jest.fn(async (_claim: AgentTaskSchedulerClaim) => true).mockRejectedValueOnce(cleanupError)
+    Object.assign(h.claims, { releaseObservation: release })
+    h.read.mockRejectedValueOnce(readError)
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors: [readError, cleanupError] })
+    expect(release.mock.calls.map(([claim]) => claim.id)).toEqual([occurrence.id, 'tail'])
+    expect(h.claims.compareAndSet).not.toHaveBeenCalled()
+    expect(h.launch).not.toHaveBeenCalled()
   })
 
   it.each([false, true])('yields later claims despite a failed release (read also failed: %s)', async readFailed => {

@@ -5,7 +5,8 @@ import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import { useAgentTaskScheduling } from '@/hooks/useAgentTaskScheduling'
 import { RUN_JOURNAL_ENTRY_SCHEMA, type AssistantRun, type AssistantRunProjection, type RunJournalEventType } from '@/modules/assistant-runtime'
 import { createPortableDataResetRuntime, PortableUsagePreservationError } from '@/modules/data-management'
-import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, createExecutionResources, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
+import { AgentTaskExecutionPlanConflictError, AgentTaskExecutionPlanRetiredError, createExecutionResources,
+  createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
@@ -482,7 +483,8 @@ test('filters stream fragments, provider events, ordinary Chat and child runs bu
   } finally { await f.close() }
 })
 
-test.each(['once', 'daily', 'weekly'] as const)('%s interrupted success stays stale after a failed startup read until root recovery', async repeat => {
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [false, true].map(peer => ({ repeat, peer }))))(
+  '$repeat interrupted success stays stale until root recovery after a failed startup read (peer lease: $peer)', async ({ repeat, peer }) => {
   const f = fixture(), failure = new Error('Synthetic run lookup failed on restart')
   try {
     await f.runtime.plans.save({ ...plan, repeat }, undefined, { now: f.time.now })
@@ -511,17 +513,29 @@ test.each(['once', 'daily', 'weekly'] as const)('%s interrupted success stays st
     expect(f.get).toHaveBeenCalledTimes(1)
     expect(f.timers.filter(timer => !timer.cancelled)).toHaveLength(0)
 
-    // Returning before lease expiry can re-arm the driver without obtaining
-    // a fresh run observation. The row must not look current during that gap.
+    if (peer) {
+      // The failed reader yielded its lease. A different owner can now take
+      // it, and the root must still show a pending result until that lease ends.
+      const plans = createSqliteAgentTaskExecutionPlanRepository(f.provider)
+      const claims = createSqliteAgentTaskScheduleStore(f.provider, await plans.schedulePlans(), {
+        ownerId: 'peer', leaseMs: 100, ids: { next: prefix => prefix + '-peer' },
+      })
+      expect(await claims.claimUnsettled({ now: f.time.now, limit: 1 })).toMatchObject([{ id: first.id, runId: first.runId }])
+    }
     await next.start(true)
     await flush()
-    expect(changes).toEqual([true, false])
-    expect(await next.listLatestOccurrences({ planIds: [plan.id] })).toMatchObject([
-      { observationPending: true, claim: { runId: first.runId, state: 'running' } },
-    ])
-    expect(f.get).toHaveBeenCalledTimes(1)
-    expect(f.start).toHaveBeenCalledTimes(1)
-    await f.wake()
+    if (peer) {
+      expect(changes).toEqual([true, false])
+      expect(await next.listLatestOccurrences({ planIds: [plan.id] })).toMatchObject([
+        { observationPending: true, claim: { runId: first.runId, state: 'running' } },
+      ])
+      expect(f.get).toHaveBeenCalledTimes(1)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      await f.wake()
+    } else {
+      expect(changes).toEqual(repeat === 'once' ? [true, false] : [true, false, false])
+      expect(f.get).toHaveBeenCalledTimes(2)
+    }
     expect((await next.listLatestOccurrences({ planIds: [plan.id] }))[0].observationPending).toBeUndefined()
     const rows = await f.rows()
     expect(rows[0]).toMatchObject({ runId: first.runId, state: 'succeeded' })

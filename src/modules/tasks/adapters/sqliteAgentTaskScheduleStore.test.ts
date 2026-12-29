@@ -537,6 +537,65 @@ test('an expired observation needs a fresh matching revision even for a disabled
   } finally { f.dispose() }
 })
 
+test('an interrupted recovery read preserves barriers and reasons but does not delay the next foreground', async () => {
+  const f = fixture(), controller = new AbortController()
+  try {
+    const states = ['accepted', 'dispatching', 'needs-review', 'running', 'paused', 'awaiting-confirmation'] as const
+    for (const state of states) await f.seed(state)
+    const store = f.store(), originals = await store.claimDue({ now: 1_000, limit: states.length })
+    expect(originals).toHaveLength(states.length)
+    for (const [index, state] of states.entries()) {
+      const reason = state === 'needs-review' ? 'launch-unconfirmed' : undefined
+      await store.compareAndSet(originals[index], { state, reason }, { now: 1_000 })
+    }
+    const now = 1_100 // Only the old dispatcher's lease has expired.
+    f.read.mockImplementationOnce(async runId => { controller.abort(); return { runId, status: 'failed' } })
+    expect(await f.scheduler(store, () => now).tick({ signal: controller.signal }))
+      .toMatchObject({ kind: 'cancelled', reconciled: 0, conflicts: 0 })
+    expect(f.read).toHaveBeenCalledTimes(1)
+    f.reopen()
+    const peer = f.store('foreground')
+    for (const [index, state] of states.entries()) {
+      const { id, runId } = originals[index]
+      expect(await peer.readOccurrence(id)).toMatchObject({ claim: { state, runId },
+        reason: state === 'needs-review' ? 'launch-unconfirmed' : null })
+      if (state !== 'dispatching') f.runs.set(runId, { runId, status: 'succeeded' })
+    }
+    const recoveryClaimIds = await peer.readRecoveryClaimIds({ now })
+    expect(await peer.readNextWakeAt({ now, recoveryClaimIds })).toBe(now)
+    expect(await f.scheduler(peer, () => now).tick()).toMatchObject({ reconciled: states.length,
+      claimed: 0, dispatched: 0, needsReview: 1 })
+    expect(await peer.readOccurrence(originals[1].id)).toMatchObject({ claim: { state: 'needs-review' }, reason: 'missing-run' })
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test('only an unchanged observation can yield its lease, including after a same-owner takeover', async () => {
+  const f = fixture()
+  try {
+    await f.seed()
+    const store = f.store(), peer = f.store('peer')
+    const [original] = await store.claimDue({ now: 1_000, limit: 1 })
+    expect(await store.releaseObservation(original)).toBe(false)
+    await store.compareAndSet(original, { state: 'running' }, { now: 1_000 })
+    const [reading] = await store.claimUnsettled({ now: 1_000, limit: 1 })
+    expect(await peer.releaseObservation(reading)).toBe(false)
+    for (const field of ['id', 'runId', 'occurrenceId', 'planId'] as const) {
+      expect(await store.releaseObservation({ ...reading, [field]: 'other' })).toBe(false)
+    }
+    expect(await store.releaseObservation({ ...reading, state: 'paused' })).toBe(false)
+    const [fresh] = await store.claimUnsettled({ now: 1_100, limit: 1 })
+    expect(await store.releaseObservation(reading)).toBe(false)
+    expect(await peer.claimUnsettled({ now: 1_100, limit: 1 })).toEqual([])
+    expect(await store.releaseObservation(fresh)).toBe(true)
+    expect(await store.releaseObservation(fresh)).toBe(false)
+    const [next] = await peer.claimUnsettled({ now: 1_100, limit: 1 })
+    expect(next).toEqual({ ...fresh, revision: fresh.revision + 2 })
+    expect(await store.compareAndSet(fresh, { state: 'failed' }, { now: 1_100 })).toBeUndefined()
+    expect((await peer.compareAndSet(next, { state: 'succeeded' }, { now: 1_100 }))?.state).toBe('succeeded')
+  } finally { f.dispose() }
+})
+
 test('an observer that loses its lease during a slow read cannot replace the new owner’s result', async () => {
   const f = fixture()
   try {

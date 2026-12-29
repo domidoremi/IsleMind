@@ -1254,16 +1254,22 @@ test('background loss of a real admission reply remains uncertain and never rest
   }
 }, 10_000)
 
-test.each(['once', 'daily', 'weekly'] as const)(
-  'explicit refresh recovers a missed %s Harness failure and the next deadline without replay', async repeat => {
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
+  (['before-claim', 'run-read'] as const).map(stage => ({ repeat, stage })),
+))(
+  'explicit refresh recovers a missed $repeat Harness failure without waiting for the lease ($stage)', async ({ repeat, stage }) => {
     const f = await fixture('failed', false, repeat)
     const failure = new Error('Synthetic schedule observation unavailable')
     const reported = deferred<unknown>()
     const provider = { get: jest.fn(async () => mockDatabase) }
+    const get = jest.fn(agentTaskRuntime.get)
     const deadlines = new Set<number>()
     const application = createAgentTaskScheduling({ provider,
-      tasks: { ...agentTaskRuntime, start: f.start, subscribe: listener => agentTaskRuntime.subscribe(event => {
-        if (event.journalEntry.type === 'run.failed') provider.get.mockRejectedValueOnce(failure)
+      tasks: { ...agentTaskRuntime, start: f.start, get, subscribe: listener => agentTaskRuntime.subscribe(event => {
+        if (event.journalEntry.type === 'run.failed') {
+          if (stage === 'before-claim') provider.get.mockRejectedValueOnce(failure)
+          else get.mockRejectedValueOnce(failure)
+        }
         return listener(event)
       }) },
       clock: { now: () => dueAt }, ids: { next: prefix => prefix + '-observation' }, onError: reported.resolve,
@@ -1285,8 +1291,9 @@ test.each(['once', 'daily', 'weekly'] as const)(
 
       await recovery.retry()
       expect(recovery.needed()).toBe(false)
-      expect((await application.listLatestOccurrences({ planIds: [plan.id] }))[0].claim)
-        .toMatchObject({ id: claim.id, runId: claim.runId, state: 'failed' })
+      const [retried] = await application.listLatestOccurrences({ planIds: [plan.id] })
+      expect(retried.claim).toMatchObject({ id: claim.id, runId: claim.runId, state: 'failed' })
+      expect(retried.observationPending).toBeUndefined()
       const nextDueAt = repeat === 'once' ? null : dueAt + 86_400_000 * (repeat === 'daily' ? 1 : 7)
       expect((await f.plans().get(plan.id))?.nextDueAt).toBe(nextDueAt)
       expect([...deadlines]).toEqual(repeat === 'once' ? [] : [60_000])
