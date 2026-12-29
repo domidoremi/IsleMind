@@ -1,0 +1,27 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "android-undo-receipt",
+  "createdAtMs": 1798253010743,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/tasks/application/workflowAndroidUndoFollowUpPolicy.ts",
+    "src/services/androidDeviceTools.ts",
+    "src/services/androidDeviceTools.test.ts",
+    "src/services/chatAndroidUndoPrompt.ts",
+    "src/services/chatAndroidUndoPrompt.test.ts",
+    "src/components/chat/MessageBubble.tsx",
+    "src/components/chat/MessageBubble.recovery.test.tsx"
+  ],
+  "texts": {
+    "en": "Undoing a file move no longer offers to repeat it. Chat shows the undo draft only when it can include a complete reverse move for confirmation.",
+    "zh-CN": "撤销文件移动后，不再把重做提示为再次撤销。聊天记录中仅在能带入完整反向移动操作时提供撤销草稿，仍需确认。",
+    "ja": "ファイル移動の取り消し後に、やり直しを再び取り消しとして案内しなくなりました。チャットでは、元に戻す移動操作を省略せずに含められる場合のみ、確認用の下書きを作成できます。"
+  }
+}

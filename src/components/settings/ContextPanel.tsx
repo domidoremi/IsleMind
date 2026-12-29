@@ -92,8 +92,7 @@ type KnowledgeIndexOperation = { controller: AbortController; phase: 'running' |
 type KnowledgeImportReview = {
   identity: KnowledgeDocumentImportIdentity
   draft?: { title: string; text: string }
-  outcome: 'failed' | 'conflict' | 'cancelled'
-}
+} & ({ outcome: 'committed'; message: string } | { outcome: 'failed' | 'conflict' | 'cancelled' })
 
 function matchesImport(document: KnowledgeDocumentRecord, identity: KnowledgeDocumentImportIdentity) {
   return document.id === identity.id && document.contentHash === identity.contentHash
@@ -357,7 +356,9 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
   useEffect(() => useSettingsStore.subscribe(state => observeLocalModelSettings(state.settings)), [])
   const modelOperationRef = useRef<LocalModelOperation | null>(null)
   const memoryReviewOperationRef = useRef<MemoryReviewOperation | null>(null)
+  const modelPanelFocusedRef = useRef(false)
   useFocusEffect(useCallback(() => {
+    modelPanelFocusedRef.current = true
     const retire = () => {
       const modelOperation = modelOperationRef.current
       if (modelOperation?.phase === 'review') modelOperation.controller.abort()
@@ -365,7 +366,10 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
       if (memoryOperation?.phase === 'review') memoryOperation.controller.abort()
     }
     retire()
-    return retire
+    return () => {
+      modelPanelFocusedRef.current = false
+      retire()
+    }
   }, []))
   const [modelBusyId, setModelBusyId] = useState<string | null>(null)
   const [modelDownloadCanCancel, setModelDownloadCanCancel] = useState(false)
@@ -568,22 +572,29 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
     dialog.toast({ title: t(failure === 'conflict' ? 'settingsWorkspace.conflict' : 'settingsSubsystem.operationFailed'), tone: 'danger', replaceKey: assetFeedbackKey })
   }
 
-  function reviewInterruptedImport(items: KnowledgeDocumentRecord[], source?: KnowledgeLocalSource) {
+  function reviewKnowledgeImport(items: KnowledgeDocumentRecord[], source?: KnowledgeLocalSource) {
     const pasted = savedPaste.current
     if (pasted && !items.some(item => matchesImport(item, pasted))) savedPaste.current = null
     setIncompleteImport(previous => previous && items.some(item => matchesImport(item, previous) && item.status !== 'ready') ? previous : undefined)
     const review = pendingImportReview.current
     if (!review) return
     pendingImportReview.current = null
+    assetFeedbackReadback.current = false
     const saved = items.find(item => matchesImport(item, review.identity))
-    // The source reader returns metadata and chunks from one SQLite snapshot.
-    if (!saved || source?.type !== 'knowledge' || !matchesImport(source.document, review.identity)
-      || source.chunks.length !== source.document.chunkCount || source.chunks.length !== saved.chunkCount) {
-      if (review.outcome !== 'cancelled') reportAssetFailure(review.outcome)
+    // Acknowledged imports already verified their chunks. Interrupted writes need a source snapshot too.
+    if (!saved || (review.outcome !== 'committed' && (source?.type !== 'knowledge' || !matchesImport(source.document, review.identity)
+      || source.chunks.length !== source.document.chunkCount || source.chunks.length !== saved.chunkCount))) {
+      if (review.outcome !== 'cancelled') reportAssetFailure(review.outcome === 'committed' ? 'conflict' : review.outcome)
+      return
+    }
+    if (review.outcome === 'committed' && saved.status === 'ready') {
+      if (review.draft === plainDraft.current) clearPlainDraft()
+      assetFeedbackPending.current = false
+      dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: review.message, tone: 'mint', replaceKey: assetFeedbackKey })
       return
     }
     if (review.draft === plainDraft.current) savedPaste.current = review.identity
-    const needsIndex = saved.status !== 'ready' || source.document.status !== 'ready'
+    const needsIndex = saved.status !== 'ready' || (source?.type === 'knowledge' && source.document.status !== 'ready')
     if (needsIndex) {
       setIncompleteImport(review.identity)
       setKnowledgeToolsOpen(true)
@@ -657,12 +668,13 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
           section === 'memory' ? [] : listKnowledgeDocuments(),
           showContext ? loadRagEmbeddingJobSummary(50) : null,
           section === 'memory' ? null : loadRagDebugSnapshot({ includeEvaluations: showContext }),
-          review ? knowledgeRepository.readLocalSource({ type: 'knowledge', documentId: review.identity.id }, { signal }) : undefined,
+          review && review.outcome !== 'committed'
+            ? knowledgeRepository.readLocalSource({ type: 'knowledge', documentId: review.identity.id }, { signal }) : undefined,
         ])
         if (signal.aborted || request !== catalogRead.current) return 'retired'
         setMemories(memoryItems?.map(snapshotKnowledgeMemory) ?? [])
         setDocuments(documentItems.map(document => ({ ...document })))
-        reviewInterruptedImport(documentItems, source)
+        reviewKnowledgeImport(documentItems, source)
         setEmbeddingJobs(jobs ? { running: jobs.running, error: jobs.error } : null)
         setIndexingJobs(debug?.indexingJobs ?? [])
         setRagLogs(debug?.evaluations ?? [])
@@ -715,6 +727,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
   async function refreshAfterAssetWrite(signal: AbortSignal, requireModel = false): Promise<boolean> {
     if (signal.aborted) return false
     // Only a current catalog read clears debt; another mutation must not serve as retry.
+    const reviewingImport = !!pendingImportReview.current
     assetReadbackRequiredRef.current = true
     setAssetReadbackRequired(true)
     const result = await refresh({ requireModel })
@@ -727,7 +740,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
         dialog.toast({ title: t('settingsSubsystem.operationReadbackFailed'), tone: 'amber', replaceKey: assetFeedbackKey })
       }
     }
-    if (result === 'ready' && assetFeedbackPending.current) {
+    if (result === 'ready' && !reviewingImport && assetFeedbackPending.current) {
       assetFeedbackPending.current = false
       dialog.toast({ title: t('settingsWorkspace.saved'), tone: 'mint', replaceKey: assetFeedbackKey })
     }
@@ -736,7 +749,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
 
   async function mutateAssets(operation: (signal: AbortSignal) => Promise<void>, modelStateRecovery = false) {
     const signal = lifetime.current?.signal
-    if (!signal || signal.aborted || assetLock.current || assetReadbackRequiredRef.current || selfTestReadbackRequiredRef.current ||
+    if (!signal || signal.aborted || !modelPanelFocusedRef.current || assetLock.current || assetReadbackRequiredRef.current || selfTestReadbackRequiredRef.current ||
       importReadbackRequiredRef.current || rebuildReadbackRequiredRef.current || diagnosticReadbackRequiredRef.current ||
       (modelReadbackRequiredRef.current && !modelStateRecovery) || modelSelectionSaveRequiredRef.current ||
       (modelStateRecovery && (!modelStateInvalidRef.current || localModelCatalogReadyRef.current))) return
@@ -1072,15 +1085,14 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
         : await importKnowledgePlainText(plainTitle, plainText, provider ?? undefined, options)
       if (controller.signal.aborted) return
       if (kind === 'file' && !result.ok && result.reason === 'picker_cancelled') return
-      prepared = undefined
       operation.phase = 'readback'
       setImportCanCancel(false)
-      if (kind === 'text' && result.ok && reviewedPlainDraft === plainDraft.current) {
-        clearPlainDraft()
-      }
       if (result.ok) {
-        if (!await refreshAfterAssetWrite(controller.signal)) return
-        dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: result.message, tone: 'mint', replaceKey: assetFeedbackKey })
+        if (!prepared) throw new KnowledgeRepositoryConflictError()
+        pendingImportReview.current = { identity: prepared, draft: kind === 'text' ? reviewedPlainDraft : undefined,
+          outcome: 'committed', message: result.message }
+        prepared = undefined
+        await refreshAfterAssetWrite(controller.signal)
       } else {
         const feedback = { title: t('settings.importSkipped'), message: result.message, tone: 'amber' as const }
         if (result.reason === 'pdf_capacity_unavailable') dialog.notice(feedback)
@@ -1435,6 +1447,7 @@ function ContextPanelBody({ providers, section = 'all', focus, onOpenKnowledge }
   }
 
   async function runLocalModelOperation(kind: LocalModelOperationKind, view: LocalEmbeddingModelView) {
+    if (!modelPanelFocusedRef.current) return
     await mutateAssets(async signal => {
       const reviewedView = snapshotProviderConfiguration(view)
       const reviewedSettings = snapshotProviderConfiguration(useSettingsStore.getState().settings)

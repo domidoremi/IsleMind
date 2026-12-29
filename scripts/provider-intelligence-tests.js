@@ -15444,8 +15444,8 @@ async function assertProviderConversationAdmissionRuntimeBehavior() {
   )
   assert.match(
     assistantBootstrapSource,
-    /async admitConversation\(input\) \{\s*const outcome = await conversationProviderAdmissionRuntime\.admitConversation\(input\)/,
-    'Assistant Runtime composition delegates through the Providers-owned admission port',
+    /async admitConversation\(input, target\) \{\s*let outcome\s*try \{\s*outcome = await conversationProviderAdmissionRuntime\.admitConversation\(input\)/,
+    'Assistant Runtime composition delegates through the Providers-owned admission port with target-scoped failure handling',
   )
   assert.match(
     replyStartSource,
@@ -15764,7 +15764,7 @@ async function assertProviderConversationAdmissionChatProjection() {
       systemPrompt: '',
       temperature: 0.7,
       maxTokens: 1024,
-      messages: [],
+      messages: [{ id: `${conversationId}-user`, role: 'user', content: 'Synthetic admission request.', status: 'done', timestamp: caseSequence }],
       createdAt: caseSequence,
       updatedAt: caseSequence,
       untrustedMetadata: 'opaque',
@@ -15862,7 +15862,7 @@ async function assertProviderConversationAdmissionChatProjection() {
       systemPrompt: '',
       temperature: 0.7,
       maxTokens: 1024,
-      messages: [],
+      messages: [{ id: `${cancellationRaceId}-user`, role: 'user', content: 'Synthetic cancellation request.', status: 'done', timestamp: caseSequence }],
       createdAt: caseSequence,
       updatedAt: caseSequence,
     }
@@ -16089,7 +16089,7 @@ async function assertMcpConversationContextChatProjection() {
       systemPrompt: '',
       temperature: 0.7,
       maxTokens: 512,
-      messages: [],
+      messages: [{ id: `${conversationId}-user`, role: 'user', content: 'Synthetic context request.', status: 'done', timestamp: caseSequence }],
       createdAt: caseSequence,
       updatedAt: caseSequence,
       untrustedMetadata: 'opaque',

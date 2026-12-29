@@ -521,7 +521,10 @@ async function run() {
       )
     }
 
-    const enabledCatalog = { ...refreshed, tools: refreshed.tools.map((tool) => ({ ...tool, enabled: true })) }
+    const savedFlags = { ...refreshed, tools: refreshed.tools.map((tool) => ({ ...tool, enabled: true })) }
+    const notEnabled = await callMcpTool(savedFlags, 'inspect', {}, async () => true)
+    assert.equal(notEnabled.observation.errorCode, 'tool_unavailable', 'per-call confirmation cannot enable a tool in settings')
+    const enabledCatalog = { ...savedFlags, approvedToolNames: ['inspect'] }
     const unapprovedResult = await callMcpTool(enabledCatalog, 'inspect')
     assert.equal(unapprovedResult.observation.errorCode, 'permission_required', 'remote tools require approval despite read-only discovery claims')
     assert.equal(requests.some((request) => request.serverId === 'catalog' && request.method === 'tools/call'), false, 'unapproved remote tools never reach transport dispatch')
@@ -809,6 +812,7 @@ async function run() {
     const movedCatalogServer = {
       ...refreshed,
       url: 'https://example.test/catalog-moved',
+      approvedToolNames: ['inspect'],
       tools: refreshed.tools.map((tool) => ({ ...tool, enabled: true })),
     }
     await saveMcpServers([movedCatalogServer])
@@ -822,6 +826,7 @@ async function run() {
 
     const directResult = await callMcpTool({
       ...streamableServer('direct'),
+      approvedToolNames: ['inspect'],
       tools: [{ name: 'inspect', permission: 'read-only', serverId: 'direct', enabled: true }],
     }, 'inspect')
     assert.equal(directResult.observation.ok, true, 'connected Streamable HTTP tool calls create an in-memory handshake when none exists')
@@ -912,6 +917,7 @@ async function run() {
     const initializationController = new AbortController()
     const cancelledInitialization = callMcpTool({
       ...streamableServer('cancel-latest'),
+      approvedToolNames: ['inspect'],
       tools: [{ name: 'inspect', permission: 'read-only', serverId: 'cancel-latest', enabled: true }],
     }, 'inspect', {}, undefined, { signal: initializationController.signal })
     await new Promise((resolve) => setImmediate(resolve))

@@ -1554,8 +1554,11 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
   assert.deepEqual(persistedTransitions.filter(event => event.journalEntry.type === 'stream.event')
     .map(event => event.run.checkpoint), expectedStreamCheckpoints)
   assert.deepEqual(storedStreamCheckpoints, expectedStreamCheckpoints)
+  assert.equal(persistedTransitions.at(-2).journalEntry.type, 'stream.event')
+  assert.equal(persistedTransitions.at(-1).journalEntry.type, 'run.succeeded')
   const completedCheckpoint = { outputText: 'Durable Chat activity.', streamEventCount: 6 }
   assert.deepEqual(persistedTransitions.at(-1).run.checkpoint, completedCheckpoint)
+  assert.deepEqual(persistedTransitions.at(-1).run.result, completedCheckpoint)
   const row = await database.getFirst(
     'SELECT kind, workspaceWritebackHandoffJson FROM assistant_runs WHERE id = ?',
     [runId],
@@ -1568,6 +1571,7 @@ async function assertChatActivityPersistence(core, runtimeModule, assistantRunti
   )
   const stored = await persistence.get(runId)
   assert.deepEqual(stored?.checkpoint, completedCheckpoint, 'successful activity commits the complete output')
+  assert.deepEqual(stored?.result, completedCheckpoint)
   assert.deepEqual(stored?.workspaceWritebackHandoff, workspaceWritebackHandoff)
   assert.equal(Object.isFrozen(stored?.workspaceWritebackHandoff), true, 'decoded workspace handoff evidence is immutable')
 

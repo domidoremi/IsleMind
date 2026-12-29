@@ -1,22 +1,25 @@
 {
   "schema": "islemind.dependency-security-review.v1",
-  "reviewedAt": "2026-12-04T09:27:10.017Z",
-  "nextReview": "2026-12-11T00:00:00+09:00",
-  "scope": "Public advisory and exact lock/consumer review with isolated installs and focused behavior regressions. This is not release, APK/Web reachability, provider API, or all-collection Zod qualification.",
+  "reviewedAt": "2026-12-29T18:10:19.316Z",
+  "nextReview": "2027-01-05T00:00:00.000Z",
+  "scope": "Scoped revalidation of nine public-document facets, exact locked consumers and existing tooling backports; coordinated SVG CSS and jsdom parser upgrades. No supplier-wide, live/native-device, release, or all-collection Zod qualification.",
   "reviewBy": "Codex; owner roles do not represent a human approval",
   "inputs": {
-    "package.json": "f3b76fa4d42d5610c3c3aac84168c687346af60cb965f0278ebd441e7f6345f0",
-    "bun.lock": "f9247f136da754d733920c09c139b0f6a16022f805a1cadd7cdccd62601afa07",
+    "package.json": "3b437d42374f8cb94fe66f43e375a9bfb792f3f445a9ed165872a00ec45d38e5",
+    "bun.lock": "4abb553d0e9eee14ae486f43b18f89587cb81b6a2565fb3b4e8096cc83bd71c3",
     "patches/react-native@0.86.3.patch": "67d3e6f11e13f91e24b7c90eefd15a574888990699c6519e1c62e72b3777225f",
+    "patches/react-native-svg@15.15.4.patch": "8413c55114aba70fd2e3fdb52b15116125cbc2fc1f3b1c55e785785dd0dba2a7",
     "patches/expo-sqlite@57.0.3.patch": "db5e176f7de10577e4f70b056a439be18b8fb4dcfcebd72f5b427e4e9149fd86",
     "patches/expo-clipboard@57.0.2.patch": "c35a67d76069be67a8955a1a33b898c3362b90d0aca814e83186d45599033564",
     "patches/query-string@7.1.3.patch": "3193f716c924b84c4c420d28d9ab233dbc9de983f9042d106d5b2bfa4ad43127",
     "patches/deepmerge@4.3.1.patch": "e3325bcfd1a109a1da85e71ca9d4f1f5bbeeda8157ea0d00ee78f930ba739901",
     "patches/zod@3.25.76.patch": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f",
     "patches/glob@13.0.7.patch": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde",
-    "patches/minimatch@10.2.6.patch": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590",
+    "patches/minimatch@10.2.6.patch": "d9289ba69f0883933d1c6e52d846c4b346ae79479e27a55ef8cb0311017bf30f",
+    "patches/test-exclude@6.0.0.patch": "e35844f4778b4fa11a74708365d8b93991e59966bce64ff1f0345707bfd074c3",
+    "patches/expo-image-picker@57.0.20.patch": "048167c7ab9f50c589149f2bbe688363ed6f50c111f3fed1725ee8e27f90b32e",
     "../animal-island-ui/package.json": "9d2ac757a41af1730389c2cf2d8828dc86efeb9132d374c6d840fe8145a43e7a",
-    "scripts/fixtures/provider-maintenance-ledger.json": "07735c794e73e1a8052ed24206f72cb686a892eb907ef09b6ee6832861d2a725"
+    "scripts/fixtures/provider-maintenance-ledger.json": "d85178a0cd19e5c071f915ebd486c823253a714ecc882399c0bffedd8d75309e"
   },
   "inputBindingUpdates": [
     {
@@ -116,18 +119,40 @@
       "previousSha256": "1b84f0bd197b71205d46f32ccf8691502ca79dcf91bb1cc59808d758076ea792",
       "sha256": "f3b76fa4d42d5610c3c3aac84168c687346af60cb965f0278ebd441e7f6345f0",
       "scope": "Source version 1.1.44 to 1.1.45 only. Dependencies, overrides, patches and lockfile are unchanged; not a new advisory or reachability review. Original review dates and expiry remain unchanged."
+    },
+    {
+      "date": "2026-12-29",
+      "path": "package.json",
+      "previousSha256": "77c0bbd5d75d7c1bd9618cbffe25e5364cc984efd3102ecd8d885b6f2a910729",
+      "sha256": "0d1de6b0570f8962de0a551d1c2b253035b5a64337e222584d5d6e20d8b26305",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release."
+    },
+    {
+      "date": "2026-12-29",
+      "path": "bun.lock",
+      "previousSha256": "105f4e82ee6a89a791dad65e234bcef8e932b54f6fffaae71f9dc5227401776e",
+      "sha256": "ce9d96685df6d52714d3b37d0e6494e1c74910f710d4e1d69bce4f576e0c71be",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release."
+    },
+    {
+      "date": "2026-12-29",
+      "path": "scripts/fixtures/provider-maintenance-ledger.json",
+      "previousSha256": "0c8e05cfff4bd53940186b7c5cf848db8caac86cfb7a2f412679b64bde955ac4",
+      "sha256": "8d6780108e0ccd36505616da667ef327f1dd6970db233aa9c63c9d8a149228ed",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release."
     }
   ],
   "registryScan": {
     "mode": "public-registry-online",
     "isolation": "manifest-lock-patch-only; no dotenv or credentials; no lifecycle scripts",
-    "nodeVersion": "v24.22.3",
+    "nodeVersion": "v24.21.0",
     "scanner": {
+      "binary": "bun",
       "version": "1.4.2",
       "expectedVersion": "1.4.2",
-      "binarySha256": "15277c59ccd6c6c20f8dc9716c2b59c1776320d606b6a8658f70be8799519ca4",
-      "exitCode": 1
+      "status": 1
     },
+    "checkedAt": "2026-12-29T18:12:14.840Z",
     "passed": true,
     "decision": "reviewed-exceptions-remain",
     "issues": [],
@@ -139,7 +164,7 @@
         "severity": "moderate",
         "decision": "time-bounded-exception",
         "owner": "dependency-security-maintainer",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "scope": "mitigated-tooling-static-review"
       },
       {
@@ -149,7 +174,7 @@
         "severity": "moderate",
         "decision": "time-bounded-exception",
         "owner": "dependency-security-maintainer",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "scope": "mitigated-tooling-static-review"
       },
       {
@@ -159,7 +184,7 @@
         "severity": "moderate",
         "decision": "time-bounded-exception",
         "owner": "dependency-security-maintainer",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "scope": "mitigated-tooling-static-review"
       },
       {
@@ -169,7 +194,7 @@
         "severity": "high",
         "decision": "time-bounded-exception",
         "owner": "dependency-security-maintainer",
-        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "expiresAt": "2027-01-05T00:00:00.000Z",
         "scope": "mitigated-tooling-static-review"
       }
     ],
@@ -381,8 +406,8 @@
       ],
       "directProductionImports": [],
       "mitigation": "Retained v3 CJS/ESM patch caps invalid issues, rejects oversized constrained arrays early and bounds async array fan-out; tested through root and zod/v3 entrypoints.",
-      "limitations": "Only v3 array validation paths are mitigated; shipped v4 entrypoints and all collection types are outside this patch. Expo CLI 57.0.27 requires ^3.25.76; Zod 4.6.6 is a breaking parent migration. This remains a registry advisory, not a complete vulnerability fix.",
-      "expiresAt": "2026-12-11T00:00:00+09:00"
+      "limitations": "Partial mitigation only: shipped v4 entrypoints and non-array collections are not fixed. Expo CLI 57.0.27 consumes ^3.25.76; newer CLI 57.0.35 removes its direct Zod dependency but changes glob to ^14.0.3. That migration exists but is not adopted because ordinary numeric ignore compatibility regresses. This is not a complete vulnerability fix.",
+      "expiresAt": "2027-01-05T00:00:00.000Z"
     },
     {
       "id": "GHSA-g3hv-75wg-m249",
@@ -393,7 +418,7 @@
       "scope": "mitigated-tooling-static-review",
       "patch": {
         "file": "patches/minimatch@10.2.6.patch",
-        "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+        "sha256": "d9289ba69f0883933d1c6e52d846c4b346ae79479e27a55ef8cb0311017bf30f"
       },
       "expectedConsumers": [
         "@eslint/config-array@0.21.2",
@@ -408,8 +433,8 @@
       ],
       "directProductionImports": [],
       "mitigation": "Retained upstream preprocessing limits in CJS/ESM; glob public exports now use the official raw modules and the patched external minimatch instead of stale embedded bundles.",
-      "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside >=7.0.0 <11.0.1. Tests cover preprocessing and ordinary matching, not every downstream bundle or APK/Web artifact.",
-      "expiresAt": "2026-12-11T00:00:00+09:00"
+      "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside this advisory range. Source review confirmed the existing shared preprocessing budget and second-pass cap in both modules; ordinary consumer and existing bounded regressions pass. No exact build-artifact or exhaustive pattern qualification.",
+      "expiresAt": "2027-01-05T00:00:00.000Z"
     },
     {
       "id": "GHSA-qxr8-q827-836c",
@@ -435,8 +460,8 @@
       ],
       "directProductionImports": [],
       "mitigation": "Backported the upstream 14.0.6 Ignore braceExpandMax default and option forwarding into CJS/ESM raw modules; public exports use those modules. Tests cover Ignore construction/add and actual sync/async walk budgets.",
-      "limitations": "Compatible source backport does not change the registry-affected version. All locked glob consumers are reviewed tooling paths; no exact emitted-artifact or arbitrary-pattern safety claim.",
-      "expiresAt": "2026-12-11T00:00:00+09:00"
+      "limitations": "Registry-affected 13.0.7 remains. The Ignore brace budget is backported to both public/raw modules; no arbitrary-pattern or emitted-artifact safety claim. Parent-supported glob14/15 plus minimatch11 candidates fail ordinary numeric ignore file discovery.",
+      "expiresAt": "2027-01-05T00:00:00.000Z"
     },
     {
       "id": "GHSA-c859-jr93-m5j4",
@@ -447,7 +472,7 @@
       "scope": "mitigated-tooling-static-review",
       "patch": {
         "file": "patches/minimatch@10.2.6.patch",
-        "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+        "sha256": "d9289ba69f0883933d1c6e52d846c4b346ae79479e27a55ef8cb0311017bf30f"
       },
       "expectedConsumers": [
         "@eslint/config-array@0.21.2",
@@ -461,9 +486,9 @@
         "test-exclude@6.0.0"
       ],
       "directProductionImports": [],
-      "mitigation": "Backported upstream 11.0.8 escape handling of leading # and ! to CJS/ESM, including Windows no-escape mode. Regression checks escaped literal positive/negative matches and the noext safe failure.",
-      "limitations": "Registry still flags 10.2.6. Patch covers escape() leading comment/negation syntax, not every use of glob expressions or prebuilt downstream bundles; Windows noext cannot express ! and safely matches nothing.",
-      "expiresAt": "2026-12-11T00:00:00+09:00"
+      "mitigation": "Completed upstream 784603e0 backport in CJS/ESM index, escape and unescape: leading comment/negation syntax, brace/backslash parity, Windows bracket-escaped braces and round trips. Ordinary 46-case literal compatibility matrix passes at all four public/raw glob/minimatch entries.",
+      "limitations": "Registry still flags 10.2.6. Ordinary literal/brace/legacy Windows compatibility is checked, not every glob expression, bundle, untrusted input or emitted artifact; Windows noext cannot express every negation literal.",
+      "expiresAt": "2027-01-05T00:00:00.000Z"
     }
   ],
   "regressionVerification": {
@@ -1592,6 +1617,692 @@
         "result": "Both versions pass {0..98}. Both return all seven files for {0..99} and {0..999} through all four entrypoints and both walkers, including in-range files that should be excluded. Neither candidate is adopted."
       },
       "limitations": "Root manifest, bun.lock, actual node_modules and existing backport assertions are unchanged. No complete candidate graph, broad security suite, application build/export/install or native/visual acceptance. Original review dates, four exceptions and deadlines remain unchanged."
+    },
+    {
+      "checkedAt": "2026-12-29T14:29:51.920Z",
+      "scope": "Partial compatible dependency upgrade and fresh exact-lock registry scan only. Existing provider/API reviews, exception expiries and all other review deadlines are unchanged; this is not approval to merge or release.",
+      "decision": "needs-review",
+      "compatibleUpgrades": [
+        {
+          "package": "node-forge",
+          "previousVersions": [
+            "1.4.4"
+          ],
+          "currentVersions": [
+            "1.5.0"
+          ],
+          "lockedConsumers": [
+            "@expo/cli@57.0.27",
+            "@expo/code-signing-certificates@0.0.6"
+          ],
+          "registryAdvisoriesNoLongerMatched": [
+            "https://github.com/advisories/GHSA-v27q-xm59-5w47",
+            "https://github.com/advisories/GHSA-4f24-j528-49r3",
+            "https://github.com/advisories/GHSA-8vcw-c7rf-mfwq",
+            "https://github.com/advisories/GHSA-j9p8-jr9h-jf4f",
+            "https://github.com/advisories/GHSA-9qhm-wq3j-j774",
+            "https://github.com/advisories/GHSA-q5xr-2c22-5qfr",
+            "https://github.com/advisories/GHSA-cr65-7wx4-q5vw"
+          ]
+        },
+        {
+          "package": "semver",
+          "previousVersions": [
+            "6.3.1",
+            "7.8.5"
+          ],
+          "currentVersions": [
+            "6.3.2",
+            "7.8.6"
+          ],
+          "lockedConsumers": [
+            "@babel/core@7.29.7",
+            "@babel/eslint-parser@7.29.9",
+            "@babel/helper-compilation-targets@7.29.7",
+            "@babel/helper-create-class-features-plugin@7.29.7",
+            "@babel/helper-create-regexp-features-plugin@7.29.7",
+            "@babel/plugin-transform-runtime@7.29.7",
+            "@expo/cli@57.0.27",
+            "@expo/config-plugins@57.0.9",
+            "@expo/config@57.0.9",
+            "@expo/fingerprint@0.20.13",
+            "@expo/image-utils@0.11.5",
+            "@expo/prebuild-config@57.0.16",
+            "@react-native/community-cli-plugin@0.86.3",
+            "@typescript-eslint/typescript-estree@8.70.0",
+            "babel-plugin-polyfill-corejs2@0.4.17",
+            "eslint-plugin-react@7.37.5",
+            "istanbul-lib-instrument@5.2.1",
+            "istanbul-lib-instrument@6.0.3",
+            "jest-snapshot@29.7.0",
+            "make-dir@4.0.0",
+            "node-exports-info@1.6.2",
+            "npm-package-arg@11.0.3",
+            "react-native-reanimated@4.5.1",
+            "react-native-worklets@0.10.1",
+            "react-native@0.86.3"
+          ],
+          "registryAdvisoriesNoLongerMatched": [
+            "https://github.com/advisories/GHSA-rfgr-cjwv-66j6",
+            "https://github.com/advisories/GHSA-rfgr-cjwv-66j6"
+          ]
+        }
+      ],
+      "officialSources": [
+        "https://registry.npmjs.org/node-forge/1.5.0",
+        "https://registry.npmjs.org/semver/6.3.2",
+        "https://registry.npmjs.org/semver/7.8.6",
+        "https://github.com/advisories/GHSA-v27q-xm59-5w47",
+        "https://github.com/advisories/GHSA-4f24-j528-49r3",
+        "https://github.com/advisories/GHSA-8vcw-c7rf-mfwq",
+        "https://github.com/advisories/GHSA-j9p8-jr9h-jf4f",
+        "https://github.com/advisories/GHSA-9qhm-wq3j-j774",
+        "https://github.com/advisories/GHSA-q5xr-2c22-5qfr",
+        "https://github.com/advisories/GHSA-cr65-7wx4-q5vw",
+        "https://github.com/advisories/GHSA-rfgr-cjwv-66j6",
+        "https://github.com/advisories/GHSA-rfgr-cjwv-66j6"
+      ],
+      "registryScan": {
+        "checkedAt": "2026-12-29T14:29:51.920Z",
+        "method": "Pinned Bun 1.4.2 isolated public registry audit of exact locked names and versions; no dotenv files, credentials or lifecycle scripts",
+        "lockSha256": "ce9d96685df6d52714d3b37d0e6494e1c74910f710d4e1d69bce4f576e0c71be",
+        "lockedPackages": 985,
+        "lockedVersions": 1085,
+        "decision": "needs-review",
+        "registryMatchedAdvisories": 14,
+        "registryMatchedVersions": 14,
+        "issues": [
+          "Expired, overdue, or invalid review dates: GHSA-mrhx-c7xc-m3w5:zod",
+          "Expired, overdue, or invalid review dates: GHSA-g3hv-75wg-m249:minimatch",
+          "Expired, overdue, or invalid review dates: GHSA-qxr8-q827-836c:glob",
+          "Expired, overdue, or invalid review dates: GHSA-c859-jr93-m5j4:minimatch",
+          "Unreviewed advisory/version/severity: GHSA-4x64-245j-54h4:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-2xp8-p559-r942:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-9j36-46c5-8qff:css-what@6.2.2",
+          "Unreviewed advisory/version/severity: GHSA-42h4-gpjh-8xhf:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-qx47-vpjg-465w:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-f3vc-4w2g-4762:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-5pwf-qwq7-cwxj:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-pvqx-4ghw-x6gp:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-67qx-9g9r-35qr:domutils@3.2.2",
+          "Unreviewed advisory/version/severity: GHSA-wp8c-jm64-5g84:parse5@7.3.0"
+        ]
+      },
+      "limitations": "This scan still fails closed. Existing exception and provider/API deadlines are not renewed; ordinary consumer regressions do not close the remaining advisory or parent-migration reviews."
+    },
+    {
+      "checkedAt": "2026-12-29T18:10:19.316Z",
+      "scope": "Scoped revalidation of nine public-document facets, exact locked consumers and existing tooling backports; coordinated SVG CSS and jsdom parser upgrades. No supplier-wide, live/native-device, release, or all-collection Zod qualification.",
+      "decision": "reviewed-exceptions-remain",
+      "resolvedParserAdvisories": [
+        "GHSA-4x64-245j-54h4",
+        "GHSA-2xp8-p559-r942",
+        "GHSA-9j36-46c5-8qff",
+        "GHSA-42h4-gpjh-8xhf",
+        "GHSA-qx47-vpjg-465w",
+        "GHSA-f3vc-4w2g-4762",
+        "GHSA-5pwf-qwq7-cwxj",
+        "GHSA-pvqx-4ghw-x6gp",
+        "GHSA-67qx-9g9r-35qr",
+        "GHSA-wp8c-jm64-5g84"
+      ],
+      "coordinatedUpgrades": {
+        "svg": "15.15.4 + minimal adapter patch",
+        "selector": "7.0.0",
+        "cssWhat": "8.1.0",
+        "domutils": "4.1.2",
+        "parse5": "8.1.1 for jsdom and types"
+      },
+      "officialSources": [
+        "https://github.com/colinhacks/zod/pull/6475",
+        "https://github.com/colinhacks/zod/pull/6652",
+        "https://github.com/colinhacks/zod/commit/a0ebf970f2d752e5f58527cd2942ff48be4f46bd",
+        "https://github.com/isaacs/minimatch/commit/297b6c1a01f2410b3ba1ebed14ba222d0c3c1033",
+        "https://github.com/isaacs/minimatch/commit/77a0f5c4b80bdc641c3c930a1d9edf5ad2db57f8",
+        "https://github.com/isaacs/minimatch/commit/fd0b3ab9cbc5bf1aff1c99f1f46e413c2b3340da",
+        "https://github.com/isaacs/minimatch/releases/tag/v11.0.1",
+        "https://github.com/isaacs/node-glob/commit/17cb20749bc65a64ec44d40de2736cc587564866",
+        "https://github.com/isaacs/node-glob/releases/tag/v14.0.6",
+        "https://github.com/isaacs/minimatch/commit/784603e09641970d2ba2caf8c73a95d1015cc67d"
+      ],
+      "registryScan": {
+        "checkedAt": "2026-12-29T18:05:56.929Z",
+        "evaluatedAt": "2026-12-29T18:10:19.316Z",
+        "method": "Pinned Bun 1.4.2 isolated public registry audit of exact locked names and versions; no dotenv files, credentials or lifecycle scripts",
+        "lockSha256": "4abb553d0e9eee14ae486f43b18f89587cb81b6a2565fb3b4e8096cc83bd71c3",
+        "lockedPackages": 985,
+        "lockedVersions": 1085,
+        "decision": "reviewed-exceptions-remain",
+        "registryMatchedAdvisories": 4,
+        "registryMatchedVersions": 4,
+        "issues": []
+      },
+      "backportRegression": "Existing dependency-security and 128MiB mitigation suite passed locally; ordinary literal cases at four entries and 10 real SVG fixtures in CJS/native ESM passed.",
+      "limitations": "Four partial/tooling mitigations remain; advisory range correction is not a package upgrade. No Actions, live-provider calls, package publication or native-device qualification.",
+      "advisoryRangeCorrection": {
+        "id": "GHSA-c6wh-w8c3-cv3g",
+        "sources": [
+          {
+            "id": "GHSA-c6wh-w8c3-cv3g",
+            "url": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+            "finalUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+            "status": 200,
+            "reviewedAt": "2026-12-29T18:07:40.825Z",
+            "sha256": "d54f0cf2b42c655500fa264565bd2f82a3d67edaf6ab78bd25521d835de1dba9"
+          },
+          {
+            "id": "GHSA-c6wh-w8c3-cv3g-osv",
+            "url": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c6wh-w8c3-cv3g/GHSA-c6wh-w8c3-cv3g.json",
+            "finalUrl": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c6wh-w8c3-cv3g/GHSA-c6wh-w8c3-cv3g.json",
+            "method": "GET",
+            "status": 200,
+            "reviewedAt": "2026-12-29T18:08:18.353Z",
+            "sha256": "626cec1808531fd3a349adf394f67a72b4ba9529d109d7c37df50baa3acb16f7"
+          },
+          {
+            "id": "glob-current-npm-advisory-bulk",
+            "url": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+            "finalUrl": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+            "method": "POST",
+            "status": 200,
+            "reviewedAt": "2026-12-29T18:08:18.713Z",
+            "sha256": "9a6d4d5429300eefa3591ce05ef90b8d067ff78ff32188f096d5d9196fb00a7b"
+          }
+        ],
+        "published": "2026-12-04T21:47:55Z",
+        "modified": "2026-12-21T16:26:59Z",
+        "webpageLastUpdated": "2026-12-21T16:27:01Z",
+        "withdrawnFieldPresent": false,
+        "withdrawn": null,
+        "affected": [
+          {
+            "package": {
+              "ecosystem": "npm",
+              "name": "glob"
+            },
+            "ranges": [
+              {
+                "type": "ECOSYSTEM",
+                "events": [
+                  {
+                    "introduced": "14.0.0"
+                  },
+                  {
+                    "fixed": "14.0.6"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "npmRequest": {
+          "glob": [
+            "7.2.3",
+            "13.0.7",
+            "14.0.5",
+            "14.0.6"
+          ]
+        },
+        "npmVulnerableRange": ">=14.0.0 <14.0.6",
+        "npmAdvisoryId": 1253767,
+        "currentlyLockedVersions": [
+          "7.2.3",
+          "13.0.7"
+        ],
+        "conclusion": "The advisory is active, not withdrawn. Both currently locked glob versions are below the corrected upstream introduced version 14.0.0, so this advisory no longer applies to them under the current official range. This is not a local code-fix or upgrade claim.",
+        "recommendation": "It may leave unresolvedAdvisories with an explicit current-upstream-range-not-affected disposition and retained historical review. Do not classify it as withdrawn-upstream or resolved-by-compatible-upgrade. Preserve independent candidate compatibility findings and the four existing exceptions.",
+        "limitations": "Only this advisory applicability was reviewed. No general package safety, emitted-artifact, live provider, or exploit verification is claimed."
+      },
+      "consumerVerification": {
+        "svgAdapterStrictTypes": "passed; actual patched root sources",
+        "svgCjsEsm": "10 fixtures passed in each mode",
+        "metroAndroid": "Affected SVG dependency entry only; 773 source-map sources, 3183585 bytes, syntax and actual dependency inclusions passed.",
+        "metroWeb": "Affected SVG dependency entry only; 452 source-map sources, 2702813 bytes, syntax and actual dependency inclusions passed.",
+        "limitation": "Not full application entry, device, browser or Hermes runtime qualification; no APK or deployment."
+      },
+      "toolingOfficialReview": [
+        {
+          "id": "GHSA-mrhx-c7xc-m3w5",
+          "package": "zod",
+          "lockedVersions": [
+            "3.25.76"
+          ],
+          "advisoryUrl": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+          "sources": [
+            {
+              "id": "GHSA-mrhx-c7xc-m3w5",
+              "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+              "finalUrl": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:07:40.859Z",
+              "sha256": "404b178e6e3cafa02aea1bfb88b616a63e408a36ac1f0575bc798007ad172e12"
+            },
+            {
+              "id": "GHSA-mrhx-c7xc-m3w5-osv",
+              "url": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/10/GHSA-mrhx-c7xc-m3w5/GHSA-mrhx-c7xc-m3w5.json",
+              "finalUrl": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/10/GHSA-mrhx-c7xc-m3w5/GHSA-mrhx-c7xc-m3w5.json",
+              "method": "GET",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:08:18.348Z",
+              "sha256": "0fe538f434225b0053a8d2ab45dec819a975caa63715ca56fcbe24b065712d4c"
+            },
+            {
+              "id": "zod-4.6.6-registry",
+              "url": "https://registry.npmjs.org/zod/4.6.6",
+              "finalUrl": "https://registry.npmjs.org/zod/4.6.6",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:09:22.103Z",
+              "sha256": "69e017fc037b8aad3e6d2822416ce392f2febef78c8fc4f2cf29f719e8de2a5d"
+            }
+          ],
+          "published": "2026-10-01T18:32:46Z",
+          "modified": "2026-10-23T18:26:50Z",
+          "withdrawnFieldPresent": false,
+          "withdrawn": null,
+          "affected": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "4.6.6"
+                }
+              ]
+            }
+          ],
+          "lastKnownAffectedRange": null,
+          "firstPatchedVersion": "4.6.6",
+          "officialFixReferences": [
+            {
+              "type": "WEB",
+              "url": "https://github.com/colinhacks/zod/pull/6475"
+            },
+            {
+              "type": "WEB",
+              "url": "https://github.com/colinhacks/zod/pull/6652"
+            },
+            {
+              "type": "WEB",
+              "url": "https://github.com/colinhacks/zod/commit/a0ebf970f2d752e5f58527cd2942ff48be4f46bd"
+            }
+          ],
+          "registryVersion": {
+            "name": "zod",
+            "version": "4.6.6",
+            "gitHead": "284243fb0d6532665afdc9239188773bb624f73c"
+          },
+          "limitation": "Official upstream repair references and package metadata only. Existing local backports do not change the registry-affected version; no new compatibility or exploit tests were performed."
+        },
+        {
+          "id": "GHSA-g3hv-75wg-m249",
+          "package": "minimatch",
+          "lockedVersions": [
+            "10.2.6"
+          ],
+          "advisoryUrl": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+          "sources": [
+            {
+              "id": "GHSA-g3hv-75wg-m249",
+              "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+              "finalUrl": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:07:40.835Z",
+              "sha256": "feb172d867c30c02ab01e96b4c0e1e4ababa5b97f36b3d88e07bae63cc35d216"
+            },
+            {
+              "id": "GHSA-g3hv-75wg-m249-osv",
+              "url": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/10/GHSA-g3hv-75wg-m249/GHSA-g3hv-75wg-m249.json",
+              "finalUrl": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/10/GHSA-g3hv-75wg-m249/GHSA-g3hv-75wg-m249.json",
+              "method": "GET",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:08:18.351Z",
+              "sha256": "b7e175d37a6a6984a9d83ca12a93bf5ebe2964887a55d06b8d5738f71e32962c"
+            },
+            {
+              "id": "minimatch-11.0.1-registry",
+              "url": "https://registry.npmjs.org/minimatch/11.0.1",
+              "finalUrl": "https://registry.npmjs.org/minimatch/11.0.1",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:09:22.111Z",
+              "sha256": "317a9b2b3a3cd201a5c1ca69489345ef09b25fda12ece07ea041225f5cec7faf"
+            }
+          ],
+          "published": "2026-10-30T23:09:55Z",
+          "modified": "2026-11-04T16:50:00Z",
+          "withdrawnFieldPresent": false,
+          "withdrawn": null,
+          "affected": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "7.0.0"
+                },
+                {
+                  "fixed": "11.0.1"
+                }
+              ]
+            }
+          ],
+          "lastKnownAffectedRange": null,
+          "firstPatchedVersion": "11.0.1",
+          "officialFixReferences": [
+            {
+              "type": "WEB",
+              "url": "https://github.com/isaacs/minimatch/commit/297b6c1a01f2410b3ba1ebed14ba222d0c3c1033"
+            },
+            {
+              "type": "WEB",
+              "url": "https://github.com/isaacs/minimatch/commit/77a0f5c4b80bdc641c3c930a1d9edf5ad2db57f8"
+            },
+            {
+              "type": "WEB",
+              "url": "https://github.com/isaacs/minimatch/commit/fd0b3ab9cbc5bf1aff1c99f1f46e413c2b3340da"
+            },
+            {
+              "type": "WEB",
+              "url": "https://github.com/isaacs/minimatch/releases/tag/v11.0.1"
+            }
+          ],
+          "registryVersion": {
+            "name": "minimatch",
+            "version": "11.0.1",
+            "gitHead": "47afe882784638ccdee8d30e0b7516aed2b589a9"
+          },
+          "limitation": "Official upstream repair references and package metadata only. Existing local backports do not change the registry-affected version; no new compatibility or exploit tests were performed."
+        },
+        {
+          "id": "GHSA-qxr8-q827-836c",
+          "package": "glob",
+          "lockedVersions": [
+            "13.0.7"
+          ],
+          "advisoryUrl": "https://github.com/advisories/GHSA-qxr8-q827-836c",
+          "sources": [
+            {
+              "id": "GHSA-qxr8-q827-836c",
+              "url": "https://github.com/advisories/GHSA-qxr8-q827-836c",
+              "finalUrl": "https://github.com/advisories/GHSA-qxr8-q827-836c",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:07:40.839Z",
+              "sha256": "d79bcbbcbffc95647aaf340b3a31f6ef042df727d66e6d42cbb02cd061d47571"
+            },
+            {
+              "id": "GHSA-qxr8-q827-836c-osv",
+              "url": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-qxr8-q827-836c/GHSA-qxr8-q827-836c.json",
+              "finalUrl": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-qxr8-q827-836c/GHSA-qxr8-q827-836c.json",
+              "method": "GET",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:08:18.345Z",
+              "sha256": "56b2a7464538de70dd6156c42a76eac960b12c240d131e7d9b9aacc8dd0f4511"
+            },
+            {
+              "id": "glob-14.0.6-registry",
+              "url": "https://registry.npmjs.org/glob/14.0.6",
+              "finalUrl": "https://registry.npmjs.org/glob/14.0.6",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:09:22.116Z",
+              "sha256": "6534734646cfe087459d0e04a0e5db68d2f9aa24919db28059dcc2d03b40c519"
+            }
+          ],
+          "published": "2026-12-01T01:39:39Z",
+          "modified": "2026-12-01T01:39:39Z",
+          "withdrawnFieldPresent": false,
+          "withdrawn": null,
+          "affected": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "13.0.5"
+                },
+                {
+                  "fixed": "14.0.6"
+                }
+              ]
+            }
+          ],
+          "lastKnownAffectedRange": "<= 14.0.5",
+          "firstPatchedVersion": "14.0.6",
+          "officialFixReferences": [
+            {
+              "type": "WEB",
+              "url": "https://github.com/isaacs/node-glob/commit/17cb20749bc65a64ec44d40de2736cc587564866"
+            },
+            {
+              "type": "WEB",
+              "url": "https://github.com/isaacs/node-glob/releases/tag/v14.0.6"
+            }
+          ],
+          "registryVersion": {
+            "name": "glob",
+            "version": "14.0.6",
+            "gitHead": "908e6169a79870d8694124f197f5aa052c6cfe2a"
+          },
+          "limitation": "Official upstream repair references and package metadata only. Existing local backports do not change the registry-affected version; no new compatibility or exploit tests were performed."
+        },
+        {
+          "id": "GHSA-c859-jr93-m5j4",
+          "package": "minimatch",
+          "lockedVersions": [
+            "10.2.6"
+          ],
+          "advisoryUrl": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+          "sources": [
+            {
+              "id": "GHSA-c859-jr93-m5j4",
+              "url": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+              "finalUrl": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:07:40.914Z",
+              "sha256": "fd94fa1ccef4d5469096d0c411034c216ea9f67bbbe37e872afb1cd6e1278cc1"
+            },
+            {
+              "id": "GHSA-c859-jr93-m5j4-osv",
+              "url": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c859-jr93-m5j4/GHSA-c859-jr93-m5j4.json",
+              "finalUrl": "https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/12/GHSA-c859-jr93-m5j4/GHSA-c859-jr93-m5j4.json",
+              "method": "GET",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:08:18.356Z",
+              "sha256": "916a7a1f79fddf9d69827a549f7841711f9c6a972e3a54d2ed73c0371716a37d"
+            },
+            {
+              "id": "minimatch-11.0.8-registry",
+              "url": "https://registry.npmjs.org/minimatch/11.0.8",
+              "finalUrl": "https://registry.npmjs.org/minimatch/11.0.8",
+              "status": 200,
+              "reviewedAt": "2026-12-29T18:09:22.093Z",
+              "sha256": "67078f6f1d04a5938be67c62c33da19b241f698206af0bc79547884bf40d05f3"
+            }
+          ],
+          "published": "2026-12-01T18:06:47Z",
+          "modified": "2026-12-01T18:06:47Z",
+          "withdrawnFieldPresent": false,
+          "withdrawn": null,
+          "affected": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "7.4.0"
+                },
+                {
+                  "fixed": "11.0.8"
+                }
+              ]
+            }
+          ],
+          "lastKnownAffectedRange": "<= 11.0.7",
+          "firstPatchedVersion": "11.0.8",
+          "officialFixReferences": [
+            {
+              "type": "WEB",
+              "url": "https://github.com/isaacs/minimatch/commit/784603e09641970d2ba2caf8c73a95d1015cc67d"
+            }
+          ],
+          "registryVersion": {
+            "name": "minimatch",
+            "version": "11.0.8",
+            "gitHead": "35c928bb604f2a93fb8ee06bb8db5accefc3facb"
+          },
+          "limitation": "Official upstream repair references and package metadata only. Existing local backports do not change the registry-affected version; no new compatibility or exploit tests were performed."
+        }
+      ],
+      "publicDocumentFacetIds": [
+        "openai-responses",
+        "anthropic-streaming",
+        "google-streaming",
+        "vertex-openai-parameters",
+        "gpt-5-mini",
+        "gpt-5-nano",
+        "fireworks-reasoning",
+        "sambanova-structured-output",
+        "xai-reasoning"
+      ],
+      "sourceOfDocumentProvenance": "provider-maintenance-ledger.json sources (exact URL, fetch time, hash, observations and limits)"
     }
-  ]
+  ],
+  "previousReview": {
+    "reviewedAt": "2026-12-04T09:27:10.017Z",
+    "nextReview": "2026-12-11T00:00:00+09:00",
+    "scope": "Public advisory and exact lock/consumer review with isolated installs and focused behavior regressions. This is not release, APK/Web reachability, provider API, or all-collection Zod qualification.",
+    "inputs": {
+      "package.json": "f3b76fa4d42d5610c3c3aac84168c687346af60cb965f0278ebd441e7f6345f0",
+      "bun.lock": "f9247f136da754d733920c09c139b0f6a16022f805a1cadd7cdccd62601afa07",
+      "patches/react-native@0.86.3.patch": "67d3e6f11e13f91e24b7c90eefd15a574888990699c6519e1c62e72b3777225f",
+      "patches/expo-sqlite@57.0.3.patch": "db5e176f7de10577e4f70b056a439be18b8fb4dcfcebd72f5b427e4e9149fd86",
+      "patches/expo-clipboard@57.0.2.patch": "c35a67d76069be67a8955a1a33b898c3362b90d0aca814e83186d45599033564",
+      "patches/query-string@7.1.3.patch": "3193f716c924b84c4c420d28d9ab233dbc9de983f9042d106d5b2bfa4ad43127",
+      "patches/deepmerge@4.3.1.patch": "e3325bcfd1a109a1da85e71ca9d4f1f5bbeeda8157ea0d00ee78f930ba739901",
+      "patches/zod@3.25.76.patch": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f",
+      "patches/glob@13.0.7.patch": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde",
+      "patches/minimatch@10.2.6.patch": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590",
+      "../animal-island-ui/package.json": "9d2ac757a41af1730389c2cf2d8828dc86efeb9132d374c6d840fe8145a43e7a",
+      "scripts/fixtures/provider-maintenance-ledger.json": "07735c794e73e1a8052ed24206f72cb686a892eb907ef09b6ee6832861d2a725"
+    },
+    "registryScan": {
+      "mode": "public-registry-online",
+      "isolation": "manifest-lock-patch-only; no dotenv or credentials; no lifecycle scripts",
+      "nodeVersion": "v24.22.3",
+      "scanner": {
+        "version": "1.4.2",
+        "expectedVersion": "1.4.2",
+        "binarySha256": "15277c59ccd6c6c20f8dc9716c2b59c1776320d606b6a8658f70be8799519ca4",
+        "exitCode": 1
+      },
+      "passed": true,
+      "decision": "reviewed-exceptions-remain",
+      "issues": [],
+      "reviewed": [
+        {
+          "id": "GHSA-qxr8-q827-836c",
+          "package": "glob",
+          "version": "13.0.7",
+          "severity": "moderate",
+          "decision": "time-bounded-exception",
+          "owner": "dependency-security-maintainer",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
+          "scope": "mitigated-tooling-static-review"
+        },
+        {
+          "id": "GHSA-g3hv-75wg-m249",
+          "package": "minimatch",
+          "version": "10.2.6",
+          "severity": "moderate",
+          "decision": "time-bounded-exception",
+          "owner": "dependency-security-maintainer",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
+          "scope": "mitigated-tooling-static-review"
+        },
+        {
+          "id": "GHSA-c859-jr93-m5j4",
+          "package": "minimatch",
+          "version": "10.2.6",
+          "severity": "moderate",
+          "decision": "time-bounded-exception",
+          "owner": "dependency-security-maintainer",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
+          "scope": "mitigated-tooling-static-review"
+        },
+        {
+          "id": "GHSA-mrhx-c7xc-m3w5",
+          "package": "zod",
+          "version": "3.25.76",
+          "severity": "high",
+          "decision": "time-bounded-exception",
+          "owner": "dependency-security-maintainer",
+          "expiresAt": "2026-12-11T00:00:00+09:00",
+          "scope": "mitigated-tooling-static-review"
+        }
+      ],
+      "advisories": {
+        "glob": [
+          {
+            "id": 1250818,
+            "url": "https://github.com/advisories/GHSA-qxr8-q827-836c",
+            "title": "Glob : `ignore` patterns lack the braceExpandMax limit applied to `pattern`",
+            "severity": "moderate",
+            "vulnerable_versions": ">=13.0.5 <=14.0.5",
+            "cwe": [
+              "CWE-400",
+              "CWE-405",
+              "CWE-770"
+            ],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "minimatch": [
+          {
+            "id": 1244623,
+            "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+            "title": "minimatch has potential denial of service via globparts amplification",
+            "severity": "moderate",
+            "vulnerable_versions": ">=7.0.0 <11.0.1",
+            "cwe": [
+              "CWE-405"
+            ],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1251034,
+            "url": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+            "title": "minimatch: minimatch.escape() output matches more or less than the literal input",
+            "severity": "moderate",
+            "vulnerable_versions": ">=7.4.0 <=11.0.7",
+            "cwe": [
+              "CWE-116"
+            ],
+            "cvss": {
+              "score": 5.4,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N"
+            }
+          }
+        ],
+        "zod": [
+          {
+            "id": 1243066,
+            "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+            "title": "Zod can exhaust memory while validating oversized constrained collections",
+            "severity": "high",
+            "vulnerable_versions": "<4.6.6",
+            "cwe": [
+              "CWE-770"
+            ],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ]
+      }
+    }
+  }
 }

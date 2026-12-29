@@ -1,4 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { Platform } from 'react-native'
+import type { ProviderActivationDeps } from '@/bootstrap/providerActivationRuntime'
+import { ProviderModelBrowseScope } from '@/components/providers/ProviderModelBrowseScope'
 import { ApiKeyPanel } from '../ApiKeyPanel'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
@@ -333,6 +336,109 @@ it('shows a thrown discovery failure inline, unlocks retry and keeps existing mo
   expect(useSettingsStore.getState().providers[0].enabled).toBe(false)
   expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.fetchAndTestDone' }))
+})
+
+it.each([
+  { synced: true, edit: true, backToModels: false, afterWrite: 'none' },
+  { synced: false, edit: true, backToModels: false, afterWrite: 'none' },
+  { synced: true, edit: true, backToModels: true, afterWrite: 'none' },
+  { synced: true, edit: false, backToModels: false, afterWrite: 'none' },
+  { synced: true, edit: true, backToModels: false, afterWrite: 'health' },
+  { synced: true, edit: true, backToModels: false, afterWrite: 'conflict' },
+])('keeps the keyboard-selected connection view and newer edits after discovery: %o', async ({ synced, edit, backToModels, afterWrite }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = Promise.withResolvers<void>()
+  const conflict = afterWrite === 'conflict'
+  const status: 'ok' | 'bad' = synced ? 'ok' : 'bad'
+  const groups = fixture.credentialGroups?.map(group => ({ ...group, lastModelSyncStatus: status, availableModels: synced ? ['fetched-model'] : [] }))
+  const currentGroups = afterWrite === 'health' ? groups?.map(group => ({ ...group, lastUsedAt: 123, failureCount: 0 })) : groups
+  mockSync.mockImplementationOnce(async (_provider: AIProvider, ports: ProviderActivationDeps) => {
+    await pending.promise
+    await ports.updateProvider(fixture.id, {
+      lastModelSyncStatus: status, credentialGroups: groups, enabledModels: ['saved-model'],
+      models: synced ? ['fetched-model'] : fixture.models,
+    })
+    if (afterWrite === 'health') await useSettingsStore.getState().updateProvider(fixture.id, { credentialGroups: currentGroups })
+    if (conflict) await useSettingsStore.getState().updateProvider(fixture.id, { name: 'Another edit' })
+    return { synced }
+  })
+  try {
+    const screen = await render(<Panel />)
+    const moveTab = (key: string) => fireEvent(screen.getByTestId('provider-detail-tabs'), 'keyDown', {
+      key, preventDefault: jest.fn(), currentTarget: { querySelectorAll: () => [] },
+    })
+    await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+    await waitFor(() => expect(mockSync).toHaveBeenCalledTimes(1))
+    await moveTab('Home')
+    expect(screen.getByTestId('provider-detail-tabs-connection')).toBeSelected()
+    if (edit) {
+      await fireEvent.changeText(screen.getByTestId('provider-connection-name'), 'New local draft')
+      expect(screen.getByDisplayValue('New local draft')).toBeTruthy()
+    }
+    if (backToModels) await moveTab('ArrowRight')
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect(useSettingsStore.getState().providers[0]).toMatchObject({ name: conflict ? 'Another edit' : fixture.name, lastModelSyncStatus: status })
+    if (backToModels) {
+      expect(screen.queryByTestId('provider-model-review-heading')).toBeNull()
+      expect(screen.getByRole('button', { name: 'common.save' })).toBeEnabled()
+    } else {
+      expect(screen.getByTestId('provider-connection-name')).toHaveProp('value', edit ? 'New local draft' : fixture.name)
+      expect(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' })).toBeEnabled()
+    }
+    if (edit) expect(screen.getByText('settingsWorkspace.unsaved')).toBeTruthy()
+    if (!synced) expect(screen.getByTestId('provider-model-sync-issue')).toBeTruthy()
+    if (edit && !backToModels) {
+      await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+      expect(useSettingsStore.getState().providers[0]).toMatchObject({
+        name: conflict ? 'Another edit' : 'New local draft', credentialGroups: currentGroups, enabledModels: ['saved-model'],
+      })
+      if (conflict) {
+        expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+        expect(screen.getByTestId('provider-connection-name')).toHaveProp('value', 'New local draft')
+      }
+    }
+    expect(mockSync).toHaveBeenCalledTimes(1)
+  } finally {
+    pending.resolve()
+    platform.restore()
+  }
+})
+
+it.each(['new search', 'retyped search', 'unchanged'] as const)('resets only untouched browsing after discovery: %s', async action => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = Promise.withResolvers<void>()
+  const models = Array.from({ length: 6 }, (_, index) => 'saved-model-' + index)
+  useSettingsStore.setState({ providers: [{ ...fixture, models, manualModels: models }] })
+  mockSync.mockImplementationOnce(async (_provider: AIProvider, ports: ProviderActivationDeps) => {
+    await pending.promise
+    await ports.updateProvider(fixture.id, {
+      lastModelSyncStatus: 'ok', enabledModels: models,
+      credentialGroups: fixture.credentialGroups?.map(group => ({ ...group, lastModelSyncStatus: 'ok', availableModels: ['fetched-model'] })),
+    })
+    return { synced: true }
+  })
+  try {
+    const screen = await render(<ProviderModelBrowseScope><Panel /></ProviderModelBrowseScope>)
+    const search = () => screen.getByLabelText('providerSettings.searchModels')
+    if (action !== 'new search') await fireEvent.changeText(search(), 'model-5')
+    await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+    await waitFor(() => expect(mockSync).toHaveBeenCalledTimes(1))
+    if (action === 'retyped search') await fireEvent.changeText(search(), 'model-4')
+    if (action !== 'unchanged') await fireEvent.changeText(search(), 'model-5')
+    expect(search()).toHaveProp('value', 'model-5')
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect(screen.getByTestId('provider-model-review-heading')).toBeTruthy()
+    expect(search()).toHaveProp('value', action === 'unchanged' ? '' : 'model-5')
+    expect(screen.getByTestId('provider-select-model-saved-model-5')).toBeChecked()
+    if (action !== 'unchanged') {
+      expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+      await fireEvent.press(screen.getByLabelText('common.clearSearch'))
+    }
+    expect(screen.getByTestId('provider-select-model-fetched-model')).not.toBeChecked()
+  } finally {
+    pending.resolve()
+    platform.restore()
+  }
 })
 
 it('aborts the owned discovery when the detail unmounts without reporting success', async () => {

@@ -1,5 +1,14 @@
 # Provider maintenance and local remediation
 
+Scoped follow-up, 2026-12-29 UTC: the current ledger rechecks the nine named
+documentation facets and exact locked dependencies. Mini/nano now show the
+official **Shut down** warning while saved configurations and historical prices
+remain intact. Coordinated SVG CSS and HTML parser upgrades remove ten registry
+matches; the separate glob absolute-ignore advisory is outside the corrected
+upstream range, not withdrawn or fixed by an upgrade. Four partial/tooling
+mitigations remain, with a new review/expiry of 2027-01-05 UTC. Local dependency
+entry bundles do not qualify the complete application or a device release.
+
 Historical review. The later [November 9 maintenance revalidation](provider-maintenance-2026-11-09.md)
 records the new source/lock review and deadlines without rewriting the results
 below or refreshing the provider API-source dates.

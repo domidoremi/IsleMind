@@ -1,0 +1,23 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "mcp-refresh-after-clear",
+  "createdAtMs": 1798260464042,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/modules/integrations/mcpCatalogPolicy.ts",
+    "src/modules/integrations/mcpCatalogPolicy.test.ts",
+    "src/bootstrap/mcpManagementPersistenceComposition.test.tsx"
+  ],
+  "texts": {
+    "en": "Removing an MCP server or clearing the catalog now retires its pending refresh. Reinstalling the same server no longer brings back an old tool list or connection status.",
+    "zh-CN": "删除 MCP 服务器或清空目录后，之前的刷新不再生效。即使用相同配置重新添加，也不会写回旧工具列表或连接状态。",
+    "ja": "MCP サーバーを削除したり一覧を消去したりすると、処理中の更新は無効になります。同じ設定で再登録しても、以前のツール一覧や接続状態が書き戻されることはありません。"
+  }
+}

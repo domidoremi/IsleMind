@@ -56,7 +56,7 @@ export function planUnifiedConversationCapabilities(
   const retrieval = input.retrievalEnabled === true && Boolean(text)
   const currentInformationCue = hasCurrentInformationCue(text)
   const web = input.webEnabled === true
-    && (input.webRequested === true || currentInformationCue)
+    && (input.webRequested ?? currentInformationCue)
   const localState = input.workspaceAvailable === true
   const readOnlyTools = input.readOnlyToolsAvailable === true && hasToolCue(text)
   const mutation = input.mutationRequested === true || hasMutationCue(text)

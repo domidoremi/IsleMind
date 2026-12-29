@@ -4,6 +4,9 @@ const TOOL_DETAIL_LIMIT = 900
 const ANDROID_RAW_DETAIL_LIMIT = 700
 const FAILURE_IDENTITY_LIMIT = 160
 const FAILURE_NEXT_STEP_LIMIT = 240
+const FILE_RECOVERY_STEP = 'Check the Tasks ledger and files. Do not rerun the batch.'
+const FILE_MODES = ['apply', 'undo'] as const
+type FileMode = typeof FILE_MODES[number]
 
 export interface WorkflowFailureToolRequest {
   readonly toolId?: string
@@ -54,7 +57,19 @@ interface FailureStepSnapshot {
   readonly diagnosticMetadata?: {
     readonly toolId?: string
     readonly source?: string
+    readonly fileFailure?: PartialFileFailure
   }
+}
+
+interface PartialFileFailure {
+  readonly mode: FileMode
+  readonly failedOperationId?: string
+  readonly applied?: number
+  readonly skipped?: number
+  readonly failureCount?: number
+  readonly undoCount: number
+  readonly deleteUnsupported: boolean
+  readonly nextStep: string
 }
 
 type DataPropertyResult =
@@ -92,18 +107,12 @@ export function createWorkflowFailurePolicy(
       : undefined
   }
 
-  const formatAndroidPartialFailureRecovery = (detail: string): string[] => {
-    const parsed = parseJsonObject(detail)
-    if (!parsed || readField(parsed, 'partialFailure') !== true) return []
-    const failedOperationId = readString(readField(parsed, 'failedOperationId'))
-    const applied = readNumber(readField(parsed, 'applied'))
-    const skipped = readNumber(readField(parsed, 'skipped'))
-    const failureCount = readNumber(readField(parsed, 'failureCount'))
-    const undoCount = readArray(readField(parsed, 'undoOperations'))?.length ?? 0
-    const nextStep = readString(readField(parsed, 'nextStep'))
+  const formatFileFailure = (failure: PartialFileFailure): string[] => {
+    const { failedOperationId, applied, skipped, failureCount, undoCount, deleteUnsupported, nextStep } = failure
     return [
       'Android partial file operation failure.',
       applied !== undefined ? `Applied before failure: ${applied}` : '',
+      `Next step: ${dependencies.clampText(dependencies.redactText(nextStep), FAILURE_NEXT_STEP_LIMIT)}`,
       skipped !== undefined ? `Skipped operations: ${skipped}` : '',
       failureCount !== undefined ? `Failed operations: ${failureCount}` : '',
       failedOperationId
@@ -111,12 +120,29 @@ export function createWorkflowFailurePolicy(
         : '',
       undoCount ? `Undo operations available: ${undoCount}` : '',
       undoCount ? 'Undo requires visible confirmation through android.files.undo_operations.' : '',
-      readField(parsed, 'deleteSupported') === false ? 'Delete-based rollback remains unsupported.' : '',
-      `Next step: ${dependencies.clampText(
-        dependencies.redactText(nextStep || buildFailureNextStep('execution_failed')),
-        FAILURE_NEXT_STEP_LIMIT,
-      )}`,
+      deleteUnsupported ? 'Delete-based rollback remains unsupported.' : '',
     ].filter(Boolean)
+  }
+
+  const formatAndroidPartialFailureRecovery = (detail: string, snapshot?: FailureStepSnapshot): string[] => {
+    const diagnostic = snapshot?.diagnosticMetadata
+    const failure = diagnostic?.fileFailure
+    if (failure) return matchesFileTool(failure.mode, snapshot?.request) ? formatFileFailure(failure) : []
+
+    // Legacy JSON may omit the operation mode. Never infer another undo from an undo receipt.
+    const parsed = parseJsonObject(detail)
+    if (!parsed || readField(parsed, 'partialFailure') !== true) return []
+    const reportedMode = readField(parsed, 'mode')
+    const identity = { source: readString(readField(parsed, 'source')), toolId: readString(readField(parsed, 'toolId')) }
+    const mode = FILE_MODES.find(candidate =>
+      (reportedMode === undefined || reportedMode === candidate) &&
+      matchesFileTool(candidate, identity) &&
+      matchesFileTool(candidate, snapshot?.request) &&
+      matchesFileTool(candidate, diagnostic),
+    )
+    if (!mode) return []
+    const nextStep = mode === 'apply' ? readString(readField(parsed, 'nextStep')) : undefined
+    return formatFileFailure(snapshotPartialFileFailure(parsed, mode, nextStep))
   }
 
   const formatFailureOutput = (
@@ -144,7 +170,7 @@ export function createWorkflowFailurePolicy(
       ?? snapshot.diagnosticMetadata?.toolId
     const toolSource = snapshot.request?.source ?? snapshot.diagnosticMetadata?.source
     const detail = snapshot.output?.trim() || 'Tool execution returned no detail.'
-    const androidRecovery = formatAndroidPartialFailureRecovery(detail)
+    const androidRecovery = formatAndroidPartialFailureRecovery(detail, snapshot)
     return [
       toolName ? `Tool: ${toolName}` : '',
       toolSource ? `Source: ${toolSource}` : '',
@@ -228,9 +254,35 @@ function snapshotDiagnosticMetadata(
   const toolId = readOptionalDataString(metadata.value, 'toolId')
   const source = readOptionalDataString(metadata.value, 'source')
   if (!toolId.ok || !source.ok) return undefined
+  // Task-bound failures carry a durable summary and a plain-text error, not a JSON output.
+  const mode = readField(metadata.value, 'mode')
+  const fileFailure = source.value === 'android' && (mode === 'apply' || mode === 'undo') &&
+    toolId.value === `android:files.${mode}_operations` && readField(metadata.value, 'partialFailure') === true
+    ? snapshotPartialFileFailure(metadata.value, mode) : undefined
   return {
     ...(toolId.value !== undefined ? { toolId: toolId.value } : {}),
     ...(source.value !== undefined ? { source: source.value } : {}),
+    ...(fileFailure ? { fileFailure } : {}),
+  }
+}
+
+function matchesFileTool(mode: FileMode, tool?: WorkflowFailureToolRequest): boolean {
+  const legacyApply = mode === 'apply' && tool?.toolId === 'android:apply'
+  return (tool?.source === undefined || tool.source === 'android') &&
+    (tool?.toolId === undefined || tool.toolId === `android:files.${mode}_operations` || legacyApply) &&
+    (tool?.name === undefined || tool.name === `android.files.${mode}_operations`)
+}
+
+function snapshotPartialFileFailure(value: object, mode: FileMode, nextStep = FILE_RECOVERY_STEP): PartialFileFailure {
+  return {
+    mode,
+    failedOperationId: readString(readField(value, 'failedOperationId')),
+    applied: readCount(readField(value, 'applied')),
+    skipped: readCount(readField(value, 'skipped')),
+    failureCount: readCount(readField(value, 'failureCount')),
+    undoCount: mode === 'undo' ? 0 : readArray(readField(value, 'undoOperations'))?.length ?? 0,
+    deleteUnsupported: readField(value, 'deleteSupported') === false,
+    nextStep,
   }
 }
 
@@ -268,7 +320,7 @@ function parseJsonObject(value: string | undefined): Record<string, unknown> | u
   }
 }
 
-function readField(value: Record<string, unknown>, key: string): unknown {
+function readField(value: object, key: string): unknown {
   const property = readDataProperty(value, key)
   return property.ok && property.present ? property.value : undefined
 }
@@ -277,8 +329,8 @@ function readString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
-function readNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+function readCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
 function readArray(value: unknown): unknown[] | undefined {

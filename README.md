@@ -47,6 +47,13 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [Source update notes](docs/release/v1.1.452.md)
 
+| Identity | Version | Android version code |
+| --- | --- | --- |
+| APK qualification candidate in update metadata | `1.1.2` | `127` |
+| Current source | `1.1.452` | `577` |
+
+The update metadata records no publication date or assets for this APK candidate. Check the [v1.1.2 release page](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2) for release details; the source version does not identify an available APK.
+
 ### What’s new in the source
 
 - When a scheduled task can’t find its source conversation, the schedule explains why the task didn’t start and how to recreate the schedule.

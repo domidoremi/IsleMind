@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "task-concurrent-file-receipt",
+  "createdAtMs": 1798249613787,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/bootstrap/taskBoundToolRuntime.ts",
+    "src/bootstrap/taskBoundToolEffects.test.ts"
+  ],
+  "texts": {
+    "en": "When two requests for the same file operation overlap, the later response shows the recorded result, including partial changes. If it cannot be verified, you’re asked to check the task history.",
+    "zh-CN": "同一文件操作的请求重叠时，迟到的请求会显示已记录的结果，包括部分完成的改动。无法核对时会提示查看任务历史。",
+    "ja": "同じファイル操作のリクエストが重なった場合、遅れて届いた応答にも一部の変更を含む記録済みの結果を表示します。結果を確認できないときは、タスク履歴の確認を案内します。"
+  }
+}

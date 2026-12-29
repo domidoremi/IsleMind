@@ -18,7 +18,7 @@ import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { SettingsCapabilityCard } from './SettingsCapabilityCard'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
-import { listMcpServers, refreshMcpManifest, removeMcpServer, upsertMcpServer } from '@/bootstrap/mcpCatalog'
+import { listMcpServersForSettings, refreshMcpManifest, removeMcpServer, upsertMcpServer } from '@/bootstrap/mcpCatalog'
 import {
   listMcpRemotePresets,
   McpCatalogConflictError,
@@ -109,8 +109,10 @@ export function McpSettingsContent() {
     setSelectedServerId(liveDraft.current.editingServer?.id ?? null)
     replaceDraft({ name: '', url: '', editingServer: null, activeTask: null, visit: {} })
   }
-  useSettingsDraft(false, installingPresetId !== null || pendingServerId !== null, () => undefined)
-  const requestCloseDraft = useSettingsDraft(readDirty(), saving, discardDraft, draft, () => liveDraft.current, readDirty)
+  useSettingsDraft(false, installingPresetId !== null || pendingServerId !== null, () => undefined,
+    undefined, undefined, undefined, () => operationLock.current)
+  const requestCloseDraft = useSettingsDraft(readDirty(), saving, discardDraft, draft, () => liveDraft.current, readDirty,
+    () => saveLock.current || operationLock.current)
   const remotePresets = useMemo(() => listMcpRemotePresets(), [])
   const userServers = useMemo(() => servers.filter((server) => server.id !== 'islemind-builtins'), [servers])
   const installedPresetIds = useMemo(() => new Set(remotePresets.flatMap((preset) => (
@@ -138,7 +140,7 @@ export function McpSettingsContent() {
     if (signal?.aborted) return false
     const generation = ++readGeneration.current
     try {
-      const nextServers = await listMcpServers({ signal })
+      const nextServers = await listMcpServersForSettings({ signal })
       if (signal?.aborted || generation !== readGeneration.current) return false
       setServers(nextServers)
       setLoaded(true)
@@ -161,7 +163,7 @@ export function McpSettingsContent() {
       setPendingServerId(editingId ?? selectedServerId ?? 'mcp-reload')
       void (async () => {
         try {
-          const current = await listMcpServers({ signal })
+          const current = await listMcpServersForSettings({ signal })
           if (signal?.aborted || generation !== readGeneration.current) return
           setServers(current)
           setLoaded(true)

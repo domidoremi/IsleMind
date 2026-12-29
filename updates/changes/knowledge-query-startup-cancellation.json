@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-query-startup-cancellation",
+  "createdAtMs": 1798145609888,
+  "audience": "internal",
+  "priority": "routine",
+  "delivery": "none",
+  "category": "fixes",
+  "platforms": [],
+  "files": [
+    "src/modules/knowledge/application/knowledgeQueryEmbedding.ts",
+    "src/modules/knowledge/application/knowledgeQueryEmbedding.test.ts",
+    "src/modules/knowledge/application/knowledgeContextRetriever.ts",
+    "src/modules/knowledge/application/knowledgeContextRetriever.test.ts"
+  ],
+  "texts": {
+    "en": "Observe started knowledge-context and query-embedding promises if their port startup synchronously cancels the request. Keep query cancellation from starting fallback or reporting a result, and handle eventual port failures. Preserve pre-cancelled context behavior, provenance normalization, and uncancelled errors and fallback. Controlled host regressions are not real-model, device or service acceptance.",
+    "zh-CN": "知识上下文检索及 ONNX／供应商查询向量端口在启动时同步取消请求后，仍观察已经启动的 Promise 的迟到失败。保留查询取消，不启动回退或报告结果；预取消上下文、来源规范化及未取消请求的错误／回退行为不变。受控主机回归不代表真实模型、设备或服务验收。",
+    "ja": "ナレッジコンテキスト取得や ONNX／プロバイダーの問い合わせベクトル処理が起動時に要求を同期的にキャンセルしても、開始済み Promise の後続エラーを監視します。問い合わせのキャンセル後はフォールバックや結果通知を開始しません。事前キャンセル時のコンテキスト動作、出典の正規化、未キャンセル要求のエラーとフォールバックは維持します。制御されたホスト回帰テストは実モデル・端末・サービスの検証ではありません。"
+  }
+}

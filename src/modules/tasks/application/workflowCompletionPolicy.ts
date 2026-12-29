@@ -174,6 +174,9 @@ export function createWorkflowCompletionPolicy<
       : ''
     if (!nextStepLine) return dependencies.clampText(redacted, outputCharLimit)
     const existingNextStepPattern = new RegExp(`^${escapeRegExp(nextStepLine)}$`, 'm')
+    // Keep an intact early recovery instruction within the visible error preview.
+    const prefix = clampWithExactLimit(redacted, outputCharLimit)
+    if (existingNextStepPattern.test(prefix)) return prefix
     const suffix = `\n\n${nextStepLine}`
     if (suffix.length >= outputCharLimit) {
       return dependencies.clampText(nextStepLine, outputCharLimit)

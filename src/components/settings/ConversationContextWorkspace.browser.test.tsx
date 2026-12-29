@@ -109,6 +109,93 @@ async function prepareApply() {
   return screen
 }
 
+it.each(['success', 'failure'] as const)('blocks same-batch conversation navigation until policy save %s settles', async outcome => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof saveConversationContextPolicy>>>()
+  mockSavePolicy.mockReturnValueOnce(pending.promise)
+  mockConfirm.mockResolvedValue(true)
+  const screen = await prepareApply()
+  const apply = screen.getByTestId('context-policy-apply').props.onPress
+  const openConversation = screen.getByRole('button', { name: 'usage.openConversation' }).props.onPress
+  const committed: Conversation = {
+    ...conversationFixture(), updatedAt: 2,
+    contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.75 },
+  }
+  const saved = { conversation: committed, persisted: true }
+  try {
+    await act(async () => { apply(); openConversation() })
+    expect(mockSavePolicy).toHaveBeenCalledTimes(1)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockNavigate).not.toHaveBeenCalled()
+    expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '75')
+    expect(screen.getByTestId('context-policy-apply')).toBeDisabled()
+    const pendingUnload = new Event('beforeunload', { cancelable: true })
+    browser.dispatchEvent(pendingUnload)
+    expect(pendingUnload.defaultPrevented).toBe(true)
+
+    await act(async () => {
+      if (outcome === 'success') pending.resolve(saved)
+      else pending.reject(new Error('Synthetic local persistence failure'))
+      await pending.promise.catch(() => undefined)
+    })
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockNavigate).not.toHaveBeenCalled()
+    expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '75')
+    const settledUnload = new Event('beforeunload', { cancelable: true })
+    browser.dispatchEvent(settledUnload)
+    expect(settledUnload.defaultPrevented).toBe(outcome === 'failure')
+
+    if (outcome === 'failure') {
+      expect(screen.getByTestId('context-policy-feedback')).toHaveTextContent('usage.contextSaveFailed')
+      expect(screen.getByTestId('context-policy-apply')).not.toBeDisabled()
+      mockConfirm.mockResolvedValueOnce(false)
+      await act(async () => { screen.getByRole('button', { name: 'usage.openConversation' }).props.onPress() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(mockNavigate).not.toHaveBeenCalled()
+      expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '75')
+      mockSavePolicy.mockResolvedValueOnce(saved)
+      await act(async () => { screen.getByTestId('context-policy-apply').props.onPress() })
+      expect(mockSavePolicy).toHaveBeenCalledTimes(2)
+    }
+
+    expect(screen.getByTestId('context-policy-feedback')).toHaveTextContent('usage.contextSaved')
+    expect(mockNavigate).not.toHaveBeenCalled()
+    await act(async () => { screen.getByRole('button', { name: 'usage.openConversation' }).props.onPress() })
+    expect(mockNavigate).toHaveBeenCalledTimes(1)
+    expect(mockConfirm).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0)
+    expect(mockSavePolicy).toHaveBeenCalledTimes(outcome === 'failure' ? 2 : 1)
+  } finally {
+    await act(async () => { pending.resolve(saved); await pending.promise.catch(() => undefined) })
+  }
+})
+
+it('does not block a new conversation on an earlier pending policy save', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof saveConversationContextPolicy>>>()
+  mockSavePolicy.mockReturnValueOnce(pending.promise)
+  const screen = await prepareApply()
+  await act(() => screen.getByTestId('context-policy-apply').props.onPress())
+  const next = otherConversationFixture()
+  const settled = { conversation: {
+    ...conversationFixture(), updatedAt: 2,
+    contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1' as const, remoteCompactThreshold: 0.75 },
+  }, persisted: true }
+  try {
+    await switchTarget(screen, next)
+    await act(async () => { screen.getByRole('button', { name: 'usage.openConversation' }).props.onPress() })
+    expect(mockSavePolicy).toHaveBeenCalledTimes(1)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockNavigate).toHaveBeenCalledTimes(1)
+    expect(mockNavigate).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: next.id, returnTo: 'settings' } })
+    expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '65')
+    expect(screen.queryByTestId('context-policy-feedback')).toBeNull()
+  } finally {
+    await act(async () => { pending.resolve(settled); await pending.promise })
+  }
+  expect(mockSavePolicy).toHaveBeenCalledTimes(1)
+  expect(mockNavigate).toHaveBeenCalledTimes(1)
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '65')
+  expect(screen.queryByTestId('context-policy-feedback')).toBeNull()
+})
+
 it('refreshes just the receipt on return and ignores an earlier pending read', async () => {
   const pending = Promise.withResolvers<ContextCapacityLoadResult>()
   mockLoadCapacity.mockReturnValueOnce(pending.promise)

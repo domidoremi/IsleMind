@@ -1,9 +1,10 @@
 import type { TFunction } from 'i18next'
 
 import { resolveProviderModelAliasAccess, type ProviderModelAccessInput } from '@/bootstrap/providerModelAccess'
+import { getHostedProviderSupportIssue } from '@/bootstrap/providerPolicies'
 import { composeUserFacingError, isUserFacingErrorCode, userFacingErrorCodeKey } from '@/core'
 import { isModelRoutingPlanTarget, normalizeModelRoutingPlan, sameModelRoute, type ModelRouteTarget } from '@/core/modelRoutingPlan'
-import { chooseCredentialForModel, isProviderHttpCopyOnlyCode } from '@/modules/providers'
+import { chooseCredentialForModel, isProviderHttpCopyOnlyCode, type CredentialSelection } from '@/modules/providers'
 import { hasConversationModelPreference } from '@/modules/conversations'
 import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 import { getModelConfig } from '@/types/modelCatalog'
@@ -85,15 +86,20 @@ async function resolveTargetHealth(
   if (!keyedProvider) {
     return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t)
   }
-  let apiKey: string
-  try { apiKey = chooseCredentialForModel(keyedProvider, target.model).apiKey }
+  let credential: CredentialSelection
+  try { credential = chooseCredentialForModel(keyedProvider, target.model) }
   catch { return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t) }
-  if (!apiKey.trim()) {
+  if (!credential.apiKey.trim()) {
     return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t)
   }
-  const issue = getProviderConfigIssue(keyedProvider, apiKey)
+  const selected = { ...keyedProvider, apiKey: credential.apiKey, apiKeySource: credential.source }
+  const issue = getProviderConfigIssue(selected, selected.apiKey)
   if (issue) {
     return health(issue.code, inheritedExpired, provider.id, providerDisplayName, t(issue.messageKey ?? issue.message, { defaultValue: issue.message }), t)
+  }
+  const hostedIssue = getHostedProviderSupportIssue(selected, 'chat')
+  if (hostedIssue) {
+    return health('endpoint_unavailable', inheritedExpired, provider.id, providerDisplayName, hostedIssue.message, t)
   }
   const testedModel = provider.lastTestModel ? resolveProviderModelAlias(provider, provider.lastTestModel) : undefined
   if (provider.lastTestStatus === 'bad' && (!testedModel || testedModel === upstreamModel)) {

@@ -29,6 +29,54 @@ function fixture() {
   return { providers, plan, conversation, hydrate }
 }
 
+const legacyAzureUrl = 'https://owned-health.openai.azure.com/openai/deployments/old'
+
+it('explains the Azure chat URL requirement before a message is sent', async () => {
+  const f = fixture()
+  f.conversation.routingPlan = undefined
+  f.providers[0].baseUrl = legacyAzureUrl
+  await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({
+    code: 'endpoint_unavailable', providerId: 'b', description: expect.stringContaining('/openai/v1'),
+  })
+})
+
+it.each([
+  'https://owned-health.openai.azure.com/openai/v1',
+  'https://us-central1-aiplatform.googleapis.com/v1/projects/owned/locations/us-central1/endpoints/openapi',
+])('checks chat support independently of model discovery for %s', async baseUrl => {
+  const f = fixture()
+  f.conversation.routingPlan = undefined
+  f.providers[0].baseUrl = baseUrl
+  await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({ code: null, providerId: 'b' })
+})
+
+it('continues checking the group past an unsupported hosted route without changing the preferred member', async () => {
+  const f = fixture()
+  f.providers[0].baseUrl = legacyAzureUrl
+  const before = JSON.stringify(f)
+  await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({ code: null, providerId: 'a' })
+  expect(f.hydrate.mock.calls).toEqual([['b'], ['a']])
+  expect(JSON.stringify(f)).toBe(before)
+})
+
+it('checks Bedrock Runtime with the eligible model credential rather than the cached primary', async () => {
+  const f = fixture()
+  f.conversation.routingPlan = undefined
+  const provider = f.providers[0]
+  provider.baseUrl = 'https://bedrock-runtime.us-east-1.amazonaws.com'
+  const credentials = JSON.stringify({ accessKeyId: 'fixture-id', secretAccessKey: 'fixture-value' })
+  const [disabled, eligible] = provider.credentialGroups ?? []
+  disabled.enabled = false
+  eligible.apiKey = credentials
+  await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({ code: null })
+
+  provider.apiKey = credentials
+  eligible.apiKey = 'not-runtime-credentials'
+  await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({
+    code: 'endpoint_unavailable', description: expect.stringContaining('Bedrock'),
+  })
+})
+
 it('reports a configured group when its preferred provider is disabled and another member remains available', async () => {
   const f = fixture()
   f.providers[0].enabled = false

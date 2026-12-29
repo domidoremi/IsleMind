@@ -34,10 +34,11 @@ it('does not invent a reseller price or rewrite historical mini/nano usage', () 
   expect(resolveUsagePricingEntry([...DEFAULT_USAGE_PRICING_ENTRIES, manual], 'direct', 'gpt-5-mini', occurredAt, 'openai')?.id).toBe('custom')
 })
 
-it.each(['gpt-5-mini', 'gpt-5-nano'])('warns about deprecated %s without removing its configuration', id => {
+it.each(['gpt-5-mini', 'gpt-5-nano'])('warns about shut-down %s without removing its configuration', id => {
   expect(DEFAULT_MODELS.some(model => model.id === id)).toBe(true)
   expect(getModelConfig(id)).toMatchObject({
-    deprecated: true, verifiedAt: '2026-10-31',
+    deprecated: true, verifiedAt: '2026-12-29',
+    deprecatedReason: 'Official model page marks this model Shut down. Existing configurations are retained for review and migration; this does not imply model availability.',
     sourceUrl: `https://developers.openai.com/api/docs/models/${id}`,
   })
   expect(getModelConfig(id).chatCompatible).not.toBe(false)

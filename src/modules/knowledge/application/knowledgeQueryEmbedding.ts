@@ -175,7 +175,11 @@ export function resolveKnowledgeActiveLocalModelId(modelId?: string): string {
 
 function raceWithAbort<Value>(operation: Promise<Value>, signal: AbortSignal | undefined): Promise<Value> {
   if (!signal) return operation
-  if (signal.aborted) return Promise.reject(new KnowledgeQueryEmbeddingCancelledError())
+  if (signal.aborted) {
+    // Port startup can cancel before the race owns its eventual failure.
+    void operation.catch(() => undefined)
+    return Promise.reject(new KnowledgeQueryEmbeddingCancelledError())
+  }
   return new Promise<Value>((resolve, reject) => {
     const abort = () => {
       cleanup()

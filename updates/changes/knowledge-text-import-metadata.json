@@ -1,0 +1,21 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "knowledge-text-import-metadata",
+  "createdAtMs": 1798243560397,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android"
+  ],
+  "files": [
+    "src/bootstrap/knowledgeDocumentImportRuntime.ts",
+    "src/bootstrap/knowledgeDocumentImportRuntime.test.ts"
+  ],
+  "texts": {
+    "en": "Knowledge imports now accept text files when the file picker omits their size and use the UTF-8 byte count instead of recording a nonempty file as empty.",
+    "zh-CN": "文件选择器未提供大小时，知识库现在可以导入文本文件。缺少有效大小时按 UTF-8 字节数记录，不再把非空文件记为 0 字节。",
+    "ja": "ファイル選択時にサイズを取得できなくても、テキストをナレッジに取り込めるようになりました。サイズが不明な場合は UTF-8 のバイト数を記録し、空でないファイルが 0 バイトと表示される問題を修正しました。"
+  }
+}

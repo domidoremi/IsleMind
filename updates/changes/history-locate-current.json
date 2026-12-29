@@ -1,0 +1,24 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "history-locate-current",
+  "createdAtMs": 1798233458721,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/main/ConversationsScreenContent.tsx",
+    "src/components/main/ConversationsScreenContent.test.tsx",
+    "src/components/conversations/ConversationRow.tsx",
+    "src/components/conversations/ConversationRow.test.tsx"
+  ],
+  "texts": {
+    "en": "Finding the current chat or renaming a chat now follows the right row if the history list changes before it scrolls.",
+    "zh-CN": "定位当前会话或重命名时，即使历史列表在滚动前发生变化，也会跟随原会话的新位置。",
+    "ja": "現在のチャットを探すときや名前を変更するとき、スクロール前に履歴の並びが変わっても対象のチャットに移動します。"
+  }
+}

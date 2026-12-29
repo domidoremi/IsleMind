@@ -1,0 +1,22 @@
+{
+  "schema": "islemind.release-change.v1",
+  "id": "context-assets-inactive-admission",
+  "createdAtMs": 1798196500117,
+  "audience": "user",
+  "priority": "routine",
+  "delivery": "ota-compatible",
+  "category": "fixes",
+  "platforms": [
+    "android",
+    "web"
+  ],
+  "files": [
+    "src/components/settings/ContextPanel.tsx",
+    "src/components/settings/ContextPanel.test.tsx"
+  ],
+  "texts": {
+    "en": "After leaving a settings panel, retained actions cannot start new knowledge or memory mutations or review dialogs. Returning to the panel allows a fresh request. Already admitted writes and readback continue without replay.",
+    "zh-CN": "离开设置面板后，保留的旧操作回调不再发起新的知识或记忆修改及确认；返回面板后可重新操作。已准入的写入与读回继续完成，不重放效果。",
+    "ja": "設定パネルから離れた後に保持された操作から、新たなナレッジや記憶の変更・確認を開始しません。パネルに戻ると改めて操作できます。既に開始した書き込みと読み戻しは再実行せず継続します。"
+  }
+}

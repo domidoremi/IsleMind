@@ -199,15 +199,53 @@ test('implicitly created destination survives a subsequent failed copy in the re
     fileOperationReceipts: [expect.objectContaining({ action: 'mkdir', effect: 'applied' }), expect.objectContaining({ action: 'copy', effect: 'none' })] })
 })
 
-test('conflict skips do not become completed operations', async () => {
-  mockExecute.mockResolvedValue({ ...success('copy'), effect: 'none', bytesCopied: 0, data: { ok: false, status: 'skipped', reason: 'target_exists' } })
-  const result = await executeAndroidDeviceTool(tool(), { operations: [copy, { ...copy, id: 'not-dispatched' }] })
+test.each(['done', 'partial failure'])('an Android move undo reports progress without offering a redo as another undo: %s', async scenario => {
+  const destination = root + '/document/other'
+  const moved = destination + '/copy.txt'
+  const move = { ...copy, id: 'move-1', action: 'move', sourceParentUri: root, targetParentUri: destination }
+  mockExecute.mockResolvedValueOnce(success('move', moved))
+  const applied = await executeAndroidDeviceTool(tool(), { operations: [move] })
+  expect(applied.observation.metadata).toMatchObject({ mode: 'apply', undoOperationCount: 1,
+    undoOperations: [expect.objectContaining({ action: 'move', sourceUri: moved, targetParentUri: root })] })
+  const operations = applied.observation.metadata?.undoOperations
+  if (!Array.isArray(operations)) throw new Error('Expected reverse move')
+  const [reverse] = operations
+  if (!reverse || typeof reverse !== 'object' || Array.isArray(reverse)) throw new Error('Invalid reverse move')
+  mockExecute.mockResolvedValueOnce(success('move', copy.sourceUri))
+  if (scenario === 'partial failure') {
+    mockExecute.mockResolvedValueOnce({ ...success('move'), status: 'failed', effect: 'none', reason: 'permission_required', data: undefined })
+  }
+  const reversed = await executeAndroidDeviceTool(tool('undo_operations'), {
+    undoOperations: scenario === 'done' ? [reverse] : [reverse, { ...reverse, id: 'undo-second', sourceUri: moved + '-2' }],
+  })
+  expect(reversed.observation.ok).toBe(scenario === 'done')
+  expect(reversed.observation.metadata).toMatchObject({ mode: 'undo', applied: 1, undoOperations: [], undoOperationCount: 0,
+    results: [expect.objectContaining({ operationId: 'undo-move-1', targetUri: copy.sourceUri })] })
+  if (scenario === 'done') expect(JSON.parse(reversed.observation.output)).toMatchObject({ mode: 'undo', undoOperations: [] })
+  else expect(reversed.observation.metadata?.partialFailure).toBe(true)
+})
+
+test.each(['copy', 'move'])('%s conflicts retain the skip reason without completing the operation', async action => {
+  mockExecute.mockResolvedValue({ action, status: 'succeeded', effect: 'none', bytesCopied: 0,
+    data: { ok: false, action, status: 'skipped', reason: 'target_exists' } })
+  const operation = { ...copy, action, sourceParentUri: root, conflictPolicy: 'skip' }
+  const result = await executeAndroidDeviceTool(tool(), { operations: [operation, { ...copy, id: 'not-dispatched' }] })
   expect(result.observation.ok).toBe(false)
   expect(result.observation.status).toBe('skipped')
   expect(result.observation.errorCode).toBe('policy_denied')
-  expect(result.observation.metadata).toMatchObject({ applied: 0, skipped: 1 })
-  expect(effects.settle).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped', effect: 'none' }))
+  expect(effects.settle).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped', effect: 'none', reason: 'target_exists' }))
+  expect(result.observation.metadata).toMatchObject({ applied: 0, skipped: 1, replaySafe: true,
+    fileOperationReceipts: [expect.objectContaining({ action, effect: 'none', reason: 'target_exists' })] })
   expect(mockExecute).toHaveBeenCalledTimes(1)
+})
+
+test('cancellation after conflict detection keeps its own reason', async () => {
+  mockExecute.mockResolvedValue({ action: 'copy', status: 'cancelled', effect: 'none', bytesCopied: 0, reason: 'cancelled',
+    data: { ok: false, status: 'skipped', reason: 'target_exists' } })
+  const result = await executeAndroidDeviceTool(tool(), { operations: [copy] })
+  expect(result.observation.errorCode).toBe('cancelled')
+  expect(effects.settle).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled', effect: 'none', reason: 'cancelled' }))
+  expect(result.observation.metadata).toMatchObject({ fileOperationReceipts: [expect.objectContaining({ reason: 'cancelled' })] })
 })
 
 test('an existing directory satisfies mkdir without claiming a new effect', async () => {
