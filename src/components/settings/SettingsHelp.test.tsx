@@ -17,6 +17,11 @@ let mockDimensions = { width: 390, height: 844, scale: 1, fontScale: 1 }
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
 let mockUseActualMarkdown = false
+jest.mock('expo-router', () => ({
+  ...jest.requireActual('expo-router'),
+  // Standalone readers are focused for their mounted lifetime; keep real routing.
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('react-native', () => {
   const original = jest.requireActual('react-native')
   return Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(original),

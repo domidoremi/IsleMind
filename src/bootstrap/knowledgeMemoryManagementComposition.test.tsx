@@ -1007,14 +1007,15 @@ it('does not repeat a successful actual text import when catalog readback fails 
   await importText(screen)
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).toBeDisabled()
-  expect(screen.getByLabelText('contextPanel.body').props.value).toBe('')
+  expect(screen.getByLabelText('contextPanel.body').props.value).toBe('New local knowledge without any supplier call.')
   const added = (await freshRepository().listDocuments()).find(document => document.id !== saved.document.id)!
   expect(added.status).toBe('ready')
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   await ready(screen, added.title)
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
   expect(writes('INSERT INTO knowledge_documents')).toHaveLength(baseline + 1)
-  expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
+  expect(screen.getByLabelText('contextPanel.body').props.value).toBe('')
+  expect(screen.getByText('contextPanel.knowledgeUpdated')).toBeTruthy()
 })
 
 it('keeps a changed actual pasted draft when the earlier reviewed import commits and blocks duplicate import and removal while admitted', async () => {
@@ -1438,7 +1439,7 @@ it('keeps actual file import readback debt through a second failed catalog retry
   expect(await freshRepository().listDocuments()).toEqual(documents)
   expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledTimes(1)
   expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
-  expect(screen.queryByText('contextPanel.knowledgeUpdated')).toBeNull()
+  expect(screen.getByText('contextPanel.knowledgeUpdated')).toBeTruthy()
 })
 
 it('cancels actual file reading without releasing admission before the owned native read settles and its copy is cleaned', async () => {

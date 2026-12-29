@@ -32,7 +32,10 @@ jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'no
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/components/ui/HighFrameSpinner', () => ({ HighFrameSpinner: () => null }))
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
-jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
+jest.mock('expo-router', () => ({
+  router: { push: jest.fn() },
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: require('react-native').View }))
 jest.mock('@/components/ui/isle/ThemeExpressionSurface', () => ({ ThemeExpressionSurface: require('react-native').View }))
 jest.mock('@/components/chat/theme-surfaces/ChatThemeSurfaces', () => ({ MessageContentThemeSurface: require('react-native').View }))

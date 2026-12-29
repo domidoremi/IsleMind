@@ -312,7 +312,14 @@
       "./src/modules/conversations/adapters/sqliteConversationIncrementalSave.test.ts",
       "./src/modules/diagnostics/adapters/sqliteUsageRecordRepository.test.ts",
       "./src/modules/documents/adapters/sqliteDocumentRepository.test.ts",
-      "./src/modules/providers/adapters/sqliteModelAvailabilityRepository.test.ts"
+      "./src/modules/providers/adapters/sqliteModelAvailabilityRepository.test.ts",
+      "./src/modules/knowledge/adapters/sqliteKnowledgeHybridCache.test.ts",
+      "./src/modules/knowledge/adapters/sqliteKnowledgeAgenticLifecycle.test.ts",
+      "./src/modules/knowledge/adapters/sqliteKnowledgeColbertLifecycle.test.ts",
+      "./src/modules/knowledge/adapters/sqliteKnowledgeFtsLifecycle.test.ts",
+      "./src/modules/knowledge/adapters/sqliteKnowledgeMem0Import.test.ts",
+      "./src/modules/tasks/adapters/sqliteAgentTaskScheduleStore.test.ts",
+      "./src/modules/tasks/adapters/sqliteAgentTaskExecutionPlanRepository.test.ts"
     ],
     "verification": "full-initial-review-plus-affected-reruns-with-documented-limits",
     "originalAuditedFocuses": [

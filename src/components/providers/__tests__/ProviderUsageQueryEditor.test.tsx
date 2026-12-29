@@ -11,7 +11,10 @@ const mockToast = jest.fn()
 const mockNotice = jest.fn()
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { value?: string; unit?: string }) => options?.value === undefined ? key : key + ' ' + options.value + (options.unit ?? '') }) }))
 
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 
 jest.mock('moti', () => {

@@ -478,13 +478,13 @@ describe('visible maintenance and PR/manual gates', () => {
     expect(result.issues).toEqual([])
   })
 
-  test('uses exactly thirteen current SQLite paths, not archive/filter targets', () => {
+  test('uses exactly twenty current SQLite paths, not archive/filter targets', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
     const command = manifest.scripts['test:sqlite']
     const targets = command.split(' ').filter(value => value.startsWith('./src/'))
     expect(targets).toEqual(ledger.regression.sqliteTargets)
-    expect(targets).toHaveLength(13)
-    expect(manifest.jest.testPathIgnorePatterns).toEqual(targets.map(value => value.slice(2).replace(/\.test\.ts$/, '\\.test\\.ts$')))
+    expect(targets).toHaveLength(20)
+    expect([...manifest.jest.testPathIgnorePatterns].sort()).toEqual(targets.map(value => value.slice(2).replace(/\.test\.ts$/, '\\.test\\.ts$')).sort())
     expect(targets.every(value => fs.existsSync(path.join(root, value)))).toBe(true)
     expect(command).toContain('--no-env-file')
     expect(command).toContain('--preload ./scripts/offline-provider-test-guard.js')
