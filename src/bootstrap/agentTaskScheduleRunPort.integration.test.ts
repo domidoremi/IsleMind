@@ -165,6 +165,10 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   mockDefinition = createAgentDefinition({ id: plan.agentId, name: 'Synthetic Integration Agent',
     providerId: 'integration-provider', modelId: 'integration-model' })
   mockDefinition.revision = plan.agentRevision
+  // Preparation-race coverage needs a tool-capable binding: text-only agents
+  // deliberately skip operation-session discovery. Each launch still scopes it.
+  mockDefinition.modelBinding = { ...mockDefinition.modelBinding, actionCapability: 'native_tool_calling',
+    capabilityRevision: 'integration-capability' }
   const definitions = createSqliteAgentDefinitionRepository(provider)
   await definitions.replaceSnapshot([mockDefinition], [[]])
   mockDefinitionRead = definitions.get
@@ -1581,7 +1585,8 @@ test('manual preparation drains before real SQLite reset without waiting for the
     return accepted
   })
   const clear = jest.fn(async () => { await f.persistence().clear!(); await application.clearData() })
-  const starting = application.startTask({ conversationId: plan.conversationId, agentId: plan.agentId, text: plan.text })
+  const starting = application.startTask({ conversationId: plan.conversationId, agentId: plan.agentId,
+    agentRevision: plan.agentRevision, text: plan.text })
   let resetting: Promise<void> | undefined
   try {
     await preparing.promise
@@ -1589,7 +1594,8 @@ test('manual preparation drains before real SQLite reset without waiting for the
     await new Promise<void>(resolve => setImmediate(resolve))
     expect(clear).not.toHaveBeenCalled()
     expect(f.stream).not.toHaveBeenCalled()
-    await expect(application.startTask({ conversationId: plan.conversationId, agentId: plan.agentId, text: 'New synthetic request' }))
+    await expect(application.startTask({ conversationId: plan.conversationId, agentId: plan.agentId,
+      agentRevision: plan.agentRevision, text: 'New synthetic request' }))
       .rejects.toThrow('agent_task_schedule_mutation_suspended')
 
     prepare.resolve(undefined)
@@ -2184,7 +2190,7 @@ test.each([
     })
     jest.mocked(assistantExecutionHost.prepareUserResume).mockImplementationOnce(executionHost.prepareUserResume)
     jest.mocked(assistantExecutionHost.requestAgentStatusCheck).mockReset().mockImplementationOnce(executionHost.requestAgentStatusCheck)
-    if (state === 'paused') await expect(agentTaskRuntime.resume(runId)).rejects.toThrow('could not be persisted')
+    if (state === 'paused') await expect(agentTaskRuntime.resume(runId, before!.journalSequence)).rejects.toThrow('could not be persisted')
     else {
       const pending = before?.pendingModelOperation
       if (!pending) throw new Error('No saved confirmation')
@@ -2356,7 +2362,9 @@ test.each([true, false])('manual resume after restart keeps original scheduled d
       yield { type: 'tool-call', toolCallId: 'synthetic-note', toolName: note.name, arguments: {} }
     })
     jest.mocked(assistantExecutionHost.prepareUserResume).mockImplementationOnce(() => {})
-    await agentTaskRuntime.resume(runId)
+    const paused = await agentTaskRuntime.get(runId)
+    expect(paused?.status).toBe('paused')
+    await agentTaskRuntime.resume(runId, paused!.journalSequence)
     const result = await settled.promise
     unsubscribe()
     expect(f.stream.mock.calls[1][0].toolDefinitions).toEqual(original.toolDefinitions)

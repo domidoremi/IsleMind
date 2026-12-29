@@ -138,3 +138,137 @@ it('still treats ordinary stale-directory deletion errors as best effort', async
   await expect(installer.cleanupStaleDirectories(model.id, rootDirectory)).resolves.toBeUndefined()
   expect(port.delete.mock.calls).toEqual(stale.map(name => [`${rootDirectory}${name}`, undefined]))
 })
+
+it('preserves an orphaned backup until a final model directory exists', async () => {
+  const { port, installer } = fixture()
+  port.getInfo.mockResolvedValue({ exists: false, size: 0 })
+
+  await installer.cleanupStaleDirectories(model.id, rootDirectory)
+
+  expect(port.delete).toHaveBeenCalledWith(`${rootDirectory}${model.id}.tmp-1`, undefined)
+  expect(port.delete).not.toHaveBeenCalledWith(`${rootDirectory}${model.id}.bak-2`, undefined)
+})
+
+it('preserves a possible recovery copy when final-directory inspection fails', async () => {
+  const { port, installer } = fixture()
+  port.getInfo.mockRejectedValue(new Error('Directory inspection unavailable'))
+
+  await expect(installer.cleanupStaleDirectories(model.id, rootDirectory)).resolves.toBeUndefined()
+
+  expect(port.delete).toHaveBeenCalledWith(`${rootDirectory}${model.id}.tmp-1`, undefined)
+  expect(port.delete).not.toHaveBeenCalledWith(`${rootDirectory}${model.id}.bak-2`, undefined)
+})
+
+it('removes a recoverable orphaned backup after a verified replacement is published', async () => {
+  const { port, installer } = fixture()
+  port.listDirectory.mockResolvedValueOnce(stale).mockResolvedValueOnce([`${model.id}.bak-2`])
+  port.getInfo.mockResolvedValueOnce({ exists: false, size: 0 })
+    .mockResolvedValueOnce({ exists: true, size: 1 })
+    .mockResolvedValueOnce({ exists: true, size: 1 })
+    .mockResolvedValueOnce({ exists: false, size: 0 })
+    .mockResolvedValueOnce({ exists: true, size: 0 })
+  port.download.mockResolvedValue({ status: 200 })
+  port.sha256File.mockResolvedValue(model.files[0].sha256)
+
+  await expect(installer.install(model, { rootDirectory })).resolves.toEqual(expect.objectContaining({
+    modelId: model.id,
+    directoryUri: `${rootDirectory}${model.id}/`,
+  }))
+
+  expect(port.delete.mock.calls).toEqual([
+    [`${rootDirectory}${model.id}.tmp-1`, undefined],
+    [stagingDirectory, undefined],
+    [`${rootDirectory}${model.id}.bak-2`, undefined],
+  ])
+})
+
+it('serializes same-model installs and stale cleanup around an active download', async () => {
+  const { port } = fixture()
+  let timestamp = 100
+  const installer = createLocalModelArtifactInstaller(port, { now: () => ++timestamp })
+  const firstDownloadStarted = deferred()
+  const finishFirstDownload = deferred()
+  port.listDirectory.mockResolvedValue([])
+  port.download.mockImplementationOnce(async () => {
+    firstDownloadStarted.resolve()
+    await finishFirstDownload.promise
+    return { status: 200 }
+  }).mockResolvedValue({ status: 200 })
+  port.sha256File.mockResolvedValue(model.files[0].sha256)
+
+  const firstInstall = installer.install(model, { rootDirectory })
+  await firstDownloadStarted.promise
+  const secondInstall = installer.install(model, { rootDirectory })
+  const staleCleanup = installer.cleanupStaleDirectories(model.id, rootDirectory)
+  await Promise.resolve()
+
+  expect(port.download).toHaveBeenCalledTimes(1)
+  expect(port.listDirectory).toHaveBeenCalledTimes(1)
+  expect(port.delete).not.toHaveBeenCalledWith(`${rootDirectory}${model.id}.tmp-103/`, undefined)
+
+  finishFirstDownload.resolve()
+  await expect(Promise.all([firstInstall, secondInstall, staleCleanup])).resolves.toHaveLength(3)
+  expect(port.download).toHaveBeenCalledTimes(2)
+  expect(port.listDirectory).toHaveBeenCalledTimes(5)
+})
+
+it('keeps later same-model work queued when a waiting install is cancelled', async () => {
+  const { port } = fixture()
+  const installer = createLocalModelArtifactInstaller(port, { now: (() => { let value = 200; return () => ++value })() })
+  const firstDownloadStarted = deferred()
+  const finishFirstDownload = deferred()
+  port.listDirectory.mockResolvedValue([])
+  port.download.mockImplementationOnce(async () => {
+    firstDownloadStarted.resolve()
+    await finishFirstDownload.promise
+    return { status: 200 }
+  }).mockResolvedValue({ status: 200 })
+  port.sha256File.mockResolvedValue(model.files[0].sha256)
+
+  const firstInstall = installer.install(model, { rootDirectory })
+  await firstDownloadStarted.promise
+  const controller = new AbortController()
+  const cancelledInstall = installer.install(model, { rootDirectory, signal: controller.signal })
+  const laterCleanup = installer.cleanupStaleDirectories(model.id, rootDirectory)
+  controller.abort()
+
+  await expect(cancelledInstall).rejects.toMatchObject({ name: 'AbortError' })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(port.listDirectory).toHaveBeenCalledTimes(1)
+  expect(port.download).toHaveBeenCalledTimes(1)
+
+  finishFirstDownload.resolve()
+  await Promise.all([firstInstall, laterCleanup])
+  expect(port.listDirectory).toHaveBeenCalledTimes(3)
+  expect(port.download).toHaveBeenCalledTimes(1)
+})
+
+it('serializes deletion after an in-flight install of the same model', async () => {
+  const { port } = fixture()
+  let timestamp = 300
+  const installer = createLocalModelArtifactInstaller(port, { now: () => ++timestamp })
+  const firstDownloadStarted = deferred()
+  const finishFirstDownload = deferred()
+  const finalDirectory = `${rootDirectory}${model.id}/`
+  port.listDirectory.mockResolvedValue([])
+  port.download.mockImplementationOnce(async () => {
+    firstDownloadStarted.resolve()
+    await finishFirstDownload.promise
+    return { status: 200 }
+  })
+  port.sha256File.mockResolvedValue(model.files[0].sha256)
+
+  const installation = installer.install(model, { rootDirectory })
+  await firstDownloadStarted.promise
+  const deletion = installer.deleteInstalledModel(model.id, rootDirectory)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(port.delete).not.toHaveBeenCalledWith(finalDirectory, undefined)
+
+  finishFirstDownload.resolve()
+  await Promise.all([installation, deletion])
+  const publishOrder = port.move.mock.invocationCallOrder[port.move.mock.calls.findIndex(([, to]) => to === finalDirectory)]
+  const deleteOrder = port.delete.mock.invocationCallOrder[port.delete.mock.calls.findIndex(([uri]) => uri === finalDirectory)]
+  expect(publishOrder).toBeDefined()
+  expect(deleteOrder).toBeDefined()
+  expect(publishOrder).toBeLessThan(deleteOrder)
+})

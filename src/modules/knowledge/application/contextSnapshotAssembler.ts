@@ -55,7 +55,7 @@ export function createContextSnapshotAssembler(
         return err('cancelled', 'Context assembly was cancelled.', { retryable: true })
       }
 
-      const normalizedRetrieval = normalizeRetrieval(retrieval, maxProviderContextChars)
+      const normalizedRetrieval = normalizeRetrieval(retrieval, maxProviderContextChars, normalizedInput.attachments)
       if (!normalizedRetrieval) {
         return err('retrieval_invalid', 'Context retrieval returned an invalid result.', { retryable: false })
       }
@@ -116,8 +116,17 @@ function normalizeInput(input: ContextAssemblyInput): NormalizedInput | undefine
   // A fresh Agent task supplies its own request and intentionally reads no
   // conversation history. Do not fabricate message provenance for that case.
   if (!conversationMessageIds.length && !requestText) return undefined
+  const attachments: ContextSourceReference[] = []
+  if (input.capturedAttachments !== undefined) {
+    if (!Array.isArray(input.capturedAttachments) || input.capturedAttachments.length > MAX_CONTEXT_SOURCES) return undefined
+    for (const item of input.capturedAttachments) {
+      if (typeof item?.id !== 'string' || !item.id.trim() || item.id !== item.id.trim() || item.id.length > 256) return undefined
+      attachments.push({ kind: 'attachment', id: item.id, title: item.title })
+    }
+  }
   const requestMessageId = input.requestMessageId?.trim() || undefined
   return {
+    attachments,
     conversationId,
     conversationMessageIds,
     ...(requestMessageId ? { requestMessageId } : {}),
@@ -126,6 +135,7 @@ function normalizeInput(input: ContextAssemblyInput): NormalizedInput | undefine
 }
 
 interface NormalizedInput {
+  attachments: readonly ContextSourceReference[]
   conversationId: string
   conversationMessageIds: readonly string[]
   requestMessageId?: string
@@ -135,13 +145,15 @@ interface NormalizedInput {
 function normalizeRetrieval(
   value: KnowledgeRetrievalResult,
   maxProviderContextChars: number,
+  attachments: readonly ContextSourceReference[],
 ): (KnowledgeRetrievalResult & { citations: readonly ContextCitation[] }) | undefined {
   if (!value || typeof value !== 'object' || typeof value.providerContext !== 'string' || !Array.isArray(value.sources)) {
     return undefined
   }
   const sources: ContextSourceReference[] = []
   const seen = new Set<string>()
-  for (const source of value.sources) {
+  // Prefer explicitly captured sources when the retrieval result fills the manifest.
+  for (const source of attachments.concat(value.sources)) {
     const normalized = normalizeSource(source)
     if (!normalized) return undefined
     const key = `${normalized.kind}:${normalized.id}`

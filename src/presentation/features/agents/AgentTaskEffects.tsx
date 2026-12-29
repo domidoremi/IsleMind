@@ -8,7 +8,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { sanitizeTraceDisplayText } from '@/core'
 import type { TaskEffectCursor, TaskEffectPage } from '@/modules/tasks'
 import type { AgentTaskPort } from './agentTaskPort'
-import { agentEffectNeedsReview, agentEffectRows, agentStateTone } from './agentRunPresentation'
+import { agentEffectApplied, agentEffectNeedsReview, agentEffectRows, agentStateTone } from './agentRunPresentation'
 import { useAgentReceiptPage } from './useAgentReceiptPage'
 
 const emptyPage: TaskEffectPage = { entries: [] }
@@ -25,7 +25,7 @@ export function AgentTaskEffects({ runtime, runId }: { runtime: AgentTaskPort; r
   const typography = colors.design!.semantic.typography
   const body = [typography.body, { color: colors.textSecondary }]
   if (!failed && !page.entries.length && !page.before && !before) return null
-  const visibleEntries = expanded ? page.entries : page.entries.filter(entry => !entry.receipt || agentEffectNeedsReview(entry)
+  const visibleEntries = expanded ? page.entries : page.entries.filter(entry => agentEffectApplied(entry) || agentEffectNeedsReview(entry)
     || entry.state === 'failed' || entry.state === 'cancelled')
   return <View style={{ gap: 10 }}>
     <IslePressable testID="agent-effects-toggle" accessibilityRole="button" accessibilityLabel={t('agentTasks.localEffects')}
@@ -43,15 +43,15 @@ export function AgentTaskEffects({ runtime, runId }: { runtime: AgentTaskPort; r
     {visibleEntries.map(entry => <IslePanel key={`${entry.taskId}:${entry.intent.id}`} contentStyle={{ padding: 14, gap: 8 }}>
       <View testID={`agent-effect-${entry.intent.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
         <Text style={[typography.label, { flexShrink: 1, color: colors.text }]}>{t(`agentTasks.fileAction.${entry.intent.action}`)}</Text>
-        <IsleChip tone={agentStateTone(entry.state)}>{t(`agentTasks.effectState.${entry.state}`)}</IsleChip>
-        {entry.receipt ? <IsleChip tone={entry.receipt.effect === 'none' ? 'default' : entry.receipt.effect === 'applied' ? 'mint' : 'amber'}>
+        {expanded || !agentEffectApplied(entry) ? <IsleChip tone={agentStateTone(entry.state)}>{t(`agentTasks.effectState.${entry.state}`)}</IsleChip> : null}
+        {entry.receipt ? <IsleChip tone={entry.receipt.effect === 'none' ? 'default' : agentEffectApplied(entry) ? 'mint' : 'amber'}>
           {t(`agentTasks.fileEffect.${entry.receipt.effect}`)}</IsleChip> : null}
       </View>
       {entry.receipt ? null : <Text accessibilityRole="alert" style={body}>{t('agentTasks.effectMissing')}</Text>}
       {entry.receipt && agentEffectNeedsReview(entry) ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.effectReview')}</Text> : null}
-      {agentEffectRows(entry).filter(row => expanded || ['targetName', 'sourceUri', 'targetUri', 'reason'].includes(row.label)).map(row => <View key={row.label} style={{ gap: 2 }}>
-        <Text style={[typography.caption, { color: colors.textSecondary }]}>{t(`agentTasks.effectField.${row.label}`)}</Text>
-        <Text selectable style={[body, { color: colors.text }]}>{row.value}</Text>
+      {agentEffectRows(entry, expanded).map(row => <View key={row.label} style={{ gap: 2 }}>
+        {expanded ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{t(`agentTasks.effectField.${row.label}`)}</Text> : null}
+        <Text selectable numberOfLines={expanded ? undefined : 2} style={[body, { color: colors.text }]}>{row.value}</Text>
       </View>)}
       {expanded ? <Text selectable style={[typography.code, { color: colors.textTertiary }]}>{sanitizeTraceDisplayText(`${entry.taskId} · ${entry.intent.id}`, 390)}</Text> : null}
     </IslePanel>)}

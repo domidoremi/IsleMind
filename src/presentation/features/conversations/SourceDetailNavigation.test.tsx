@@ -6,13 +6,13 @@ import { ExpoRoot, router, Stack, useLocalSearchParams } from 'expo-router'
 import { fireEvent, getMockContext, renderRouter } from 'expo-router/testing-library'
 import Markdown from 'react-native-markdown-display'
 import { MessageSources } from '@/components/chat/MessageSources'
-import { formatConversationSourceExcerpt } from '@/modules/conversations'
+import { createConversationComposerDraftPersistence, formatConversationSourceExcerpt } from '@/modules/conversations'
 import type { KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import type { MessageCitation } from '@/types/contextContracts'
 import { redirectSystemPath } from '../../../../app/+native-intent'
 import SourceDetailScreen from './SourceDetailScreen'
 import { openSourceExcerptLink } from './sourceExcerptNavigation'
-import { registerConversationDraftAppender } from './conversationComposerDraftCommand'
+import { bindConversationComposerDraftPersistence, registerConversationDraftAppender, releaseConversationComposerDraftPersistence } from './conversationComposerDraftCommand'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { title?: string }) => values?.title ?? key }) }))
@@ -42,7 +42,7 @@ jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => {
   </> }
 })
 jest.mock('@/store/chatStore', () => ({ useChatStore: (select: (state: unknown) => unknown) => select({
-  ensureLoaded: mockLoad, conversations: mockConversations,
+  ensureLoaded: mockLoad, conversations: mockSourceConversations ?? mockConversations,
 }) }))
 jest.mock('react-native-webview', () => ({ WebView: () => null }))
 
@@ -58,6 +58,7 @@ const mockConversations = [
   { id: conversationId, messages: [selectedMessage, otherMessage] },
   { id: 'conversation/', messages: [otherMessage] },
 ]
+let mockSourceConversations: unknown[] | undefined
 
 const savedSectionId = 'chunk%2F'
 const wrongSectionId = 'chunk/'
@@ -89,7 +90,7 @@ const routes = {
   },
 }
 
-beforeEach(() => { jest.clearAllMocks(); jest.mocked(Clipboard.setStringAsync).mockReset(); mockExcerptAdd.current = undefined })
+beforeEach(() => { jest.clearAllMocks(); jest.mocked(Clipboard.setStringAsync).mockReset(); mockSourceConversations = undefined; mockExcerptAdd.current = undefined })
 afterEach(() => { jest.restoreAllMocks() })
 
 it('opens the exact captured citation and can switch back to it from another source', async () => {
@@ -315,4 +316,77 @@ it('allows a new source copy after returning while the previous system operation
   expect(write.mock.calls).toEqual([[`${selected.title}\n\n${selected.excerpt}`], [`${selected.title}\n\n${selected.excerpt}`]])
   expect(JSON.stringify(mockConversations)).toBe(original)
   await view.unmount()
+})
+
+it('adds a newly linked source passage while the previous source draft write is pending', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const first = { id: 'first-web-source', type: 'web' as const, title: 'First captured source', excerpt: 'First captured passage 日本語 😀' }
+  const second = { id: 'second-web-source', type: 'web' as const, title: 'Second captured source', excerpt: 'Second captured passage 日本語 😀' }
+  mockSourceConversations = [{ id: conversationId, messages: [{ id: messageId, role: 'assistant', status: 'done', timestamp: 1_500, citations: [first, second] }] }]
+  const original = JSON.stringify(mockSourceConversations)
+  const firstWrite = deferredCopy()
+  const secondWrite = deferredCopy()
+  let stored: unknown = null
+  let writes = 0
+  const persistence = createConversationComposerDraftPersistence({ now: () => 1_700_000_000_000, storage: {
+    read: async () => stored,
+    write: async value => {
+      writes++
+      if (writes === 2) await firstWrite.promise
+      if (writes === 3) await secondWrite.promise
+      stored = value
+    },
+    remove: async () => { stored = null },
+  } })
+  await persistence.save(conversationId, 'Original draft')
+  bindConversationComposerDraftPersistence(persistence)
+  const mounted = jest.fn()
+  const unmounted = jest.fn()
+  function SourceRoute() {
+    useEffect(() => { mounted(); return () => { unmounted() } }, [])
+    return <SourceDetailScreen readLocalSource={readLocalSource} />
+  }
+  const excerpt = (item: typeof first) => formatConversationSourceExcerpt({ conversationId, messageId, citationId: item.id,
+    title: item.title, scope: 'captured', availableText: item.excerpt, selectedText: item.excerpt })
+  const firstText = excerpt(first)
+  const secondText = excerpt(second)
+  const href = (text: string) => /\((islemind:[^)]+)\)/.exec(text)![1]
+  const subscribe = jest.spyOn(Linking, 'addEventListener')
+  jest.spyOn(require('expo-router/build/link/linking'), 'getInitialURL').mockReturnValue('/')
+  const view = await render(<ExpoRoot context={getMockContext({ ...routes, source: SourceRoute })} />)
+  try {
+    const listener = subscribe.mock.calls.find(([event]) => event === 'url')?.[1]
+    expect(listener).toBeDefined()
+    const open = (url: string) => act(async () => { await listener!({ url }) })
+    await open(href(firstText))
+    await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+    await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+    await fireEvent.press(view.getByTestId('source-excerpt-add'))
+    expect(writes).toBe(2)
+    expect(view.getByTestId('source-excerpt-add')).toBeDisabled()
+    await open(href(secondText))
+    expect(mounted).toHaveBeenCalledTimes(1)
+    expect(unmounted).not.toHaveBeenCalled()
+    expect(view.getByText(second.excerpt)).toBeOnTheScreen()
+    expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+    await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+    expect(view.getByTestId('source-excerpt-selection').props.value).toBe(second.excerpt)
+    await fireEvent.press(view.getByTestId('source-excerpt-add'))
+    expect(view.getByTestId('source-excerpt-add')).toBeDisabled()
+    await act(async () => { firstWrite.resolve(true); await firstWrite.promise })
+    expect(writes).toBe(3)
+    expect(view.getByTestId('source-excerpt-add')).toBeDisabled()
+    expect(view.queryByText('source.excerpt.added')).toBeNull()
+    await act(async () => { secondWrite.resolve(true); await secondWrite.promise })
+    expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
+    expect(view.getByText('source.excerpt.added')).toBeOnTheScreen()
+    expect((await persistence.load(conversationId))?.content).toBe(`Original draft\n\n${firstText}\n\n${secondText}`)
+    expect(JSON.stringify(mockSourceConversations)).toBe(original)
+    expect(readLocalSource).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { firstWrite.resolve(true); secondWrite.resolve(true); await Promise.all([firstWrite.promise, secondWrite.promise]) })
+    await view.unmount()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
 })

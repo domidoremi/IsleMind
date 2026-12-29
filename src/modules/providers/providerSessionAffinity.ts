@@ -44,12 +44,14 @@ export interface SessionAffinityResolution {
   binding?: SessionAffinityBinding
 }
 
-export interface DeriveSessionAffinityKeyInput {
+export interface ProviderSessionIdentityInput {
   conversationId?: string
   sessionId?: string
   providerId: string
   model: string
 }
+
+export interface DeriveSessionAffinityKeyInput extends ProviderSessionIdentityInput {}
 
 export interface BuildSessionAffinityBindingInput {
   sessionKey?: string
@@ -107,12 +109,20 @@ export function deriveSessionAffinityKey(input: DeriveSessionAffinityKeyInput): 
   const conversationId = normalizeOptionalKeyPart(input.conversationId)
   const sessionId = normalizeOptionalKeyPart(input.sessionId)
   if (!providerId || !model || (!conversationId && !sessionId)) return undefined
+  return deriveProviderSessionIdentityKey({ providerId, model, conversationId, sessionId })
+}
+
+export function deriveProviderSessionIdentityKey(input: ProviderSessionIdentityInput): string {
+  const providerId = normalizeKeyPart(input.providerId)
+  const model = normalizeKeyPart(input.model)
+  const conversationId = normalizeOptionalKeyPart(input.conversationId)
+  const sessionId = normalizeOptionalKeyPart(input.sessionId)
   return [
-    providerId,
-    model,
-    conversationId ?? 'global',
-    sessionId ?? 'default',
-  ].map(encodeSessionAffinityKeyPart).join(':')
+    encodeSessionAffinityKeyPart(providerId),
+    encodeSessionAffinityKeyPart(model),
+    encodeOptionalSessionAffinityKeyPart(conversationId),
+    encodeOptionalSessionAffinityKeyPart(sessionId),
+  ].join(':')
 }
 
 export function buildSessionAffinityBinding(input: BuildSessionAffinityBindingInput): SessionAffinityBinding | undefined {
@@ -300,6 +310,10 @@ function normalizeOptionalKeyPart(value: string | undefined): string | undefined
 
 function encodeSessionAffinityKeyPart(value: string): string {
   return encodeURIComponent(value)
+}
+
+function encodeOptionalSessionAffinityKeyPart(value: string | undefined): string {
+  return value === undefined ? 'm' : `v${encodeSessionAffinityKeyPart(value)}`
 }
 
 function pruneSessionAffinityBindings(nowMs: number, maxBindings: number): void {

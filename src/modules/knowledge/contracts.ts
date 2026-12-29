@@ -509,6 +509,8 @@ export interface ContextSnapshotRepository {
 export interface ContextAssemblyInput {
   conversationId: string
   conversationMessageIds: readonly string[]
+  /** Already included in the user request. Metadata only, never retrieved or appended again. */
+  capturedAttachments?: readonly Pick<ContextSourceReference, 'id' | 'title'>[]
   requestMessageId?: string
   requestText: string
   cancellationSignal?: AbortSignal

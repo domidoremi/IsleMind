@@ -27,7 +27,7 @@ import { useTranslation } from 'react-i18next'
 import { useFocusEffect } from 'expo-router'
 import type { TFunction } from 'i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
-import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IsleField, IsleListItem, IslePressable, useIsleDialog } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IsleField, IsleListItem, IslePressable, IsleSelect, useIsleDialog } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { SettingsSummaryStrip } from '@/components/settings/SettingsSummaryStrip'
 import {
@@ -70,6 +70,7 @@ import type { WorkflowDefinitionRecord } from '@/modules/tasks'
 import type { SkillDefinition, SkillLayer, SkillStackPolicy } from '@/types/skillContracts'
 
 const SKILL_LAYERS: SkillLayer[] = ['base', 'advanced', 'adaptive']
+const PERSONAL_SKILL_TEMPLATES = ['meeting', 'weekly', 'resume', 'compare', 'planner'] as const
 const STACK_POLICIES: SkillStackPolicy[] = ['append', 'override']
 const DEFAULT_SKILL_PRIORITY: Record<SkillLayer, number> = { base: 0, advanced: 20, adaptive: 40 }
 const WORKFLOW_SETTINGS_FOCUS_TEXT_LIMIT = 96
@@ -743,6 +744,23 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     })
   }
 
+  function choosePersonalTemplate(id: string) {
+    if (!isCurrentEditorVisit() || latestEditor.current.editingSkillId !== null || saveLock.current) return
+    void requestDiscard(() => {
+      const form = {
+        ...emptySkillForm(),
+        name: t(`skills.personalTemplates.${id}.name`),
+        description: t(`skills.personalTemplates.${id}.description`),
+        systemPrompt: [t(`skills.personalTemplates.${id}.prompt`), t('skills.personalTemplates.sourceRules')].join('\n\n'),
+      }
+      // The template is reproducible. Only edits to this starting point need a discard decision.
+      baseline.current = JSON.stringify(form)
+      setOperationError(undefined)
+      updateEditor({ editingSkillId: null, formOpen: true, form, visit: {} })
+      resetScroll?.(false)
+    })
+  }
+
   function editSkill(skill: SkillDefinition) {
     resetScroll?.(false)
     editingSnapshot.current = JSON.parse(JSON.stringify(skill)) as SkillDefinition
@@ -811,8 +829,12 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       </> : null}
       <SettingsTaskWorkspace value={formOpen ? 'edit' : importExportOpen ? 'import' : templatesOpen ? 'templates' : workflowsOpen ? 'workflows' : savedOpen ? 'saved' : null}
         onTaskChange={id => { if (!id && formOpen) { resetForm(); return }; if (id !== 'edit') resetForm(); setFormOpen(id === 'edit'); setImportExportOpen(id === 'import'); setTemplatesOpen(id === 'templates'); setWorkflowsOpen(id === 'workflows'); setSavedOpen(id === 'saved') }} tasks={[
-        { id: 'edit', title: editingSkillId ? t('skills.edit') : t('skills.create'), description: t('settingsUx.skillHint'), icon: 'edit', content: <WorkspaceSurface role="reading" style={{ gap: 16 }}>
+        { id: 'edit', title: editingSkillId ? t('skills.edit') : t('skills.create'), summary: t('skills.personalTemplates.examples'), description: t('settingsUx.skillHint'), icon: 'edit', content: <WorkspaceSurface role="reading" style={{ gap: 16 }}>
           <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.skillScope')}</Text>
+          {!editingSkillId ? <IsleSelect testID="skill-personal-template" disabled={saving}
+            accessibilityLabel={t('skills.overviewTemplates')} placeholder={t('skills.personalTemplates.choose')}
+            options={PERSONAL_SKILL_TEMPLATES.map(value => ({ value, label: t(`skills.personalTemplates.${value}.name`) }))}
+            onChange={choosePersonalTemplate} /> : null}
           <View style={{ gap: 10 }}>
           <IsleField label={t('skills.name')} inputProps={{ editable: !saving, value: name, onChangeText: value => changeSkillField('name', value), placeholder: t('skills.namePlaceholder') }} />
           <IsleField label={t('skills.description')} inputProps={{ editable: !saving, value: description, onChangeText: value => changeSkillField('description', value), placeholder: t('skills.descriptionPlaceholder') }} />

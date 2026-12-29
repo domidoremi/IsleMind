@@ -605,11 +605,68 @@
     "discard": "丢弃并离开",
     "keepEditing": "继续整理"
   },
+  "taskScope": {
+    "scheduleInputUnsupported": "自动计划不包含当前文档或手动“仅分析”选项。请先移除文档并关闭此选项，或直接开始当前任务。",
+    "choose": "引用已保存的文档",
+    "use": "使用这一版",
+    "remove": "移除文档",
+    "selected": "{{title}} · 启动时发送已保存的全文。提醒只保存任务文字。",
+    "hint": "可选一份已保存的文档，启动任务时才向所选模型发送全文。此任务只做分析，不调用工具或其他助手。",
+    "previewLimited": "预览仅显示开头，启动任务时发送这一版的全文。",
+    "reselect": "已保存的文档有变化或无法读取。请移除后重新选择。",
+    "pauseChanged": "任务状态已变化，请刷新并核对当前暂停原因后再继续。",
+    "agentChanged": "助手配置已变更或不可用，请刷新并核对执行范围后再启动。",
+    "model": "{{model}} · {{skills}} 个技能",
+    "limit": "配置了 {{tools}} 个工具、{{delegates}} 个可委派助手，实际可用范围受权限限制",
+    "review": "已配置独立评审",
+    "analysisOnly": "仅分析",
+    "isolated": "由一个助手分析，不调用工具，不委派",
+    "requiresReview": "此助手要求独立评审。仅分析或引用文档时，请选择未配置评审的助手。",
+    "inputDocument": "启动时引用的文档：{{title}}",
+    "inputUnavailable": "无法读取任务输入记录，请刷新后重试。"
+  },
+  "taskPlans": {
+    "title": "任务提醒",
+    "summary": "保存当前任务文字，稍后手动载入",
+    "scope": "只在本机打开此会话的新建任务页时提醒。仅保存任务文字，不会自动发送、后台执行或授予权限。到期后可手动载入，重复提醒会跳过已错过的次数。",
+    "time": "本地时间（YYYY-MM-DD HH:mm）",
+    "frequency": "重复频率",
+    "once": "仅一次",
+    "daily": "每日",
+    "weekly": "每周",
+    "save": "为当前文字设置提醒",
+    "saved": "已保存提醒。原文字仍在输入框中。",
+    "next": "下次提醒：{{time}}",
+    "due": "提醒已到期：{{time}}",
+    "missed": "已错过提醒：{{time}}",
+    "load": "载入任务文字",
+    "clearDraft": "请保留好当前文字，清空输入框并移除所选文档后再载入提醒。",
+    "cancel": "取消提醒",
+    "invalidTime": "请按 YYYY-MM-DD HH:mm 输入有效的未来本地时间。",
+    "readFailed": "无法读取提醒，请重试。",
+    "changeFailed": "未能更改提醒。请检查时间和输入框后重试。",
+    "updateFailed": "文字已载入，但提醒未能更新。请检查提醒列表，以免重复载入。",
+    "full": "本机提醒已满，请先取消不再需要的提醒或缩短文字。"
+  },
   "taskExperience": {
+    "progress": {
+      "provider": "模型处理中",
+      "operation": "正在处理操作",
+      "review": "请先核实结果，避免重复执行",
+      "paused": "查看后可继续",
+      "chatPaused": "请回来源对话检查"
+    },
+    "waiting": "等待下一轮使用的补充指令：{{count}} 条",
+    "openDocument": "打开已保存文档：{{title}}",
+    "sourceCount": "{{count}} 条来源",
+    "childCount": "{{count}} 个子任务",
+    "delegate": "调查",
+    "reviewer": "评审",
+    "scope": "此任务使用本次输入和所选助手的指令，不会自动带入此前的对话内容。",
     "launchPendingTitle": "任务请求仍在处理",
     "launchPendingMessage": "请等待任务或计划的确认结果后再离开此页。你的指令会保留。",
     "discardLaunchTitle": "离开任务草稿？",
-    "discardLaunchMessage": "此任务页中尚未提交的指令将被清除。已经启动的任务会继续。",
+    "discardLaunchMessage": "此页未提交的指令和文档选择将被清除。已经启动的任务会继续。",
     "discardLaunch": "放弃草稿并离开",
     "taskKind": "任务类型",
     "taskOptions": "任务选项",
@@ -639,6 +696,8 @@
     "filter": {
       "all": "全部",
       "attention": "待处理",
+      "approval": "待审批",
+      "paused": "已暂停",
       "active": "进行中",
       "completed": "已完成",
       "cancelled": "已取消"
@@ -795,7 +854,20 @@
     "confirmationScope": "仅授权下面这一个动作及其参数，不授权整个队列。系统会重新检查权限；敏感值已隐藏。",
     "queuePosition": "本轮队列：第 {{position}} / {{total}} 项",
     "runError": "任务错误",
+    "activityHint": {
+      "calendar": "请在日历中核对并保存日程。",
+      "reminder": "请在日历中核对待办和提醒时间，然后保存。",
+      "notifications": "请在系统设置中查看或更改通知开关。",
+      "installer": "已打开系统安装器。请在安装器中确认安装并查看结果。",
+      "alarm": "已向系统时钟发送请求。请检查闹钟是否已设置，必要时保存。",
+      "waiting": "确认前不会执行此操作。",
+      "running": "正在等待工具返回结果。",
+      "verify": "重试前请检查操作结果，避免重复修改。",
+      "error": "展开记录查看失败原因，重试前请核对是否已有修改。"
+    },
     "activityState": {
+      "handoff": "已交给系统",
+      "requested": "已发送请求",
       "notExecuted": "未执行",
       "running": "执行中",
       "waiting": "等待确认",
@@ -869,7 +941,7 @@
     "decline": "拒绝",
     "steer": "追加指令",
     "sendSteering": "发送指令",
-    "steered": "指令已保存，将在下一安全轮次使用。",
+    "steered": "已记录补充指令。任务继续时会在下一轮使用。",
     "output": "输出",
     "copyOutput": "复制全部输出",
     "partialOutputHint": "这是当前已有输出，可能尚未完成。复制不会继续或重试任务。",
@@ -1899,8 +1971,10 @@
     "androidNetworkRecoveredMessage": "未自动重放请求，请在确认后手动重试。",
     "responseStillGenerating": "当前回复还在生成",
     "cancelStreamingIntent": "返回编辑",
-    "intentGuide": "引导",
-    "intentGuideDescription": "回复后优先发送",
+    "intentGuide": "补充当前任务",
+    "intentGuideDescription": "下一轮加入，不会打断当前操作或撤销已执行的操作。",
+    "guideSaving": "正在保存补充指令…",
+    "guideUnavailable": "未能补充到当前任务，已保留草稿。",
     "intentQueue": "回复后发送",
     "intentQueueDescription": "等当前回复结束，在本对话中发送。",
     "intentInterrupt": "停止并发送",
@@ -2627,6 +2701,42 @@
       "recoveryPending": "这次没有删除任何会话。请刷新网页或重新打开 IsleMind，等待上次导入恢复完成后再试。"
     }
   },
+  "deviceCapabilities": {
+    "title": "设备工具与权限",
+    "scope": "以下状态取决于本机支持和上方的“自动执行”设置。查看不会申请权限，也不会检查系统授权或其他应用。实际使用还取决于模型和任务。",
+    "androidOnly": "以下工具仅限 Android。当前平台无法使用这些工具。",
+    "status": {
+      "unavailable": "本机不支持",
+      "readDisabled": "查询与检查已关闭",
+      "writeDisabled": "修改与写入已关闭",
+      "picker": "确认后选择文件夹",
+      "handoff": "逐项确认后交给系统",
+      "confirm": "需逐项确认",
+      "readOnly": "只读"
+    },
+    "files": { "title": "文件夹", "hint": "只能处理你在系统中授权的文件夹。修改前先预览，不支持删除文件。" },
+    "apk": { "title": "应用安装包", "hint": "安装需在系统安装器中确认。打开安装器不代表安装成功。" },
+    "storage": { "title": "存储与缓存", "hint": "只能清理 IsleMind 自己的缓存，不清理个人文件或其他应用。" },
+    "alarm": { "title": "闹钟", "hint": "系统时钟可能直接创建闹钟，也可能要求你保存。请到时钟中核对结果。" },
+    "calendar": { "title": "日历与提醒", "hint": "只打开系统日历编辑页，不读取已有日程。请在日历中确认保存。" },
+    "notifications": { "title": "通知", "hint": "只能打开 IsleMind 的通知设置。是否允许通知由你在系统中决定。" },
+    "android": {
+      "files": {
+        "request_directory_access": "申请访问范围",
+        "scan": "列出文件",
+        "propose_structure": "建议目录结构",
+        "preview_operations": "预览变更",
+        "apply_operations": "应用变更",
+        "undo_operations": "撤销可逆的移动"
+      },
+      "apk": { "inspect": "检查 APK 文件", "open_installer": "打开安装器" },
+      "storage": { "audit": "检查空间", "propose_cleanup": "建议清理项", "clear_app_cache": "清理应用缓存" },
+      "alarm": { "open_create_intent": "请求设置闹钟" },
+      "calendar": { "open_create_event": "添加日程" },
+      "reminder": { "open_create_todo": "添加待办" },
+      "notifications": { "open_settings": "打开通知设置" }
+    }
+  },
   "settings": {
     "title": "设置",
     "controlAi": "AI",
@@ -3302,6 +3412,36 @@
   },
   "skills": {
     "create": "创建技能",
+    "personalTemplates": {
+      "examples": "可从会议待办、周报、简历匹配等模板开始。",
+      "choose": "从个人模板填写",
+      "sourceRules": "只使用用户提供的资料和本次明确授权、实际可用的相关知识库内容。为关键事实注明来源和可查到的位置（页码、章节或时间）。把推断与事实分开，缺失或矛盾之处标为“待核实”，不要猜测。只在对话中提供草稿；写入文件、添加日程或对外发送等操作须另行逐项确认。",
+      "meeting": {
+        "name": "会议待办清单",
+        "description": "从会议记录提取决议、待办、负责人和期限。",
+        "prompt": "请从会议记录中区分已定事项、提议和未解决的问题。把待办按期限排列，逐项列出行动、负责人、截止日期及依赖。未明确的人选和日期留待确认，最后列出需要追问的问题。"
+      },
+      "weekly": {
+        "name": "项目进度周报",
+        "description": "根据项目日志、会议和交付记录整理周报。",
+        "prompt": "先确认报告周期和项目范围，再按项目合并重复记录。分别写出已交付成果、进行中工作、阻碍及所需支持、下周计划。区分计划与实际交付，不要凭空估算完成比例。"
+      },
+      "resume": {
+        "name": "岗位与简历匹配",
+        "description": "将职位要求与简历和项目证据逐项对照。",
+        "prompt": "请将职位描述拆成必备条件和加分项，逐项对照简历与项目材料，标明有证据、部分符合或缺少证据。不要把团队成果归为个人贡献，也不要编造经历或指标。列出需要本人确认的问题，并给出有依据的简历原句与修改建议。"
+      },
+      "compare": {
+        "name": "文档版本对比",
+        "description": "定位两个版本的增删、修改及实际影响。",
+        "prompt": "先确定新旧版本，顺序不明时先询问。对齐对应章节，按新增、删除和修改列出两版原文短摘、位置及影响，区分措辞和实质变化。重点核对金额、日期、责任和限制条件，说明无法比较的部分。"
+      },
+      "planner": {
+        "name": "本周安排与资料核对",
+        "description": "把手动附上的日程或笔记与个人知识库中的项目资料合并为周计划。",
+        "prompt": "请将用户从设备选取并附上的日程导出文件或笔记，与获准使用的项目资料交叉核对。先明确日期范围和时区，再按天列出固定安排、建议时段、冲突和缺失信息。没有可用日程时请用户附上或粘贴，不要假设能读取设备日历，也不要声称已设置提醒。"
+      }
+    },
     "createSubtitle": "纯 JSON Schema，可导入导出 .isleskill。",
     "createNew": "创建",
     "createCollapsedDescription": "仅在需要复用提示词、工具集合或工作流交接时创建技能。",

@@ -21,7 +21,7 @@ const mockRuntime = {
   budget: async () => undefined, sources: async () => [], activities: async () => ({ entries: [] }),
   effects: { list: async () => ({ entries: [] }), subscribe: () => () => {} },
   subscribe: () => () => {}, backgroundEnabled: () => false,
-  subscribeExecutionCheck: () => () => {}, hasUnconfirmedExecution: () => false,
+  subscribeExecutionCheck: () => () => {}, hasUnconfirmedExecution: () => false, canSteerLiveRun: () => false,
   start: jest.fn(writeCommand), resume: jest.fn(writeCommand), approve: jest.fn(writeCommand),
   pause: jest.fn(writeCommand), cancel: jest.fn(writeCommand), steer: jest.fn(writeCommand),
   setBackground: jest.fn(writeCommand), saveDocument: jest.fn<Promise<{ id: string }>, [string, string]>(),

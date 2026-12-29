@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useFocusEffect } from 'expo-router'
 import type { AgentDefinition, AssistantRunSummary } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
-import type { AgentTaskFilter } from './agentTaskListPresentation'
+import { taskStatuses, type AgentTaskFilter } from './agentTaskListPresentation'
 
 type BrowseState = {
   query: string
@@ -28,8 +28,8 @@ function readPage<T>(read: PageRead<T> | undefined, scope: object, loading = tru
 export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: string | undefined, acceptAgents: (ids: readonly string[]) => void) {
   const [sessions, setSessions] = useState(() => new Map<string | undefined, BrowseState>())
   const state = sessions.get(conversationId) ?? initialBrowse
-  const { before, pageAfter } = state
-  const historyScope = useMemo(() => ({ runtime, conversationId, before }), [runtime, conversationId, before])
+  const { before, pageAfter, filter } = state
+  const historyScope = useMemo(() => ({ runtime, conversationId, before, filter }), [runtime, conversationId, before, filter])
   const catalogScope = useMemo(() => ({ runtime, conversationId, pageAfter }), [runtime, conversationId, pageAfter])
   const [historyRead, setHistoryRead] = useState<PageRead<AssistantRunSummary>>()
   const lastPage = useRef<{ scope: object; rows: readonly AssistantRunSummary[] } | undefined>(undefined)
@@ -48,7 +48,7 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
   }, [historyScope, catalogScope, revision])
 
   useFocusEffect(useCallback(() => {
-    const { runtime, conversationId, before } = historyScope
+    const { runtime, conversationId, before, filter } = historyScope
     let active = true
     const current = () => active && committed.current?.historyScope === historyScope && committed.current.revision === revision
     const update = (patch: Partial<Omit<PageRead<AssistantRunSummary>, 'scope'>>) => {
@@ -68,7 +68,8 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
         retryOnFailure = false
         checksDuringRead.clear()
         try {
-          const rows = await runtime.listRuns(conversationId, before)
+          const statuses = taskStatuses[filter]
+          const rows = statuses ? await runtime.listRuns(conversationId, before, statuses) : await runtime.listRuns(conversationId, before)
           if (!current()) return
           page = rows.slice(0, TASK_HISTORY_PAGE_SIZE)
           lastPage.current = { scope: historyScope, rows: page }

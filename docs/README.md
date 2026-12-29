@@ -35,6 +35,7 @@ chapters do not expire. Do not hand-edit `src/generated/userGuide.ts`.
 - [Application improvement requirements](./architecture/full-application-improvement-goal.md): active scope, data protection, execution constraints and remaining acceptance.
 - [Project README](../README.md): setup, development, builds, tests and release usage.
 - [Architecture](./architecture/architecture.md): module ownership, trust, persistence, recovery, platform constraints and open decisions.
+- [Agent task execution · 任务执行架构](./architecture/architecture.md#agent-task-execution): input revisions, authority, steering, recovery and evidence of external effects.
 - [Module public API](./architecture/module-public-api.md): supported entry points and caller contracts.
 - [Update delivery](./architecture/architecture.md#17-update-delivery): configurable foreground checks, channel qualification, verified APK preparation, idle consent-bound handoff, cumulative notes, and the separate OTA/publishing roadmap.
 - [Technology radar](./technology-radar.md): adoption criteria, dated technology decisions and unresolved privacy/licensing questions.
