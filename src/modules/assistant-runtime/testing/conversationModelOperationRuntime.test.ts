@@ -774,7 +774,7 @@ test('independent child catalog admits only host-vetted RAG within the intersect
   expect(await parent.forAgent!(freezeAgentDefinition({ ...agent, id: 'child', knowledgeIds: ['private'] }), { independentReadOnly: true })).toBeUndefined()
 })
 
-test.each(['knowledge-changed', 'schema-changed', 'no-parent-scope', 'same-authority-new-model'] as const)(
+test.each(['knowledge-changed', 'empty-selection', 'schema-changed', 'no-parent-scope', 'same-authority-new-model'] as const)(
   'production child composition intersects the active frozen parent session: %s', async (scenario) => {
     const f = await fixture('read-only', true)
     const input = { ...f.input, conversation: { ...f.input.conversation, knowledgeSources: ['A'] } }
@@ -788,11 +788,16 @@ test.each(['knowledge-changed', 'schema-changed', 'no-parent-scope', 'same-autho
     const context = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('context'), createdAt: 1,
       conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
     let rootCalls = 0; let childCalls = 0; let nextId = 0
+    const childDeclarations: string[][] = []
     const runtime = createAssistantRuntime({ persistence: createInMemoryRunStore(), clock: { now: () => 1 }, ids: { next: () => `run-${++nextId}` },
       providerGateway: { describe: () => undefined, async *stream() {
         if (++rootCalls === 1) {
           // Simulate a settings/conversation change after the root's effective session was frozen.
           if (scenario === 'knowledge-changed') input.conversation.knowledgeSources = ['B']
+          if (scenario === 'empty-selection') {
+            input.conversation.resourceScopeOverride = { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' }
+            input.conversation.knowledgeSources = []
+          }
           yield { type: 'tool-call', toolCallId: 'delegate', toolName: DELEGATE_OPERATION, arguments: { tasks: [{ agentId: 'child', task: 'look up source' }] } }
         } else yield { type: 'text-delta', text: 'root result' }
       } },
@@ -817,15 +822,17 @@ test.each(['knowledge-changed', 'schema-changed', 'no-parent-scope', 'same-autho
           providerGateway: { describe: () => undefined, async *stream(request) {
             childCalls++
             const tools = request.toolDefinitions ?? []
+            childDeclarations.push(tools.map(tool => tool.operationId))
             if (scenario === 'same-authority-new-model') {
-              expect(tools.map((tool) => tool.operationId)).toEqual([KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id])
               if (childCalls === 1) yield { type: 'tool-call', toolCallId: 'read', toolName: tools[0].name, arguments: { target: 'fact' } }
               else yield { type: 'text-delta', text: 'scoped fact' }
-            } else { expect(tools).toEqual([]); yield { type: 'text-delta', text: 'no read permission' } }
+            } else yield { type: 'text-delta', text: 'no read permission' }
           } } }
       } } })
     expect(result.ok && result.value.status).toBe('succeeded')
     expect(childCalls).toBe(scenario === 'same-authority-new-model' ? 2 : 1)
+    expect(childDeclarations).toEqual(scenario === 'same-authority-new-model'
+      ? [[KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id], [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id]] : [[]])
     if (scenario === 'same-authority-new-model') expect(f.createRagRuntime).toHaveBeenCalledWith(expect.objectContaining({
       agentScope: expect.objectContaining({ knowledgeIds: ['A'] }), independentReadOnly: true,
     }))

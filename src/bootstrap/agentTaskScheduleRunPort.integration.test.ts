@@ -1900,6 +1900,48 @@ test.each([
   } finally { application.stop(); await f.dispose() }
 }, 10_000)
 
+test.each([
+  { scope: 'selected', sources: undefined, analysisOnly: true, rag: false },
+  { scope: 'selected', sources: [], analysisOnly: true, rag: false },
+  { scope: 'selected', sources: ['other-source'], analysisOnly: true, rag: false },
+  { scope: 'selected', sources: ['integration-source'], analysisOnly: true, rag: true },
+  { scope: 'none', sources: ['integration-source'], analysisOnly: true, rag: false },
+  { scope: 'legacy', sources: [], analysisOnly: true, rag: true },
+  { scope: 'selected', sources: [], analysisOnly: false, rag: false },
+  { scope: 'selected', sources: ['integration-source'], analysisOnly: false, rag: true },
+] as const)('scheduled task respects $scope knowledge sources $sources (analysisOnly: $analysisOnly)', async ({ scope, sources, analysisOnly, rag }) => {
+  const f = await fixture('succeeded', false, 'once', { analysisOnly })
+  const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
+  const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
+  const recheck = jest.spyOn(conversationPersistence, 'loadContextSummary').mockImplementation(conversations.loadContextSummary)
+  try {
+    await conversations.save({ id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
+      systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [],
+      knowledgeSources: sources && [...sources], resourceScopeOverride: scope === 'legacy' ? undefined
+        : { schema: 'islemind.conversation-resource-scope.v1', knowledge: scope } })
+    const stream = f.stream.getMockImplementation()!
+    const execute = bindConfirmationOperation(f, true)
+    f.stream.mockImplementationOnce(stream)
+    f.release.resolve(undefined)
+    const owner = await f.coordinator()
+    const tick = await owner.scheduler.tick()
+    const [claim] = await f.claims()
+    if (analysisOnly && !rag) {
+      // Harness rejects a tool-bound root Agent when no eligible operation remains.
+      expect(tick.accepted).toBe(0)
+      expect(claim).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+      expect(f.stream).not.toHaveBeenCalled()
+    } else {
+      expect(tick.accepted).toBe(1)
+      expect((await f.waitForTerminal(claim.runId)).status).toBe('succeeded')
+      expect(f.stream.mock.calls[0][0].toolDefinitions?.map(tool => tool.operationId)).toEqual([
+        ...(rag ? [KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id] : []), ...(analysisOnly ? [] : ['sample-note']),
+      ])
+    }
+    expect(execute).not.toHaveBeenCalled()
+  } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
+})
+
 test.each([true, false])('manual resume after restart keeps original scheduled declarations (analysisOnly: %s)', async analysisOnly => {
   const f = await fixture('succeeded', false, 'once', { analysisOnly })
   try {

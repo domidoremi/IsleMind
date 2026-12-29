@@ -151,6 +151,14 @@ export async function createConversationModelOperationSession(
   const scope = input.agentScope
   if (scope) assertAgentModelBinding(input.provider, scope)
   if (scope && (scope.modelBinding.providerId !== input.provider.id || scope.modelBinding.modelId !== input.conversation.model)) throw new Error('Agent model binding does not match its operation session')
+  const { knowledgeSources, resourceScopeOverride } = input.conversation
+  function allowsKnowledge(id: string) {
+    if (resourceScopeOverride?.knowledge === 'none') return false
+    if (scope) return scope.knowledgeIds.includes(id)
+    // Only an unmarked legacy conversation treats an empty list as unrestricted.
+    if (!knowledgeSources?.length) return resourceScopeOverride?.knowledge !== 'selected'
+    return Array.isArray(knowledgeSources) && knowledgeSources.includes(id)
+  }
   const createdSnapshot = created.catalog.snapshot
   const selectedOperationIds = input.conversation.resourceScopeOverride?.tools === 'selected'
     ? new Set((input.conversation.enabledTools ?? []).flatMap(reference => {
@@ -503,9 +511,7 @@ export async function createConversationModelOperationSession(
       })
     },
     async forAgent(definition, options) {
-      const parentKnowledge = scope?.knowledgeIds ?? input.conversation.knowledgeSources
-      const knowledgeIds = definition.knowledgeIds.filter((id) =>
-        scope ? scope.knowledgeIds.includes(id) : !parentKnowledge?.length || parentKnowledge.includes(id))
+      const knowledgeIds = definition.knowledgeIds.filter(allowsKnowledge)
       const narrowed = { ...definition, knowledgeIds }
       return createConversationModelOperationSession({ ...input, agentScope: narrowed,
         independentReadOnly: input.independentReadOnly || options?.independentReadOnly,
@@ -690,9 +696,7 @@ export async function createConversationModelOperationSession(
   }
   independentSessionBindings.set(session, async (definition, parent) => {
     if (parent.conversationId !== input.conversation.id) return undefined
-    const candidateKnowledge = scope?.knowledgeIds ?? input.conversation.knowledgeSources
-    const knowledgeIds = definition.knowledgeIds.filter((id) => parent.knowledgeIds.includes(id)
-      && (scope ? scope.knowledgeIds.includes(id) : !candidateKnowledge?.length || candidateKnowledge.includes(id)))
+    const knowledgeIds = definition.knowledgeIds.filter((id) => parent.knowledgeIds.includes(id) && allowsKnowledge(id))
     const shared = createModelOperationCatalogSnapshot(snapshot.operations.filter((operation) =>
       parent.operationIdentities.get(operation.id) === operationIdentities.get(operation.id)))
     if (!shared.ok) throw new Error(shared.message)
