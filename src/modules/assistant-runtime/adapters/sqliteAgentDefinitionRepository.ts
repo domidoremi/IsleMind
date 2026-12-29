@@ -9,6 +9,18 @@ function assertAgentDefinitionOperationActive(signal?: AbortSignal): void {
   if (signal?.aborted) throw Object.assign(new Error('Agent definition operation cancelled'), { name: 'AbortError' })
 }
 
+function decode(row: DefinitionRow): AgentDefinition {
+  const definition = decodeAgentDefinition(row.definitionJson)
+  if (definition.id !== row.id || definition.revision !== row.revision) throw new Error('Agent definition identity mismatch')
+  return definition
+}
+
+/** Reuse the owning decoder inside an existing transaction after repository initialization. */
+export async function readSqliteAgentDefinition(transaction: SqliteExecutor, id: string) {
+  const row = await transaction.getFirst<DefinitionRow>('SELECT id, revision, definitionJson FROM assistant_agent_definitions WHERE id = ?', [id])
+  return row ? decode(row) : undefined
+}
+
 export function createSqliteAgentDefinitionRepository(provider: SqliteDatabaseProvider): AgentDefinitionRepository & AgentDefinitionSnapshotRepository {
   let initialized: Promise<void> | undefined
   async function database() {
@@ -28,15 +40,9 @@ export function createSqliteAgentDefinitionRepository(provider: SqliteDatabasePr
     await initialized
     return db
   }
-  function decode(row: DefinitionRow): AgentDefinition {
-    const definition = decodeAgentDefinition(row.definitionJson)
-    if (definition.id !== row.id || definition.revision !== row.revision) throw new Error('Agent definition identity mismatch')
-    return definition
-  }
   async function assertCurrent(tx: SqliteExecutor, id: string, expected: AgentDefinition | undefined) {
-    const row = await tx.getFirst<DefinitionRow>('SELECT id, revision, definitionJson FROM assistant_agent_definitions WHERE id = ?', [id])
     // Restoring an absent ID can reuse its revision. Compare the parsed data inside the write transaction.
-    const current = row ? decode(row) : undefined
+    const current = await readSqliteAgentDefinition(tx, id)
     if (JSON.stringify(current) !== JSON.stringify(expected)) throw new AgentDefinitionConflictError()
   }
   return {
@@ -75,8 +81,7 @@ export function createSqliteAgentDefinitionRepository(provider: SqliteDatabasePr
       )).map(decode)
     },
     async get(id) {
-      const row = await (await database()).getFirst<DefinitionRow>('SELECT id, revision, definitionJson FROM assistant_agent_definitions WHERE id = ?', [id])
-      return row ? decode(row) : undefined
+      return readSqliteAgentDefinition(await database(), id)
     },
     async save(input, source, signal) {
       assertAgentDefinitionOperationActive(signal)

@@ -437,6 +437,38 @@ test('a clock rollback during the admission read cannot dispatch early or renew 
   } finally { f.dispose() }
 })
 
+test.each(['unavailable', 'read error', 'cancelled', 'clock rollback', 'expired', 'write error'] as const)(
+  'a dispatch binding check cannot consume the claim on %s', async fault => {
+    const f = fixture(), controller = new AbortController()
+    let now = 1_000
+    try {
+      await f.seed()
+      const dispatchBinding = { agentId: 'agent', agentDefinitionDigest: 'a'.repeat(64), conversationId: 'source', resourceRevision: 'original' }
+      const store = createSqliteAgentTaskScheduleStore({ get: async () => f.database }, f.plans, {
+        ownerId: 'owner', leaseMs: 100, ids: { next: kind => kind }, clock: { now: () => now },
+        checkDispatchBinding: fault === 'unavailable' ? undefined : async (transaction, binding) => {
+          expect(transaction).toBe(f.plans.isAdmitted.mock.calls[0][0])
+          expect(binding).toEqual(dispatchBinding)
+          if (fault === 'read error') throw new Error('Binding read failed')
+          if (fault === 'cancelled') controller.abort()
+          if (fault === 'clock rollback') now--
+          if (fault === 'expired') now += 100
+          return 'conversation-unavailable'
+        },
+      })
+      const [claim] = await store.claimDue({ now, limit: 1 })
+      if (fault === 'write error') f.failRun(sql => sql.includes('UPDATE agent_task_schedule_claims') ? new Error('Refusal write failed') : undefined)
+      const result = store.compareAndSet(claim, { state: 'dispatching', dispatchBinding }, { now, signal: controller.signal })
+      if (fault === 'clock rollback' || fault === 'expired') expect(await result).toBeUndefined()
+      else if (fault === 'cancelled') await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+      else await expect(result).rejects.toThrow(fault === 'read error' ? 'Binding read failed'
+        : fault === 'write error' ? 'Refusal write failed' : 'binding check is unavailable')
+      expect(await store.readOccurrence(claim.id)).toMatchObject({ claim, reason: null })
+      expect(await f.rows()).toMatchObject([{ state: 'claimed', leaseOwner: 'owner', leaseExpiresAt: 1_100 }])
+    } finally { f.dispose() }
+  },
+)
+
 test('an observation queued across expiry must renew from the current time before settlement', async () => {
   const f = fixture()
   let now = 1_000

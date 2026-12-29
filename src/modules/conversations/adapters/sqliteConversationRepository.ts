@@ -273,6 +273,27 @@ class ConversationPayloadMirrorPendingError extends Error {
   }
 }
 
+async function readMetadata(reader: Pick<SqliteDatabase, 'getFirst'>, conversationId: string, signal?: AbortSignal) {
+  throwIfConversationReadAborted(signal)
+  const row = await reader.getFirst<AddressedConversationRow>(SELECT_ADDRESSED_CONVERSATION_STATE, [conversationId], signal)
+  throwIfConversationReadAborted(signal)
+  const state = addressedConversationState(row, conversationId)
+  if (!state) return undefined
+  const metadata = parseConversationBase(state, state.messageCount)
+  if (!metadata || !isFullConversationRecord(metadata)) throw new ConversationRepositoryDataError()
+  return metadata
+}
+
+/** For an initialized repository or an existing transaction on the same file. */
+export async function readSqliteConversationResourceSummary(
+  reader: Pick<SqliteDatabase, 'getFirst'>, conversationId: string, signal?: AbortSignal,
+): Promise<ConversationResourceSummary | undefined> {
+  const metadata = await readMetadata(reader, conversationId, signal)
+  if (!metadata) return undefined
+  const { id, resourceScopeOverride, enabledTools, knowledgeSources } = metadata
+  return { id, resourceScopeOverride, enabledTools, knowledgeSources }
+}
+
 export function createSqliteConversationRepository(
   databaseProvider: SqliteDatabaseProvider,
 ): ConversationRepository & ConversationProviderReferenceReader & ConversationRecordRemoval
@@ -302,19 +323,6 @@ export function createSqliteConversationRepository(
     })
     await initialization
     return value
-  }
-
-  async function loadMetadata(conversationId: string, signal?: AbortSignal) {
-    throwIfConversationReadAborted(signal)
-    const db = await database()
-    throwIfConversationReadAborted(signal)
-    const row = await db.getFirst<AddressedConversationRow>(SELECT_ADDRESSED_CONVERSATION_STATE, [conversationId], signal)
-    throwIfConversationReadAborted(signal)
-    const state = addressedConversationState(row, conversationId)
-    if (!state) return undefined
-    const metadata = parseConversationBase(state, state.messageCount)
-    if (!metadata || !isFullConversationRecord(metadata)) throw new ConversationRepositoryDataError()
-    return metadata
   }
 
   async function needsLegacyPayloadOnInsert(transaction: SqliteExecutor): Promise<boolean> {
@@ -498,14 +506,13 @@ export function createSqliteConversationRepository(
       return readNormalizedConversationRecord(await database(), conversationId, signal)
     },
     async loadContextSummary(conversationId, signal) {
-      const metadata = await loadMetadata(conversationId, signal)
+      throwIfConversationReadAborted(signal)
+      const metadata = await readMetadata(await database(), conversationId, signal)
       return metadata && projectConversationContextSummary(metadata)
     },
     async loadResourceSummary(conversationId, signal) {
-      const metadata = await loadMetadata(conversationId, signal)
-      if (!metadata) return undefined
-      const { id, resourceScopeOverride, enabledTools, knowledgeSources } = metadata
-      return { id, resourceScopeOverride, enabledTools, knowledgeSources }
+      throwIfConversationReadAborted(signal)
+      return readSqliteConversationResourceSummary(await database(), conversationId, signal)
     },
     async readComposerDraftOwner(conversationId) {
       const db = await database()

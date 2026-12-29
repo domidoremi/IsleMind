@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { summarize } = require('./provider-performance-baseline')
 
-const SCHEMA = 'islemind.agent-task-schedule-host-performance.v8'
+const SCHEMA = 'islemind.agent-task-schedule-host-performance.v9'
 const REPORT_PREFIX = 'ISLEMIND_SCHEDULE_HOST_SAMPLE '
 const repeats = ['once', 'daily', 'weekly']
 const root = path.resolve(__dirname, '..')
@@ -38,6 +38,7 @@ function collectScenarios(output) {
       || scenario.samples !== 30 || scenario.warmups !== 5 || scenario.retainedTerminalClaims !== 1000
       || scenario.priorRevisionClaims !== 500 || scenario.latestOrder !== 'plan-revision'
       || scenario.definitionSource !== 'sqlite' || scenario.definitionBinding !== 'revision-and-digest' || scenario.admissionDefinitionReads !== 2
+      || scenario.bindingRecheck !== 'dispatch-transaction'
       || scenario.conversationSource !== 'sqlite' || scenario.conversationMessages !== 128 || scenario.conversationMessageTextLength !== 512
       || scenario.admissionConversationReads !== 1 || scenario.admissionConversationSummaryReads !== 1
       || scenario.operationPreparation !== 'session-with-empty-catalog' || scenario.operationCatalogReads !== 1
@@ -99,8 +100,8 @@ function runHostBenchmark() {
       priorRevisionClaims: 500, latestOrder: 'plan-revision',
       history: '500 later deadlines on the prior revision after clock rollback; 500 results across ten other plans',
       repository: { driver: 'node:sqlite', journalMode: 'WAL', synchronous: 'FULL', fixture: 'fresh disposable database per sample' },
-      definition: 'one synthetic Agent; all saved plans pin revision and digest before timing; admission includes digest verification and two SQLite reads and decodes, including the pre-dispatch recheck',
-      conversation: '128 synthetic alternating messages of 512 UTF-16 code units each seeded outside timing; admission includes one full SQLite read and a metadata-only resource scope recheck before dispatch',
+      definition: 'one synthetic Agent; all saved plans pin revision and digest before timing; admission includes two SQLite reads, decodes and digest verifications, the second in the dispatch transaction',
+      conversation: '128 synthetic alternating messages of 512 UTF-16 code units each seeded outside timing; admission includes one full SQLite read and a metadata-only resource scope recheck in the dispatch transaction',
       preparation: 'real operation session preparation and snapshot without transcript, one synthetic empty catalog, synthetic settings, context and one immediate provider turn; no user data or network',
       admission: 'scheduler tick through the public launcher and durable Harness admission',
       settlement: 'from the same tick start through physical execution, terminal reconciliation and latest-occurrence lookup',

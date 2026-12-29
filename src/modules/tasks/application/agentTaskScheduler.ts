@@ -27,9 +27,19 @@ export const AGENT_TASK_PREPARATION_FAILURES = [
 export type AgentTaskPreparationFailure = typeof AGENT_TASK_PREPARATION_FAILURES[number]
 export type AgentTaskBindingFailure = Exclude<AgentTaskPreparationFailure, 'preparation-failed'>
 
+/** Transient preconditions for the claimed -> dispatching write. Never part of
+ * a persisted claim, a run request, or an instruction/credential snapshot. */
+export interface AgentTaskDispatchBinding {
+  readonly agentId: string
+  readonly agentDefinitionDigest: string
+  readonly conversationId: string
+  readonly resourceRevision: string
+}
+
 export interface AgentTaskSchedulerClaimUpdate {
   readonly state: AgentTaskSchedulerClaimState
   readonly reason?: 'missing-run' | 'run-id-mismatch' | 'launch-unconfirmed' | 'plan-unavailable' | AgentTaskPreparationFailure
+  readonly dispatchBinding?: AgentTaskDispatchBinding
 }
 
 export function isAgentTaskPreparationFailure(update: AgentTaskSchedulerClaimUpdate): boolean {
@@ -90,7 +100,9 @@ export interface AgentTaskSchedulerBatchOptions extends AgentTaskSchedulerOperat
  * execution occurrences, never legacy reminders, and exclude every plan with an
  * unsettled occurrence (including paused, approval-waiting and unknown runs).
  * CAS must reject stale/expired claims; dispatching additionally rechecks the
- * occurrence deadline and plan admission. A non-dispatching update releases the lease.
+ * occurrence deadline and plan admission. A supplied dispatch binding must be
+ * checked in the same write: a confirmed mismatch records failed instead of
+ * dispatching. A non-dispatching update releases the lease.
  * A valid claimed lease can be released in place. A dispatching claim may
  * return to claimed only before launch or on a matching not-started receipt;
  * settle it as cancelled instead when its plan admission has been revoked.
@@ -144,7 +156,7 @@ export interface AgentTaskSchedulerRunsPort {
   readonly dispatchAfterPreparation?: true
   launch(
     input: Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenceId' | 'runId'>,
-    options: { readonly signal?: AbortSignal; readonly beginDispatch?: () => Promise<boolean> },
+    options: { readonly signal?: AbortSignal; readonly beginDispatch?: (binding?: AgentTaskDispatchBinding) => Promise<boolean> },
   ): Promise<
     | { readonly runId: string; readonly kind?: 'accepted' }
     /** Preparation was cancelled or deferred before the adapter invoked Harness start. */
@@ -246,13 +258,13 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           return { recorded, expected }
         }
 
-        async function reserveDispatch(claim: AgentTaskSchedulerClaim) {
-          const attempt = await recordPreparation(claim, { state: 'dispatching' }, operationOptions())
+        async function reserveDispatch(claim: AgentTaskSchedulerClaim, dispatchBinding?: AgentTaskDispatchBinding) {
+          const attempt = await recordPreparation(claim, { state: 'dispatching', dispatchBinding }, operationOptions())
           const dispatching = attempt?.recorded
           if (!dispatching) return attempt
           if (dispatching.runId !== claim.runId || dispatching.id !== claim.id
             || dispatching.planId !== claim.planId || dispatching.occurrenceId !== claim.occurrenceId
-            || dispatching.state !== 'dispatching') {
+            || (dispatching.state !== 'dispatching' && !(dispatchBinding && dispatching.state === 'failed'))) {
             throw new Error('Scheduled task dispatch changed its fixed claim identity.')
           }
           return attempt
@@ -288,10 +300,10 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           let stop = blocked(signal)
           if (stop) return stop
           let reservation: ReturnType<typeof reserveDispatch> | undefined
-          async function beginDispatch() {
+          async function beginDispatch(binding?: AgentTaskDispatchBinding) {
             if (reservation || blocked(signal)) return false
-            reservation = reserveDispatch(claim)
-            return !!(await reservation)?.recorded && !blocked(signal)
+            reservation = reserveDispatch(claim, binding)
+            return (await reservation)?.recorded?.state === 'dispatching' && !blocked(signal)
           }
           const deferred = dependencies.runs.dispatchAfterPreparation
           if (!deferred) {
@@ -319,6 +331,12 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           // a preparation error. A lost write reply is not a failed preparation.
           const attempt = await reservation
           if (reservation && !attempt) return blocked(signal) // Already released during renewal.
+          // The dispatch transaction itself may have settled a stale binding.
+          // Never yield that terminal claim on the launcher's not-started receipt.
+          if (attempt?.recorded?.state === 'failed') {
+            recordProgress(claim, recovered)
+            return blocked(signal)
+          }
           const dispatching = attempt?.recorded
           const current = dispatching ?? attempt?.expected ?? claim
           if (acknowledgement?.kind === 'not-started' && acknowledgement.runId === claim.runId) {

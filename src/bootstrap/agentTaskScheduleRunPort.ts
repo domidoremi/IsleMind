@@ -1,6 +1,9 @@
 import { asAssistantRunId, throwIfAborted, type Clock } from '@/core'
-import type { AgentTaskExecutionPlansPort, AgentTaskPreparationFailure, AgentTaskSchedulerClaim, AgentTaskSchedulerRunsPort,
+import { agentDefinitionDigest, readSqliteAgentDefinition } from '@/modules/assistant-runtime'
+import { conversationResourceScopeRevision, readSqliteConversationResourceSummary } from '@/modules/conversations'
+import type { AgentTaskBindingFailure, AgentTaskDispatchBinding, AgentTaskExecutionPlansPort, AgentTaskPreparationFailure, AgentTaskSchedulerClaim, AgentTaskSchedulerRunsPort,
   SqliteAgentTaskScheduleStore } from '@/modules/tasks'
+import type { SqliteExecutor } from '@/platform/storage'
 import type { AgentTaskRuntime } from './agentTaskRuntime'
 
 interface AgentTaskScheduleRunPortDependencies {
@@ -16,6 +19,18 @@ type LaunchIdentity = Pick<AgentTaskSchedulerClaim, 'id' | 'planId' | 'occurrenc
 
 class ScheduledOccurrenceNotDueError extends Error {}
 class ScheduledPlanUnavailableError extends Error {}
+
+/** Both repositories were opened by preparation. Never queue another database
+ * operation from inside the dispatch transaction on this same file. */
+export async function checkAgentTaskDispatchBinding(transaction: SqliteExecutor, binding: AgentTaskDispatchBinding,
+  signal?: AbortSignal): Promise<AgentTaskBindingFailure | undefined> {
+  const definition = await readSqliteAgentDefinition(transaction, binding.agentId)
+  throwIfAborted(signal)
+  if (!definition || agentDefinitionDigest(definition) !== binding.agentDefinitionDigest) return 'agent-unavailable'
+  const source = await readSqliteConversationResourceSummary(transaction, binding.conversationId, signal)
+  if (!source) return 'conversation-unavailable'
+  if (conversationResourceScopeRevision(source) !== binding.resourceRevision) return 'conversation-scope-changed'
+}
 
 /** Connects durable claims to the application's existing task preparation and
  * Harness. It owns no run state, cancellation, resume or approval authority. */
@@ -66,9 +81,10 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
           runId: asAssistantRunId(input.runId), agentRevision: captured.plan.agentRevision,
           agentDefinitionDigest: captured.plan.agentDefinitionDigest,
           analysisOnly: captured.plan.analysisOnly, signal,
+          checksDispatchBinding: beginDispatch ? true : undefined,
           onAdmissionStarted() { admissionStarted = true },
           onPreparationRejected(reason) { rejection = reason ?? 'preparation-failed' },
-          async assertCurrent() {
+          async assertCurrent(binding) {
             const current = await readBinding(input, state, signal)
             if (current.recorded.claim.revision !== captured.recorded.claim.revision
               || current.plan.revision !== captured.plan.revision) {
@@ -76,7 +92,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
             }
             // A suspended or killed preparation is still safe to reclaim. Only
             // cross the durable barrier at the final pre-Harness check.
-            if (beginDispatch && !await beginDispatch()) throw new ScheduledOccurrenceNotDueError()
+            if (beginDispatch && !await beginDispatch(binding)) throw new ScheduledOccurrenceNotDueError()
             assertForeground(signal)
             if (dependencies.clock.now() < current.recorded.occurrence.dueAt) throw new ScheduledOccurrenceNotDueError()
           },

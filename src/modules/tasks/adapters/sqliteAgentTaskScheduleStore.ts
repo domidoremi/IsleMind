@@ -5,6 +5,7 @@ import { AgentTaskExecutionPlanConflictError, MAX_AGENT_TASK_EXECUTION_PLANS } f
 import type { AgentTaskScheduleWakeupOptions } from '../application/agentTaskScheduleDriver'
 import { AGENT_TASK_PREPARATION_FAILURES, isAgentTaskPreparationFailure, isTerminalScheduleClaim } from '../application/agentTaskScheduler'
 import type {
+  AgentTaskBindingFailure, AgentTaskDispatchBinding,
   AgentTaskPreparationFailure, AgentTaskScheduleLatestOccurrence, AgentTaskScheduleOccurrenceSnapshot, AgentTaskScheduleReadPort,
   AgentTaskSchedulerBatchOptions, AgentTaskSchedulerClaim, AgentTaskSchedulerClaimUpdate,
   AgentTaskSchedulerClaimsPort, AgentTaskSchedulerOccurrence, AgentTaskSchedulerOperationOptions,
@@ -108,6 +109,9 @@ export function createSqliteAgentTaskScheduleStore(
     readonly ids: IdGenerator
     readonly clock?: Clock
     readonly newRunsEnabled?: boolean
+    /** Use the supplied transaction only. A read error is not proof of absence. */
+    readonly checkDispatchBinding?: (transaction: SqliteExecutor, binding: AgentTaskDispatchBinding,
+      signal?: AbortSignal) => Promise<AgentTaskBindingFailure | undefined>
   },
 ): SqliteAgentTaskScheduleStore {
   v.parse(identifier, options.ownerId)
@@ -455,18 +459,25 @@ export function createSqliteAgentTaskScheduleStore(
         const owned = await ownedClaim(transaction, expected)
         if (!owned) return undefined
         const { row } = owned
-        const retainedLease = update.state === 'dispatching'
-        if (retainedLease) {
+        const dispatch = update.state === 'dispatching'
+        let refusal: AgentTaskBindingFailure | undefined
+        if (dispatch) {
           if (row.state !== 'claimed' || !await plans.isAdmitted(transaction, occurrence(row), request)) return undefined
+          if (update.dispatchBinding) {
+            if (!options.checkDispatchBinding) throw new Error('Scheduled task dispatch binding check is unavailable')
+            throwIfAborted(request.signal)
+            refusal = await options.checkDispatchBinding(transaction, update.dispatchBinding, request.signal)
+          }
         } else if (update.state === 'claimed' && row.state !== 'claimed' && row.state !== 'dispatching') return undefined
         // A confirmed unstarted dispatch may outlive an edit or pause. Settle
         // revoked work here instead of resurrecting an unusable reservation.
         const revoked = update.state === 'claimed' && !await plans.isAdmitted(transaction, occurrence(row), request)
         const input = transactionInput(request)
-        if (owned.expiresAt <= input.now || (retainedLease && row.dueAt > input.now)) return undefined
+        if (owned.expiresAt <= input.now || (dispatch && row.dueAt > input.now)) return undefined
         const rolledBack = input.now < owned.expiresAt - leaseMs
-        const next = parseRow({ ...row, revision: row.revision + 1, state: revoked ? 'cancelled' : update.state,
-          reason: revoked ? 'plan-unavailable' : update.reason ?? null,
+        const retainedLease = dispatch && !refusal
+        const next = parseRow({ ...row, revision: row.revision + 1, state: revoked ? 'cancelled' : refusal ? 'failed' : update.state,
+          reason: revoked ? 'plan-unavailable' : refusal ?? update.reason ?? null,
           leaseOwner: retainedLease ? row.leaseOwner : null,
           leaseExpiresAt: retainedLease ? Math.min(owned.expiresAt, input.now + leaseMs) : null })
         const result = await transaction.run(`
@@ -478,7 +489,7 @@ export function createSqliteAgentTaskScheduleStore(
         if (result.changes !== 1) return undefined
         // The claim may have skipped dates using a fast clock. A recovered
         // reservation has a new lease, so it cannot prove the original time.
-        const unstarted = retainedLease || update.state === 'claimed'
+        const unstarted = dispatch || update.state === 'claimed'
           || (isAgentTaskPreparationFailure(update) && (row.state === 'claimed' || row.state === 'dispatching'))
         if (unstarted && !revoked && (rolledBack || (row.state === 'claimed' && row.revision > 1))) {
           await plans.restoreSkippedDates(transaction, occurrence(row), input)

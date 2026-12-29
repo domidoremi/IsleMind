@@ -7,7 +7,7 @@ function fixture() {
   return ['once', 'daily', 'weekly'].map(repeat => ({ schema: SCHEMA, repeat,
     scope: 'host-synthetic-not-android', nativeQualified: false, samples: 30, warmups: 5, retainedTerminalClaims: 1000,
     priorRevisionClaims: 500, latestOrder: 'plan-revision',
-    definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads: 2,
+    definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads: 2, bindingRecheck: 'dispatch-transaction',
     conversationSource: 'sqlite', conversationMessages: 128, conversationMessageTextLength: 512,
     admissionConversationReads: 1, admissionConversationSummaryReads: 1,
     operationPreparation: 'session-with-empty-catalog', operationCatalogReads: 1, operationConversationMessages: 0,
@@ -70,6 +70,7 @@ test('rejects a missing or revision-only Agent binding and pre-digest measuremen
 for (const [field, replacement] of [['conversationSource', 'memory'], ['conversationMessages', 0],
   ['conversationMessageTextLength', 1], ['admissionConversationReads', 2], ['admissionConversationSummaryReads', 0],
   ['operationPreparation', 'mock'], ['operationCatalogReads', 0], ['operationConversationMessages', 128],
+  ['bindingRecheck', 'before-dispatch'], ['schema', 'islemind.agent-task-schedule-host-performance.v8'],
   ['schema', 'islemind.agent-task-schedule-host-performance.v7'],
   ['schema', 'islemind.agent-task-schedule-host-performance.v6']]) {
   test(`the schedule baseline requires the SQLite conversation workload: ${field}`, () => {

@@ -12,7 +12,7 @@ import { createExpoSqliteDatabaseProvider, type SqliteDatabaseProvider } from '@
 import { agentHarnessNewRunsEnabled } from '@/platform/native/agentHarnessAdmission'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
 import { createAgentTaskScheduleLifecycle } from './agentTaskScheduleLifecycle'
-import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
+import { checkAgentTaskDispatchBinding, createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { reportAgentTaskScheduleFailure } from './agentTaskScheduleFeedback'
 import { getAgentTaskScheduleImportRetry } from './agentTaskScheduleImportRecovery'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
@@ -49,7 +49,7 @@ export function createAgentTaskScheduling(dependencies: AgentTaskSchedulingDepen
     return claimsPromise ??= repository.schedulePlans().then(schedulePlans =>
       createSqliteAgentTaskScheduleStore(dependencies.provider, schedulePlans, {
         ownerId: dependencies.ids.next('schedule-owner'), leaseMs: dependencies.leaseMs,
-        clock: dependencies.clock, ids: dependencies.ids, newRunsEnabled,
+        clock: dependencies.clock, ids: dependencies.ids, newRunsEnabled, checkDispatchBinding: checkAgentTaskDispatchBinding,
       }),
     ).catch(error => { claimsPromise = undefined; throw error })
   }

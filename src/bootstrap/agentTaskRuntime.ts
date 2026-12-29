@@ -5,7 +5,7 @@ import type { AssistantAgentResolver, AssistantRuntime } from '@/modules/assista
 import { conversationResourceScopeRevision } from '@/modules/conversations'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
 import { createProviderGateway } from '@/modules/providers'
-import type { AgentTaskBindingFailure } from '@/modules/tasks'
+import type { AgentTaskBindingFailure, AgentTaskDispatchBinding } from '@/modules/tasks'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import type { SkillDefinition } from '@/types/skillContracts'
 import { getModelConfig } from '@/types/modelCatalog'
@@ -35,7 +35,9 @@ export interface AgentTaskScheduledStartOptions {
   readonly signal?: AbortSignal
   /** Recheck persisted plan/claim identity and foreground ownership after the
    * asynchronous preparation. It grants no background or resume permission. */
-  readonly assertCurrent: () => Promise<void>
+  readonly assertCurrent: (binding?: AgentTaskDispatchBinding) => Promise<void>
+  /** Only the deferred dispatcher can recheck the source in the claim write. */
+  readonly checksDispatchBinding?: true
   /** Synchronous observation immediately before Harness start is invoked, after
    * all preparation and cancellation fences. It grants no execution authority. */
   readonly onAdmissionStarted?: () => void
@@ -77,7 +79,10 @@ async function loadTaskConversation(conversationId: string, scheduled?: AgentTas
 async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
   const signal = scheduled?.signal
   const conversation = await loadTaskConversation(conversationId, scheduled)
-  const resourceRevision = scheduled && conversationResourceScopeRevision(conversation)
+  const dispatchBinding = scheduled && {
+    agentId: definition.id, agentDefinitionDigest: scheduled.agentDefinitionDigest ?? agentDefinitionDigest(definition),
+    conversationId, resourceRevision: conversationResourceScopeRevision(conversation),
+  }
   const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId, { signal })
   throwIfAborted(signal)
   if (!provider?.enabled) throw new Error('Agent provider is unavailable')
@@ -89,7 +94,7 @@ async function executionBinding(conversationId: string, definition: AgentDefinit
   throwIfAborted(signal)
   const gateway = createProviderGateway([createProviderRuntimeAdapter({ provider, settings })])
   const runtime = bindAssistantRuntimeGateway(gateway)
-  return { resourceRevision, provider, settings, session, runtime, gateway }
+  return { dispatchBinding, provider, settings, session, runtime, gateway }
 }
 
 function agentResolver(conversationId: string): AssistantAgentResolver {
@@ -180,10 +185,10 @@ export const agentTaskRuntime = {
       if (!session.forAgent) throw new Error('Analysis-only Agent tool binding is unavailable')
       session = await session.forAgent(freezeAgentDefinition(definition), { independentReadOnly: true })
     }
-    if (scheduled) {
+    if (scheduled && !scheduled.checksDispatchBinding) {
       throwIfAborted(scheduled.signal)
-      // Preparation can outlive an edit or restore. A restored definition can
-      // reuse both the ID and revision, so compare the parsed definition too.
+      // An already-dispatched caller cannot move these reads into its earlier
+      // claim write. Still reject a restore that reused both ID and revision.
       const current = await agentDefinitionManagement.get(input.agentId)
       throwIfAborted(scheduled.signal)
       if (JSON.stringify(current) !== JSON.stringify(definition)) rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
@@ -191,14 +196,17 @@ export const agentTaskRuntime = {
       // source before dispatch without reading the transcript a second time.
       const source = await conversationPersistence.loadResourceSummary(input.conversationId, scheduled.signal)
       assertSourceConversation(source, scheduled)
-      if (conversationResourceScopeRevision(source) !== prepared.resourceRevision) {
+      if (conversationResourceScopeRevision(source) !== prepared.dispatchBinding?.resourceRevision) {
         scheduled.onPreparationRejected?.('conversation-scope-changed')
         throw new Error('The scheduled conversation resource scope has changed')
       }
+    }
+    if (scheduled) {
+      throwIfAborted(scheduled.signal)
       // A known resource refusal belongs to this occurrence, not an uncertain
       // launch. Admission can also close while the dispatch barrier is written.
       assertExecutionResourcesAvailable()
-      await scheduled.assertCurrent()
+      await scheduled.assertCurrent(prepared.dispatchBinding)
       throwIfAborted(scheduled.signal)
       assertExecutionResourcesAvailable()
     }

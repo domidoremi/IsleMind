@@ -17,7 +17,7 @@ import { createExpoAndroidAgentExecutionPort } from '@/platform/native/androidAg
 import * as harnessAdmission from '@/platform/native/agentHarnessAdmission'
 import { createAssistantExecutionHost } from './assistantExecutionHost'
 import { agentTaskRuntime, type AgentTaskRuntime } from './agentTaskRuntime'
-import { createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
+import { checkAgentTaskDispatchBinding, createAgentTaskScheduleRunPort } from './agentTaskScheduleRunPort'
 import { createAgentTaskScheduling } from './agentTaskScheduling'
 import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 import { executionResources, executionSqliteMaintenance, SqliteMaintenanceAdmissionError } from './executionResources'
@@ -28,6 +28,7 @@ let mockRuntime: AssistantRuntime
 let mockPersistence: ReturnType<typeof createSqliteAssistantRunPersistence>
 let mockDatabase: SqliteDatabase
 let mockDefinition: AgentDefinition
+let mockConversations: ReturnType<typeof createSqliteConversationRepository>
 let mockDefinitionRead: (id: string) => Promise<AgentDefinition | undefined> = async () => mockDefinition
 let mockGateway: ProviderGateway
 let mockProviderAvailable = true
@@ -84,8 +85,8 @@ jest.mock('./agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure
 jest.mock('./conversationModelOperationRuntime', () => ({ createConversationModelOperationSession: jest.fn() }))
 jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: () => ({}) }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
-  loadRecord: async (id: string) => ({ id }),
-  loadResourceSummary: async (id: string) => ({ id }),
+  loadRecord: (id: string, signal?: AbortSignal) => mockConversations.loadRecord(id, signal),
+  loadResourceSummary: (id: string, signal?: AbortSignal) => mockConversations.loadResourceSummary(id, signal),
 } }))
 jest.mock('./applicationDataRecords', () => ({ readApplicationDataRecord: async () => [] }))
 jest.mock('./contextPacking', () => ({ packChatMessages: (input: { messages: unknown[] }) => ({ messages: input.messages }) }))
@@ -118,7 +119,6 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   { analysisOnly = true, governance }: { analysisOnly?: boolean; governance?: AssistantRunGovernance } = {}) {
   jest.clearAllMocks()
   jest.mocked(createConversationModelOperationSession).mockReset().mockResolvedValue(undefined)
-  mockDefinitionRead = async () => mockDefinition
   mockProviderAvailable = true
   // Node's built-in SQLite keeps this test compatible with the ordinary Jest
   // entry point; transaction serialization matches the existing Bun fixtures.
@@ -167,6 +167,12 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   mockDefinition = createAgentDefinition({ id: plan.agentId, name: 'Synthetic Integration Agent',
     providerId: 'integration-provider', modelId: 'integration-model' })
   mockDefinition.revision = plan.agentRevision
+  const definitions = createSqliteAgentDefinitionRepository(provider)
+  await definitions.replaceSnapshot([mockDefinition], [[]])
+  mockDefinitionRead = definitions.get
+  mockConversations = createSqliteConversationRepository(provider)
+  await mockConversations.save({ id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
+    systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [] })
   const entered = deferred<void>(), release = deferred<void>()
   const stream = jest.fn<ProviderGateway['stream']>().mockImplementation(async function* () {
     entered.resolve(undefined)
@@ -209,12 +215,13 @@ async function fixture(outcome: 'succeeded' | 'failed' = 'succeeded', loseAdmiss
   const time = { now: dueAt }
   async function coordinator(ownerId = 'integration-owner', state = { active: true, foreground: true }) {
     const clock = { now: () => time.now }
+    const checkDispatchBinding = jest.fn(checkAgentTaskDispatchBinding)
     const claims = createSqliteAgentTaskScheduleStore(provider, await plans.schedulePlans(),
-      { ownerId, leaseMs: 100, clock, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
+      { ownerId, leaseMs: 100, clock, checkDispatchBinding, ids: { next: prefix => `${prefix}-integration-${++sequence}` } })
     const lifecycle = { isActive: () => state.active, isForeground: () => state.foreground }
     const runs = createAgentTaskScheduleRunPort({ clock, plans, claims, tasks: { start, get: agentTaskRuntime.get }, ...lifecycle })
     const scheduler = createAgentTaskScheduler({ clock, claims, runs, ...lifecycle })
-    return { claims, runs, scheduler }
+    return { claims, runs, scheduler, checkDispatchBinding }
   }
   return {
     start, stream, entered, release, coordinator,
@@ -450,7 +457,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [true, false]
       const provider = { get: async () => mockDatabase }
       const selected = { ...mockDefinition, instructions: 'Original synthetic instructions' }
       const definitions = createSqliteAgentDefinitionRepository(provider)
-      await definitions.replaceSnapshot([selected], [[]])
+      await definitions.replaceSnapshot([selected], [[mockDefinition]])
       const digest = agentDefinitionDigest(selected)
       if (replaced) await definitions.replaceSnapshot([{ ...selected, instructions: 'Replacement from restore' }], [[selected]])
       // The retained form can submit its original selection after the restore.
@@ -489,7 +496,6 @@ test.each([
   const f = await fixture('succeeded', false, repeat)
   try {
     const definitions = createSqliteAgentDefinitionRepository({ get: async () => mockDatabase })
-    await definitions.replaceSnapshot([mockDefinition], [[]])
     mockDefinitionRead = definitions.get
     // An editor or a restore commits while the launcher's session is being prepared.
     const edited = { ...mockDefinition, instructions: 'Updated synthetic instructions' }
@@ -541,7 +547,8 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [
     expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0 })
     expect(createConversationModelOperationSession).toHaveBeenCalledTimes(duringPreparation ? 1 : 0)
     expect(read).toHaveBeenCalledTimes(1)
-    expect(recheck).toHaveBeenCalledTimes(duringPreparation ? 1 : 0)
+    expect(first.checkDispatchBinding).toHaveBeenCalledTimes(duringPreparation ? 1 : 0)
+    expect(recheck).not.toHaveBeenCalled()
     const [original] = await f.claims()
     expect(original).toMatchObject({ state: 'failed', reason: 'conversation-unavailable' })
     await f.reopen()
@@ -553,6 +560,63 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [
     expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
     expect(await f.persistence().list(asAssistantRunId(original.runId))).toEqual([])
     expect(f.stream).not.toHaveBeenCalled()
+    expect(f.start).toHaveBeenCalledTimes(1)
+    const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+    expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
+  } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
+}, 10_000)
+
+test.each([
+  { repeat: 'once', change: 'deleted', reason: 'conversation-unavailable' },
+  { repeat: 'daily', change: 'narrowed', reason: 'conversation-scope-changed' },
+  { repeat: 'weekly', change: 'restored', reason: 'agent-unavailable' },
+  { repeat: 'weekly', change: 'renewed', reason: 'conversation-scope-changed' },
+  { repeat: 'daily', change: 'renamed', reason: null },
+] as const)('the $repeat dispatch transaction checks edits queued after preparation: $change', async ({ repeat, change, reason }) => {
+  const f = await fixture('succeeded', false, repeat)
+  const provider = { get: async () => mockDatabase }
+  const definitions = createSqliteAgentDefinitionRepository(provider)
+  const conversations = createSqliteConversationRepository(provider)
+  const source = { id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
+    systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [],
+    enabledTools: ['tool-a', 'tool-b'], resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', tools: 'selected' } as const }
+  const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
+  const recheck = jest.spyOn(conversationPersistence, 'loadResourceSummary').mockImplementation(conversations.loadResourceSummary)
+  try {
+    mockDefinitionRead = definitions.get
+    await conversations.save(source)
+    const first = await f.coordinator()
+    const compare = first.claims.compareAndSet
+    const writes = jest.spyOn(first.claims, 'compareAndSet')
+    if (change === 'renewed') writes.mockImplementationOnce(async (...args) => {
+      f.setNow(dueAt + 101)
+      return compare(...args)
+    })
+    writes.mockImplementationOnce(async (...args) => {
+      // The application already finished preparation and its final plan read.
+      // An edit ahead of the dispatch transaction in the file queue wins.
+      if (change === 'deleted') await conversations.remove(source.id)
+      else if (change === 'restored') await definitions.replaceSnapshot([{ ...mockDefinition, instructions: 'Replaced' }], [[mockDefinition]])
+      else await conversations.save({ ...source, title: 'Renamed', updatedAt: dueAt,
+        enabledTools: change === 'renamed' ? ['tool-b', 'tool-a'] : ['tool-a'] })
+      return compare(...args)
+    })
+    f.release.resolve(undefined)
+    expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: reason ? 0 : 1, needsReview: 0, conflicts: 0 })
+    expect(writes.mock.calls[0][1].state).toBe('dispatching')
+    expect(read).toHaveBeenCalledTimes(1)
+    const [claim] = await f.claims()
+    if (reason) {
+      expect(writes).toHaveBeenCalledTimes(change === 'renewed' ? 2 : 1)
+      expect(claim).toMatchObject({ state: 'failed', reason })
+      expect(await agentTaskRuntime.get(claim.runId)).toBeUndefined()
+      expect(await f.persistence().list(asAssistantRunId(claim.runId))).toEqual([])
+    } else await f.waitForExecution(0)
+    await f.reopen()
+    const restarted = await f.coordinator('after-queued-edit')
+    expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+    expect(await f.claims()).toEqual([{ ...claim, state: reason ? 'failed' : 'succeeded', reason }])
+    expect(f.stream).toHaveBeenCalledTimes(reason ? 0 : 1)
     expect(f.start).toHaveBeenCalledTimes(1)
     const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
     expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
@@ -694,9 +758,9 @@ test.each(['initial', 'renewed'] as const)('clock rollback before the %s dispatc
     if (lease === 'initial') {
       const launch = first.runs.launch
       jest.spyOn(first.runs, 'launch').mockImplementationOnce((input, { signal, beginDispatch }) =>
-        launch(input, { signal, beginDispatch: async () => {
+        launch(input, { signal, beginDispatch: async binding => {
           f.setNow(dueAt - 1000)
-          return beginDispatch ? beginDispatch() : false
+          return beginDispatch ? beginDispatch(binding) : false
         } }))
     } else {
       mockDefinitionRead = async () => { f.setNow(dueAt + 101); return mockDefinition }
@@ -1528,7 +1592,9 @@ const realOperations = jest.requireActual<typeof import('./conversationModelOper
 // Recreate the production operation session for start and approval, including
 // the frozen Agent scope, pending identity and confirmation lifetime. Only the
 // catalog and the final operation are synthetic; nothing reaches a device.
-function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, includeRead = false) {
+async function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, includeRead = false) {
+  const previous = mockDefinition
+  mockDefinition = { ...previous, modelBinding: { ...previous.modelBinding, actionCapability: 'native_tool_calling' } }
   const operation: ModelOperationDescriptor = {
     id: 'sample-note', name: 'Synthetic note', description: 'Acknowledge a synthetic note',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }, permission: 'read-write',
@@ -1546,8 +1612,8 @@ function bindConfirmationOperation(f: Awaited<ReturnType<typeof fixture>>, inclu
   if (!catalog.ok) throw new Error(catalog.message)
   const tagged = formatTaggedModelOperationPrompt(catalog.snapshot)
   if (!tagged.ok) throw new Error(tagged.message)
-  mockDefinition.modelBinding.actionCapability = 'native_tool_calling'
   mockDefinition.allowedToolIds = operations.map(item => item.id)
+  await createSqliteAgentDefinitionRepository({ get: async () => mockDatabase }).replaceSnapshot([mockDefinition], [[previous]])
   const execute = jest.fn<ConversationModelOperationSessionDependencies['executeExternal']>().mockResolvedValue({
     summary: 'Confirmed', observation: { ok: true, status: 'done', output: 'Confirmed', blocks: [],
       diagnostic: { id: 'note', type: 'tool', title: 'Synthetic note', status: 'done' } },
@@ -1587,7 +1653,7 @@ async function waitingTaskFixture(repeat: AgentTaskExecutionPlanInput['repeat'])
     clock: { now: f.now }, ids: { next: prefix => prefix + '-waiting-' + ++sequence }, onError,
     setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
   async function waitForTask(state: 'paused' | 'awaiting-confirmation') {
-    const execute = state === 'awaiting-confirmation' ? bindConfirmationOperation(f) : undefined
+    const execute = state === 'awaiting-confirmation' ? await bindConfirmationOperation(f) : undefined
     const first = await f.coordinator()
     expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
     if (state === 'paused') {
@@ -1958,7 +2024,7 @@ test.each([
       knowledgeSources: sources && [...sources], resourceScopeOverride: scope === 'legacy' ? undefined
         : { schema: 'islemind.conversation-resource-scope.v1', knowledge: scope } })
     const stream = f.stream.getMockImplementation()!
-    const execute = bindConfirmationOperation(f, true)
+    const execute = await bindConfirmationOperation(f, true)
     f.stream.mockImplementationOnce(stream)
     f.release.resolve(undefined)
     const owner = await f.coordinator()
@@ -1996,7 +2062,7 @@ test.each([
   try {
     await conversations.save(source)
     const stream = f.stream.getMockImplementation()!
-    const execute = bindConfirmationOperation(f, true)
+    const execute = await bindConfirmationOperation(f, true)
     const prepare = jest.mocked(createConversationModelOperationSession).getMockImplementation()!
     jest.mocked(createConversationModelOperationSession).mockImplementationOnce(async input => {
       const session = await prepare(input)
@@ -2012,7 +2078,8 @@ test.each([
     const owner = await f.coordinator()
     const tick = await owner.scheduler.tick()
     expect(read).toHaveBeenCalledTimes(1)
-    expect(recheck).toHaveBeenCalledTimes(1)
+    expect(owner.checkDispatchBinding).toHaveBeenCalledTimes(1)
+    expect(recheck).not.toHaveBeenCalled()
     const [claim] = await f.claims()
     if (change === 'unrelated') {
       expect(tick.accepted).toBe(1)
@@ -2043,7 +2110,7 @@ test.each([true, false])('manual resume after restart keeps original scheduled d
     const initialStream = f.stream.getMockImplementation()
     if (!initialStream) throw new Error('Missing initial provider stream')
     f.stream.mockImplementationOnce(initialStream)
-    const execute = bindConfirmationOperation(f, true)
+    const execute = await bindConfirmationOperation(f, true)
     const first = await f.coordinator()
     expect(await first.scheduler.tick()).toMatchObject({ accepted: 1 })
     await f.entered.promise
@@ -2101,7 +2168,7 @@ test.each([
     tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: f.now }, ids: { next: prefix => prefix + '-confirmation-' + ++sequence }, onError, setTimer })
   try {
-    const execute = bindConfirmationOperation(f)
+    const execute = await bindConfirmationOperation(f)
     // A late first dispatch crosses the next due time within the 15-minute
     // confirmation lifetime. The expired case instead misses several dates.
     f.setNow(dueAt + period - 60_000)
@@ -2700,7 +2767,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
       try {
         const first = await f.coordinator('host-baseline-owner')
         const definitions = createSqliteAgentDefinitionRepository({ get: async () => mockDatabase })
-        await definitions.replaceSnapshot([mockDefinition], [[]])
+        expect(await definitions.get(plan.agentId)).toEqual(mockDefinition)
         await conversations.save({ id: plan.conversationId, title: 'Synthetic host conversation', providerId: null, model: null,
           systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - conversationMessages, updatedAt: dueAt - 1,
           messages: Array.from({ length: conversationMessages }, (_, index) => ({
@@ -2731,8 +2798,16 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const digest = agentDefinitionDigest(mockDefinition)
         await f.plans().save({ ...plan, repeat, agentDefinitionDigest: digest }, 1, { now: dueAt - 1 })
         f.release.resolve(undefined)
-        let definitionReads = 0
+        let definitionReads = 0, summaryReads = 0
         mockDefinitionRead = id => { definitionReads++; return definitions.get(id) }
+        // Count actual transaction reads, not just calls to the binding guard.
+        first.checkDispatchBinding.mockImplementation((tx, binding, signal) => checkAgentTaskDispatchBinding({ ...tx,
+          getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+            if (values[0] === plan.agentId) definitionReads++
+            if (values[0] === plan.conversationId) summaryReads++
+            return tx.getFirst<Row>(sql, values)
+          },
+        }, binding, signal))
         let catalogs = 0
         jest.mocked(createConversationModelOperationSession).mockImplementation(input => realOperations.createConversationModelOperationSession(input, {
           createCatalog: async () => { catalogs++; return { ok: true, catalog: emptyCatalog } },
@@ -2744,7 +2819,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         const admissionMs = performance.now() - started
         const readsAtAdmission = definitionReads
         const catalogsAtAdmission = catalogs
-        const conversationReads = read.mock.calls.length, summaryReads = recheck.mock.calls.length
+        const conversationReads = read.mock.calls.length, summaryReadsAtAdmission = summaryReads
         const [latest] = await first.claims.listLatestOccurrences(page)
         if (admitted.accepted !== 1 || latest?.occurrence.planRevision !== 2 || latest.occurrence.dueAt !== dueAt) {
           throw new Error('Host schedule measurement did not admit its revised occurrence')
@@ -2804,11 +2879,15 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         expect(readsAtAdmission).toBe(admissionDefinitionReads)
         expect(definitionReads).toBe(readsAtAdmission)
         expect(conversationReads).toBe(admissionConversationReads)
-        expect(summaryReads).toBe(admissionConversationSummaryReads)
+        expect(summaryReadsAtAdmission).toBe(admissionConversationSummaryReads)
+        expect(summaryReads).toBe(summaryReadsAtAdmission)
         expect(read).toHaveBeenCalledTimes(conversationReads)
-        expect(recheck).toHaveBeenCalledTimes(summaryReads)
+        expect(recheck).not.toHaveBeenCalled()
         expect(read.mock.calls[0][0]).toBe(plan.conversationId)
-        expect(recheck.mock.calls[0][0]).toBe(plan.conversationId)
+        expect(first.checkDispatchBinding).toHaveBeenCalledTimes(1)
+        expect(first.checkDispatchBinding.mock.calls[0][1]).toMatchObject({
+          conversationId: plan.conversationId, agentId: plan.agentId, agentDefinitionDigest: digest,
+        })
         const full = read.mock.results[0]
         if (full.type !== 'return') throw new Error('Missing source conversation read')
         const loaded = await full.value
@@ -2856,7 +2935,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
     }
     console.log(`${REPORT_PREFIX}${JSON.stringify({ schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
       repeat, samples, warmups, retainedTerminalClaims, priorRevisionClaims, latestOrder: page.order,
-      definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads,
+      definitionSource: 'sqlite', definitionBinding: 'revision-and-digest', admissionDefinitionReads, bindingRecheck: 'dispatch-transaction',
       conversationSource: 'sqlite', conversationMessages, conversationMessageTextLength, admissionConversationReads, admissionConversationSummaryReads,
       operationPreparation: 'session-with-empty-catalog', operationCatalogReads, operationConversationMessages,
       managementSavedPlans, managementPageSize, managementPeerTextLength,
