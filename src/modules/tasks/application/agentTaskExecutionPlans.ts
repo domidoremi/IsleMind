@@ -10,6 +10,8 @@ export interface AgentTaskExecutionPlanInput {
   readonly id: string
   readonly agentId: string
   readonly agentRevision: number
+  /** SHA-256 of the selected definition. Older plans only recorded the revision. */
+  readonly agentDefinitionDigest?: string
   readonly conversationId: string
   readonly text: string
   readonly firstDueAt: number

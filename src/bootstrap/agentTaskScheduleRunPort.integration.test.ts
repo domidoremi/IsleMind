@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
-import { createAssistantRuntime, createAgentDefinition, createSqliteAgentDefinitionRepository, createSqliteAssistantRunPersistence, projectRunSnapshot,
+import { agentDefinitionDigest, createAssistantRuntime, createAgentDefinition, createSqliteAgentDefinitionRepository, createSqliteAssistantRunPersistence, projectRunSnapshot,
   type AgentDefinition, type AssistantRuntime, type AssistantRun, type AssistantRunGovernance, type AssistantRunPersistence } from '@/modules/assistant-runtime'
 import { createAgentTaskScheduler, createExecutionResources, createSqliteAgentTaskExecutionPlanRepository, createSqliteAgentTaskScheduleStore,
   AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlanInput } from '@/modules/tasks'
@@ -439,6 +439,44 @@ test.each(['once', 'daily', 'weekly'] as const)('reopens an unstarted %s reserva
     }
   } finally { await f.dispose() }
 }, 10_000)
+
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [true, false].map(replaced => ({ repeat, replaced }))))(
+  'a reopened $repeat plan checks the selected definition before preparation (same-revision replacement: $replaced)', async ({ repeat, replaced }) => {
+    const f = await fixture('succeeded', false, repeat)
+    try {
+      const provider = { get: async () => mockDatabase }
+      const selected = { ...mockDefinition, instructions: 'Original synthetic instructions' }
+      const definitions = createSqliteAgentDefinitionRepository(provider)
+      await definitions.replaceSnapshot([selected], [[]])
+      const digest = agentDefinitionDigest(selected)
+      if (replaced) await definitions.replaceSnapshot([{ ...selected, instructions: 'Replacement from restore' }], [[selected]])
+      // The retained form can submit its original selection after the restore.
+      await f.plans().save({ ...plan, repeat, agentDefinitionDigest: digest }, 1, { now: dueAt - 1 })
+      await f.reopen()
+      mockDefinitionRead = createSqliteAgentDefinitionRepository(provider).get
+      const first = await f.coordinator('reopened-with-definition')
+      f.release.resolve(undefined)
+      expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: replaced ? 0 : 1, needsReview: 0 })
+      expect(f.start.mock.calls[0][1]?.agentDefinitionDigest).toBe(digest)
+      expect(createConversationModelOperationSession).toHaveBeenCalledTimes(replaced ? 0 : 1)
+      const [original] = await f.claims()
+      if (replaced) {
+        expect(original).toMatchObject({ state: 'failed', reason: 'preparation-failed' })
+        expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
+      } else {
+        await f.waitForExecution(0)
+        expect(await agentTaskRuntime.get(original.runId)).toMatchObject({ status: 'succeeded', agentDefinition: selected })
+      }
+      await f.reopen()
+      const after = await f.coordinator('after-definition-check')
+      expect(await after.scheduler.tick()).toMatchObject({ claimed: 0, dispatched: 0 })
+      expect(await f.claims()).toEqual([{ ...original, state: replaced ? 'failed' : 'succeeded' }])
+      expect(f.stream).toHaveBeenCalledTimes(replaced ? 0 : 1)
+      expect(f.start).toHaveBeenCalledTimes(1)
+      const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+      expect(await after.claims.readNextWakeAt({ now: f.now() })).toBe(next)
+    } finally { await f.dispose() }
+  }, 10_000)
 
 test.each([
   { repeat: 'once', change: 'removed' },

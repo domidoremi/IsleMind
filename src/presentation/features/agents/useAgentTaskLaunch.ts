@@ -8,6 +8,7 @@ import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { useBrowserLeaveGuard, type StageBrowserApproval } from '@/presentation/app-shell/useBrowserLeaveGuard'
 import { useIsleDialog } from '@/components/ui/isle'
 import type { AgentTaskPort } from './agentTaskPort'
+import { agentDefinitionDigest, type AgentDefinition } from '@/modules/assistant-runtime'
 import { AgentTaskExecutionPlanRetiredError, type AgentTaskExecutionPlan, type AgentTaskExecutionPlanInput, type AgentTaskScheduleRepeat } from '@/modules/tasks'
 import type { AgentTaskSchedulePort, AgentTaskScheduleTiming } from './agentTaskSchedulePort'
 
@@ -203,24 +204,25 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
       }
     }
   }
-  async function schedule(plans: AgentTaskSchedulePort, agentRevision: number, timing: AgentTaskScheduleTiming): Promise<AgentTaskExecutionPlan | undefined> {
+  async function schedule(plans: AgentTaskSchedulePort, agent: AgentDefinition, timing: AgentTaskScheduleTiming): Promise<AgentTaskExecutionPlan | undefined> {
     if (!conversationId || !mounted.current || !focused.current || currentSource.current !== conversationId) return
     const session = sessionFor(conversationId)
-    if (session.command || session.draft !== draft || !draft.agentId || !draft.text.trim()) return
+    if (session.command || session.draft !== draft || !draft.agentId || agent.id !== draft.agentId || !draft.text.trim()) return
     // A delayed Create press must not submit again while the original reply is unresolved.
     if (session.scheduleIntent !== intent || (unchanged && !intent.outcome)) return
-    const captured = { conversationId, agentId: session.draft.agentId, agentRevision, text: session.draft.text, ...timing }
-    const fingerprint = JSON.stringify(captured)
-    if (session.scheduleIntent?.outcome === 'retired' || session.scheduleIntent?.fingerprint !== fingerprint) {
-      try {
+    try {
+      const captured = { conversationId, agentId: agent.id, agentRevision: agent.revision,
+        agentDefinitionDigest: agentDefinitionDigest(agent), text: session.draft.text, ...timing }
+      const fingerprint = JSON.stringify(captured)
+      if (session.scheduleIntent?.outcome === 'retired' || session.scheduleIntent?.fingerprint !== fingerprint) {
         session.scheduleIntent = { fingerprint, draftFingerprint: scheduleDraftFingerprint(session.draft),
           input: { id: plans.newPlanId(), ...captured } }
-      } catch (error) {
-        session.preserveRetryAgent = true
-        session.error = error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : ''
-        notify()
-        return
       }
+    } catch (error) {
+      session.preserveRetryAgent = true
+      session.error = error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : ''
+      notify()
+      return
     }
     return submitSchedule(plans, session, conversationId, session.scheduleIntent, 'create')
   }

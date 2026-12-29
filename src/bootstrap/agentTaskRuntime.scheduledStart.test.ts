@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto'
-import { asAssistantRunId, asContextSnapshotId, err, ok } from '@/core'
-import { createAgentDefinition, type AgentDefinition, type AssistantModelOperationSession, type AssistantRun, type AssistantRuntime } from '@/modules/assistant-runtime'
+import { asAssistantRunId, asContextSnapshotId, err, ok, sha256Hex } from '@/core'
+import { createAgentDefinition, encodeAgentDefinition, type AgentDefinition, type AssistantModelOperationSession, type AssistantRun, type AssistantRuntime } from '@/modules/assistant-runtime'
 import { createProviderGateway } from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
 import { getModelConfig } from '@/types/modelCatalog'
@@ -24,7 +24,8 @@ const mockGateway = { describe: jest.fn(), stream: jest.fn() }
 jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => 'manual-fixture') }))
 jest.mock('@/modules/assistant-runtime', () => {
   const actual = jest.requireActual<typeof import('@/modules/assistant-runtime')>('@/modules/assistant-runtime')
-  return { createAgentDefinition: actual.createAgentDefinition, freezeAgentDefinition: actual.freezeAgentDefinition }
+  return { createAgentDefinition: actual.createAgentDefinition, freezeAgentDefinition: actual.freezeAgentDefinition,
+    encodeAgentDefinition: actual.encodeAgentDefinition, agentDefinitionDigest: actual.agentDefinitionDigest }
 })
 jest.mock('@/modules/knowledge', () => ({
   createContextSnapshotAssembler: jest.fn(() => ({ assemble: (...args: unknown[]) => mockAssemble(...args) })),
@@ -156,6 +157,16 @@ test('a changed pinned Agent revision rejects before task preparation', async ()
   expect(scheduled.assertCurrent).not.toHaveBeenCalled()
   expect(mockHarnessStart).not.toHaveBeenCalled()
   expect(assistantExecutionHost.enableBackground).not.toHaveBeenCalled()
+})
+
+test('a stale schedule cannot start with different instructions at the same Agent ID and revision', async () => {
+  const scheduled = scheduledOptions({ agentDefinitionDigest: sha256Hex(encodeAgentDefinition(definition)) })
+  jest.mocked(agentDefinitionManagement.get).mockResolvedValue({ ...definition, instructions: 'Replacement from restore' })
+  await expect(agentTaskRuntime.start(input, scheduled)).rejects.toThrow('The scheduled Agent definition has changed')
+  expect(conversationPersistence.loadRecord).not.toHaveBeenCalled()
+  expect(mockAssemble).not.toHaveBeenCalled()
+  expect(scheduled.assertCurrent).not.toHaveBeenCalled()
+  expect(mockHarnessStart).not.toHaveBeenCalled()
 })
 
 test('a changed Agent during scoped preparation never crosses the scheduling barrier', async () => {

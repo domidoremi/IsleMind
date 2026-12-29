@@ -12,7 +12,7 @@ export async function applyAgentTaskScheduleMigrations(database: SqliteDatabase,
   if (marker) {
     const newer = await database.getFirst<{ scope: string }>(
       `SELECT scope FROM platform_schema_migrations
-       WHERE (scope = ? AND version > ?) OR (scope = ? AND version > ?) LIMIT 1`, [PLAN_SCOPE, 2, CLAIM_SCOPE, 3],
+       WHERE (scope = ? AND version > ?) OR (scope = ? AND version > ?) LIMIT 1`, [PLAN_SCOPE, 3, CLAIM_SCOPE, 3],
     )
     if (newer) throw new Error(`Unsupported scheduled task ${newer.scope === PLAN_SCOPE ? 'plan' : 'claim'} schema.`)
   }

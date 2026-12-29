@@ -188,6 +188,8 @@ test('does not promote legacy reminders, accept implicit permission fields, or c
     const legacy = { id: input.id, conversationId: input.conversationId, text: input.text, dueAt: firstDueAt, repeat: 'once' }
     for (const value of [legacy, { ...input, background: true }, { ...input, approved: true },
       { ...input, analysisOnly: undefined }, { ...input, agentRevision: 0 }, { ...input, timeZone: 'Invalid/Zone' },
+      { ...input, agentDefinitionDigest: 'a'.repeat(63) }, { ...input, agentDefinitionDigest: 'Z'.repeat(64) },
+      { ...input, agentDefinitionDigest: null },
       { ...input, timeZone: '+02:00' }, { ...input, timeZone: ' UTC' },
       { ...input, firstDueAt: NaN }, { ...input, text: '  ' }]) {
       await expect(f.plans.save(value as AgentTaskExecutionPlanInput, undefined,
@@ -212,6 +214,25 @@ test('a stable creation ID acknowledges one persisted intent across competing ca
   } finally { f.dispose() }
 })
 
+test('creation receipts, edits and toggles cannot silently drop the captured Agent binding', async () => {
+  const f = fixture()
+  try {
+    const options = { now: firstDueAt - 1 }, bound = { ...input, agentDefinitionDigest: 'a'.repeat(64) }
+    const saved = await f.plans.createOnce(bound, options)
+    f.reopen()
+    const plans = f.repository()
+    expect(await plans.findCreated(bound)).toEqual(saved)
+    for (const changed of [input, { ...bound, agentDefinitionDigest: 'b'.repeat(64) }]) {
+      await expect(plans.findCreated(changed)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+      await expect(plans.createOnce(changed, options)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    }
+    await expect(plans.save(input, 1, options)).rejects.toBeInstanceOf(AgentTaskExecutionPlanConflictError)
+    await plans.setEnabled(input.id, 1, false, options)
+    await plans.setEnabled(input.id, 2, true, options)
+    expect(await plans.get(input.id)).toEqual({ ...saved, revision: 3, agentDefinitionDigest: bound.agentDefinitionDigest })
+  } finally { f.dispose() }
+})
+
 test('repeating the same creation never resets a consumed once occurrence or starts another run', async () => {
   const f = fixture()
   try {
@@ -228,6 +249,7 @@ test('repeating the same creation never resets a consumed once occurrence or sta
 
 test.each([
   { text: 'Different task' }, { agentRevision: 4 }, { agentId: 'another-agent' },
+  { agentDefinitionDigest: 'a'.repeat(64) },
   { conversationId: 'another-conversation' }, { repeat: 'daily' as const },
   { firstDueAt: firstDueAt + 1 }, { timeZone: 'Asia/Tokyo' }, { analysisOnly: false }, { enabled: false },
 ])('a reused creation ID with changed intent rejects without modifying the stored plan (%j)', async patch => {
@@ -906,17 +928,16 @@ test('plan storage stays bounded without preventing edits to an existing plan', 
   } finally { f.dispose() }
 })
 
-test('upgrading plan schema v1 preserves its consumed cursor and complete claim history', async () => {
+test.each([1, 2])('upgrading plan schema v%i preserves its consumed cursor and complete claim history', async version => {
   const f = fixture()
   try {
     await f.save()
     const store = await f.store(), [claim] = await store.claimDue({ now: firstDueAt, limit: 1 })
     await store.compareAndSet(claim, { state: 'succeeded' }, { now: firstDueAt + 1 })
     const saved = await f.plans.get(input.id), claims = await f.claims()
-    // These are exactly the v1 plan tables/markers; the new migration must not
-    // rewrite the existing plan, consumed cursor, or independent claim scope.
-    await f.database.exec(`DROP TABLE agent_task_execution_plan_tombstones;
-      DELETE FROM platform_schema_migrations WHERE scope = 'agent-task-execution-plans' AND version = 2`)
+    // Old plans have no reviewed definition digest. Upgrading must not infer one.
+    if (version === 1) await f.database.exec('DROP TABLE agent_task_execution_plan_tombstones')
+    await f.database.run('DELETE FROM platform_schema_migrations WHERE scope = ? AND version > ?', ['agent-task-execution-plans', version])
     const migrations = await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')
     f.reopen()
     const upgraded = f.repository()
@@ -924,10 +945,12 @@ test('upgrading plan schema v1 preserves its consumed cursor and complete claim 
     expect(await f.claims()).toEqual(claims)
     expect(await f.database.getAll('SELECT * FROM agent_task_execution_plan_tombstones')).toEqual([])
     const after = await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')
-    expect(after).toHaveLength(migrations.length + 1)
+    expect(after).toHaveLength(migrations.length + 3 - version)
     for (const migration of migrations) expect(after).toContainEqual(migration)
     expect(after).toContainEqual(expect.objectContaining({ scope: 'agent-task-execution-plans', version: 2,
       name: 'retired-execution-plan-identities' }))
+    expect(after).toContainEqual(expect.objectContaining({ scope: 'agent-task-execution-plans', version: 3,
+      name: 'scheduled-agent-definition-digest' }))
     f.reopen()
     expect(await f.repository().get(input.id)).toEqual(saved)
     expect(await f.database.getAll('SELECT * FROM platform_schema_migrations ORDER BY scope, version')).toEqual(after)
@@ -1095,12 +1118,12 @@ test('a future persisted schema is rejected without adding migrations or overwri
   try {
     const saved = await f.save()
     await f.database.run(`INSERT INTO platform_schema_migrations (scope, version, name, appliedAt)
-      VALUES ('agent-task-execution-plans', 3, 'synthetic future schema', 0)`)
+      VALUES ('agent-task-execution-plans', 4, 'synthetic future schema', 0)`)
     const older = f.repository()
     await expect(older.get(input.id)).rejects.toThrow('Unsupported scheduled task plan schema')
     await expect(older.save(input, 1, { now: firstDueAt - 1 })).rejects.toThrow('Unsupported scheduled task plan schema')
     expect(await f.plans.get(input.id)).toEqual(saved)
-    expect(await f.database.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM platform_schema_migrations')).toEqual({ count: 3 })
+    expect(await f.database.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM platform_schema_migrations')).toEqual({ count: 4 })
   } finally { f.dispose() }
 })
 

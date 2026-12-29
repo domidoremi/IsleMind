@@ -64,7 +64,7 @@ export function AgentTasksScreen({ runtime, scheduling, conversationId, source, 
       if (firstDueAt === null) launch.change({ scheduleTime: launch.draft.scheduleTime })
       return
     }
-    void launch.schedule(scheduling, selectedAgent.revision, { firstDueAt, repeat: launch.draft.scheduleRepeat,
+    void launch.schedule(scheduling, selectedAgent, { firstDueAt, repeat: launch.draft.scheduleRepeat,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, analysisOnly: launch.draft.scheduleAnalysisOnly })
   }
   const sourceTitle = source?.phase === 'ready' ? source.title.trim() || t('conversation.untitled') : undefined

@@ -30,6 +30,7 @@ function isValidTimeZone(value: string): boolean {
 
 const inputSchema = v.strictObject({
   id: identifier, agentId: identifier, agentRevision: revision, conversationId,
+  agentDefinitionDigest: v.optional(v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/))),
   text: v.pipe(v.string(), v.minLength(1), v.maxLength(32_000), v.check(value => !!value.trim())),
   firstDueAt: timestamp, repeat: v.picklist(['once', 'daily', 'weekly']),
   timeZone: v.pipe(v.string(), v.minLength(1), v.maxLength(128), v.check(isValidTimeZone)),
@@ -153,6 +154,9 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         // A late creation retry must not recreate a deliberately removed plan.
         // Retain only identity, never another copy of task content or history.
         await transaction.exec('CREATE TABLE agent_task_execution_plan_tombstones (id TEXT PRIMARY KEY NOT NULL)')
+      } }, { scope: PLAN_SCOPE, version: 3, name: 'scheduled-agent-definition-digest', async up() {
+        // Version the strict inputJson format so a downgrade stops before dispatch.
+        // Never infer a missing digest from today's Agent or rewrite old plans.
       } }]).catch(error => { initialized = undefined; throw error })
     await initialized
     return value
@@ -186,7 +190,7 @@ export function createSqliteAgentTaskExecutionPlanRepository(
     await requireAvailableIdentity(executor, input.id)
     const current = await read(executor, input.id)
     if (current) {
-      const keys = Object.keys(input) as (keyof AgentTaskExecutionPlanInput)[]
+      const keys = Object.keys(inputSchema.entries) as (keyof AgentTaskExecutionPlanInput)[]
       if (keys.some(key => current[key] !== input[key])) throw new AgentTaskExecutionPlanConflictError()
     }
     return current
@@ -383,6 +387,9 @@ export function createSqliteAgentTaskExecutionPlanRepository(
         const current = await read(transaction, parsed.id)
         throwIfAborted(options.signal)
         if (expectedRevision === undefined ? current !== null : !current || current.revision !== expectedRevision) {
+          throw new AgentTaskExecutionPlanConflictError()
+        }
+        if (current?.agentDefinitionDigest !== undefined && parsed.agentDefinitionDigest === undefined) {
           throw new AgentTaskExecutionPlanConflictError()
         }
         if (!current) await requireCapacity(transaction)

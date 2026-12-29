@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto'
 import { asAssistantRunId, CHAT_REQUEST_SCHEMA, stripPrivateProtocolText, systemClock, throwIfAborted, type AssistantRunId, type ChatRequest } from '@/core'
-import { freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
+import { agentDefinitionDigest, freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
 import type { AssistantAgentResolver, AssistantRuntime } from '@/modules/assistant-runtime'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
 import { createProviderGateway } from '@/modules/providers'
@@ -28,6 +28,7 @@ import { taskEffectHistory } from './taskRuntime'
 export interface AgentTaskScheduledStartOptions {
   readonly runId: AssistantRunId
   readonly agentRevision: number
+  readonly agentDefinitionDigest?: string
   readonly analysisOnly: boolean
   readonly signal?: AbortSignal
   /** Recheck persisted plan/claim identity and foreground ownership after the
@@ -136,6 +137,9 @@ export const agentTaskRuntime = {
     throwIfAborted(scheduled?.signal)
     if (!definition) throw new Error('Agent definition is unavailable')
     if (scheduled && definition.revision !== scheduled.agentRevision) throw new Error('The scheduled Agent revision has changed')
+    if (scheduled?.agentDefinitionDigest !== undefined && agentDefinitionDigest(definition) !== scheduled.agentDefinitionDigest) {
+      throw new Error('The scheduled Agent definition has changed')
+    }
     const prepared = await prepareTask(input.conversationId, definition, text)
     throwIfAborted(scheduled?.signal)
     const { runtime, request, context } = prepared

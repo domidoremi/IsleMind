@@ -217,7 +217,7 @@ test('a rolled-back initialization can retry without changing pre-existing plan 
 
 test.each([
   { scope: 'agent-task-schedules', version: 4, kind: 'claim' },
-  { scope: 'agent-task-execution-plans', version: 3, kind: 'plan' },
+  { scope: 'agent-task-execution-plans', version: 4, kind: 'plan' },
 ])('a restarted dispatcher leaves expired leases and due plans untouched with a newer $kind schema', async ({ scope, version, kind }) => {
   const f = fixture()
   try {

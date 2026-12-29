@@ -110,6 +110,7 @@ test('clears real repository plans and claims while preserving schema, migration
     expect(migrations).toMatchObject([
       { scope: 'agent-task-execution-plans', version: 1 },
       { scope: 'agent-task-execution-plans', version: 2, name: 'retired-execution-plan-identities' },
+      { scope: 'agent-task-execution-plans', version: 3, name: 'scheduled-agent-definition-digest' },
       { scope: 'agent-task-schedules', version: 1 },
       { scope: 'agent-task-schedules', version: 2 },
       { scope: 'agent-task-schedules', version: 3, name: 'latest-occurrence-per-plan-revision' },

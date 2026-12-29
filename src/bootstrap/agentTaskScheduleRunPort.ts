@@ -64,6 +64,7 @@ export function createAgentTaskScheduleRunPort(dependencies: AgentTaskScheduleRu
         const run = await dependencies.tasks.start({ conversationId: captured.plan.conversationId,
           agentId: captured.plan.agentId, text: captured.plan.text }, {
           runId: asAssistantRunId(input.runId), agentRevision: captured.plan.agentRevision,
+          agentDefinitionDigest: captured.plan.agentDefinitionDigest,
           analysisOnly: captured.plan.analysisOnly, signal,
           onAdmissionStarted() { admissionStarted = true },
           onPreparationRejected() { preparationRejected = true },

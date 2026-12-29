@@ -151,7 +151,8 @@ it.each(['once', 'daily', 'weekly'] as const)('creates an explicit %s plan with 
   await view.findByTestId('agent-task-schedule-created')
   expect(schedules.port.create).toHaveBeenCalledTimes(1)
   expect(schedules.port.create).toHaveBeenCalledWith({ id: 'synthetic-plan-1', conversationId: 'chat', agentId: 'agent',
-    agentRevision: 1, text: 'Synthetic scheduled analysis', firstDueAt: dueAt, repeat,
+    agentRevision: 1, agentDefinitionDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+    text: 'Synthetic scheduled analysis', firstDueAt: dueAt, repeat,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, analysisOnly: true })
   expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', '')
   expect(fx.mocks.start).not.toHaveBeenCalled(); expect(fx.mocks.setBackground).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled()
