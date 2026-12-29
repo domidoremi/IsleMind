@@ -29,6 +29,7 @@ jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: (
   return <View>{children}</View>
 } }))
 jest.mock('@/components/ui/isle', () => ({
+  ISLE_MIN_TOUCH_TARGET: 44,
   useIsleDialog: () => mockDialog,
   IslePressable: (props: import('react-native').PressableProps & { accessibilityLabel: string; onPress: () => void }) => {
     const { Pressable } = jest.requireActual<typeof import('react-native')>('react-native')
@@ -64,6 +65,25 @@ async function asset(kind: 'delete' | 'clear', action: () => Promise<void>) {
   }
 }
 
+it('gives an empty collection one descriptive heading and restores list controls when populated', async () => {
+  const element = (empty: boolean) => <ContextAssetList title="Document count" empty="No documents"
+    emptyDetail="Import a file to get started" emptyVisible={empty} onClear={jest.fn()}>
+    <ContextAssetCard title="Notes" description="Stored content" onDelete={jest.fn()} />
+  </ContextAssetList>
+  const screen = await render(element(true))
+  expect(screen.getByRole('header', { name: 'No documents' })).toBeTruthy()
+  expect(screen.getByText('Import a file to get started')).toBeTruthy()
+  expect(screen.queryByText('Document count')).toBeNull()
+  expect(screen.queryByText('Notes')).toBeNull()
+  expect(screen.queryByLabelText('contextPanel.clearTitle')).toBeNull()
+
+  await screen.rerender(element(false))
+  expect(screen.getByRole('header', { name: 'Document count' })).toBeTruthy()
+  expect(screen.queryByText('No documents')).toBeNull()
+  expect(screen.getByText('Notes')).toBeTruthy()
+  expect(screen.getByLabelText('contextPanel.clearTitle')).toBeEnabled()
+})
+
 it('keeps disabled asset actions unavailable while reading remains available', async () => {
   const remove = jest.fn(async () => undefined)
   const toggle = jest.fn(async () => undefined)
@@ -85,6 +105,9 @@ it('keeps disabled asset actions unavailable while reading remains available', a
   await screen.rerender(element(false))
   expect(screen.getByLabelText('Toggle memory')).toBeEnabled()
   expect(screen.getByLabelText('common.delete')).toBeEnabled()
+  for (const action of ['contextExperience.readDocument', 'Toggle memory', 'common.delete']) {
+    expect(screen.getByLabelText(action)).toHaveStyle({ minWidth: 44, minHeight: 44 })
+  }
   await fireEvent.press(screen.getByLabelText('Toggle memory'))
   expect(toggle).toHaveBeenCalledTimes(1)
 })

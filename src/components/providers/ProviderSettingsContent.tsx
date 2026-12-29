@@ -1646,6 +1646,8 @@ export function ProviderFormModal({
   const providerConfigIssueMessage = providerConfigIssue
     ? t(providerConfigIssue.messageKey ?? providerConfigIssue.message)
     : undefined
+  const waitingForAddress = providerConfigIssue?.messageKey === 'providerIssue.missingBaseUrl'
+    && !baseUrlDirty && !importedConnection && !keysText.trim()
   const compact = height < 680
   const compactWidth = width < 430
   const actionCompact = width < 360
@@ -1981,7 +1983,7 @@ export function ProviderFormModal({
                   style={{ marginTop: 6, color: colors.ui.tone.warning.foreground, fontSize: 14, lineHeight: 21 }}>
                   {t('gateway.loopbackHint')}
                 </Text> : null}
-                {providerConfigIssueMessage ? (
+                {providerConfigIssueMessage && !waitingForAddress ? (
                   <Text
                     testID="provider-form-base-url-error"
                     accessibilityRole="alert"

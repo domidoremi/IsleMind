@@ -1,4 +1,5 @@
 import type { AssistantRunId, Clock, ProcessTrace, ToolContentBlock } from '@/core'
+import { androidFileReviewForOutcome } from './workflowFailurePolicy'
 
 const TOOL_INPUT_SUMMARY_LIMIT = 360
 const STEP_TITLE_LIMIT = 160
@@ -182,6 +183,19 @@ export function createWorkflowStepExecutor<
       options: executionOptions,
     }) ?? unavailableToolObservation(input.toolRequest, dependencies)
     const attributedObservation = withStepObservationTraceMetadata(input, observation, dependencies)
+    // A late cancellation supersedes success, but must not erase evidence of a file change.
+    if (input.signal?.aborted && androidFileReviewForOutcome('cancelled', attributedObservation.diagnostic.metadata)) {
+      const output = 'File operation cancelled. Check the source and destination before making another request.'
+      const diagnostic: ProcessTrace = {
+        ...attributedObservation.diagnostic, status: 'cancelled', content: output,
+        metadata: { ...attributedObservation.diagnostic.metadata, errorCode: 'cancelled' },
+      }
+      traces.push(diagnostic)
+      return completeStep(input, traces, {
+        ...attributedObservation, ok: false, status: 'skipped', errorCode: 'cancelled', diagnostic,
+        output, blocks: [{ type: 'text', text: output }],
+      }, 'cancelled', startedAt, dependencies.clock)
+    }
     traces.push(attributedObservation.diagnostic)
 
     if (input.signal?.aborted) {

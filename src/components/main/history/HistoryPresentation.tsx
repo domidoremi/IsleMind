@@ -113,13 +113,14 @@ interface HistoryHeaderFrameProps {
  * the screen, so focus, search announcements, and navigation stay unchanged.
  */
 export function HistoryHeaderFrame({ themeId, tokens, compact, shellNavigation, conversationCount: _conversationCount, sectionLabel: _sectionLabel, documentPath: _documentPath, header, search, summary }: HistoryHeaderFrameProps) {
+  const searchField = search ? <View style={styles.headerSearch}>{search}</View> : null
   switch (themeId) {
     case 'monet':
       return (
         <View testID="history-header-experience-monet" style={[styles.headerBase, { paddingHorizontal: compact ? 14 : 16, paddingTop: shellNavigation ? 8 : 12, paddingBottom: shellNavigation ? 10 : 14 }]}>
           <View style={[styles.monetHeaderFocus, { borderLeftColor: tokens.accent, backgroundColor: tokens.surfaceMuted }]}>
             {header}
-            <View style={styles.headerSearch}>{search}</View>
+            {searchField}
           </View>
           {summary}
         </View>
@@ -129,7 +130,7 @@ export function HistoryHeaderFrame({ themeId, tokens, compact, shellNavigation, 
         <View testID="history-header-experience-material" style={[styles.headerBase, { paddingHorizontal: compact ? 14 : 16, paddingTop: shellNavigation ? 8 : 12, paddingBottom: shellNavigation ? 10 : 14 }]}>
           <View style={[styles.materialHeaderFocus, { borderColor: tokens.border }]}>
             {header}
-            <View style={styles.headerSearch}>{search}</View>
+            {searchField}
           </View>
           {summary}
         </View>
@@ -139,7 +140,7 @@ export function HistoryHeaderFrame({ themeId, tokens, compact, shellNavigation, 
         <View testID="history-header-experience-liquid-glass" style={[styles.headerBase, { paddingHorizontal: compact ? 14 : 16, paddingTop: shellNavigation ? 8 : 12, paddingBottom: shellNavigation ? 10 : 14 }]}>
           <View style={[styles.glassHeaderFocus, { borderColor: tokens.accentBorder, backgroundColor: tokens.surface }]}>
             {header}
-            <View style={styles.headerSearch}>{search}</View>
+            {searchField}
           </View>
           {summary}
         </View>
@@ -149,7 +150,7 @@ export function HistoryHeaderFrame({ themeId, tokens, compact, shellNavigation, 
       return (
         <View testID="history-header-experience-minimal" style={[styles.headerBase, { paddingHorizontal: compact ? 14 : 16, paddingTop: shellNavigation ? 8 : 12, paddingBottom: shellNavigation ? 10 : 14 }]}>
           {header}
-          <View style={styles.headerSearch}>{search}</View>
+          {searchField}
           {summary}
         </View>
       )

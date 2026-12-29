@@ -433,7 +433,7 @@ describe('FloatingComposerSurfaces', () => {
     )
     expect(stopScreen.getByTestId('send-button').props.accessibilityState.disabled)
       .toBe(false)
-    fireEvent.press(stopScreen.getByTestId('send-button'))
+    await fireEvent.press(stopScreen.getByTestId('send-button'))
     expect(onStop).toHaveBeenCalledTimes(1)
   })
 
@@ -511,7 +511,7 @@ describe('FloatingComposerSurfaces', () => {
         activityState="typing"
       />,
     )
-    fireEvent.press(screen.getByTestId('send-button'))
+    await fireEvent.press(screen.getByTestId('send-button'))
     expect(onSend).toHaveBeenCalledTimes(1)
 
     await screen.rerender(
@@ -524,8 +524,33 @@ describe('FloatingComposerSurfaces', () => {
     )
     expect(screen.getByTestId('send-button').props.accessibilityState.busy)
       .toBe(true)
-    screen.unmount()
+    await screen.unmount()
 
+  })
+
+  it('keeps the send control at least the shared minimum touch-target size', async () => {
+    const screen = await render(
+      <SendButton
+        visible
+        canSend={false}
+        sending={false}
+        streaming={false}
+        hasSendableDraft={false}
+        activityState="idle"
+        motion="none"
+        onSend={jest.fn()}
+        colors={colors}
+        accessibilityLabel="Send message"
+        accessibilityHint="Write a message before sending"
+      />,
+    )
+    const surface = StyleSheet.flatten(screen.getByTestId('send-button').parent?.props.style)
+    const target = StyleSheet.flatten(screen.getByTestId('send-button').props.style)
+    expect(surface.width).toBeGreaterThanOrEqual(44)
+    expect(surface.height).toBeGreaterThanOrEqual(44)
+    expect(target.minWidth).toBe(44)
+    expect(target.minHeight).toBe(44)
+    await screen.unmount()
   })
 
 })

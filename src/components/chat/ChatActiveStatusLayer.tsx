@@ -6,12 +6,14 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { captureConversationFeedbackGuard, reportConversationStopFailure } from '@/presentation/features/conversations/conversationFeedback'
 import { isConversationStoreRevisionCurrent } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore, type ChatErrorOwner } from '@/store/chatStore'
+import { usageRouteIdentity } from '@/presentation/features/settings/usageNavigation'
 
 import { CompressionBanner, ConversationHealthBanner } from './ChatStatusBanners'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
 import { renderCompressionDetails, type CompressionSummary } from './compressionSummary'
 import { useAvailableConversationRevision, useChatMessageLifetime } from './useChatMessageLifetime'
+import { pushChatSettingsRoute } from './chatSettingsRoutes'
 import { ProgramErrorBanner } from './ProgramErrorBanner'
 import { ConversationTaskStatusCard } from './ConversationTaskStatusCard'
 import { cancelConversationTask, type ConversationTaskStatusState } from './conversationTaskState'
@@ -254,7 +256,11 @@ export function ChatActiveStatusLayer({
           <View style={{ width: '100%', maxWidth: 520, alignSelf: 'center' }}>
             <ConversationHealthBanner
               health={providerHealth}
-              onConfigure={goSettings}
+              onConfigure={() => {
+                const providerId = usageRouteIdentity(providerHealth.providerId)
+                if (!providerId) return goSettings()
+                pushChatSettingsRoute('/settings/providers', { providerId: encodeURIComponent(providerId), tab: 'connection' })
+              }}
               onSwitch={() => {
                 markChromeActive()
                 setComposerPanel(null)

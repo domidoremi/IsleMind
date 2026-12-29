@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Platform, StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -10,6 +10,7 @@ import type { ScenePlanChangeField } from '@/modules/conversations'
 import type { AIProvider } from '@/types/providerContracts'
 import type { ModelRoutingPlan, ToolDeclarationMode } from '@/core'
 import type { ScenePlanPreview as Preview } from './scenePlanWorkspacePort'
+import { sceneThresholdText } from './scenePlanForm'
 
 export function ScenePlanPreview({ preview, providers, threshold, declarationMode, stale, busy, headingRef, onApply, onRefresh }: {
   preview: Preview
@@ -19,8 +20,8 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
   stale: boolean
   busy: boolean
   headingRef?(node: Text | null): void
-  onApply(): void
-  onRefresh(): void
+  onApply(event: GestureResponderEvent): void
+  onRefresh(event: GestureResponderEvent): void
 }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
@@ -62,8 +63,8 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
       return !text ? t('scenes.emptyPrompt') : expandedPrompt || text.length <= 240 ? text : `${text.slice(0, 240)}…`
     }
     if (field === 'contextPolicyOverride') return value
-      ? `${(value as { remoteCompactThreshold: number }).remoteCompactThreshold * 100}%`
-      : t('scenes.inheritValue', { value: `${threshold * 100}%` })
+      ? `${sceneThresholdText((value as { remoteCompactThreshold: number }).remoteCompactThreshold)}%`
+      : t('scenes.inheritValue', { value: `${sceneThresholdText(threshold)}%` })
     if (field === 'toolDeclarationModeOverride') return value ? t(`toolDeclarations.${value as ToolDeclarationMode}`)
       : t('scenes.inheritValue', { value: t(`toolDeclarations.${declarationMode}`) })
     return value === undefined ? '—' : String(value)

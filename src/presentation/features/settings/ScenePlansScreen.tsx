@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useFocusEffect } from 'expo-router'
-import { StyleSheet, View, type GestureResponderEvent } from 'react-native'
+import { router, useFocusEffect } from 'expo-router'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IsleSelect, useIsleDialog } from '@/components/ui/isle'
@@ -44,7 +44,8 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const threshold = settings.remoteCompactThreshold ?? 0.8
   const [task, setTask] = useState<'edit' | 'apply'>()
   const [form, setForm] = useState<ScenePlanForm>()
-  const [base, setBase] = useState<{ signature: string; plan: ScenePlan | null }>()
+  // Captures and conflict copies already contain unsaved work; a blank new plan does not.
+  const [base, setBase] = useState<{ cleanSignature: string | null; plan: ScenePlan | null }>()
   const baseline = useRef(base)
   function updateBase(value: typeof base) { baseline.current = value; setBase(value) }
   const [selected, setSelected] = useState<ScenePlan>()
@@ -98,7 +99,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const dialog = useIsleDialog()
   const leave = useSettingsLeave()
   const signature = JSON.stringify(form)
-  const dirty = !!form && !!base && (base.plan === null || signature !== base.signature)
+  const dirty = !!form && !!base && signature !== base.cleanSignature
   const formConflict = !busy && !!form && !!base && scenePlanVersion(plans.find(plan => plan.id === form.plan.id)) !== scenePlanVersion(base.plan)
   const valid = form ? scenePlanFromForm(form, catalog) : undefined
   const stale = previewInvalid || !!preview && scenePlanVersion(plans.find(plan => plan.id === preview.plan.id)) !== scenePlanVersion(preview.plan)
@@ -114,11 +115,11 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     if (draftSnapshot.current.signature !== signature) draftSnapshot.current = { signature, captureIntent: latestCapture.current }
     setForm(value)
   }
-  function clearDraft() { updateForm(undefined); updateBase(undefined); setFeedback(undefined) }
+  function clearDraft() { updateForm(undefined); updateBase(undefined); setTask(undefined); setFeedback(undefined) }
   const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, reviewedDraft, () => draftSnapshot.current, () => {
     const currentBase = baseline.current
     const currentSignature = draftSnapshot.current.signature
-    return currentSignature !== undefined && !!currentBase && (currentBase.plan === null || currentSignature !== currentBase.signature)
+    return currentSignature !== undefined && !!currentBase && currentSignature !== currentBase.cleanSignature
   })
 
   useEffect(() => {
@@ -134,7 +135,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = plan ?? { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration: {} }
     const next = scenePlanToForm(source, threshold)
-    updateForm(next); updateBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
+    updateForm(next); updateBase({ cleanSignature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
     setTask('edit'); setPreview(undefined); setApplied(undefined); setFeedback(undefined)
   }
   async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string,
@@ -183,7 +184,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration }
     const next = scenePlanToForm(source, threshold)
-    updateForm(next); updateBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
+    updateForm(next); updateBase({ cleanSignature: null, plan: null }); setTask('edit')
     setTarget({ kind: 'conversation', conversationId: sourceId })
     setSelected(undefined); setPreview(undefined); setApplied(undefined); setPreviewInvalid(false)
   }
@@ -217,31 +218,32 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     setSelected(plan); setTask('apply'); setPreview(undefined); setApplied(undefined)
     setPreviewInvalid(false); setFeedback(undefined)
   }
-  async function makePreview(signal: AbortSignal, event?: GestureResponderEvent) {
-    if (!selected) return
+  async function withReviewFocus(event: GestureResponderEvent, destination: 'scene-preview-heading' | 'scene-refresh-preview' | 'scene-applied-message', work: () => Promise<void>) {
     const press = (event?.nativeEvent ?? event) as unknown as PointerEvent | undefined
     const keyboard = press?.type === 'keyup' || (press?.type === 'click' && press.detail === 0 && !press.pointerType)
     const trigger = keyboard ? focusedWebPressTarget(event) : undefined
-    const focusReview = trigger && event ? previewFocus.prepareFocusAfterReveal(event) : undefined
-    const doc = trigger?.ownerDocument
-    const route = doc?.defaultView?.location.href
-    let focusMoved = false
-    const rememberFocusMove = (next: FocusEvent) => { if (next.target !== trigger) focusMoved = true }
-    const stopWatching = () => {
-      doc?.removeEventListener('focusin', rememberFocusMove)
-      focusReview?.(undefined)
-    }
-    doc?.addEventListener('focusin', rememberFocusMove)
-    if (doc) signal.addEventListener('abort', stopWatching, { once: true })
+    if (!trigger || !readSignal || readSignal.aborted) return work()
+    const doc = trigger.ownerDocument
+    const route = doc.defaultView?.location.href
+    const finish = previewFocus.prepareFocusAfterReveal(event, destination === 'scene-refresh-preview' ? 'trigger' : 'target')
+    const cancel = () => finish?.(undefined)
+    // A write can outlive the focused route. Only the focus request ends on blur.
+    readSignal.addEventListener('abort', cancel, { once: true })
     try {
+      await work()
+      if (!readSignal.aborted && doc.defaultView?.location.href === route) finish?.(destination)
+    } finally {
+      cancel()
+      readSignal.removeEventListener('abort', cancel)
+    }
+  }
+  function makePreview(event: GestureResponderEvent) {
+    if (!selected) return
+    void operation(signal => withReviewFocus(event, preview ? 'scene-refresh-preview' : 'scene-preview-heading', async () => {
       const result = await port.preview(selected.id, target)
       if (signal.aborted) return
       setPreview(result); setPreviewInvalid(false); setApplied(undefined)
-      if (!focusMoved && doc?.defaultView?.location.href === route) focusReview?.('scene-preview-heading')
-    } finally {
-      stopWatching()
-      if (doc) signal.removeEventListener('abort', stopWatching)
-    }
+    }), 'scenes.previewFailed', { readOnly: true })
   }
   const notice = feedback ? <Text testID="scene-feedback" accessibilityRole={feedback.error ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[typography.body, { color: feedback.error ? colors.ui.tone.warning.foreground : colors.textSecondary }]}>{t(feedback.key)}</Text> : null
@@ -269,11 +271,15 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton testID="scene-save-as-new" label={t('scenes.saveAsNew')} disabled={busy || plans.length >= SCENE_PLAN_LIMIT}
         onPress={() => {
           const next = { ...form, plan: { ...form.plan, id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, revision: 1 } }
-          updateForm(next); updateBase({ signature: JSON.stringify(next), plan: null }); setFeedback(undefined)
+          updateForm(next); updateBase({ cleanSignature: null, plan: null }); setFeedback(undefined)
         }} />
     </View> : null}
     <ScenePlanEditor form={form} catalog={catalog} catalogFailed={catalogFailed} providers={providers}
       routingPlans={settings.modelRoutingPlans ?? []} disabled={busy} reloadCatalog={() => setCatalogRefresh(value => value + 1)}
+      onManageModels={destination => void leave(() => {
+        if (destination === 'routing') router.push('/settings/routing')
+        else router.push({ pathname: '/settings/providers', params: providers.length ? { returnTo: 'scenes' } : { returnTo: 'scenes', setup: 'add' } })
+      })}
       onChange={value => { if (!inFlight.current) { updateForm(value); setFeedback(undefined) } }} />
     {!valid && form.plan.name.trim() ? <Text testID="scene-invalid" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.invalid')}</Text> : null}
     {formConflict && feedback?.key === 'scenes.templateConflict' ? null : notice}
@@ -281,9 +287,9 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton testID="scene-save" label={t('common.save')} tone="primary" busy={busy} disabled={!valid || busy || formConflict || !base}
         onPress={() => { if (valid && base && isCurrentDraft()) void operation(async signal => {
           await savePlan(valid, base.plan)
-          if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.saved', error: false }) }
+          if (!signal.aborted) { clearDraft(); setFeedback({ key: 'scenes.saved', error: false }) }
         }, 'scenes.saveFailed') }} />
-      <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void leave(() => { clearDraft(); setTask(undefined) })} />
+      <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void leave(clearDraft)} />
       {base?.plan ? <IsleButton testID="scene-delete" label={t('common.delete')} tone="danger" disabled={busy} onPress={requestDelete} /> : null}
     </View>
   </View> : null
@@ -300,7 +306,10 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const application = selected ? <View style={styles.root}>
     {notice}
     {applied ? <View testID="scene-applied" style={styles.root}>
-      <Text accessibilityLiveRegion="polite" style={[typography.body, { color: colors.text }]}>{t(applied.persisted ? 'scenes.applied' : 'scenes.draftApplied')}</Text>
+      <Text accessibilityLiveRegion="polite" style={[typography.body, { color: colors.text }]}
+        {...(Platform.OS === 'web' ? { ref: previewFocus.targetRef, tabIndex: -1, testID: 'scene-applied-message' } : {})}>
+        {t(applied.persisted ? 'scenes.applied' : 'scenes.draftApplied')}
+      </Text>
       <IsleButton testID="scene-open-conversation" label={t('scenes.openConversation')} onPress={() => onOpenConversation(applied.conversationId)} />
     </View> : <>
       <Text style={[typography.body, { color: colors.textSecondary }]}>{t('scenes.chooseTargetHint')}</Text>
@@ -318,14 +327,14 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       </View> : !targets.loading && targets.hasMore ? <IsleButton compact testID="scene-target-older"
         label={t('scenes.moreTargets')} disabled={busy} onPress={targets.load} /> : null}
       {!preview ? <IsleButton testID="scene-preview" label={t('scenes.preview')} tone="primary" busy={busy} disabled={busy}
-        onPress={event => void operation(signal => makePreview(signal, event), 'scenes.previewFailed', { readOnly: true })} /> : <ScenePlanPreview
+        onPress={makePreview} /> : <ScenePlanPreview
           preview={preview} providers={providers} threshold={threshold} declarationMode={settings.toolDeclarationMode ?? 'full'} stale={stale} busy={busy}
           headingRef={previewFocus.targetRef}
-          onRefresh={() => void operation(makePreview, 'scenes.previewFailed', { readOnly: true })}
-          onApply={() => { if (!stale) void operation(async signal => {
+          onRefresh={makePreview}
+          onApply={event => { if (!stale) void operation(signal => withReviewFocus(event, 'scene-applied-message', async () => {
             const result = await port.apply(preview, signal)
             if (!signal.aborted) setApplied({ conversationId: result.conversation.id, persisted: result.persisted })
-          }, 'scenes.applyFailed') }} />}
+          }), 'scenes.applyFailed') }} />}
     </>}
     <IsleButton label={t('scenes.editTemplate')} disabled={busy} onPress={() => {
       const latest = plans.find(plan => plan.id === selected.id)

@@ -49,6 +49,19 @@ it('remembers focus moving away even after the user returns to the button before
   expect(listeners.size).toBe(0)
 })
 
+it.each(['body', 'unchanged', 'elsewhere', 'removed'] as const)('restores only a connected trigger blurred by disabling it: %s', async state => {
+  const { view, ownerDocument, trigger, body, outside, target, listeners, event } = await open()
+  const focus = jest.fn(() => { ownerDocument.activeElement = trigger })
+  Object.assign(trigger, { isConnected: state !== 'removed', focus })
+  const finish = view.result.current.prepareFocusAfterReveal(event, 'trigger')!
+  if (state === 'elsewhere') for (const listener of listeners) listener({ target: outside })
+  if (state !== 'unchanged') ownerDocument.activeElement = body
+  await act(() => finish('refresh'))
+  expect(focus).toHaveBeenCalledTimes(state === 'body' ? 1 : 0)
+  expect(target.focus).not.toHaveBeenCalled()
+  expect(listeners.size).toBe(0)
+})
+
 it('releases an unused reveal and ignores its late successful completion', async () => {
   const { view, target, listeners, event } = await open()
   const finish = view.result.current.prepareFocusAfterReveal(event)!

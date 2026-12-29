@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 import type { KnowledgeDocument, MemoryItem } from '@/types/contextContracts'
 import { filterPendingMemoriesForReview, type MemoryReviewQueueFocus } from '@/utils/memoryReview'
+import { formatKnowledgeKilobytes } from './contextAssetFormatters'
 export type MemoryStatusFocus = 'all' | MemoryItem['status']
 export type KnowledgeStatusFocus = 'all' | 'ready' | 'extracting' | 'error' | 'empty'
 export type MemorySortMode = 'updated' | 'created' | 'lastUsed'
@@ -110,7 +111,9 @@ function knowledgeDocumentMatchesStatus(document: KnowledgeDocument, focus: Know
 }
 
 function knowledgeDocumentMatchesFilter(document: KnowledgeDocument, normalizedFilter: string): boolean {
-  return `${document.title} ${document.status} ${document.error ?? ''} ${document.chunkCount} ${Math.round(document.size / 1024)}`
+  const kb = formatKnowledgeKilobytes(document.size)
+  if (normalizedFilter === `${kb} kb`) return true
+  return `${document.title} ${document.status} ${document.error ?? ''} ${document.chunkCount} ${kb}`
     .toLocaleLowerCase()
     .includes(normalizedFilter)
 }

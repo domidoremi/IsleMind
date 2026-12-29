@@ -160,7 +160,8 @@ export function createKnowledgeRetrievalUseCase<
             error: fallbackError,
           }, input.signal)
           throwIfAborted(input.signal)
-          return []
+          // Preserve retrieval failure for callers that distinguish it from zero hits.
+          throw fallbackError
         }
       }
     },

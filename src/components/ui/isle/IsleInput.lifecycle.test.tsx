@@ -113,14 +113,18 @@ it('keeps a different focused input when an unfocused field is removed', async (
 })
 
 it('keeps focus and its host during a controlled value update', async () => {
-  const screen = await render(<IsleInput testID="editing" value="First" />)
+  const inputRef = { current: null as TextInput | null }
+  const screen = await render(<IsleInput inputRef={inputRef} testID="editing" value="First" />)
   const input = mockControls.get('editing')!
+  expect(inputRef.current).toBe(input)
   state.focusInput(input)
-  await screen.rerender(<IsleInput testID="editing" value="Latest draft" />)
+  await screen.rerender(<IsleInput inputRef={inputRef} testID="editing" value="Latest draft" />)
   expect(mockControls.get('editing')).toBe(input)
+  expect(inputRef.current).toBe(input)
   expect(state.currentlyFocusedInput()).toBe(input)
   expect(input.blur).not.toHaveBeenCalled()
   expect(input.value).toBe('Latest draft')
   await screen.unmount()
+  expect(inputRef.current).toBeNull()
   expect(state.currentlyFocusedInput()).toBeNull()
 })

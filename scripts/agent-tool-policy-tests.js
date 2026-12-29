@@ -735,6 +735,27 @@ function runWorkflowMessageActionPolicyChecks() {
   assert.ok(failed?.suggestedUserPrompt.endsWith('Error: execution_failed'), 'failure continuation keeps tool attribution at the bounded prompt tail')
   assert.ok(failed?.suggestedUserPrompt.includes('[output truncated]'), 'failure continuation marks exact truncation')
 
+  const toolId = 'android:files.apply_operations'
+  const fileTrace = trace({ type: 'tool', title: 'Apply files', status: 'error', metadata: {
+    source: 'android', toolId, replaySafe: false,
+    androidOperationAudit: { source: 'android', toolId, operationKind: 'file-apply', appliedCount: 0 },
+  } })
+  const staleActions = [
+    trace({ metadata: { pendingAction: validPendingAction } }),
+    trace({ status: 'error', metadata: { failureCode: 'evidence_insufficient', repairNextStep: 'Review evidence.', failureNextStep: 'Retry.' } }),
+  ]
+  for (const interrupted of [
+    { reasoning: staleActions, toolCalls: [fileTrace] },
+    { reasoning: [...staleActions, trace({ status: 'cancelled', metadata: { androidFileReviewRequired: true, cancelledContinuationPrompt: 'Continue.' } })] },
+  ]) {
+    assert.equal(policy.getWorkflowPendingActionFromMessage(interrupted), undefined)
+    assert.equal(policy.getWorkflowEvidenceRepairActionFromMessage(interrupted), undefined)
+    assert.equal(policy.getWorkflowContinuationActionFromMessage(interrupted), undefined)
+  }
+  const completed = { reasoning: staleActions, toolCalls: [{ ...fileTrace, status: 'done' }] }
+  assert.equal(policy.getWorkflowPendingActionFromMessage(completed)?.confirmable, true)
+  assert.equal(policy.getWorkflowContinuationActionFromMessage(completed)?.reason, 'failed')
+
   const artifact = policy.getWorkflowContinuationActionFromMessage({
     reasoning: [trace({ completedAt: 20, metadata: {
       workflowId: 'workflow-artifact',

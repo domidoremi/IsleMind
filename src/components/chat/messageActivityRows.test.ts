@@ -4,7 +4,8 @@ import type { ProcessTrace } from '@/core'
 import { createResponseLifecycle, transitionResponseLifecycle } from '@/modules/conversations'
 import zhCN from '@/i18n/resources/zh-CN.json'
 import { collectMessageActivityRows, messageActivityLabel } from './messageActivityRows'
-import { normalizeTraceStatuses } from './tracePresentation'
+import { createProcessTraceSignature } from './messageTraceSignature'
+import { collectVisibleProcessTraces, normalizeTraceStatuses } from './tracePresentation'
 
 const i18n = createInstance()
 const message: Message = { id: 'reply', role: 'assistant', content: '', status: 'streaming', timestamp: 100 }
@@ -40,6 +41,178 @@ it('cancellation wins over stale pending-permission metadata', () => {
   ])
   expect(rows[0].state).toBe('cancelled')
   expect(messageActivityLabel(rows[0], i18n.t)).toContain('已取消')
+})
+
+describe('Android calendar and alarm handoffs', () => {
+  const calendarId = 'android:calendar.open_create_event'
+  const alarmId = 'android:alarm.open_create_intent'
+  function handoff(toolId: string, operationKind: string, direct = false): ProcessTrace {
+    return {
+      id: 'intent', type: 'tool', title: 'Android', status: 'done', content: 'System response',
+      metadata: {
+        source: 'android', toolId, opened: !direct, requiresExternalConfirmation: !direct,
+        ...(direct ? { requestSent: true, directSystemIntentRequest: true } : {}),
+        androidOperationAudit: {
+          source: 'android', ok: true, status: 'done', toolId, operationKind,
+          externalConfirmationRequired: !direct,
+          confirmationState: direct ? 'policy-mediated' : 'system-confirmation-opened',
+        },
+      },
+    }
+  }
+  const calendar = handoff(calendarId, 'calendar-event-intent')
+  const rowFor = (trace: ProcessTrace) => collectMessageActivityRows(message, [trace])[0]
+
+  it.each([
+    [calendar, '已打开日程编辑页，请在日历中确认保存'],
+    [handoff('android:reminder.open_create_todo', 'calendar-todo-intent'), '已打开待办编辑页，请在日历中确认保存'],
+    [handoff(alarmId, 'alarm-intent'), '已打开时钟，请在其中确认创建闹钟'],
+    [handoff(alarmId, 'alarm-intent', true), '已发送闹钟请求，请在时钟中核对'],
+  ] as const)('keeps the tool result and describes only the recorded handoff: %s', (trace, label) => {
+    const row = rowFor(trace)
+    expect(row.state).toBe('done')
+    expect(messageActivityLabel(row, i18n.t)).toBe(label)
+    expect(row.details).toEqual([{ kind: 'output', text: 'System response' }])
+  })
+
+  it('does not infer a handoff from text, a provider request, a different tool or a partial receipt', () => {
+    const alarm = handoff(alarmId, 'alarm-intent', true)
+    for (const trace of [
+      { ...calendar, metadata: { source: 'android', toolId: calendarId }, content: '已打开日程编辑页' },
+      { ...calendar, metadata: { ...calendar.metadata, source: 'provider' } },
+      { ...calendar, metadata: { ...calendar.metadata, toolId: alarmId } },
+      handoff(alarmId, 'calendar-event-intent'),
+      { ...calendar, metadata: { ...calendar.metadata, opened: false } },
+      { ...alarm, metadata: { ...alarm.metadata, requestSent: false } },
+      handoff('android:notifications.open_settings', 'notification-settings-intent'),
+    ]) expect(rowFor(trace).androidHandoff).toBeUndefined()
+  })
+
+  it('preserves cancellation, failure and in-app approval instead of a stale handoff', () => {
+    expect(rowFor({ ...calendar, status: 'cancelled' }).state).toBe('cancelled')
+    expect(rowFor({ ...calendar, status: 'error' }).state).toBe('error')
+    const waiting = rowFor({ ...calendar, metadata: { ...calendar.metadata, decision: 'ask' } })
+    expect(waiting.state).toBe('waiting')
+    expect(waiting.androidHandoff).toBeUndefined()
+    expect(messageActivityLabel(waiting, i18n.t)).not.toContain('确认保存')
+  })
+
+  it('refreshes the message when a receipt arrives without a text change', () => {
+    const old = { ...calendar, metadata: { source: 'android', toolId: calendarId } }
+    expect(createProcessTraceSignature([old])).not.toBe(createProcessTraceSignature([calendar]))
+  })
+})
+
+describe('Android file results', () => {
+  const toolId = 'android:files.apply_operations'
+  const audit = { source: 'android', toolId, operationKind: 'file-apply', ok: true, status: 'done', operationCount: 2, appliedCount: 1, skippedCount: 1 }
+  const metadata = { source: 'android', toolId, replaySafe: false, androidOperationAudit: audit }
+  const trace: ProcessTrace = { id: 'batch', title: '', type: 'tool', status: 'done', metadata }
+  const rowFor = (entry: ProcessTrace) => collectMessageActivityRows(message, [entry])[0]
+
+  it('counts manifest items, not the additional directory call, and keeps raw paths out of the row', () => {
+    const result = rowFor({ ...trace, content: 'content://fixture/private', metadata: {
+      ...metadata, inputSummary: 'sensitive name', fileOperationReceipts: [
+        { action: 'mkdir', status: 'succeeded', effect: 'applied' },
+        { action: 'copy', status: 'succeeded', effect: 'applied' },
+        { action: 'mkdir', status: 'succeeded', effect: 'none' },
+      ],
+    } })
+    expect(messageActivityLabel(result, i18n.t)).toBe('文件操作 · 已执行 1 · 已跳过 1')
+    expect(JSON.stringify(result)).not.toMatch(/private|content:|sensitive|androidOperationAudit|replaySafe/)
+    expect(collectVisibleProcessTraces({ ...message, toolCalls: [trace] })).toEqual([trace])
+  })
+
+  it('reports all skipped without claiming edits and refreshes count-only changes', () => {
+    const empty = { ...trace, metadata: { ...metadata, replaySafe: true, fileOperationReceipts: [],
+      androidOperationAudit: { ...audit, operationCount: 0, appliedCount: 0, skippedCount: 0 } } }
+    expect(messageActivityLabel(rowFor(empty), i18n.t)).toBe('文件操作 · 未发生修改')
+    const skipped = { ...trace, metadata: { ...metadata, replaySafe: true,
+      androidOperationAudit: { ...audit, appliedCount: 0, skippedCount: 2 } } }
+    expect(messageActivityLabel(rowFor(skipped), i18n.t)).toBe('文件操作 · 未发生修改 · 已跳过 2')
+    const updated = { ...trace, metadata: { ...metadata, androidOperationAudit: { ...audit, appliedCount: 2, skippedCount: 0 } } }
+    expect(createProcessTraceSignature([trace])).not.toBe(createProcessTraceSignature([updated]))
+    expect(messageActivityLabel(rowFor(updated), i18n.t)).toBe('文件操作 · 已执行 2')
+  })
+
+  it('distinguishes undo from a second application and does not imply a complete rollback', () => {
+    const undo = 'android:files.undo_operations'
+    const result = rowFor({ ...trace, metadata: { ...metadata, toolId: undo,
+      androidOperationAudit: { ...audit, toolId: undo, operationKind: 'file-undo' } } })
+    expect(messageActivityLabel(result, i18n.t)).toBe('撤销文件操作 · 已执行 1 · 已跳过 1')
+  })
+
+  it('requires matching successful counts and no contradictory receipts before showing totals', () => {
+    for (const invalid of [
+      { replaySafe: true }, { applied: 2 }, { skipped: 0 }, { operationCount: 3 }, { androidOperationAudit: undefined },
+      { fileOperationReceipts: [{ status: 'failed', effect: 'partial' }] },
+      { fileOperationReceipts: [{ status: 'succeeded', effect: 'uncertain' }] },
+      ...[{ ok: false }, { status: 'skipped' }, { operationKind: 'file-undo' }, { source: 'provider' }, { toolId: 'other' },
+        { failureCount: 1 }, { partialFailure: true }, { appliedCount: 2 }, { appliedCount: '1' },
+        { appliedCount: -1, skippedCount: 3 }, { appliedCount: 0.5, skippedCount: 1.5 }, { operationCount: 33, appliedCount: 32 },
+      ].map(values => ({ androidOperationAudit: { ...audit, ...values } })),
+    ]) {
+      const row = rowFor({ ...trace, metadata: { ...metadata, ...invalid } })
+      expect(row).toMatchObject({ state: 'incomplete', fileReview: { effect: 'uncertain' } })
+      expect(messageActivityLabel(row, i18n.t)).toBe('文件操作 · 文件或文件夹可能已改变，请先核对')
+    }
+    expect(rowFor({ ...trace, metadata: { ...metadata, decision: 'ask' } }).state).toBe('waiting')
+    expect(rowFor({ ...trace, metadata: { ...metadata, source: 'provider' } }).fileResult).toBeUndefined()
+    expect(rowFor({ ...trace, status: 'cancelled' }).fileResult).toBeUndefined()
+  })
+})
+
+describe('interrupted Android file batches', () => {
+  const toolId = 'android:files.apply_operations'
+  const audit = { source: 'android', toolId, operationKind: 'file-apply', ok: false, status: 'error', appliedCount: 0, errorCode: 'permission_required' }
+  const metadata = { source: 'android', toolId, replaySafe: false, androidOperationAudit: audit, errorCode: 'permission_required' }
+  const trace: ProcessTrace = { id: 'batch', title: 'File operation', type: 'tool', status: 'error', metadata }
+  const rowFor = (entry: ProcessTrace) => collectMessageActivityRows(message, [entry])[0]
+
+  it('does not offer first-time permission after an implicit folder change or a partial copy', () => {
+    const row = rowFor({ ...trace, content: 'content://fixture/private', metadata: {
+      ...metadata, inputSummary: 'private file', fileOperationReceipts: [{ action: 'mkdir', effect: 'applied' }],
+    } })
+    expect(row.state).toBe('error')
+    expect(row.fileReview?.permissionRequired).toBe(true)
+    expect(messageActivityLabel(row, i18n.t)).toBe('文件操作 · 失败 · 文件或文件夹可能已改变，请先核对')
+    expect(JSON.stringify(row)).not.toMatch(/private|content:|androidOperationAudit|replaySafe/)
+  })
+
+  it('distinguishes a cancelled undo with completed changes from a confirmed rollback', () => {
+    const undo = 'android:files.undo_operations'
+    const row = rowFor({ ...trace, status: 'cancelled', metadata: {
+      ...metadata, toolId: undo, errorCode: 'cancelled', androidOperationAudit: {
+        ...audit, toolId: undo, operationKind: 'file-undo', status: 'skipped', errorCode: 'cancelled', appliedCount: 1,
+      },
+    } })
+    expect(messageActivityLabel(row, i18n.t)).toBe('撤销文件操作 · 已取消 · 已有改动，请先核对文件')
+  })
+
+  it('keeps initial authorization, successful results and unrelated tools free of warnings', () => {
+    const safe = { ...trace, metadata: { ...metadata, replaySafe: true } }
+    expect(rowFor(safe).state).toBe('waiting')
+    for (const entry of [
+      safe, { ...trace, status: 'done' as const }, { ...trace, status: 'running' as const },
+      { ...trace, type: 'reasoning' as const }, { ...trace, metadata: { ...metadata, source: 'provider' } },
+      { ...trace, content: 'replaySafe: false', metadata: { ...metadata, replaySafe: undefined } },
+      { ...trace, metadata: { ...metadata, androidOperationAudit: { ...audit, toolId: 'android:files.scan' } } },
+      { ...trace, metadata: { ...metadata, androidOperationAudit: { ...audit, operationKind: 'file-undo' } } },
+    ]) expect(rowFor(entry).fileReview).toBeUndefined()
+    expect(createProcessTraceSignature([safe])).not.toBe(createProcessTraceSignature([trace]))
+  })
+
+  it('keeps a late native success distinct from durable success after cancellation', () => {
+    const completed = { ...trace, status: 'done' as const, metadata: {
+      ...metadata, errorCode: undefined, androidOperationAudit: { ...audit, ok: true, status: 'done',
+        operationCount: 1, appliedCount: 1, skippedCount: 0, errorCode: undefined },
+    } }
+    const late = { ...completed, status: 'cancelled' as const, metadata: { ...completed.metadata, errorCode: 'cancelled' } }
+    expect(rowFor(late)).toMatchObject({ state: 'cancelled', fileReview: { effect: 'changed', permissionRequired: false } })
+    expect(rowFor({ ...late, status: 'done' }).fileResult).toBeUndefined()
+    expect(rowFor(completed).fileReview).toBeUndefined()
+    expect(rowFor(completed).fileResult).toEqual({ operation: 'apply', applied: 1, skipped: 0 })
+  })
 })
 
 it('updates real stages in place with completed wording, without inventing absent stages', () => {

@@ -1,6 +1,7 @@
 import { Platform } from 'react-native'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as IntentLauncher from 'expo-intent-launcher'
+import { getServiceLanguage, setServiceLanguage } from '@/i18n/service'
 import type { AndroidFileOperationReceipt } from '@/platform/native/androidFileOperations'
 import { freezeTaskEffectIntent, freezeTaskEffectReceipt, type TaskEffectRecorder } from '@/modules/tasks'
 import { validateToolInputSchema } from '@/modules/integrations'
@@ -21,7 +22,6 @@ jest.mock('expo-file-system/legacy', () => ({
   getContentUriAsync: jest.fn(),
 }))
 jest.mock('expo-intent-launcher', () => ({ startActivityAsync: jest.fn() }))
-jest.mock('@/i18n/service', () => ({ st: (_key: string, _args: unknown, fallback: string) => fallback }))
 
 import { executeAndroidDeviceTool as executeTool, listAndroidDeviceToolManifests } from './androidDeviceTools'
 
@@ -55,6 +55,67 @@ beforeEach(() => {
     begin: jest.fn(async input => { const intent = freezeTaskEffectIntent(input); expect(pending).toBeUndefined(); pending = intent.id }),
     settle: jest.fn(async input => { const receipt = freezeTaskEffectReceipt(input); expect(receipt.id).toBe(pending); pending = undefined }),
   }
+})
+
+describe('Android system handoff receipts', () => {
+  const launch = jest.mocked(IntentLauncher.startActivityAsync)
+  const manifest = (name: string) => listAndroidDeviceToolManifests().find(value => value.name === name)!
+  const language = getServiceLanguage()
+  beforeAll(() => setServiceLanguage('zh-CN'))
+  afterAll(() => setServiceLanguage(language))
+  beforeEach(() => { launch.mockReset().mockResolvedValue({ resultCode: -1 }) })
+
+  test.each([
+    ['android.calendar.open_create_event', 'calendar-event-intent'],
+    ['android.reminder.open_create_todo', 'calendar-todo-intent'],
+  ])('%s reports opening the editor, not saving the entry', async (name, operationKind) => {
+    const { observation } = await executeAndroidDeviceTool(manifest(name), { title: '合成事项' })
+    expect(launch).toHaveBeenCalledWith('android.intent.action.INSERT', expect.anything())
+    expect(observation.ok).toBe(true)
+    expect(observation.diagnostic.metadata).toMatchObject({
+      source: 'android', opened: true, requiresExternalConfirmation: true,
+      androidOperationAudit: {
+        source: 'android', toolId: manifest(name).id, status: 'done', ok: true, operationKind,
+        externalConfirmationRequired: true, confirmationState: 'system-confirmation-opened',
+      },
+    })
+    expect(observation.output).toMatch(/已打开 Android 日历界面.*合成事项.*确认后创建/)
+  })
+
+  test('a failed calendar launch does not report an opened editor', async () => {
+    launch.mockRejectedValue(new Error('No calendar activity'))
+    const { observation } = await executeAndroidDeviceTool(manifest('android.calendar.open_create_event'), { title: '合成事项' })
+    expect(launch).toHaveBeenCalledWith('android.intent.action.EDIT', expect.anything())
+    expect(observation).toMatchObject({ ok: false, errorCode: 'tool_unavailable' })
+    expect(observation.diagnostic.metadata).toMatchObject({
+      source: 'android',
+      androidOperationAudit: { ok: false, operationKind: 'calendar-event-intent', confirmationState: 'failed' },
+    })
+    expect(observation.output).not.toContain('已打开')
+  })
+
+  test.each([
+    { direct: true, confirmationState: 'policy-mediated', prompt: '发送闹钟创建请求：08:15' },
+    { direct: false, confirmationState: 'system-confirmation-opened', prompt: '请在系统时钟应用中确认后创建' },
+  ])('distinguishes an alarm request from an editor fallback (direct: $direct)', async ({ direct, confirmationState, prompt }) => {
+    if (!direct) launch.mockImplementation(async (_action, params) => {
+      if (params?.extra?.['android.intent.extra.alarm.SKIP_UI']) throw new Error('Direct request unavailable')
+      return { resultCode: -1 }
+    })
+    const { observation } = await executeAndroidDeviceTool(manifest('android.alarm.open_create_intent'), { hour: 8, minutes: 15 })
+    expect(launch).toHaveBeenLastCalledWith('android.intent.action.SET_ALARM', expect.objectContaining({
+      extra: expect.objectContaining({ 'android.intent.extra.alarm.SKIP_UI': direct }),
+    }))
+    expect(observation.diagnostic.metadata).toMatchObject({
+      source: 'android', requestSent: true, opened: !direct, requiresExternalConfirmation: !direct,
+      directSystemIntentRequest: direct, externalConfirmationMayBeRequired: direct,
+      androidOperationAudit: {
+        source: 'android', toolId: manifest('android.alarm.open_create_intent').id, status: 'done', ok: true,
+        operationKind: 'alarm-intent', externalConfirmationRequired: !direct, confirmationState,
+      },
+    })
+    expect(observation.output).toContain(prompt)
+  })
 })
 
 test('file capabilities are not advertised without bounded native support', () => {
@@ -248,11 +309,23 @@ test('cancellation after conflict detection keeps its own reason', async () => {
   expect(result.observation.metadata).toMatchObject({ fileOperationReceipts: [expect.objectContaining({ reason: 'cancelled' })] })
 })
 
+test.each(['apply_operations', 'undo_operations'])('%s records an empty manifest without dispatching or claiming a change', async name => {
+  const args = name === 'apply_operations' ? { operations: [] } : { undoOperations: [] }
+  const result = await executeAndroidDeviceTool(tool(name), args)
+  expect(result.observation.diagnostic).toMatchObject({ status: 'done', metadata: {
+    replaySafe: true, fileOperationReceipts: [],
+    androidOperationAudit: { ok: true, status: 'done', operationCount: 0, appliedCount: 0, skippedCount: 0 },
+  } })
+  expect(mockExecute).not.toHaveBeenCalled()
+  expect(effects.begin).not.toHaveBeenCalled()
+})
+
 test('an existing directory satisfies mkdir without claiming a new effect', async () => {
   mockExecute.mockResolvedValue({ ...success('mkdir'), effect: 'none', bytesCopied: 0, data: { ok: true, status: 'existing', uri: root } })
   const result = await executeAndroidDeviceTool(tool(), { operations: [{ id: 'mkdir-1', action: 'mkdir', targetParentUri: root, targetName: 'existing' }] })
   expect(result.observation.ok).toBe(true)
-  expect(result.observation.metadata).toMatchObject({ applied: 0, skipped: 1,
+  expect(result.observation.metadata).toMatchObject({ applied: 0, skipped: 1, replaySafe: true,
+    androidOperationAudit: { ok: true, operationKind: 'file-apply', operationCount: 1, appliedCount: 0, skippedCount: 1 },
     fileOperationReceipts: [expect.objectContaining({ effect: 'none' })] })
 })
 

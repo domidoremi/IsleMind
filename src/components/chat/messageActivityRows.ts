@@ -1,10 +1,14 @@
 import type { ProcessTrace } from '@/core'
 import { sanitizeTraceDisplayText as safeActivityText } from '@/core'
 import { isMessageResponseActive, safeResponseLifecycleSummary } from '@/modules/conversations'
+import type { AndroidFileReview } from '@/modules/tasks'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message, MessageResponseLifecycleEntry, ResponseLifecycleStage } from '@/types/chatContracts'
 import type { TFunction } from 'i18next'
-import { formatProcessTraceForDisplay, isAgentIntentTrace, isAgentPlanTrace, isAgentWorkflowEnvelopeTrace, isWorkArtifactAuditTrace, metadataSummaryForTrace } from './tracePresentation'
+import {
+  androidHandoffForTrace, fileReceiptForTrace, formatProcessTraceForDisplay, isAgentIntentTrace, isAgentPlanTrace,
+  isAgentWorkflowEnvelopeTrace, isWorkArtifactAuditTrace, metadataSummaryForTrace, type AndroidFileResult, type AndroidHandoff,
+} from './tracePresentation'
 
 export type MessageActivityState = ProcessTrace['status'] | 'waiting' | 'incomplete' | 'paused'
 export type MessageActivityKind = ResponseLifecycleStage | 'command' | 'edit' | 'search' | 'retrieval' | 'tool' | 'tool_request'
@@ -16,6 +20,9 @@ export interface MessageActivityRow {
   id: string
   kind: MessageActivityKind
   state: MessageActivityState
+  androidHandoff?: AndroidHandoff
+  fileResult?: AndroidFileResult
+  fileReview?: AndroidFileReview
   subject?: string
   startedAt?: number
   completedAt?: number
@@ -154,6 +161,17 @@ function activityForTrace(trace: ProcessTrace, messageStatus: Message['status'],
     metadata.decision === 'confirm' || metadata.decision === 'ask'
   const cancelled = trace.status === 'cancelled' || metadata.errorCode === 'cancelled' || metadata.code === 'confirmation_declined' ||
     messageStatus === 'cancelled' && permissionPending
+  const file = fileReceiptForTrace(trace)
+  if (file) {
+    // The native diagnostic and input can contain user-selected paths. Project only the bounded receipt.
+    const completed = 'applied' in file
+    return {
+      id: `trace:${trace.id}`, kind: 'edit',
+      state: cancelled ? 'cancelled' : !completed && trace.status === 'done' ? 'incomplete' : trace.status,
+      ...(completed ? { fileResult: file } : { fileReview: file }),
+      startedAt: trace.startedAt, completedAt: trace.completedAt, durationMs: trace.durationMs, details: [],
+    }
+  }
   const state: MessageActivityState = cancelled ? 'cancelled' : permissionPending ? 'waiting'
     : trace.status === 'running' || trace.status === 'pending'
       ? paused ? unsettledState(messageStatus, true)
@@ -180,7 +198,8 @@ function activityForTrace(trace: ProcessTrace, messageStatus: Message['status'],
     if (input) details.push({ kind: 'input', text: input })
     if (output && output !== input) details.push({ kind: 'output', text: output })
   }
-  return { id: `trace:${trace.id}`, kind, state, subject, startedAt: trace.startedAt, completedAt: trace.completedAt, durationMs: trace.durationMs, details }
+  const androidHandoff = state === 'done' && kind === 'tool' ? androidHandoffForTrace(trace) : undefined
+  return { id: `trace:${trace.id}`, kind, state, androidHandoff, subject, startedAt: trace.startedAt, completedAt: trace.completedAt, durationMs: trace.durationMs, details }
 }
 
 function activityKind(trace: ProcessTrace, toolName: string): MessageActivityKind {
@@ -202,6 +221,20 @@ function safeActivitySummary(value: unknown): string | undefined {
 }
 
 export function messageActivityLabel(row: MessageActivityRow, t: TFunction): string {
+  if (row.fileResult) {
+    const { operation, applied, skipped } = row.fileResult
+    return [
+      t(`messageBubble.activity.fileReview.${operation}`),
+      applied ? t('trace.meta.androidAuditAppliedCount', { count: applied }) : t('agentTasks.fileEffect.none'),
+      skipped ? t('trace.meta.androidAuditSkippedCount', { count: skipped }) : '',
+    ].filter(Boolean).join(' · ')
+  }
+  if (row.fileReview) return [
+    t(`messageBubble.activity.fileReview.${row.fileReview.operation}`),
+    row.state === 'incomplete' ? '' : t(`messageBubble.activity.state.${row.state}`),
+    t(`messageBubble.activity.fileReview.${row.fileReview.effect}`),
+  ].filter(Boolean).join(' · ')
+  if (row.androidHandoff) return t(`messageBubble.activity.androidHandoff.${row.androidHandoff}`)
   if (row.kind === 'paused') return t('agentTasks.status.paused')
   const active = row.state === 'running'
   const phase = active ? 'active' : row.state === 'done' ? 'done' : 'idle'
