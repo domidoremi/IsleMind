@@ -129,13 +129,15 @@ function instrumentQualificationAdmittedStarts(source) {
   return source.replace(runtime, ['let stage9AdmittedStarts = 0',
     'export const readStage9AdmittedStarts = () => stage9AdmittedStarts',
     'const stage9MissingStarts: { agentId: string; at: number; appState: string | null; background: boolean;',
-    '  matchesTask: boolean; runId?: string; agentRevision?: number; analysisOnly?: boolean }[] = []',
+    '  matchesTask: boolean; runId?: string; agentRevision?: number; agentDefinitionDigest?: string; analysisOnly?: boolean }[] = []',
     'export const readStage9MissingStarts = () => [...stage9MissingStarts]', runtime].join(newline))
     .replace(start, [start, "    if (input.agentId.startsWith('local-qualification-admitted-agent-')) stage9AdmittedStarts++",
-      '    if (/^local-qualification-(?:background-|restart-)?missing-/.test(input.agentId)) stage9MissingStarts.push({',
+      "    const stage9Source = input.agentId.startsWith('local-qualification-source-agent-')",
+      '    if (stage9Source || /^local-qualification-(?:background-|restart-)?missing-/.test(input.agentId)) stage9MissingStarts.push({',
       '      agentId: input.agentId, at: Date.now(), runId: scheduled?.runId,',
+      '      ...(stage9Source && { agentDefinitionDigest: scheduled?.agentDefinitionDigest }),',
       // Only emit a verdict for the fixed offline task, never the received conversation or text.
-      "      matchesTask: input.conversationId === input.agentId.replace('-missing-', '-absent-chat-')",
+      "      matchesTask: input.conversationId === input.agentId.replace(stage9Source ? '-agent-' : '-missing-', '-absent-chat-')",
       "        && input.text === 'Offline schedule qualification',",
       "      appState: require('react-native').AppState.currentState, background: !!input.background,",
       '      agentRevision: scheduled?.agentRevision, analysisOnly: scheduled?.analysisOnly })'].join(newline))
@@ -316,12 +318,15 @@ function assertQualificationLifecycleData(seed, value) {
 function assertSchedulePlan(runId, created, scenario) {
   const prefix = scenario === 'foreground' ? 'local-qualification-' : `local-qualification-${scenario}-`
   assert(Number.isSafeInteger(created?.requestedAt) && created.requestedAt > 0, 'Missing schedule creation time')
-  const dueAt = created.requestedAt + (scenario === 'foreground' ? 1000 : 15000)
-  assert.deepEqual(created.plan, { id: prefix + 'plan-' + runId, agentId: prefix + 'missing-' + runId, agentRevision: 1,
+  const source = scenario === 'source', immediate = scenario === 'foreground' || source
+  const dueAt = created.requestedAt + (immediate ? 1000 : 15000)
+  if (source) assert.match(created.plan?.agentDefinitionDigest, /^[a-f0-9]{64}$/, 'Missing synthetic source Agent binding')
+  assert.deepEqual(created.plan, { id: prefix + 'plan-' + runId, agentId: prefix + (source ? 'agent-' : 'missing-') + runId, agentRevision: 1,
+    ...(source && { agentDefinitionDigest: created.plan.agentDefinitionDigest }),
     conversationId: prefix + 'absent-chat-' + runId, text: 'Offline schedule qualification', analysisOnly: true,
     firstDueAt: dueAt, nextDueAt: dueAt, timeZone: 'UTC', repeat: 'once', enabled: true, revision: 1 },
     'Missing or stale once plan for this launch')
-  if (scenario !== 'foreground') {
+  if (!immediate) {
     assert(created.claimCount === 0 && Number.isSafeInteger(created.observedAt)
       && created.requestedAt <= created.observedAt && created.observedAt < dueAt, 'Expected an unclaimed future schedule before backgrounding')
   } else {
@@ -330,7 +335,7 @@ function assertSchedulePlan(runId, created, scenario) {
   return dueAt
 }
 
-function assertScheduleResult(plan, snapshot) {
+function assertScheduleResult(plan, snapshot, source = false) {
   const { id, firstDueAt: dueAt } = plan
   const claim = snapshot?.latest?.claim
   assert(/^schedule-claim-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(claim?.id)
@@ -339,15 +344,16 @@ function assertScheduleResult(plan, snapshot) {
   const occurrenceId = `schedule:v1:${id}:1:${dueAt}`
   assert.deepEqual(snapshot, {
     plan: { ...plan, nextDueAt: null }, claimCount: 1, hasRun: false, journalLength: 0,
+    ...(source && { sourceBinding: { agentDefinitionDigest: plan.agentDefinitionDigest, sourceAbsent: true } }),
     latest: { claim: { id: claim.id, planId: id, occurrenceId, runId: claim.runId, revision: 2, state: 'failed' },
-      occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: 'agent-unavailable' },
+      occurrence: { planId: id, planRevision: 1, occurrenceId, dueAt }, reason: source ? 'conversation-unavailable' : 'agent-unavailable' },
   }, 'Expected one consumed schedule and one pre-admission failure without a Harness run')
 }
 
-function assertQualificationLifecycleSchedule(runId, created, snapshot) {
-  assertSchedulePlan(runId, created, 'foreground')
+function assertQualificationLifecycleSchedule(runId, created, snapshot, scenario = 'foreground') {
+  assertSchedulePlan(runId, created, scenario)
   assert.deepEqual(snapshot?.latest, created.latest, 'Lifecycle changed the acknowledged claim or result')
-  assertScheduleResult(created.plan, snapshot)
+  assertScheduleResult(created.plan, snapshot, scenario === 'source')
 }
 
 // Preparation failures leave no Harness journal. The result can be observed
@@ -355,8 +361,8 @@ function assertQualificationLifecycleSchedule(runId, created, snapshot) {
 function assertQualificationScheduleStarts(value, plans) {
   const attempts = value.missingAgentStarts, message = 'Unexpected missing Agent start attempts'
   assert(Array.isArray(attempts) && attempts.length === plans.length, message)
-  const results = [value.schedule, value.backgroundSchedule, value.restartSchedule]
-  // All four plans share one SQLite claim table, even when this process
+  const results = [value.schedule, value.sourceSchedule, value.backgroundSchedule, value.restartSchedule]
+  // All plans share one SQLite claim table, even when this process
   // starts none of them. Re-reading the same identities on restart is valid.
   const claims = [...results, value.admittedSchedule].filter(Boolean).map(result => result.latest?.claim)
   for (const key of ['id', 'runId']) {
@@ -367,6 +373,7 @@ function assertQualificationScheduleStarts(value, plans) {
     assert(typeof runId === 'string' && runId.length > 0, message)
     const at = attempts[index]?.at
     assert.deepEqual(attempts[index], { agentId: plan.agentId, at, runId, appState: 'active', background: false,
+      ...(plan.agentDefinitionDigest && { agentDefinitionDigest: plan.agentDefinitionDigest }),
       matchesTask: true, agentRevision: plan.agentRevision, analysisOnly: plan.analysisOnly }, message)
     assert(Number.isSafeInteger(at) && at >= plan.firstDueAt, 'Agent preparation started before the schedule was due')
   }

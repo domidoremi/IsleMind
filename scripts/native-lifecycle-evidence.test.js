@@ -3,7 +3,7 @@ const { mkdtempSync, rmdirSync, unlinkSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { randomUUID } = require('node:crypto')
-const { agentDefinitionDigest, createAssistantRuntime, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
+const { agentDefinitionDigest, createAssistantRuntime, createSqliteAgentDefinitionRepository, createSqliteAssistantRunPersistence } = require('../src/modules/assistant-runtime')
 const { createSqliteConversationRepository } = require('../src/modules/conversations')
 const { createSqliteDocumentRepository } = require('../src/modules/documents')
 const { createProviderRemoteCompactLifecycle } = require('../src/modules/providers/providerRemoteCompactLifecycle')
@@ -44,8 +44,9 @@ const launchId = 'activity-launch'
 beforeAll(() => { NativeModules.Stage9 = { packageName: 'com.islemind.stage9', runId: launchId } })
 afterAll(() => { delete NativeModules.Stage9 })
 jest.doMock('../src/platform/storage', () => ({ ...jest.requireActual('../src/platform/storage'), createExpoSqliteDatabaseProvider: () => provider }))
-const definition = jest.fn(async () => undefined)
-jest.doMock('../src/bootstrap/agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: definition } }))
+const agents = createSqliteAgentDefinitionRepository(provider)
+const definition = jest.fn(agents.get)
+jest.doMock('../src/bootstrap/agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: definition, save: agents.save } }))
 jest.doMock('../src/bootstrap/agentTaskRuntime', () => ({ agentTaskRuntime: {} }))
 jest.doMock('../src/bootstrap/agentTaskScheduleFeedback', () => ({ reportAgentTaskScheduleFailure: jest.fn() }))
 const scheduling = require('../src/bootstrap/agentTaskScheduling')
@@ -224,9 +225,18 @@ describe('isolated once schedule across lifecycle reads', () => {
   async function mount(autoAdvance = true, scheduleProvider = provider) {
     const attempts = []
     runtime.readStage9MissingStarts = () => [...attempts]
-    start.mockImplementation(async ({ agentId, conversationId, text, background }, { runId, agentRevision, analysisOnly, onPreparationRejected }) => {
-      const matchesTask = conversationId === agentId.replace('-missing-', '-absent-chat-') && text === 'Offline schedule qualification'
-      attempts.push({ agentId, at: time, runId, agentRevision, analysisOnly, matchesTask, appState: AppState.currentState, background: !!background })
+    start.mockImplementation(async ({ agentId, conversationId, text, background }, { runId, agentRevision, agentDefinitionDigest: digest, analysisOnly, onPreparationRejected }) => {
+      const source = agentId.startsWith('local-qualification-source-agent-')
+      const matchesTask = conversationId === agentId.replace(source ? '-agent-' : '-missing-', '-absent-chat-') && text === 'Offline schedule qualification'
+      attempts.push({ agentId, at: time, runId, agentRevision, analysisOnly, matchesTask, appState: AppState.currentState, background: !!background,
+        ...(source && { agentDefinitionDigest: digest }) })
+      if (source) {
+        const agent = await agents.get(agentId)
+        expect(agentDefinitionDigest(agent)).toBe(digest)
+        expect(await require('../src/bootstrap/conversationPersistence').conversationPersistence.loadRecord(conversationId)).toBeUndefined()
+        onPreparationRejected?.('conversation-unavailable')
+        throw new Error('Synthetic missing conversation')
+      }
       onPreparationRejected?.('agent-unavailable')
       throw new Error('Synthetic missing Agent')
     })
@@ -329,18 +339,68 @@ describe('isolated once schedule across lifecycle reads', () => {
       for (const change of [{ packageName: 'com.islemind.stage9.network' }, { mode: 'bench' }, { runId: 'manual' }]) {
         Object.assign(stage, original, change)
         await expect(command('lifecycle-schedule', {})).rejects.toThrow()
+        await expect(command('lifecycle-schedule-missing-source', {})).rejects.toThrow(/foreground|launch ID/)
         await expect(armBackgroundSchedule()).rejects.toThrow()
         await expect(readRestartScheduleBoundary(randomUUID())).rejects.toThrow()
       }
       Object.assign(stage, original)
       AppState.currentState = 'background'
       await expect(command('lifecycle-schedule', {})).rejects.toThrow(/foreground/)
+      await expect(command('lifecycle-schedule-missing-source', {})).rejects.toThrow(/foreground/)
       await expect(armBackgroundSchedule()).rejects.toThrow(/foreground/)
       AppState.currentState = 'active'
       definition.mockResolvedValueOnce({ revision: 1 })
       await expect(command('lifecycle-schedule', {})).rejects.toThrow(/already exists/)
       expect(native.prepare('SELECT COUNT(*) AS n FROM agent_task_execution_plans').get().n).toBe(1)
     } finally { Object.assign(stage, original); AppState.currentState = 'active' }
+  })
+  test('a saved Agent with a missing source keeps a distinct pre-admission receipt after return and restart', async () => {
+    owner.stop()
+    start.mockClear()
+    const runId = NativeModules.Stage9.runId = randomUUID()
+    await mount()
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => time)
+    let control, missing
+    try {
+      control = copy(await command('lifecycle-schedule', {}))
+      missing = copy(await command('lifecycle-schedule-missing-source', {}))
+      await expect(command('lifecycle-schedule-missing-source', {})).rejects.toThrow(/already exists/)
+    } finally { clock.mockRestore() }
+    const inspect = async () => copy(await command('lifecycle-inspect', { scheduleLaunchId: runId, sourceScheduleLaunchId: runId }))
+    const result = await inspect(), plans = [control.plan, missing.plan]
+    assertQualificationLifecycleSchedule(runId, control, result.schedule)
+    assertQualificationLifecycleSchedule(runId, missing, result.sourceSchedule, 'source')
+    assertQualificationScheduleStarts(result, plans)
+    expect(result.sourceSchedule.latest.reason).toBe('conversation-unavailable')
+    const saved = await agents.get(missing.plan.agentId)
+    expect(missing.plan.agentDefinitionDigest).toBe(agentDefinitionDigest(saved))
+    for (const change of [value => { value.latest.reason = 'agent-unavailable' }, value => { value.latest.reason = 'preparation-failed' },
+      value => { value.hasRun = true }, value => { value.journalLength = 1 }, value => { value.claimCount = 2 },
+      value => { value.sourceBinding.sourceAbsent = false }, value => { value.sourceBinding.agentDefinitionDigest = 'f'.repeat(64) }]) {
+      const value = copy(result.sourceSchedule)
+      change(value)
+      expect(() => assertQualificationLifecycleSchedule(runId, { ...missing, latest: value.latest }, value, 'source')).toThrow(/pre-admission/)
+    }
+    const duplicate = copy(result)
+    duplicate.sourceSchedule.latest.claim.id = result.schedule.latest.claim.id
+    expect(() => assertQualificationScheduleStarts(duplicate, plans)).toThrow(/duplicate/i)
+    await owner.setForeground(false)
+    await owner.setForeground(true)
+    const returned = await inspect()
+    expect(returned.sourceSchedule).toEqual(result.sourceSchedule)
+    assertQualificationScheduleStarts(returned, plans)
+    owner.stop()
+    closeStores()
+    openStores()
+    NativeModules.Stage9.runId = randomUUID()
+    await mount()
+    const reopened = await inspect()
+    expect(reopened.sourceSchedule).toEqual(result.sourceSchedule)
+    assertQualificationScheduleStarts(reopened, [])
+    expect(start).toHaveBeenCalledTimes(2)
+    definition.mockResolvedValueOnce({ ...saved, instructions: 'Different Agent' })
+    await expect(inspect()).rejects.toThrow(/source binding/)
+    expect(onError).not.toHaveBeenCalled()
   })
   test('a deadline crossed in the same background process remains unclaimed until the foreground return', async () => {
     owner.stop()

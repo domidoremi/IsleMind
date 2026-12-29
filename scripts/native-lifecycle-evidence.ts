@@ -29,13 +29,14 @@ function assertIsolated() {
     throw new Error('Lifecycle evidence requires the isolated qualification identity')
   }
 }
-type ScheduleScenario = 'foreground' | 'background' | 'restart' | 'admitted'
+type ScheduleScenario = 'foreground' | 'source' | 'background' | 'restart' | 'admitted'
 function scheduleIdentity(runId: unknown, scenario: ScheduleScenario) {
   if (typeof runId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(runId)) {
     throw new Error('A unique schedule qualification launch ID is required')
   }
   const scope = scenario === 'foreground' ? prefix : prefix + scenario + '-'
-  return { id: scope + 'plan-' + runId, agentId: scope + (scenario === 'admitted' ? 'agent-' : 'missing-') + runId,
+  const hasAgent = scenario === 'admitted' || scenario === 'source'
+  return { id: scope + 'plan-' + runId, agentId: scope + (hasAgent ? 'agent-' : 'missing-') + runId,
     conversationId: scope + 'absent-chat-' + runId }
 }
 function scheduleScope(mode: 'bench' | 'app', scenario: ScheduleScenario = 'foreground') {
@@ -67,19 +68,27 @@ async function claimCount(id: string) {
   const count = await db.getFirst<{ n: number }>('SELECT COUNT(*) AS n FROM agent_task_schedule_claims WHERE planId = ?', [id])
   return count?.n
 }
-async function createSchedule(scenario: ScheduleScenario) {
+function sourceProbeAgent(id: string) {
+  return createAgentDefinition({ id, name: 'Offline missing source', providerId: compact.providerId, modelId: compact.model })
+}
+async function createSchedule(scenario: Exclude<ScheduleScenario, 'admitted'>) {
   const identity = scheduleScope('app', scenario)
   const { agentDefinitionManagement } = require('../src/bootstrap/agentDefinitionManagement') as typeof import('../src/bootstrap/agentDefinitionManagement')
   const owner = scheduleOwner()
   if (await agentDefinitionManagement.get(identity.agentId) || await conversationPersistence.loadRecord(identity.conversationId)
     || await owner.plans.get(identity.id)) throw new Error('Qualification schedule, Agent or conversation already exists')
-  // Missing bindings stop preparation before any provider or Harness admission.
+  // Only the source control has a persisted, text-only Agent. Insert-only save
+  // refuses a concurrent replacement. Neither control needs a provider or chat.
+  scheduleScope('app')
+  const agent = scenario === 'source' ? await agentDefinitionManagement.save(sourceProbeAgent(identity.agentId)) : undefined
+  const waitHere = scenario === 'foreground' || scenario === 'source'
   // Do not start or refresh a driver here: only the mounted root may wake it.
   scheduleScope('app')
   const requestedAt = Date.now()
   const plan = await owner.create({ ...identity, agentRevision: 1, text: 'Offline schedule qualification',
-    firstDueAt: requestedAt + (scenario === 'foreground' ? 1000 : 15000), repeat: 'once', timeZone: 'UTC', analysisOnly: true })
-  if (scenario !== 'foreground') {
+    ...(agent && { agentDefinitionDigest: agentDefinitionDigest(agent) }),
+    firstDueAt: requestedAt + (waitHere ? 1000 : 15000), repeat: 'once', timeZone: 'UTC', analysisOnly: true })
+  if (!waitHere) {
     const saved = await owner.plans.get(plan.id)
     const count = await claimCount(plan.id)
     scheduleScope('app')
@@ -161,17 +170,29 @@ async function waitForRestartObservation(launchId: unknown) {
   // Observe the current root in memory only; never start, refresh or retry it.
   return { runId, phase: await waitForScheduler(scheduleOwner()) }
 }
-async function inspectSchedule(launchId: unknown, scenario: ScheduleScenario) {
+async function inspectSchedule(launchId: unknown, scenario: Exclude<ScheduleScenario, 'admitted'>) {
   scheduleScope('app')
-  const { id } = scheduleIdentity(launchId, scenario)
+  const { id, agentId, conversationId } = scheduleIdentity(launchId, scenario)
   const owner = scheduleOwner()
   // The navigation root can present before the initial reconciliation finishes.
   // Wait only for the first observation; never refresh or start the scheduler.
-  const latest = scenario === 'foreground' ? (await owner.listLatestOccurrences({ planIds: [id] }))[0] : await waitForSchedule(owner, id)
+  const latest = scenario === 'foreground' || scenario === 'source'
+    ? (await owner.listLatestOccurrences({ planIds: [id] }))[0] : await waitForSchedule(owner, id)
   const plan = await owner.plans.get(id)
   if (!plan || !latest) throw new Error('Missing qualification schedule or result')
+  let sourceBinding
+  if (scenario === 'source') {
+    const { agentDefinitionManagement } = require('../src/bootstrap/agentDefinitionManagement') as typeof import('../src/bootstrap/agentDefinitionManagement')
+    const agent = await agentDefinitionManagement.get(agentId)
+    const digest = agentDefinitionDigest(sourceProbeAgent(agentId))
+    if (!agent || agentDefinitionDigest(agent) !== digest || await conversationPersistence.loadResourceSummary(conversationId)) {
+      throw new Error('Unexpected qualification source binding')
+    }
+    sourceBinding = { agentDefinitionDigest: digest, sourceAbsent: true }
+  }
   const runId = asAssistantRunId(latest.claim.runId)
-  return { plan, latest, claimCount: await claimCount(id), hasRun: !!await runs.get(runId), journalLength: (await runs.list(runId)).length }
+  return { plan, latest, claimCount: await claimCount(id), hasRun: !!await runs.get(runId), journalLength: (await runs.list(runId)).length,
+    ...(sourceBinding && { sourceBinding }) }
 }
 function runtime() {
   return createAssistantRuntime({ clock: systemClock, ids: { next: kind => `${prefix}${kind}-${Date.now()}` }, persistence: runs,
@@ -285,6 +306,7 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   if (name === 'lifecycle-admit-schedule') return admitSchedule()
   if (name === 'lifecycle-cancel-admitted-schedule') return cancelAdmittedSchedule(input.admittedScheduleLaunchId)
   if (name === 'lifecycle-schedule') return createSchedule('foreground')
+  if (name === 'lifecycle-schedule-missing-source') return createSchedule('source')
   if (name === 'lifecycle-schedule-before-stop') return createSchedule('restart')
   if (name === 'lifecycle-seed') {
     const { runId, text } = launchPayload()
@@ -342,11 +364,12 @@ export async function nativeLifecycleEvidence(name: string, input: Record<string
   if (name === 'lifecycle-inspect') {
     const db = await database.get()
     const previousLaunch = input.restartScheduleLaunchId ?? input.admittedScheduleLaunchId
-    const inspectStarts = input.scheduleLaunchId !== undefined || input.backgroundScheduleLaunchId !== undefined
+    const inspectStarts = input.scheduleLaunchId !== undefined || input.sourceScheduleLaunchId !== undefined || input.backgroundScheduleLaunchId !== undefined
       || input.restartScheduleLaunchId !== undefined
     return { restartScheduleObservation: previousLaunch === undefined ? undefined : await waitForRestartObservation(previousLaunch),
       admittedSchedule: input.admittedScheduleLaunchId === undefined ? undefined : await admittedSnapshot(scheduleOwner(), input.admittedScheduleLaunchId),
       schedule: input.scheduleLaunchId === undefined ? undefined : await inspectSchedule(input.scheduleLaunchId, 'foreground'),
+      sourceSchedule: input.sourceScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.sourceScheduleLaunchId, 'source'),
       backgroundSchedule: input.backgroundScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.backgroundScheduleLaunchId, 'background'),
       restartSchedule: input.restartScheduleLaunchId === undefined ? undefined : await inspectSchedule(input.restartScheduleLaunchId, 'restart'),
       conversation: await conversationPersistence.loadRecord(compact.conversationId),

@@ -444,23 +444,28 @@ async function lifecycleQualification() {
     const seed = record('acknowledged-writes', await command('lifecycle-seed'))
     assertQualificationLifecycleSeed(startup.runId, seed)
     const created = profile.internet ? undefined : record('once-schedule', await command('lifecycle-schedule'))
+    const missingSource = profile.internet ? undefined : record('missing-source-schedule', await command('lifecycle-schedule-missing-source'))
     const runIds = [`local-qualification-interrupted-${Date.now()}`, `local-qualification-cancelled-${Date.now()}`]
     const started = []
     for (const id of runIds) started.push(record(id, await command('lifecycle-start-run', { id })))
     const cancelled = record('cancel-acknowledged', await command('lifecycle-cancel-run', { id: runIds[1] }))
     const input = { documentId: seed.document.id, runIds, scheduleLaunchId: profile.internet ? undefined : startup.runId,
+      sourceScheduleLaunchId: profile.internet ? undefined : startup.runId,
       admittedScheduleLaunchId: profile.internet ? undefined : bench.runId }
     const inspect = async (name, owner, armed, previousResult) => {
       const snapshot = await command('lifecycle-inspect', { ...input, restartScheduleLaunchId: armed ? startup.runId : undefined })
       const value = record(name, { ...snapshot, observedPids: readAndroidPids(shell, pkg) })
       assertQualificationLifecycleRead(owner, value, cancelledAdmission)
       assertQualificationLifecycleData(seed, value)
-      if (!profile.internet) assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
+      if (!profile.internet) {
+        assertQualificationLifecycleSchedule(startup.runId, created, value.schedule)
+        assertQualificationLifecycleSchedule(startup.runId, missingSource, value.sourceSchedule, 'source')
+      }
       if (armed) assertQualificationRestartSchedule(startup.runId, armed, value, previousResult)
       return value
     }
     const before = await inspect('before-background', startup)
-    if (!profile.internet) assertQualificationScheduleStarts(before, [created.plan])
+    if (!profile.internet) assertQualificationScheduleStarts(before, [created.plan, missingSource.plan])
     assertQualificationLifecycleBaseline({ runIds, started, cancelled, text: seed.conversation.messages[0].content }, before.runs)
     const pendingReturn = profile.internet ? undefined : record('schedule-before-background', await command('lifecycle-schedule-before-background'))
     const beforePid = String(startup.pid)
@@ -480,7 +485,7 @@ async function lifecycleQualification() {
     const foreground = await inspect('foreground-read', startup)
     if (pendingReturn) {
       assertQualificationBackgroundSchedule(startup, pendingReturn, hidden, foreground)
-      assertQualificationScheduleStarts(foreground, [created.plan, pendingReturn.plan])
+      assertQualificationScheduleStarts(foreground, [created.plan, missingSource.plan, pendingReturn.plan])
     }
     assert.deepEqual(foreground.lifecycle, active, 'AppState changed again before the foreground read')
     assert.deepEqual(foreground.runs, before.runs, 'Background/foreground changed a qualification activity')
@@ -512,6 +517,7 @@ async function lifecycleQualification() {
     save('lifecycle.json', { schema: 'islemind.full-app-lifecycle-qualification.v1', passed: true,
       scope: 'full-application-bootstrap-on-isolated-qualification-identity', identity, environment: env,
       scheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-preparation-failed-overdue-on-return-and-restart',
+      missingSourceRecovery: profile.internet ? 'not-tested-network-profile' : 'once-saved-agent-missing-source-no-replay',
       admittedScheduleRecovery: profile.internet ? 'not-tested-network-profile' : 'once-synthetic-harness-paused-on-restart-then-cancellation-preserved',
       productionBefore, productionAfter, productionPrivatePreservation: 'not-inspected', events,
       limitations: ['one physical Android/OEM device', 'qualification identity, not production-signed APK', 'no device power-loss or storage-hardware failure'],

@@ -23,13 +23,18 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
   const duplicate = source.replace(/^  async start.*$/m, '$&\n$&')
   assert.throws(() => instrumentQualificationAdmittedStarts(duplicate), /start anchor/)
   const code = new vm.Script(transformTypeScriptModule(staged, file))
-  function launch(at = 1000, currentState = 'active') {
+  function launch(at = 1000, currentState = 'active', sourceAgent) {
     const exports = {}, imports = {
       'react-native': { AppState: { currentState } },
       '@/core': { throwIfAborted: signal => signal?.throwIfAborted() },
       '@/modules/knowledge': { createSqliteContextSnapshotRepository() {}, createContextSnapshotAssembler() {} },
       '@/platform/storage': { createExpoSqliteDatabaseProvider() {} },
-      './agentDefinitionManagement': { agentDefinitionManagement: { async get() {} } },
+      './agentDefinitionManagement': { agentDefinitionManagement: { async get(id) { if (id === sourceAgent?.id) return sourceAgent } } },
+      '@/modules/assistant-runtime': { agentDefinitionDigest: agent => agent.digest },
+      './conversationPersistence': { conversationPersistence: { async loadRecord(id) {
+        assert.equal(id, 'local-qualification-source-absent-chat-test')
+        return undefined
+      } } },
       './applicationAssistantRuntime': { applicationAssistantRuntime: {} },
       './assistantExecutionHostRuntime': { assistantExecutionHost: {} },
     }
@@ -82,6 +87,21 @@ test('the isolated runtime tracks admitted and missing Agent starts before prepa
     assert.throws(await attempt(1001, { ...scheduled, ...change }), /start attempts/)
   }
   assert.deepEqual(Array.from(readStage9MissingStarts(), attempt => attempt.agentId), missing)
+
+  const agent = { id: 'local-qualification-source-agent-test', revision: 1, digest: 'a'.repeat(64) }
+  const missingSource = { ...task, agentId: agent.id, conversationId: 'local-qualification-source-absent-chat-test' }
+  const bound = { ...plan, ...missingSource, agentDefinitionDigest: agent.digest }
+  const probe = launch(1000, 'active', agent)
+  const rejected = []
+  await assert.rejects(probe.agentTaskRuntime.start(missingSource, { ...scheduled, agentDefinitionDigest: agent.digest,
+    onPreparationRejected: reason => rejected.push(reason) }), /Conversation is unavailable/)
+  assert.deepEqual(rejected, ['conversation-unavailable'])
+  const receipt = JSON.stringify(probe.readStage9MissingStarts())
+  assert.doesNotMatch(receipt, /absent-chat-|Offline schedule qualification/)
+  const evidence = { sourceSchedule: { ...restartSchedule, plan: bound }, missingAgentStarts: JSON.parse(receipt) }
+  assertQualificationScheduleStarts(evidence, [bound])
+  assert.throws(() => assertQualificationScheduleStarts(evidence, [{ ...bound, agentDefinitionDigest: 'b'.repeat(64) }]), /start attempts/)
+  assert.equal(probe.readStage9AdmittedStarts(), 0)
 })
 
 function fixture(initialState = 'active', mode = 'app', startupPssRequested = false, restartScheduleLaunchId = '') {
