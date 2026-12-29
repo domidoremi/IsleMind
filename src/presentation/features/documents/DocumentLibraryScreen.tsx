@@ -101,7 +101,7 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
             if (contentSize.height <= 0 || layoutMeasurement.height <= 0) return
             controller.onScroll(contentOffset.y)
           }} scrollEventThrottle={64}
-          ListEmptyComponent={<View>
+          ListEmptyComponent={<View style={styles.emptyList}>
             {status === 'loading' && !retainingRows ? <View testID="document-library-loading"
               accessibilityLabel={t('common.loading')} accessibilityState={{ busy: true }} style={styles.loading}>
               {[0, 1, 2].map(index => <View key={index} accessible={false} accessibilityElementsHidden
@@ -154,6 +154,11 @@ const styles = StyleSheet.create({
   loadingRow: { minHeight: 96, gap: 12, paddingVertical: 26 },
   loadingLine: { height: 16, borderRadius: 4 },
   readError: { minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 },
-  empty: { alignItems: 'center', justifyContent: 'center', width: '100%', maxWidth: 440, alignSelf: 'center', paddingVertical: 32, paddingHorizontal: 16, gap: 12 },
+  // Let the empty state occupy the available list canvas so the primary action
+  // stays visually centered on short and tall mobile viewports alike. Without
+  // flex growth, the list's empty component collapses to its content height and
+  // leaves the document page top-heavy.
+  emptyList: { flex: 1 },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', width: '100%', maxWidth: 440, alignSelf: 'center', paddingVertical: 32, paddingHorizontal: 16, gap: 12 },
   footer: { paddingTop: 12, paddingHorizontal: 8, gap: 6 },
 })

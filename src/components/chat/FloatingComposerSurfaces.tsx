@@ -21,7 +21,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { ProviderBrandIcon, type ProviderBrand } from '@/components/ui/ProviderBrandIcon'
 import { HighFrameSpinner } from '@/components/ui/HighFrameSpinner'
-import { IslePressable } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import type { MotionIntensity } from '@/theme/themeMotion'
 import type { useAppTheme } from '@/hooks/useAppTheme'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
@@ -802,7 +802,7 @@ export function SendButton({
     transform: [{ scale: motion === 'full' ? 0.94 + transition.value * 0.06 : 1 }],
   }))
   const sizeStyle = useAnimatedStyle(() => {
-    const size = 40 + sizeProgress.value * 4
+    const size = ISLE_MIN_TOUCH_TARGET + sizeProgress.value * 4
     return {
       width: size,
       minWidth: size,
@@ -861,6 +861,8 @@ export function SendButton({
         hitSlop={{ top: 12, right: 10, bottom: 12, left: 10 }}
         style={{
           flex: 1,
+          minWidth: ISLE_MIN_TOUCH_TARGET,
+          minHeight: ISLE_MIN_TOUCH_TARGET,
           borderRadius: 22,
           alignItems: 'center',
           justifyContent: 'center',

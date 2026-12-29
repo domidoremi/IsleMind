@@ -18,7 +18,7 @@ type PendingRevealFocus = {
 }
 
 export function useWebRevealFocus<Target = View>() {
-  const [request, setRequest] = useState<{ targetId: string; pending: PendingRevealFocus }>()
+  const [request, setRequest] = useState<{ targetId: string; pending: PendingRevealFocus; restoreTrigger: boolean }>()
   const pendingFocus = useRef<PendingRevealFocus | null>(null)
   const focusTarget = useRef<Target | null>(null)
   const targetRef = useCallback((target: Target | null) => { focusTarget.current = target }, [])
@@ -33,14 +33,15 @@ export function useWebRevealFocus<Target = View>() {
     const { trigger, focusMoved } = request.pending
     request.pending.stopWatching()
     pendingFocus.current = null
-    const target = focusTarget.current as unknown as HTMLElement | null
+    const target = request.restoreTrigger ? trigger : focusTarget.current as unknown as HTMLElement | null
     if (focusMoved || !target?.isConnected) return
     const { ownerDocument } = trigger
     const { activeElement, body } = ownerDocument
+    if (request.restoreTrigger && activeElement === trigger) return
     if (target.ownerDocument === ownerDocument && (!activeElement || activeElement === body || activeElement === trigger)) target.focus()
   }, [request])
 
-  function prepareFocusAfterReveal(event: RevealEvent) {
+  function prepareFocusAfterReveal(event: RevealEvent, destination: 'target' | 'trigger' = 'target') {
     pendingFocus.current?.stopWatching()
     pendingFocus.current = null
     const trigger = focusedWebPressTarget(event)
@@ -60,7 +61,7 @@ export function useWebRevealFocus<Target = View>() {
       if (targetId === undefined) {
         pending.stopWatching()
         pendingFocus.current = null
-      } else setRequest({ targetId, pending })
+      } else setRequest({ targetId, pending, restoreTrigger: destination === 'trigger' })
     }
   }
 

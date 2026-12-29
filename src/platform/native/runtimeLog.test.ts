@@ -6,6 +6,7 @@ import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogInfo, getRuntimeLogPath
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///documents/',
+  cacheDirectory: null,
   EncodingType: { UTF8: 'utf8', Base64: 'base64' },
   getInfoAsync: jest.fn(),
   readAsStringAsync: jest.fn(),
@@ -122,6 +123,63 @@ it.each(['inspection', 'read'] as const)('reports %s errors for copying but allo
 
   await expect(readRuntimeLogText(undefined, { throwOnError: true })).rejects.toBe(error)
   await expect(readRuntimeLogText()).resolves.toBe('')
+})
+
+describe('runtime log reads', () => {
+  it.each([
+    { operation: 'metadata', read: getRuntimeLogInfo },
+    { operation: 'tail', read: readRuntimeLogText },
+  ])('reports inspection failure while reading the $operation and can retry', async ({ operation, read }) => {
+    const text = 'synthetic log\n'
+    const bytes = setLogFile(text)
+    const error = new Error('Unable to inspect file:///private/fixture/runtime.jsonl')
+    jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(error)
+
+    await expect(read()).rejects.toMatchObject({ message: 'Unable to inspect the runtime log', cause: error })
+    await expect(read()).resolves.toEqual(operation === 'metadata'
+      ? { path: getRuntimeLogPath(), exists: true, size: bytes.length }
+      : text)
+  })
+
+  it('reports content read failure and returns the tail when retried', async () => {
+    const text = 'synthetic log\n'
+    setLogFile(text)
+    const error = new Error('Unable to read file:///private/fixture/runtime.jsonl')
+    jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(error)
+
+    await expect(readRuntimeLogText()).rejects.toMatchObject({ message: 'Unable to read the runtime log', cause: error })
+    await expect(readRuntimeLogText()).resolves.toBe(text)
+  })
+
+  it.each([false, true])('does not read the content of a missing or zero-byte log (exists: %s)', async exists => {
+    if (exists) setLogFile('')
+    else jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists, uri: getRuntimeLogPath(), isDirectory: false })
+
+    await expect(getRuntimeLogInfo()).resolves.toEqual({ path: getRuntimeLogPath(), exists, size: 0 })
+    await expect(readRuntimeLogText()).resolves.toBe('')
+    expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  })
+
+  it('skips file system calls when no platform log storage is available', async () => {
+    const directory = jest.replaceProperty(FileSystem, 'documentDirectory', null)
+    try {
+      await expect(getRuntimeLogInfo()).resolves.toEqual({ path: getRuntimeLogPath(), exists: false, size: 0 })
+      await expect(readRuntimeLogText()).resolves.toBe('')
+      expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
+      expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+    } finally {
+      directory.restore()
+    }
+  })
+
+  it('rejects a directory in place of the runtime log file without reading it', async () => {
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({
+      exists: true, uri: getRuntimeLogPath(), isDirectory: true, size: 0, modificationTime: 0,
+    })
+
+    await expect(readRuntimeLogText()).rejects.toThrow('Unable to inspect the runtime log')
+    expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  })
 })
 
 describe('runtime log clearing', () => {

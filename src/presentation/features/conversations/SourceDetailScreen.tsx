@@ -25,7 +25,7 @@ import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import type { KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import { CanonicalSourceReader } from './CanonicalSourceReader'
-import { resolveCapturedCitation } from './sourceCitationSelection'
+import { buildSourceCitationNavigation, resolveCapturedCitation } from './sourceCitationSelection'
 import { SourceCitationNavigation } from './SourceCitationNavigation'
 import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { ProviderCitationPassages } from './ProviderCitationPassages'
@@ -207,6 +207,9 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
       ...(isLocalCitation ? { documentId: citation.documentId, chunkId: citation.chunkId } : {}) }} /> : null}
     {citation.type === 'web' ? <ProviderCitationPassages key={citation.id} value={citation.providerSupport} message={message} /> : null}
   </> : null
+  const showCitationNavigation = mode === 'source' && citations.length > 1
+  const showSelectionHint = showCitationNavigation && !layout.wide && !citation
+    && buildSourceCitationNavigation(citations, selectedCitationId).selectable.size > 0
 
   return (
     <ThemeDetailFrame
@@ -215,7 +218,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
       titleRef={titleRef}
       subtitle={subtitle}
       onBack={returnToConversation}
-      backLabel={t('source.backToChat')}
+      backLabel={t(conversationId ? 'source.backToChat' : 'common.back')}
       backgroundState={backgroundState}
       scrolled={readingChrome.scrolled} readingProgress={readingChrome.progress}
       actions={
@@ -241,7 +244,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
         <PageFeedbackRegion style={{ marginHorizontal: 18 }} />
         {copyText ? <ActionFeedback phase={copyFeedback.phase} successLabel={t('common.copied')} errorLabel={t('source.clipboardUnavailable')} style={{ paddingHorizontal: 18 }} testID="source-copy-feedback" /> : null}
         <View testID="source-workspace" style={{ flex: 1, minHeight: 0, minWidth: 0, flexDirection: layout.wide ? 'row' : 'column' }}>
-        {mode === 'source' && citations.length > 1 ? <View testID="source-navigation-column" style={{
+        {showCitationNavigation ? <View testID="source-navigation-column" style={{
           minWidth: 0, flexBasis: layout.wide ? layout.sidebarWidth : 'auto', flexShrink: layout.wide ? 0 : 1,
           minHeight: 0, paddingHorizontal: 12, paddingTop: 12, paddingBottom: layout.wide ? 16 : 0,
         }}>
@@ -269,7 +272,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
             <WebReader key={webReaderKey} reading={reading} url={webUrl} citation={citation} context={capturedActions}
               previewSupported={webPreviewSupported} onOpenExternal={openExternal} onBackgroundStateChange={setReaderBackgroundState} />
           ) : (
-            <LocalSourceReader reading={reading} citation={citation} context={capturedActions} conversationId={conversationId} messageId={messageId} messageTimestamp={message?.timestamp} readLocalSource={readLocalSource} requestedSectionId={requestedSectionId} excerptUpdatedAt={excerptUpdatedAt} />
+            <LocalSourceReader reading={reading} citation={citation} showSelectionHint={showSelectionHint} context={capturedActions} conversationId={conversationId} messageId={messageId} messageTimestamp={message?.timestamp} readLocalSource={readLocalSource} requestedSectionId={requestedSectionId} excerptUpdatedAt={excerptUpdatedAt} />
           )}
         </RenderGuard>
         </View>
@@ -386,8 +389,9 @@ function WebReader({
   )
 }
 
-function LocalSourceReader({ citation, conversationId, messageId, messageTimestamp, readLocalSource, context, reading, requestedSectionId, excerptUpdatedAt }: {
+function LocalSourceReader({ citation, showSelectionHint, conversationId, messageId, messageTimestamp, readLocalSource, context, reading, requestedSectionId, excerptUpdatedAt }: {
   citation?: MessageCitation; conversationId?: string; messageId?: string; messageTimestamp?: number
+  showSelectionHint: boolean
   readLocalSource: KnowledgeLocalSourceReader['readLocalSource']
   context?: ReactNode
   reading?: SourceReadingSession
@@ -402,7 +406,7 @@ function LocalSourceReader({ citation, conversationId, messageId, messageTimesta
   if (citation?.type === 'web') return <WebSourceSnapshot citation={citation} nativeFailure={false} context={context} reading={reading} />
   if (!citation || !conversationId || !messageId || messageTimestamp === undefined) {
     return (
-      <IsleEmptyState title={t('source.noSource')} description={t('source.noSourceMessage')} icon="source" />
+      <IsleEmptyState title={t('source.noSource')} description={showSelectionHint ? t('source.noSourceMessage') : undefined} icon="source" />
     )
   }
   return <CanonicalSourceReader reading={reading} citation={citation} conversationId={conversationId} messageId={messageId} messageTimestamp={messageTimestamp} readLocalSource={readLocalSource} requestedSectionId={requestedSectionId} excerptUpdatedAt={excerptUpdatedAt} header={
@@ -649,9 +653,9 @@ function SourceMetaChip({ label }: { label: string }) {
   )
 }
 
-function getSourceSubtitle(citation: MessageCitation | undefined, url: string | undefined, t: TFunction): string {
+function getSourceSubtitle(citation: MessageCitation | undefined, url: string | undefined, t: TFunction): string | undefined {
   if (url) return hostFromUrl(url)
-  if (!citation) return t('source.sourceMissing')
+  if (!citation) return undefined
   const type = citation.type === 'memory' ? t('source.memory') : citation.type === 'knowledge' ? t('source.knowledgeBase') : t('source.webSource')
   return `${type}${citation.score !== undefined ? ` · ${t('source.score', { score: citation.score.toFixed(2) })}` : ''}`
 }

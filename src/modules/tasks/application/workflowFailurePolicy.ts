@@ -8,6 +8,38 @@ const FILE_RECOVERY_STEP = 'Check the Tasks ledger and files. Do not rerun the b
 const FILE_MODES = ['apply', 'undo'] as const
 type FileMode = typeof FILE_MODES[number]
 
+export interface AndroidFileReview {
+  readonly operation: 'apply' | 'undo'
+  readonly effect: 'changed' | 'uncertain'
+  readonly permissionRequired: boolean
+}
+
+export function androidFileOperationForTool(toolId: unknown): AndroidFileReview['operation'] | undefined {
+  if (toolId === 'android:files.apply_operations') return 'apply'
+  if (toolId === 'android:files.undo_operations') return 'undo'
+}
+
+/** Even a batch with zero completed operations can leave a directory or a partial copy.
+ * The outer outcome matters: cancellation or a persistence failure can follow a successful native call. */
+export function androidFileReviewForOutcome(
+  status: string,
+  metadata?: Readonly<Record<string, unknown>>,
+): AndroidFileReview | undefined {
+  if (status !== 'cancelled' && status !== 'error' && status !== 'skipped') return
+  if (!metadata || readField(metadata, 'source') !== 'android' || readField(metadata, 'replaySafe') !== false) return
+  const toolId = readField(metadata, 'toolId')
+  const operation = androidFileOperationForTool(toolId)
+  const audit = readField(metadata, 'androidOperationAudit')
+  if (!operation || !isPlainRecord(audit) || readField(audit, 'source') !== 'android' ||
+    readField(audit, 'toolId') !== toolId || readField(audit, 'operationKind') !== `file-${operation}`) return
+  const applied = readCount(readField(audit, 'appliedCount'))
+  return {
+    operation,
+    effect: applied !== undefined && applied > 0 ? 'changed' : 'uncertain',
+    permissionRequired: readField(audit, 'errorCode') === 'permission_required',
+  }
+}
+
 export interface WorkflowFailureToolRequest {
   readonly toolId?: string
   readonly name?: string

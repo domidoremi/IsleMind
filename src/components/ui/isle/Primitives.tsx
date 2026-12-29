@@ -1,6 +1,6 @@
-import { useContext, type ReactNode } from 'react'
+import { useContext, type ReactNode, type Ref } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions, type StyleProp, type TextInputProps, type ViewStyle } from 'react-native'
-import { AppFontContext, Text } from '@/components/ui/AppText'
+import { AppFontContext, Text, type TextInput } from '@/components/ui/AppText'
 import { AnimatePresence, MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -177,12 +177,16 @@ export function IsleField({
   label,
   labelAccessory,
   note,
+  inputRef,
+  status,
   inputProps,
   style,
 }: {
   label: string
   labelAccessory?: ReactNode
   note?: string
+  inputRef?: Ref<TextInput | null>
+  status?: 'error' | 'warning'
   inputProps: TextInputProps
   style?: StyleProp<ViewStyle>
 }) {
@@ -195,6 +199,8 @@ export function IsleField({
       </View> : null}
       <IsleInput
         label={labelAccessory ? undefined : label}
+        inputRef={inputRef}
+        status={status}
         accessibilityLabel={inputProps.accessibilityLabel ?? label}
         {...inputProps}
         size="middle"

@@ -50,6 +50,9 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
   const baseline = useRef('')
   const scroll = useRef<ScrollView>(null)
   const configuration = reporting.configuration
+  const showEditor = status === 'editing' && !!configuration && typeof source === 'string'
+  const showReview = status !== 'editing' && report !== null
+  const hasForm = showEditor || showReview
   const textStyle = { ...typography.body, color: colors.text }
   const captionStyle = { ...typography.caption, color: colors.textSecondary }
   const headingStyle = { ...typography.title, color: colors.text }
@@ -125,14 +128,14 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
     : null
 
   return <NavigationLeaveBoundary leave={leave}><ThemeDetailFrame kind="report" title={t('contentReport.title')}
-    contextLabel={t(status === 'editing' ? 'contentReport.stepEdit' : status === 'received' ? 'contentReport.received' : 'contentReport.stepReview')}
+    contextLabel={hasForm ? t(showEditor ? 'contentReport.stepEdit' : status === 'received' ? 'contentReport.received' : 'contentReport.stepReview') : undefined}
     scrolled={readingChrome.scrolled} backLabel={t('common.back')} onBack={close}>
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ScrollView ref={scroll} testID="content-report-scroll" keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="automatic"
       onScroll={readingChrome.onScroll} scrollEventThrottle={64}
       contentContainerStyle={{ padding: compact ? 14 : 20, paddingBottom: 48, gap: 18, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
-      {source === undefined ? <Text accessibilityLiveRegion="polite" style={textStyle}>{t('common.loading')}</Text> : null}
-      {source === null ? <WorkspaceSurface role="support" style={{ gap: 12 }}>
+      {configuration && source === undefined ? <Text accessibilityLiveRegion="polite" style={textStyle}>{t('common.loading')}</Text> : null}
+      {source === null && (configuration || loadFailed) ? <WorkspaceSurface role="support" style={{ gap: 12 }}>
         <Text accessibilityRole="alert" style={textStyle}>{t(loadFailed ? 'contentReport.loadFailed' : 'contentReport.sourceUnavailable')}</Text>
         {loadFailed && onRetry ? <IsleButton label={t('common.retry')} onPress={onRetry} /> : null}
       </WorkspaceSurface> : null}
@@ -158,7 +161,7 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
       {error === 'privacyOpenFailed' ? <WorkspaceSurface role="support">
         <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={textStyle}>{t(`contentReport.errors.${error}`)}</Text>
       </WorkspaceSurface> : null}
-      {configuration && typeof source === 'string' && status === 'editing' ? <>
+      {showEditor ? <>
         <WorkspaceSurface role="reading" style={{ gap: 12, padding: compact ? 14 : 20 }}>
           <Text style={captionStyle}>{t('contentReport.editNotice', { limit: CONTENT_REPORT_EXCERPT_LIMIT })}</Text>
           <IsleInput label={t('contentReport.excerpt')} accessibilityLabel={t('contentReport.excerpt')} value={excerpt}
@@ -178,7 +181,7 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
         {actionError}
         <IsleButton label={t('contentReport.review')} tone="primary" disabled={!excerpt.trim()} onPress={review} />
       </> : null}
-      {report && status !== 'editing' ? <>
+      {showReview ? <>
         <WorkspaceSurface role="reading" testID="report-review" style={{ gap: 14, padding: compact ? 14 : 20 }}>
           <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={headingStyle}>{t(status === 'received' ? 'contentReport.received' : 'contentReport.preview')}</Text>
           {status === 'received' ? <Text style={textStyle}>{t('contentReport.receivedNotice')}</Text> : null}
@@ -204,7 +207,7 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
             : <IsleButton label={t('common.edit')} onPress={() => { update({ report: null, status: 'editing' }); setError(null) }} />}
         </> : null}
       </> : null}
-      {status !== 'received' ? <Text style={captionStyle}>{t('contentReport.leaveNotice')}</Text> : null}
+      {hasForm && status !== 'received' ? <Text style={captionStyle}>{t('contentReport.leaveNotice')}</Text> : null}
       <IsleButton label={t('common.close')} onPress={close} />
     </ScrollView>
     </KeyboardAvoidingView>

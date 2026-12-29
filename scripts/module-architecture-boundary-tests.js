@@ -167,67 +167,76 @@ function isCoreRuntimePackage(specifier) {
     specifier.startsWith('zustand/')
 }
 
-function collectIssues(files) {
+function collectSourceImportIssues(file, source) {
   const issues = []
-  for (const file of files) {
-    const fileRelative = relative(file)
-    const source = fs.readFileSync(file, 'utf8')
-    const specifiers = importsFrom(source)
-    const owner = moduleNameFor(file)
+  const fileRelative = relative(file)
+  const specifiers = importsFrom(source)
+  const owner = moduleNameFor(file)
+  const isTestSource = /\.test\.tsx?$/.test(fileRelative)
 
-    for (const specifier of specifiers) {
-      if (fileRelative.startsWith('src/core/')) {
-        if (hasPrefix(specifier, coreForbiddenAliases) || isCoreRuntimePackage(specifier)) {
-          issues.push({ file: fileRelative, specifier, rule: 'core-purity' })
-        }
-        continue
+  for (const specifier of specifiers) {
+    if (fileRelative.startsWith('src/core/')) {
+      if (hasPrefix(specifier, coreForbiddenAliases) || isCoreRuntimePackage(specifier)) {
+        issues.push({ file: fileRelative, specifier, rule: 'core-purity' })
       }
+      continue
+    }
 
-      if (owner) {
-        if (hasPrefix(specifier, legacyAliases)) {
-          issues.push({ file: fileRelative, specifier, rule: 'module-legacy-import' })
+    if (owner) {
+      if (hasPrefix(specifier, legacyAliases)) {
+        issues.push({ file: fileRelative, specifier, rule: 'module-legacy-import' })
+      }
+      const targetModule = targetModuleFromSpecifier(specifier)
+      if (targetModule && targetModule !== owner && isDeepModuleSpecifier(specifier)) {
+        issues.push({ file: fileRelative, specifier, rule: 'cross-module-deep-import' })
+      }
+      if (resolvesToAnotherModule(file, specifier, owner)) {
+        issues.push({ file: fileRelative, specifier, rule: 'cross-module-relative-import' })
+      }
+      if (fileRelative.includes('/domain/')) {
+        const allowedDomainDependency = specifier.startsWith('.') ||
+          specifier === '@/core' ||
+          specifier.startsWith('@/core/') ||
+          specifier === 'valibot'
+        if (!allowedDomainDependency || targetModule && targetModule !== owner) {
+          issues.push({ file: fileRelative, specifier, rule: 'domain-dependency-direction' })
         }
-        const targetModule = targetModuleFromSpecifier(specifier)
-        if (targetModule && targetModule !== owner && isDeepModuleSpecifier(specifier)) {
-          issues.push({ file: fileRelative, specifier, rule: 'cross-module-deep-import' })
+      }
+      if (fileRelative.includes('/application/')) {
+        if (!isTestSource && isCoreRuntimePackage(specifier)) {
+          issues.push({ file: fileRelative, specifier, rule: 'application-framework-import' })
         }
-        if (resolvesToAnotherModule(file, specifier, owner)) {
-          issues.push({ file: fileRelative, specifier, rule: 'cross-module-relative-import' })
-        }
-        if (fileRelative.includes('/domain/')) {
-          const allowedDomainDependency = specifier.startsWith('.') ||
-            specifier === '@/core' ||
-            specifier.startsWith('@/core/') ||
-            specifier === 'valibot'
-          if (!allowedDomainDependency || targetModule && targetModule !== owner) {
-            issues.push({ file: fileRelative, specifier, rule: 'domain-dependency-direction' })
-          }
-        }
-        if (fileRelative.includes('/application/') && resolvesToModuleLayer(file, specifier, owner, 'adapters')) {
+        if (resolvesToModuleLayer(file, specifier, owner, 'adapters')) {
           issues.push({ file: fileRelative, specifier, rule: 'application-concrete-adapter-import' })
         }
-        continue
       }
+      continue
+    }
 
-      if (fileRelative.startsWith('src/platform/')) {
-        if (hasPrefix(specifier, ['@/modules', '@/presentation', '@/bootstrap'])) {
-          issues.push({ file: fileRelative, specifier, rule: 'platform-dependency-direction' })
-        }
-        continue
+    if (fileRelative.startsWith('src/platform/')) {
+      if (hasPrefix(specifier, ['@/modules', '@/presentation', '@/bootstrap'])) {
+        issues.push({ file: fileRelative, specifier, rule: 'platform-dependency-direction' })
       }
+      continue
+    }
 
-      if (fileRelative.startsWith('src/presentation/')) {
-        if (hasPrefix(specifier, ['@/platform', '@/bootstrap']) || isDeepModuleSpecifier(specifier)) {
-          issues.push({ file: fileRelative, specifier, rule: 'presentation-public-api-only' })
-        }
-        continue
+    if (fileRelative.startsWith('src/presentation/')) {
+      if (hasPrefix(specifier, ['@/platform', '@/bootstrap']) || isDeepModuleSpecifier(specifier)) {
+        issues.push({ file: fileRelative, specifier, rule: 'presentation-public-api-only' })
       }
+      continue
+    }
 
-      if (fileRelative.startsWith('src/bootstrap/') && isDeepModuleSpecifier(specifier)) {
-        issues.push({ file: fileRelative, specifier, rule: 'bootstrap-public-module-api-only' })
-      }
+    if (fileRelative.startsWith('src/bootstrap/') && isDeepModuleSpecifier(specifier)) {
+      issues.push({ file: fileRelative, specifier, rule: 'bootstrap-public-module-api-only' })
     }
   }
+
+  return issues
+}
+
+function collectIssues(files) {
+  const issues = files.flatMap((file) => collectSourceImportIssues(file, fs.readFileSync(file, 'utf8')))
 
   const modulesRoot = path.join(root, 'src', 'modules')
   if (fs.existsSync(modulesRoot)) {
@@ -322,6 +331,69 @@ if (process.argv.includes('--self-test')) {
   assert.deepEqual(collectRetiredProviderIdentityIssues(new Map([
     ['src/modules/providers/fixture.ts', "presetId: 'custom-endpoint'"],
   ])), [])
+
+  const applicationFixtureRelative = 'src/modules/knowledge/application/fixture.ts'
+  const applicationFixtureFile = path.join(root, applicationFixtureRelative)
+  for (const specifier of [
+    'react', 'react/jsx-runtime',
+    'react-native', 'react-native/Libraries/Utilities/Platform',
+    'expo', 'expo-constants', 'expo/modules',
+    'zustand', 'zustand/vanilla',
+  ]) {
+    assert.deepEqual(
+      collectSourceImportIssues(applicationFixtureFile, `import { value } from '${specifier}'`),
+      [{ file: applicationFixtureRelative, specifier, rule: 'application-framework-import' }],
+      `Application must reject framework import ${specifier}`,
+    )
+  }
+  assert.deepEqual(
+    collectSourceImportIssues(applicationFixtureFile, "import 'expo-constants'"),
+    [{ file: applicationFixtureRelative, specifier: 'expo-constants', rule: 'application-framework-import' }],
+  )
+  for (const specifier of ['@/core', '@/modules/providers', '../ports/modelPort', 'valibot']) {
+    assert.deepEqual(
+      collectSourceImportIssues(applicationFixtureFile, `import { value } from '${specifier}'`),
+      [],
+      `Application must retain allowed dependency ${specifier}`,
+    )
+  }
+  assert.deepEqual(
+    collectSourceImportIssues(applicationFixtureFile, "import { value } from '../adapters/localAdapter'"),
+    [{ file: applicationFixtureRelative, specifier: '../adapters/localAdapter', rule: 'application-concrete-adapter-import' }],
+  )
+  for (const file of ['src/presentation/features/fixture.tsx', 'src/bootstrap/fixture.ts', 'src/modules/knowledge/fixture.ts']) {
+    assert.deepEqual(collectSourceImportIssues(path.join(root, file), "import React from 'react'"), [])
+  }
+  assert.deepEqual(
+    collectSourceImportIssues(path.join(root, 'src/core/fixture.ts'), "import React from 'react'"),
+    [{ file: 'src/core/fixture.ts', specifier: 'react', rule: 'core-purity' }],
+  )
+  assert.deepEqual(
+    collectSourceImportIssues(path.join(root, 'src/modules/knowledge/domain/fixture.ts'), "import React from 'react'"),
+    [{ file: 'src/modules/knowledge/domain/fixture.ts', specifier: 'react', rule: 'domain-dependency-direction' }],
+  )
+  assert.deepEqual(
+    collectSourceImportIssues(applicationFixtureFile, "import type { ReactNode } from 'react'"),
+    [{ file: applicationFixtureRelative, specifier: 'react', rule: 'application-framework-import' }],
+  )
+  const applicationTestFixtureRelative = applicationFixtureRelative.replace(/\.ts$/, '.test.ts')
+  const applicationTestFixtureFile = path.join(root, applicationTestFixtureRelative)
+  for (const specifier of ['react', 'expo-sharing', 'zustand/vanilla']) {
+    assert.deepEqual(
+      collectSourceImportIssues(applicationTestFixtureFile, `import { value } from '${specifier}'`),
+      [],
+      `Application test fixtures may import framework ${specifier}`,
+    )
+  }
+  assert.deepEqual(
+    collectSourceImportIssues(path.join(root, applicationFixtureRelative.replace(/\.ts$/, '.test.tsx')), "import 'expo-sharing'"),
+    [],
+  )
+  assert.deepEqual(
+    collectSourceImportIssues(applicationTestFixtureFile, "import { value } from '../adapters/localAdapter'"),
+    [{ file: applicationTestFixtureRelative, specifier: '../adapters/localAdapter', rule: 'application-concrete-adapter-import' }],
+  )
+  console.log('Application framework-import self-test passed')
 
   console.log('Architecture document-set self-test passed')
 }

@@ -1,3 +1,4 @@
+import { androidFileReviewForOutcome } from "./workflowFailurePolicy";
 import type { WorkflowToolPermission } from "./workflowToolPermissionPolicy";
 
 export type WorkflowMessageToolSource =
@@ -589,6 +590,7 @@ export function createWorkflowMessageActionPolicy(
   return {
     getWorkflowPendingActionFromMessage(message) {
       const traces = collectWorkflowMessageTraces(message);
+      if (traces.some(requiresFileReview)) return undefined;
       for (let index = traces.length - 1; index >= 0; index -= 1) {
         const trace = traces[index];
         if (!isWorkflowContinuationTrace(trace)) continue;
@@ -601,6 +603,7 @@ export function createWorkflowMessageActionPolicy(
 
     getWorkflowEvidenceRepairActionFromMessage(message) {
       const traces = collectWorkflowMessageTraces(message);
+      if (traces.some(requiresFileReview)) return undefined;
       for (let index = traces.length - 1; index >= 0; index -= 1) {
         const trace = traces[index];
         if (!isWorkflowContinuationTrace(trace)) continue;
@@ -660,6 +663,7 @@ export function createWorkflowMessageActionPolicy(
 
     getWorkflowContinuationActionFromMessage(message) {
       const traces = collectWorkflowMessageTraces(message);
+      if (traces.some(requiresFileReview)) return undefined;
       for (let index = traces.length - 1; index >= 0; index -= 1) {
         const trace = traces[index];
         const metadata = trace.metadata ?? {};
@@ -1006,6 +1010,13 @@ function isWorkflowRecoveryReason(
     value === "workflow-invalid" ||
     value === "workflow-selection-ambiguous"
   );
+}
+
+function requiresFileReview(trace: WorkflowMessageActionTrace): boolean {
+  // Older conversation histories may have a tool receipt but no terminal review flag.
+  return trace.type === "tool"
+    ? !!androidFileReviewForOutcome(trace.status, trace.metadata)
+    : isWorkflowContinuationTrace(trace) && trace.metadata?.androidFileReviewRequired === true;
 }
 
 function isCancelledWorkflowTrace(trace: WorkflowMessageActionTrace): boolean {

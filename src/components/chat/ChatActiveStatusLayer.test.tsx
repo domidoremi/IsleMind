@@ -4,6 +4,7 @@ import { withConversationStoreRestore } from '@/presentation/features/conversati
 import { useChatStore, type ChatErrorOwner } from '@/store/chatStore'
 import type { Conversation, Message } from '@/types/chatContracts'
 import { ChatActiveStatusLayer, type ChatActiveStatusLayerProps } from './ChatActiveStatusLayer'
+import { pushChatSettingsRoute } from './chatSettingsRoutes'
 import { CompressionBanner } from './ChatStatusBanners'
 import { ConversationTaskStatusCard } from './ConversationTaskStatusCard'
 import { ProgramErrorBanner } from './ProgramErrorBanner'
@@ -27,6 +28,7 @@ jest.mock('@/components/ui/isle', () => {
 })
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/components/ui/AppLoadingIndicator', () => ({ AppLoadingIndicator: () => null }))
+jest.mock('./chatSettingsRoutes', () => ({ pushChatSettingsRoute: jest.fn() }))
 jest.mock('@/store/chatStore', () => ({
   useChatStore: require('zustand').create((set: (patch: object) => void) => ({
     error: null,
@@ -69,8 +71,35 @@ beforeEach(() => {
   jest.clearAllMocks()
 })
 
+const warning = { title: 'Connection issue', description: 'Check your connection', inheritedExpired: false }
+
+it('names the recovery action and opens the affected connection, preserving its exact identity', async () => {
+  const health = { ...warning, code: 'missing_key' as const, providerId: 'member%2Fname' }
+  const view = await render(<ChatActiveStatusLayer {...props} conversation={{ ...conversation, providerId: 'other' }} providerHealth={health} />)
+  const action = view.getByRole('button', { name: /Connection issue.*chat.configure/ })
+  expect(action.props.accessibilityHint).toBe(warning.description)
+  await fireEvent.press(action)
+  expect(pushChatSettingsRoute).toHaveBeenCalledWith('/settings/providers', { providerId: 'member%252Fname', tab: 'connection' })
+  expect(props.goSettings).not.toHaveBeenCalled()
+})
+
+it('keeps settings reachable when the affected connection cannot be linked', async () => {
+  const view = await render(<ChatActiveStatusLayer {...props} providerHealth={{ ...warning, code: 'missing_key' }} />)
+  await fireEvent.press(view.getByText('chat.configure'))
+  expect(props.goSettings).toHaveBeenCalledTimes(1)
+  expect(pushChatSettingsRoute).not.toHaveBeenCalled()
+})
+
+it.each(['provider_missing', 'model_unavailable'] as const)('keeps model selection in the chat for %s', async code => {
+  const view = await render(<ChatActiveStatusLayer {...props} providerHealth={{ ...warning, code, providerId: 'other' }} />)
+  await fireEvent.press(view.getByRole('button', { name: /Connection issue.*chat.switchModel/ }))
+  expect(props.setShowOptions).toHaveBeenCalledWith(true)
+  expect(props.goSettings).not.toHaveBeenCalled()
+  expect(pushChatSettingsRoute).not.toHaveBeenCalled()
+})
+
 it('reports the actual connection warning height and releases the reserved space when hidden', async () => {
-  const health = { code: 'provider_missing' } as NonNullable<ChatActiveStatusLayerProps['providerHealth']>
+  const health = { ...warning, code: 'provider_missing' as const }
   const view = await render(<ChatActiveStatusLayer {...props} providerHealth={health} />)
   await fireEvent(view.getByTestId('chat-provider-health-banner'), 'layout', { nativeEvent: { layout: { height: 83.5 } } })
   expect(props.onProviderHealthHeight).toHaveBeenLastCalledWith(84)

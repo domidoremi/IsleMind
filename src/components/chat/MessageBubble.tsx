@@ -29,6 +29,7 @@ import { containsDisplayFormulaBlock } from './messageContentSpecialFormatPolicy
 import {
   collectVisibleProcessTraces,
   isAgentWorkflowEnvelopeTrace,
+  isFileReviewEnvelope,
 } from './tracePresentation'
 import { MessageActivityTimeline } from './MessageActivityTimeline'
 import { collectMessageActivityRows } from './messageActivityRows'
@@ -132,9 +133,9 @@ function MessageBubbleComponent({
   onPrepareAndroidUndo,
   onRepairAgentEvidence,
   onSaveWorkflowSkill,
-  onRetry,
+  onRetry: retryMessage,
   onResumePaused,
-  onRegenerate,
+  onRegenerate: regenerateMessage,
   onSpeak,
   onStopSpeaking,
   onDelete,
@@ -196,7 +197,15 @@ function MessageBubbleComponent({
     () => collectMessageActivityRows(displayMessage, processTraces, replyStarted),
     [displayMessage, processTraces, replyStarted]
   )
-  const activityNotice = waitingProcessLayerLabel(processTraces, t)
+  const hasFileWarning = activityRows.some(row => row.fileReview)
+  const needsFileReview = hasFileWarning || processTraces.some(isFileReviewEnvelope)
+  // A later failure of the reply does not undo an already applied file operation.
+  const avoidReplay = needsFileReview || activityRows.some(row => row.fileResult?.applied)
+  const onRetry = avoidReplay ? undefined : retryMessage
+  const onRegenerate = avoidReplay ? undefined : regenerateMessage
+  const activityNotice = hasFileWarning ? undefined : needsFileReview
+    ? t('messageBubble.activity.fileReview.uncertain')
+    : waitingProcessLayerLabel(processTraces, t)
   const processLayerVisible = !isUser && (activityRows.length > 0 || Boolean(activityNotice))
   const processHasDetails = processLayerVisible
   const bubbleMaxWidth = useMemo(
@@ -280,7 +289,7 @@ function MessageBubbleComponent({
     onCopy || speakDisplayedText || (isLastAssistant && onRegenerate),
   )
   const showInlineRetry = !isUser && (message.status === 'error' || message.status === 'cancelled') && !multiSelectActive && Boolean(onRetry)
-  const resumeAction = !multiSelectActive && onResumePaused ? getPausedConversationResponseAction(message) : undefined
+  const resumeAction = !needsFileReview && !multiSelectActive && onResumePaused ? getPausedConversationResponseAction(message) : undefined
   useEffect(() => {
     setLocalActionsOpen(false)
     if (activeActionMessageId === message.id) onActionMessageChange?.(null)
@@ -409,6 +418,7 @@ function MessageBubbleComponent({
                   conversationId={conversationId}
                   message={message}
                   displayText={renderedDisplayText}
+                  hasReceipt={needsFileReview || activityRows.some(row => row.androidHandoff || row.fileResult)}
                   isUser={isUser}
                   isStreamingContent={isStreamingContent}
                   motion={motion}
@@ -838,6 +848,7 @@ function MessageBody({
   conversationId,
   message,
   displayText,
+  hasReceipt,
   isUser,
   isStreamingContent,
   motion,
@@ -846,6 +857,7 @@ function MessageBody({
   conversationId: string
   message: Message
   displayText: string
+  hasReceipt: boolean
   isUser: boolean
   isStreamingContent: boolean
   motion: MotionIntensity
@@ -876,7 +888,7 @@ function MessageBody({
             <MessageContent content={displayText} isUser={isUser} isStreaming={isStreamingContent} onLayoutChangeRequest={onLayoutChangeRequest} selectionEnabled={false} />
             {!isUser && isStreamingContent ? <StreamingCursor motion={motion} /> : null}
           </MessageBodyReveal>
-        ) : !isUser && !isStreamingContent && message.status !== 'cancelled' && !paused ? (
+        ) : !isUser && !hasReceipt && !isStreamingContent && message.status !== 'cancelled' && !paused ? (
           <Text style={{ color: isUser ? userMessage.userForeground : colors.textSecondary, fontSize: 13, lineHeight: 20 }}>
             {t('messageBubble.emptyResponse')}
           </Text>

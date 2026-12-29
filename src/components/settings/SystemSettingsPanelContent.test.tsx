@@ -66,8 +66,9 @@ jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ De
 const mockAppLanguageContext = createContext('zh-CN')
 const mockFocusContext = createContext(true)
 let mockShowLocalizedTime = false
-const mockTranslate = (key: string, values?: { time?: string; limit?: string }) => {
+const mockTranslate = (key: string, values?: { time?: string; limit?: string; count?: number }) => {
   if (key === 'settings.backupOverImportLimit') return `${key}: ${values?.limit}`
+  if (key === 'settings.importMem0DoneMessage') return `${key}: ${values?.count}`
   return mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
 }
 const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilitySinkApiKey: mockReadObservabilityKey, setObservabilitySinkApiKey: mockWriteObservabilityKey, settings: {
@@ -77,6 +78,7 @@ const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilit
   lastApkUpdateCheckAt: undefined as number | undefined,
   lastApkUpdateCheckChannel: undefined as 'stable' | 'every-release' | undefined,
   apkUpdateChannel: 'stable' as 'stable' | 'every-release',
+  apkUpdateCheckIntervalMinutes: undefined as number | undefined,
   systemStatusNotificationsEnabled: false,
 } }
 let mockMotion = 'full'
@@ -251,6 +253,7 @@ beforeEach(() => {
   mockState.settings.autoApkDownloadEnabled = false
   mockState.settings.apkUpdateBannerEnabled = true
   mockState.settings.apkUpdateChannel = 'stable'
+  mockState.settings.apkUpdateCheckIntervalMinutes = undefined
   mockState.settings.lastApkUpdateCheckAt = undefined
   mockState.settings.lastApkUpdateCheckChannel = undefined
   mockState.settings.systemStatusNotificationsEnabled = false
@@ -649,6 +652,30 @@ it.each(['channel-change', 'panel-change', 'unmount'] as const)('cancels a manua
   if (interruption === 'channel-change') {
     expect(screen.getByRole('button', { name: 'settings.checkApk' })).toBeEnabled()
   }
+})
+
+it.each(['web', 'android'] as const)('identifies preview eligibility and the selected update preferences on %s without checking', async os => {
+  jest.replaceProperty(Platform, 'OS', os)
+  const screen = await render(<SystemSettingsPanelContent panel="updates" />)
+  const option = (name: string) => screen.getByRole('button', { name })
+  const expectSelected = (name: string, selected: boolean) => {
+    if (os === 'web') expect(option(name)).toHaveProp('aria-pressed', selected)
+    else expect(option(name)).toHaveProp('accessibilityState', expect.objectContaining({ selected }))
+  }
+
+  expect(screen.getByText('updates.channelEveryRelease · updates.channelDescription')).toBeVisible()
+  expectSelected('updates.channelStable', true)
+  expectSelected('updates.channelEveryRelease', false)
+  expectSelected('updates.interval1440', true)
+  expectSelected('updates.interval60', false)
+  await fireEvent.press(option('updates.channelEveryRelease'))
+  await fireEvent.press(option('updates.interval60'))
+  expectSelected('updates.channelStable', false)
+  expectSelected('updates.channelEveryRelease', true)
+  expectSelected('updates.interval1440', false)
+  expectSelected('updates.interval60', true)
+  expect(checkLatestApkRelease).not.toHaveBeenCalled()
+  expect(prepareApkRelease).not.toHaveBeenCalled()
 })
 
 it('clears completed manual feedback when the selected update channel changes', async () => {
@@ -1218,6 +1245,7 @@ describe('imported memory review focus lifetime', () => {
 
   function expectNoMemoryReviewFeedback(screen: Awaited<ReturnType<typeof render>>) {
     expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'settings.reviewImportedMemories' })).toBeNull()
     expect(mockDialog.notice).not.toHaveBeenCalled()
     expect(mockDialog.toast).not.toHaveBeenCalled()
   }
@@ -1334,7 +1362,7 @@ describe('imported memory review focus lifetime', () => {
     expect(mockImportData).toHaveBeenCalledTimes(1)
     expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
     expect(mockDialog.confirm).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'settings.importDone', message: 'settings.importMem0DoneMessage',
+      title: 'settings.importDone', message: 'settings.importMem0DoneMessage: 2',
       confirmLabel: 'settings.reviewImportedMemories', cancelLabel: 'settings.reviewImportedMemoriesLater',
       tone: 'mint', signal: expect.any(AbortSignal),
     }))
@@ -1355,28 +1383,44 @@ describe('imported memory review focus lifetime', () => {
     expectNoMemoryReviewFeedback(screen)
   })
 
-  it('preserves an active review failure and permits retry', async () => {
-    const review = deferred<boolean>()
-    mockDialog.confirm.mockReturnValueOnce(review.promise)
+  it.each(['prompt', 'navigation'])('keeps the imported count and retries only review after a %s failure', async failure => {
+    if (failure === 'prompt') mockDialog.confirm.mockRejectedValueOnce(new Error('Review unavailable'))
+    else jest.mocked(router.push).mockImplementationOnce(() => { throw new Error('Navigation unavailable') })
     const { screen, button, press } = await importedMemoryScreen()
-    try {
-      await press()
-      expect((mockDialog.confirm.mock.calls[0][0].signal as AbortSignal).aborted).toBe(false)
-      await act(async () => { review.reject(new Error('Active imported memory review failed')); await review.promise.catch(() => undefined) })
-      expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
-      expect(router.push).not.toHaveBeenCalled()
-      expect(mockDialog.notice).not.toHaveBeenCalled()
-      expect(mockDialog.toast).not.toHaveBeenCalled()
-      expect(button()).toBeEnabled()
-      await press()
-      expect(mockImportData).toHaveBeenCalledTimes(2)
-      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
-      expect(router.push).toHaveBeenCalledTimes(1)
-      expectNoMemoryReviewFeedback(screen)
-    } finally {
-      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
-      await screen.unmount()
-    }
+    await press()
+    expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    expect(screen.getByText('settings.importMem0DoneMessage: 2')).toBeTruthy()
+    expect(button()).toBeEnabled()
+    expect(mockDialog.toast).not.toHaveBeenCalled()
+    expect(router.push).toHaveBeenCalledTimes(failure === 'prompt' ? 0 : 1)
+    const retry = () => fireEvent.press(screen.getByRole('button', { name: 'settings.reviewImportedMemories' }))
+    jest.mocked(router.push).mockImplementationOnce(() => { throw new Error('Still unavailable') })
+    await retry()
+    expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.reviewImportedMemories', message: 'settingsSubsystem.operationFailed', tone: 'danger' })
+    expect(screen.getByText('settings.importMem0DoneMessage: 2')).toBeTruthy()
+    await retry()
+    expect(mockImportData).toHaveBeenCalledTimes(1)
+    expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/settings/memory', params: { focus: 'review', returnTo: 'settings' } })
+    expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'settings.reviewImportedMemories' })).toBeNull()
+  })
+
+  it('clears the previous review when a new import fails and allows retrying the import', async () => {
+    mockDialog.confirm.mockRejectedValueOnce(new Error('Review unavailable'))
+    const { screen, press } = await importedMemoryScreen()
+    await press()
+    expect(screen.getByRole('button', { name: 'settings.reviewImportedMemories' })).toBeEnabled()
+    mockImportData.mockRejectedValueOnce(new Error('Read failed'))
+    await press()
+    expect(screen.queryByText('settings.importMem0DoneMessage: 2')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'settings.reviewImportedMemories' })).toBeNull()
+    expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+    await press()
+    expect(mockImportData).toHaveBeenCalledTimes(3)
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expectNoMemoryReviewFeedback(screen)
   })
 })
 
@@ -1545,6 +1589,21 @@ it('presents independently checked backup categories and exports only the checke
   })
 })
 
+it('reports each export failure once at its own action with the category editor open', async () => {
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  await fireEvent.press(screen.getByTestId('settings-task-selected-export'))
+  const editor = within(screen.getByTestId('settings-task-editor-selected-export'))
+  mockExportData.mockRejectedValueOnce(new Error('Download unavailable'))
+  await fireEvent.press(editor.getByRole('button', { name: 'settings.exportSelectedJson' }))
+  expect(screen.getAllByText('settingsSubsystem.operationFailed')).toHaveLength(1)
+  expect(editor.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+  mockExportData.mockRejectedValueOnce(new Error('Download unavailable'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.exportJson' }))
+  expect(screen.getAllByText('settingsSubsystem.operationFailed')).toHaveLength(1)
+  expect(editor.queryByTestId('portable-import-status')).toBeNull()
+  expect(within(screen.getByTestId('settings-data-actions')).getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+})
+
 it('reports the saved Downloads backup even when the system share sheet did not open', async () => {
   mockExportData.mockResolvedValueOnce({ uri: 'file:///app-private/backup.json', publicUri: 'content://media/downloads/fixture', sharingFailed: true })
   const screen = await render(<SystemSettingsPanelContent panel="data" />)
@@ -1601,13 +1660,65 @@ it.each(['success', 'false', 'reject'] as const)('confirms a runtime-log copy on
   if (outcome !== 'success') expect(mockDialog.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeLogCopied' }))
 })
 
-it('retains a readable failure when runtime-log reading fails before clipboard access', async () => {
+it.each(['', '  \n'])('does not copy an empty runtime log or its placeholder: %j', async text => {
+  mockRuntimeLogRead.mockResolvedValueOnce(text)
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  const copy = screen.getByRole('button', { name: 'settings.runtimeLogCopy' })
+  await fireEvent.press(copy)
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockDialog.toast.mock.calls).toEqual([[{ title: 'settings.runtimeLogEmpty', tone: 'amber' }]])
+  await fireEvent.press(copy)
+  expect(mockClipboardWrite).toHaveBeenCalledWith('runtime fixture')
+})
+
+it.each(['missing', 'empty', 'unavailable', 'rejected', 'unreadable'] as const)('never copies a runtime log when sharing is %s', async reason => {
+  const empty = reason === 'missing' || reason === 'empty'
+  if (reason === 'unreadable') mockRuntimeLogInfo.mockRejectedValueOnce(new Error('Unable to inspect the runtime log'))
+  else mockRuntimeLogInfo.mockResolvedValueOnce({ exists: reason !== 'missing', path: 'file:///runtime-fixture.json', size: empty ? 0 : 100 })
+  if (reason === 'rejected') {
+    mockRuntimeLogSharingAvailable.mockResolvedValueOnce(true)
+    mockRuntimeLogShare.mockRejectedValueOnce(new Error('share unavailable'))
+  }
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await openRuntimeLogDetails(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogShare' }))
+  expect(mockRuntimeLogRead).not.toHaveBeenCalled()
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(empty || reason === 'unreadable' ? 0 : 1)
+  expect(mockRuntimeLogShare).toHaveBeenCalledTimes(reason === 'rejected' ? 1 : 0)
+  expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+    title: empty ? 'settings.runtimeLogEmpty' : 'settings.runtimeLogShareFailed', tone: empty ? 'amber' : 'danger',
+  }))
+  expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeEnabled()
+})
+
+it.each([false, true])('ignores a late runtime-log share capability after leaving: %s', async available => {
+  const sharing = deferred<boolean>()
+  mockRuntimeLogInfo.mockResolvedValueOnce({ exists: true, path: 'file:///runtime-fixture.json', size: 100 })
+  mockRuntimeLogSharingAvailable.mockReturnValueOnce(sharing.promise)
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await openRuntimeLogDetails(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogShare' }))
+  await waitFor(() => expect(mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(1))
+  await screen.unmount()
+  await act(() => sharing.resolve(available))
+  expect(mockRuntimeLogShare).not.toHaveBeenCalled()
+  expect(mockRuntimeLogRead).not.toHaveBeenCalled()
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+  expect(mockDialog.toast).not.toHaveBeenCalled()
+})
+
+it('reports runtime-log reading failure before clipboard access and lets the user retry', async () => {
   mockRuntimeLogRead.mockRejectedValueOnce(new Error('log storage unavailable'))
   const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
   expect(mockRuntimeLogRead).toHaveBeenCalledWith(undefined, { throwOnError: true })
   expect(mockClipboardWrite).not.toHaveBeenCalled()
   expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCopyFailed', tone: 'danger' })
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
+  expect(mockClipboardWrite).toHaveBeenCalledWith('runtime fixture')
+  expect(mockDialog.toast).toHaveBeenLastCalledWith({ title: 'settings.runtimeLogCopied', tone: 'mint' })
 })
 
 it.each(['copy', 'missing file', 'unavailable sharing'] as const)('preserves the clipboard when there is no log text: %s', async action => {
@@ -1705,14 +1816,14 @@ it('silently ignores stale log-copy callbacks while an external Web writer owns 
   }
 })
 
-it.each(['log read', 'empty-file share fallback', 'unavailable-sharing fallback'] as const)(
-  'rechecks Web clipboard ownership after awaiting %s without queuing or failure feedback', async stage => {
+it.each(['log read', 'empty-file share', 'unavailable sharing'] as const)(
+  'keeps Web clipboard ownership independent of feedback after awaiting %s', async stage => {
     jest.replaceProperty(Platform, 'OS', 'web')
     const read = deferred<string>(), info = deferred<{ exists: boolean; path: string; size: number }>()
     const sharing = deferred<boolean>(), pending = deferred<boolean>()
     mockClipboardWrite.mockReturnValueOnce(pending.promise)
     if (stage === 'log read') mockRuntimeLogRead.mockReturnValueOnce(read.promise)
-    else if (stage === 'empty-file share fallback') mockRuntimeLogInfo.mockReturnValueOnce(info.promise)
+    else if (stage === 'empty-file share') mockRuntimeLogInfo.mockReturnValueOnce(info.promise)
     else {
       mockRuntimeLogInfo.mockResolvedValueOnce({ exists: true, path: 'file:///runtime-fixture.json', size: 100 })
       mockRuntimeLogSharingAvailable.mockReturnValueOnce(sharing.promise)
@@ -1726,7 +1837,7 @@ it.each(['log read', 'empty-file share fallback', 'unavailable-sharing fallback'
       } else {
         await openRuntimeLogDetails(screen)
         await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogShare' }))
-        await waitFor(() => expect(stage === 'empty-file share fallback' ? mockRuntimeLogInfo : mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(stage === 'empty-file share' ? mockRuntimeLogInfo : mockRuntimeLogSharingAvailable).toHaveBeenCalledTimes(1))
       }
       await act(() => { external = writeClipboardText('another source') })
       await act(async () => {
@@ -1739,13 +1850,16 @@ it.each(['log read', 'empty-file share fallback', 'unavailable-sharing fallback'
       expect(mockRuntimeLogRead).toHaveBeenCalledTimes(stage === 'log read' ? 1 : 0)
       expect(mockRuntimeLogShare).not.toHaveBeenCalled()
       expect(isWebClipboardWritePending()).toBe(true)
-      expect(mockDialog.toast).not.toHaveBeenCalled()
+      if (stage === 'log read') expect(mockDialog.toast).not.toHaveBeenCalled()
+      else expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+        title: stage === 'empty-file share' ? 'settings.runtimeLogEmpty' : 'settings.runtimeLogShareFailed',
+      }))
       expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeDisabled()
 
       await act(async () => { pending.resolve(true); await external })
       expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeEnabled()
       expect(mockClipboardWrite).toHaveBeenCalledTimes(1)
-      expect(mockDialog.toast).not.toHaveBeenCalled()
+      expect(mockDialog.toast).toHaveBeenCalledTimes(stage === 'log read' ? 0 : 1)
       await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
       await waitFor(() => expect(mockClipboardWrite).toHaveBeenCalledTimes(2))
       expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCopied', tone: 'mint' })
@@ -2005,13 +2119,15 @@ describe('private export confirmation focus lifetime', () => {
     const review = deferred<boolean>()
     mockDialog.confirm.mockReturnValueOnce(review.promise)
     const { screen, button, press } = await privateExportScreen()
+    const editor = within(screen.getByTestId('settings-task-editor-private-export'))
+    expect(editor.getByText('settings.exportTavernPrivateMessage')).toBeTruthy()
     try {
       await press()
       const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
       expect(signal.aborted).toBe(false)
       await act(async () => { review.reject(new Error('Active private export review failed')); await review.promise.catch(() => undefined) })
       expect(mockExportData).not.toHaveBeenCalled()
-      expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+      expect(editor.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
       expect(mockDialog.notice).not.toHaveBeenCalled()
       expect(button()).toBeEnabled()
       await press()
@@ -2349,6 +2465,24 @@ it.each(['catalog', 'summary'] as const)('shows the earlier snapshot without a r
   expect(screen.queryByText('maintenanceExperience.diagnosticsStale')).toBeNull()
   expect(screen.getByText('settings.runtimeDiagnosticsReady')).toBeTruthy()
   expect(detailsSummary()).toBe('settings.runtimeDiagnosticsReady')
+})
+
+it('preserves and labels an earlier diagnostic snapshot until refresh succeeds', async () => {
+  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: { tasks: [] } }, log: { size: 100, maxBytes: 500, path: 'local' } })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+  await openRuntimeLogDetails(screen)
+  expect(screen.getByText('maintenanceExperience.checkedAt')).toBeTruthy()
+  mockBuildDiagnostics.mockRejectedValueOnce(new Error('read failed'))
+  const refresh = () => fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' }))
+  await refresh()
+  expect(screen.getByText('maintenanceExperience.diagnosticsStale')).toBeTruthy()
+  expect(screen.getByText('local')).toBeTruthy()
+  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: { tasks: [] } }, log: { size: 200, maxBytes: 500, path: 'new-log' } })
+  await refresh()
+  expect(screen.queryByText('maintenanceExperience.diagnosticsStale')).toBeNull()
+  expect(screen.queryByText('local')).toBeNull()
+  expect(screen.getByText('new-log')).toBeTruthy()
 })
 
 it.each(['unmounted', 'replaced'] as const)('does not start diagnostic construction after a pending catalog event is canceled by %s', async lifecycle => {
@@ -2984,6 +3118,7 @@ describe('system status notification lifecycle', () => {
   type Permission = Awaited<ReturnType<typeof getAndroidStatusNotificationPermissionStatus>>
   const denied: Permission = { available: true, granted: false, backgroundReliable: false }
   const granted: Permission = { available: true, granted: true, backgroundReliable: false }
+  const unavailable: Permission = { ...denied, available: false, reason: 'unavailable' }
   const notificationSwitchName = /^settings.systemStatusNotifications(?:\.|$)/
   const element = (focused = true, panel: Parameters<typeof SystemSettingsPanelContent>[0]['panel'] = 'advanced') =>
     <mockFocusContext.Provider value={focused}><SystemSettingsPanelContent panel={panel} /></mockFocusContext.Provider>
@@ -3061,6 +3196,78 @@ describe('system status notification lifecycle', () => {
       await waitFor(() => expect(mockUpdateSettings).toHaveBeenCalledWith({ systemStatusNotificationsEnabled: true }))
       expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.systemStatusNotificationsOn' }))
       expect(screen.queryByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeNull()
+    } finally { await screen.unmount() }
+  })
+
+  it('waits for the first capability read before offering to enable notifications', async () => {
+    const status = deferred<Permission>()
+    jest.mocked(getAndroidStatusNotificationPermissionStatus).mockReturnValueOnce(status.promise)
+    const screen = await render(element())
+    try {
+      const toggle = screen.getByRole('switch', { name: notificationSwitchName })
+      expect(toggle.props.accessibilityState).toMatchObject({ checked: false, disabled: true, busy: true })
+      await fireEvent.press(toggle)
+      expect(requestAndroidStatusNotificationPermission).not.toHaveBeenCalled()
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+      await act(async () => { status.resolve(denied); await status.promise })
+      expect(screen.getByRole('switch', { name: notificationSwitchName }).props.accessibilityState)
+        .toMatchObject({ checked: false, disabled: false, busy: false })
+    } finally {
+      await screen.unmount()
+      status.resolve(denied)
+    }
+  })
+
+  it('disables enabling status notifications when the current platform does not support them', async () => {
+    jest.mocked(getAndroidStatusNotificationPermissionStatus).mockResolvedValue(unavailable)
+    const screen = await render(element())
+    try {
+      await screen.findByText('settings.systemStatusNotificationsStatusUnavailable')
+      const toggle = screen.getByRole('switch', { name: notificationSwitchName })
+      expect(toggle.props.accessibilityState).toMatchObject({ checked: false, disabled: true, busy: false })
+      expect(screen.queryByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeNull()
+      await fireEvent.press(toggle)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+      expect(requestAndroidStatusNotificationPermission).not.toHaveBeenCalled()
+      expect(mockDialog.toast).not.toHaveBeenCalled()
+    } finally { await screen.unmount() }
+  })
+
+  it('still lets an existing status-notification preference be turned off when unsupported', async () => {
+    mockState.settings.systemStatusNotificationsEnabled = true
+    jest.mocked(getAndroidStatusNotificationPermissionStatus).mockResolvedValue(unavailable)
+    const screen = await render(element())
+    try {
+      await screen.findByText('settings.systemStatusNotificationsStatusUnavailable')
+      const toggle = screen.getByRole('switch', { name: notificationSwitchName })
+      expect(toggle.props.accessibilityState).toMatchObject({ checked: true, disabled: false })
+      await fireEvent.press(toggle)
+      expect(mockUpdateSettings).toHaveBeenCalledWith({ systemStatusNotificationsEnabled: false })
+      expect(requestAndroidStatusNotificationPermission).not.toHaveBeenCalled()
+      expect(screen.getByRole('switch', { name: notificationSwitchName }).props.accessibilityState)
+        .toMatchObject({ checked: false, disabled: true, busy: false })
+    } finally { await screen.unmount() }
+  })
+
+  it.each([
+    ['adapter unavailable', false, unavailable],
+    ['permission unavailable', true, unavailable],
+    ['native error', true, { ...denied, reason: 'native_error' }],
+  ] as const)('does not report a denial or write a preference on %s', async (_, adapter, result) => {
+    const screen = await render(element())
+    try {
+      await screen.findByText('settings.systemStatusNotificationsStatusPermissionDenied')
+      jest.mocked(androidStatusNotificationsAvailable).mockReturnValue(adapter)
+      jest.mocked(requestAndroidStatusNotificationPermission).mockResolvedValueOnce(result)
+      await fireEvent.press(screen.getByRole('switch', { name: notificationSwitchName }))
+      const message = result.available ? 'settings.systemStatusNotificationsStatusNativeError' : 'settings.systemStatusNotificationsStatusUnavailable'
+      await screen.findByText(message)
+      expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ message }))
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+      expect(requestAndroidStatusNotificationPermission).toHaveBeenCalledTimes(adapter ? 1 : 0)
+      expect(screen.queryByRole('button', { name: 'settings.systemStatusNotificationsOpenSettings' })).toBeNull()
+      expect(screen.getByRole('switch', { name: notificationSwitchName }).props.accessibilityState)
+        .toMatchObject({ checked: false, disabled: !result.available, busy: false })
     } finally { await screen.unmount() }
   })
 

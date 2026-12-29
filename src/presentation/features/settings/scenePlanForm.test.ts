@@ -17,6 +17,24 @@ test('selected resources require a selection while none persists an explicit emp
   expect(scenePlanFromForm(form, catalog)?.configuration.enabledTools).toBeUndefined()
 })
 
+test.each(['10', '10.12345', '29', '55', '57.5', '199.9999', '200'])('round-trips a %s percent threshold without extra digits', text => {
+  const ratio = Number(text) / 100
+  const form = scenePlanToForm({ ...plan, configuration: { contextPolicy: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: ratio } } }, 0.8)
+  expect(form.thresholdText).toBe(text)
+  expect(scenePlanToForm(plan, ratio).thresholdText).toBe(text)
+  expect(scenePlanFromForm(form, catalog)?.configuration.contextPolicy?.remoteCompactThreshold).toBe(ratio)
+})
+
+test('retains the full saved threshold when editing a different field and accepts an explicit replacement', () => {
+  const ratio = 1 / 3
+  const form = scenePlanToForm({ ...plan, configuration: { contextPolicy: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: ratio } } }, 0.8)
+  form.plan.name = 'Reading'
+  expect(form.thresholdText).toBe('33.33333')
+  expect(scenePlanFromForm(form, catalog)?.configuration.contextPolicy?.remoteCompactThreshold).toBe(ratio)
+  form.thresholdText = '29'
+  expect(scenePlanFromForm(form, catalog)?.configuration.contextPolicy?.remoteCompactThreshold).toBe(0.29)
+})
+
 test.each(['', '.', '0', '9', '201', '65x'])('retains but rejects invalid threshold draft %s', text => {
   const form = scenePlanToForm({ ...plan, configuration: { contextPolicy: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.8 } } }, 0.8)
   form.thresholdText = text

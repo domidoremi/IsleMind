@@ -2273,6 +2273,20 @@
       "history": "运行过程 · {{count}} 项",
       "expandHistory": "展开运行过程",
       "collapseHistory": "收起运行过程",
+      "fileReview": {
+        "apply": "文件操作",
+        "undo": "撤销文件操作",
+        "changed": "已有改动，请先核对文件",
+        "uncertain": "文件或文件夹可能已改变，请先核对",
+        "nextStep": "请在文件管理器中检查源文件和目标位置，只对尚未完成的项目发起新请求。",
+        "permission": "文件访问权限不足。请先检查源文件和目标位置，再为未完成的项目重新授权。"
+      },
+      "androidHandoff": {
+        "calendarEvent": "已打开日程编辑页，请在日历中确认保存",
+        "calendarTodo": "已打开待办编辑页，请在日历中确认保存",
+        "alarmOpened": "已打开时钟，请在其中确认创建闹钟",
+        "alarmRequested": "已发送闹钟请求，请在时钟中核对"
+      },
       "runningCommand": "正在运行命令",
       "preparing": {
         "active": "正在准备回复",

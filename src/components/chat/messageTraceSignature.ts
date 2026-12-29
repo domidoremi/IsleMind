@@ -1,4 +1,5 @@
 import type { ProcessTrace } from '@/core'
+import { androidHandoffForTrace, fileReceiptForTrace, isFileReviewEnvelope } from './tracePresentation'
 
 const TRACE_TEXT_SAMPLE_LIMIT = 96
 
@@ -39,7 +40,16 @@ export function createProcessTraceSignature(traces: ProcessTrace[]): string {
       trace.status,
       boundedTraceTextFingerprint(trace.title),
       boundedTraceTextFingerprint(trace.content),
+      receiptSignature(trace),
       trace.completedAt ?? '',
     ].join(':'))
     .join('|')
+}
+
+function receiptSignature(trace: ProcessTrace): string {
+  const file = fileReceiptForTrace(trace)
+  if (file) return 'applied' in file
+    ? `${file.operation}:${file.applied}:${file.skipped}`
+    : `${file.operation}:${file.effect}:${file.permissionRequired}`
+  return isFileReviewEnvelope(trace) ? 'file-review' : androidHandoffForTrace(trace) ?? ''
 }

@@ -3,11 +3,17 @@ import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { useFocusEffect } from 'expo-router'
 import { Text } from '@/components/ui/AppText'
-import { IslePressable, useIsleDialog } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IslePressable, useIsleDialog } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsCapabilityActions } from './SettingsCapabilityCard'
+
+const assetActionStyle = {
+  minWidth: ISLE_MIN_TOUCH_TARGET,
+  minHeight: ISLE_MIN_TOUCH_TARGET,
+  justifyContent: 'center',
+} as const
 
 /** Confirmation belongs to the displayed record; the caller retains revision and write ownership. */
 function useAssetConfirmation(action: () => Promise<void>, title: string, message: string, confirmLabel: string) {
@@ -58,20 +64,23 @@ export function ContextAssetList({ title, empty, emptyDetail, emptyVisible = fal
   const clearLabel = t('contextPanel.clearTitle', { title })
   const removal = useAssetConfirmation(onClear, clearLabel, t('contextPanel.clearConfirm'), t('contextPanel.clear'))
   const actionsDisabled = disabled || removal.busy
+  if (emptyVisible) {
+    return <WorkspaceSurface role="support" style={{ marginTop: 24, gap: 8 }}>
+      <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{empty}</Text>
+      {emptyDetail ? <Text style={[typography.body, { color: colors.textSecondary }]}>{emptyDetail}</Text> : null}
+    </WorkspaceSurface>
+  }
   return <View style={{ marginTop: 24, gap: 16 }}>
     <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{title}</Text>
-    {emptyVisible ? <WorkspaceSurface role="support" style={{ gap: 8 }}>
-      <Text style={[typography.title, { color: colors.text }]}>{empty}</Text>
-      {emptyDetail ? <Text style={[typography.body, { color: colors.textSecondary }]}>{emptyDetail}</Text> : null}
-    </WorkspaceSurface> : children}
-    {!emptyVisible ? <View style={{ borderTopWidth: 1, borderTopColor: colors.ui.section.divider, paddingTop: 12, gap: 4 }}>
+    {children}
+    <View style={{ borderTopWidth: 1, borderTopColor: colors.ui.section.divider, paddingTop: 12, gap: 4 }}>
       <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('contextExperience.clearScope')}</Text>
       <IslePressable accessibilityRole="button" accessibilityLabel={clearLabel}
         disabled={actionsDisabled} accessibilityState={{ busy: removal.busy, disabled: actionsDisabled }}
-        onPress={() => void removal.confirm()} style={{ minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' }}>
+        onPress={() => void removal.confirm()} style={[assetActionStyle, { alignSelf: 'flex-start' }]}>
         <Text style={[typography.label, { color: colors.ui.tone.danger.foreground }]}>{clearLabel}</Text>
       </IslePressable>
-    </View> : null}
+    </View>
   </View>
 }
 
@@ -95,25 +104,25 @@ export function ContextAssetCard({ title, description, statusLabel, meta, delete
     {meta ? <>
       <IslePressable accessibilityRole="button" accessibilityLabel={t('contextExperience.sourceDetails')}
         accessibilityState={{ expanded: detailsOpen }} onPress={() => setDetailsOpen(value => !value)}
-        style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' }}>
+        style={[assetActionStyle, { alignSelf: 'flex-start' }]}>
         <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('contextExperience.sourceDetails')} {detailsOpen ? '−' : '+'}</Text>
       </IslePressable>
       {detailsOpen ? <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{meta}</Text> : null}
     </> : null}
     <SettingsCapabilityActions primary={<>
       {onOpen ? <IslePressable accessibilityRole="button" accessibilityLabel={t('contextExperience.readDocument', { title })}
-        onPress={onOpen} style={{ minHeight: 44, justifyContent: 'center' }}>
+        onPress={onOpen} style={assetActionStyle}>
         <Text style={[typography.label, { color: colors.ui.icon.accentForeground }]}>{t('contextExperience.read')}</Text>
       </IslePressable> : null}
       {trailing && onToggle ? <IslePressable accessibilityRole="button" accessibilityLabel={trailing}
         disabled={actionsDisabled} accessibilityState={{ disabled: actionsDisabled }}
-        onPress={() => void onToggle()} style={{ minHeight: 44, justifyContent: 'center' }}>
+        onPress={() => void onToggle()} style={assetActionStyle}>
         <Text style={[typography.label, { color: colors.ui.icon.accentForeground }]}>{trailing}</Text>
       </IslePressable> : null}
     </>}>
       <IslePressable accessibilityRole="button" accessibilityLabel={t('common.delete')} disabled={actionsDisabled}
         accessibilityState={{ busy: removal.busy, disabled: actionsDisabled }} onPress={() => void removal.confirm()}
-        style={{ minHeight: 44, justifyContent: 'center' }}>
+        style={assetActionStyle}>
         <Text style={[typography.label, { color: colors.ui.tone.danger.foreground }]}>{t('common.delete')}</Text>
       </IslePressable>
     </SettingsCapabilityActions>

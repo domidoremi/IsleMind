@@ -89,8 +89,11 @@ export function getRuntimeLogPath(): string {
 
 export async function getRuntimeLogInfo(): Promise<RuntimeLogInfo> {
   const path = getRuntimeLogPath()
+  // The Web file system shim has neither a document directory nor a cache directory.
+  if (!FileSystem.documentDirectory && !FileSystem.cacheDirectory) return { path, exists: false, size: 0 }
   try {
     const info = await FileSystem.getInfoAsync(path)
+    if (info.isDirectory) throw new Error('Runtime log path is a directory')
     return {
       path,
       exists: info.exists,
@@ -107,6 +110,7 @@ export async function readRuntimeLogText(maxBytes = 12000, options?: { throwOnEr
   try {
     const info = await FileSystem.getInfoAsync(path)
     if (!info.exists) return ''
+    if (info.isDirectory) throw new Error('Runtime log path is a directory')
     const size = 'size' in info && typeof info.size === 'number' ? info.size : 0
     const text = await readRuntimeLogTail(path, size, normalizedMax)
     if (options?.throwOnError && size > normalizedMax && !text) throw new Error('No complete runtime log entry in the requested range')

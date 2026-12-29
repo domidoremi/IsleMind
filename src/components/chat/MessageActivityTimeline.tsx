@@ -29,8 +29,9 @@ export function MessageActivityTimeline({ rows, notice, maxHeight, motion, activ
   const paused = rows.some(row => row.state === 'paused')
   const current = paused ? undefined : rows.findLast(row => row.state === 'running')
   const busy = !paused && (active || !!current)
-  const hasDetails = rows.length > 1 || rows.some(row => row.details.length > 0)
-  const attention = rows.filter(row => row.state === 'error' || row.state === 'waiting' || row.state === 'incomplete' || row.state === 'paused')
+  // Receipts stay visible and own their details. Never offer a toggle that reveals nothing.
+  const attention = rows.filter(row => row.androidHandoff || row.fileResult || row.fileReview || row.state === 'error' || row.state === 'waiting' || row.state === 'incomplete' || row.state === 'paused')
+  const hasDetails = attention.length < rows.length && (rows.length > 1 || rows[0].details.length > 0)
   const cancelled = rows.some(row => row.state === 'cancelled')
   const unfinished = rows.some(row => ['pending', 'incomplete', 'skipped'].includes(row.state))
   const label = paused ? t('agentTasks.status.paused')
@@ -41,7 +42,7 @@ export function MessageActivityTimeline({ rows, notice, maxHeight, motion, activ
           : unfinished ? t('messageBubble.activity.state.incomplete')
             : active ? t(`messageBubble.activity.${replyStarted ? 'generating' : 'working'}.active`)
               : t('messageBubble.activityTitle')
-  const visibleRows = expanded ? rows : hasDetails ? attention : rows.filter(row => row.state !== 'done')
+  const visibleRows = expanded ? rows : hasDetails ? attention : rows.filter(row => row.androidHandoff || row.fileResult || row.state !== 'done')
   const grammar = resolveThemeComponentExpression(canonicalThemeId, 'aiResponse').motion
   if (!hasDetails && !visibleRows.length && !notice && !busy) return null
   return (
@@ -53,7 +54,7 @@ export function MessageActivityTimeline({ rows, notice, maxHeight, motion, activ
         onPress={() => { setExpanded(value => !value); onLayoutChangeRequest?.({ force: !expanded }) }}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: ISLE_MIN_TOUCH_TARGET }}>
         <AnimatedProcessStatusText label={expanded ? t('messageBubble.activityTitle') : label} active={Boolean(current) && !expanded} tone={colors.textSecondary}
-          icon={current ? 'loader' : paused ? 'stop' : attention.length ? 'warning' : cancelled ? 'stop' : 'history'} motion={motion} grammar={grammar}
+          icon={current ? 'loader' : paused ? 'stop' : attention.some(row => !row.androidHandoff && !row.fileResult) ? 'warning' : cancelled ? 'stop' : 'history'} motion={motion} grammar={grammar}
           statusMotionPhase={current?.kind === 'thinking' ? 'thinking' : 'active-stage'} />
         <AppIcon name={expanded ? 'collapse' : 'back-next'} color={colors.textTertiary} size={14} />
       </IslePressable> : busy && !current ? <View accessible accessibilityLabel={label} accessibilityState={{ busy }} accessibilityLiveRegion="polite">
@@ -83,10 +84,12 @@ function MessageActivityItem({ row, maxHeight, motion, onLayoutChangeRequest }: 
   const [expanded, setExpanded] = useState(false)
   const grammar = resolveThemeComponentExpression(canonicalThemeId, 'aiResponse').motion
   const active = row.state === 'running'
-  const canExpand = row.details.length > 0
+  const canExpand = !!row.fileReview || row.details.length > 0
   const label = messageActivityLabel(row, t)
-  const tone = row.state === 'error' ? colors.error : active ? colors.textSecondary : colors.textTertiary
-  const icon: AppIconName = row.state === 'error' ? 'warning'
+  const warning = row.state === 'error' || !!row.fileReview
+  const tone = warning ? colors.error : active || row.androidHandoff || row.fileResult ? colors.textSecondary : colors.textTertiary
+  const icon: AppIconName = row.androidHandoff ? 'external-link' : warning ? 'warning'
+    : row.fileResult ? row.fileResult.applied ? 'check' : 'stop'
     : row.state === 'cancelled' || row.state === 'skipped' || row.state === 'incomplete' || row.state === 'paused' ? 'stop'
       : row.state === 'waiting' ? 'shield'
         : row.kind === 'thinking' ? 'reasoning'
@@ -131,6 +134,11 @@ function MessageActivityItem({ row, maxHeight, motion, onLayoutChangeRequest }: 
           maxHeight, marginLeft: 20, marginBottom: 8, borderLeftWidth: grammar === 'material' ? 2 : StyleSheet.hairlineWidth,
           borderColor: colors.ui.semantic.chrome.border, paddingHorizontal: 10,
         }}>
+          {row.fileReview ? (
+            <Text selectable style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 18, paddingVertical: 6 }}>
+              {t(row.fileReview.permissionRequired ? 'messageBubble.activity.fileReview.permission' : 'messageBubble.activity.fileReview.nextStep')}
+            </Text>
+          ) : null}
           {row.details.map(detail => (
             <View key={detail.kind} style={{ gap: 4, paddingVertical: 6 }}>
               <Text style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, fontWeight: '700' }}>{t(`messageBubble.activity.detail.${detail.kind}`)}</Text>

@@ -62,6 +62,8 @@ it('filters by public host, keeps the query on return, and keeps a clean configu
   const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
   await fireEvent.changeText(screen.getByTestId('mcp-search'), 'synthetic-private')
   expect(screen.queryByLabelText('Example MCP')).toBeNull()
+  expect(screen.getByText('capabilityExperience.noResults')).toBeTruthy()
+  expect(screen.queryByText('settingsUx.noRemoteTools')).toBeNull()
   await fireEvent.changeText(screen.getByTestId('mcp-search'), 'example.invalid')
   await fireEvent.press(screen.getByLabelText('Example MCP'))
   expect(screen.queryByText(mockServers[0].url)).toBeNull()
@@ -331,6 +333,8 @@ it('keeps built-in MCP details read-only without suppressing their explicit refr
   const builtIn = { ...original, id: 'islemind-builtins', name: 'Built-in tools' }
   mockServers = [builtIn]
   const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  expect(screen.queryByTestId('mcp-search')).toBeNull()
+  expect(screen.getByText('settingsUx.noRemoteTools')).toBeTruthy()
   await fireEvent.press(screen.getByTestId('settings-task-mcp-builtins'))
   expect(screen.queryByLabelText('settingsSubsystem.configuration')).toBeNull()
   expect(screen.getByRole('switch', { name: 'selected' })).toBeDisabled()
@@ -771,7 +775,7 @@ it.each(['mcp.name', 'mcp.url'])('reviews the first live MCP draft in %s before 
   await screen.unmount()
 })
 
-it('replaces a corrected URL warning with the current save failure and then its successful retry', async () => {
+it('shows only the current URL or save error in the form and queues only the successful retry', async () => {
   let feedback = EMPTY_APP_TOAST_QUEUE
   let id = 0
   mockToast.mockImplementation((options: AppFeedbackOptions) => {
@@ -779,24 +783,50 @@ it('replaces a corrected URL warning with the current save failure and then its 
   })
   const screen = await render(<McpSettingsContent />)
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
-  expect(feedback.active?.title).toBe('mcp.urlRequired')
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+  expect(feedback).toEqual(EMPTY_APP_TOAST_QUEUE)
   expect(mockUpsert).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'My server')
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
   await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://example.invalid/mcp')
+  expect(screen.queryByRole('alert')).toBeNull()
   mockUpsert.mockRejectedValueOnce(new Error('write failed'))
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
-  expect(feedback.active?.title).toBe('settingsWorkspace.saveFailed')
-  expect(feedback.pending).toEqual([])
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+  expect(feedback).toEqual(EMPTY_APP_TOAST_QUEUE)
   expect(screen.getByLabelText('mcp.url').props.value).toBe('https://example.invalid/mcp')
   await fireEvent.changeText(screen.getByLabelText('mcp.url'), '')
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
-  expect(feedback.active?.title).toBe('mcp.urlRequired')
-  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+  expect(screen.queryByText('settingsWorkspace.saveFailed')).toBeNull()
+  expect(feedback).toEqual(EMPTY_APP_TOAST_QUEUE)
   expect(mockUpsert).toHaveBeenCalledTimes(1)
   await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://example.invalid/mcp')
   mockUpsert.mockImplementationOnce(async value => value)
   await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
   expect(feedback.active?.title).toBe('mcp.added')
   expect(feedback.pending).toEqual([])
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it.each([false, true])('limits URL warnings to the current form visit (editing: %s)', async editing => {
+  const { screen } = await renderLiveMcpDraft(editing)
+  if (editing) await fireEvent.changeText(screen.getByLabelText('mcp.url'), '')
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+  if (editing) {
+    await fireEvent.press(screen.getByLabelText('settingsWorkspace.cancel'))
+    expect(screen.getByRole('alert')).toHaveTextContent('mcp.urlRequired')
+    mockConfirm.mockResolvedValueOnce(true)
+  }
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  expect(screen.queryByText('mcp.urlRequired')).toBeNull()
+  if (editing) await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+  else await fireEvent.press(screen.getByTestId('settings-task-mcp-add'))
+  expect(screen.getByLabelText('mcp.url')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockUpsert).not.toHaveBeenCalled()
 })
 
 function deferred<T>() {
@@ -856,6 +886,47 @@ it('keeps a changed MCP endpoint when an older cancel prompt is accepted', async
 })
 
 
+it('waits for a successful catalog read before showing the empty state without search', async () => {
+  mockTarget = undefined
+  const initial = deferred<void>()
+  mockList.mockImplementationOnce(async () => {
+    await initial.promise
+    throw new Error('read failed')
+  })
+  const screen = await render(<McpSettingsContent />)
+  expect(screen.getByText('common.loading')).toBeTruthy()
+  expect(screen.queryByText('settingsUx.noRemoteTools')).toBeNull()
+  expect(screen.queryByTestId('mcp-search')).toBeNull()
+  await act(async () => { initial.resolve() })
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  expect(screen.queryByText('settingsUx.noRemoteTools')).toBeNull()
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(screen.getByText('settingsUx.noRemoteTools')).toBeTruthy()
+  expect(screen.queryByText('remote: 0 enabled, 0 disabled')).toBeNull()
+  expect(screen.queryByText('settingsUx.configuredTools')).toBeNull()
+  expect(screen.getByTestId('settings-task-mcp-add')).toBeEnabled()
+  expect(screen.getByTestId('settings-task-mcp-presets')).toBeEnabled()
+})
+
+it('clears the filter when the last remote is removed, even if the next read fails', async () => {
+  mockTarget = undefined
+  mockServers = [remoteServer()]
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.changeText(screen.getByTestId('mcp-search'), 'example')
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  mockConfirm.mockResolvedValueOnce(true)
+  mockRemove.mockResolvedValueOnce(true)
+  mockList.mockRejectedValueOnce(new Error('read failed'))
+  await fireEvent.press(screen.getByLabelText('common.delete'))
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
+  expect(screen.queryByTestId('mcp-search')).toBeNull()
+  expect(screen.queryByText('settingsUx.noRemoteTools')).toBeNull()
+  mockServers = [{ ...remoteServer(), id: 'other', name: 'Other MCP', url: 'https://other.invalid/mcp' }]
+  await fireEvent.press(screen.getByLabelText('common.retry'))
+  expect(screen.getByTestId('mcp-search').props.value).toBe('')
+  expect(screen.getByLabelText('Other MCP')).toBeTruthy()
+})
+
 it('shows saved servers before setup and never treats opening the page as a connection request', async () => {
   mockTarget = undefined
   mockServers = [{ id: 'remote', name: 'Example MCP', url: 'https://example.invalid/mcp', transport: 'streamable-http', enabled: false, status: 'connected', tools: [], resources: [], prompts: [], approvedToolNames: [] }]
@@ -883,6 +954,19 @@ it('edits an existing endpoint without carrying tool approvals across servers', 
   expect(mockRefreshManifest).not.toHaveBeenCalled()
 })
 
+
+it('identifies each preset by name without lengthening visible install labels', async () => {
+  mockTarget = undefined
+  mockServers = [remoteServer()]
+  mockPresets = [remoteServer(), { id: 'first', name: 'First', url: 'https://first.invalid/mcp' }, { id: 'second', name: 'Second', url: 'https://second.invalid/mcp' }]
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByTestId('settings-task-mcp-presets'))
+  expect(screen.getByLabelText('mcp.presetInstalledState · Example MCP')).toBeDisabled()
+  expect(screen.getByLabelText('mcp.installPreset · First')).toBeEnabled()
+  expect(screen.getByLabelText('mcp.installPreset · Second')).toBeEnabled()
+  expect(screen.getAllByText('mcp.installPreset')).toHaveLength(2)
+  expect(mockUpsert).not.toHaveBeenCalled()
+})
 
 it.each([false, true])('installs presets locally (enabled=%s), reports persistence failure, and retries without probing', async enabledOnInstall => {
   mockTarget = undefined

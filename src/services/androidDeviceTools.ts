@@ -550,7 +550,9 @@ async function applyOperationsTool(
   assertAndroid()
   throwIfAndroidToolCancelled(options.signal)
   if (!operations.length) {
-    return jsonExecution({ applied: 0, results: [], undoOperations: [] }, { applied: 0 })
+    return jsonExecution({ applied: 0, results: [], undoOperations: [] }, {
+      operationCount: 0, applied: 0, skipped: 0, replaySafe: true, fileOperationReceipts: [],
+    })
   }
   if (!options.effects) throw androidToolError('evidence_insufficient', 'File writes require a Tasks-owned durable effect recorder.')
   const results: Array<NativeOperationResult & { operationId: string }> = []

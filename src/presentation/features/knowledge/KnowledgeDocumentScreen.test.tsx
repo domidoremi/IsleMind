@@ -25,11 +25,11 @@ jest.mock('expo-router', () => ({
 }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme), canonicalThemeId: mockTheme }) }))
-jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, onBack, titleRef, actions }: any) => {
-  const { View, Pressable } = require('react-native')
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, onBack, titleRef, actions, title }: any) => {
+  const { View, Pressable, Text } = require('react-native')
   mockReaderBack = onBack
   require('react').useImperativeHandle(titleRef, () => mockTitleTarget)
-  return <View><Pressable accessibilityLabel="back" onPress={onBack} />{actions}{children}</View>
+  return <View><Pressable accessibilityLabel="back" onPress={onBack} /><Text>{title}</Text>{actions}{children}</View>
 } }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/components/ui/isle', () => {
@@ -75,6 +75,9 @@ it('aborts old reads and prevents a late result from replacing the new document'
   const pending = deferred<KnowledgeLocalSource | undefined>()
   const read: jest.MockedFunction<Read> = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(document('b'))
   const screen = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  expect(screen.getByText('contextExperience.documentReader')).toBeVisible()
+  expect(screen.queryByText('contextExperience.savedTextNotice')).toBeNull()
+  expect(screen.getByLabelText('source.refreshSavedSource')).toBeDisabled()
   await screen.rerender(<KnowledgeDocumentScreen documentId="b" readLocalSource={read} />)
   await screen.findByText('Saved text b')
   expect(read.mock.calls[0][1]?.signal?.aborted).toBe(true)
@@ -227,10 +230,16 @@ it('offers a retry after a read failure and distinguishes a missing document', a
   const read: jest.MockedFunction<Read> = jest.fn().mockRejectedValueOnce(Error('unavailable')).mockResolvedValueOnce(undefined).mockResolvedValue(document())
   const screen = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
   await screen.findByText('source.savedSourceReadFailed')
+  expect(screen.getByText('contextExperience.documentReader')).toBeVisible()
+  expect(screen.queryByText('contextExperience.savedTextNotice')).toBeNull()
   await fireEvent.press(screen.getByLabelText('source.refreshSavedSource'))
   await screen.findByText('contextExperience.documentMissing')
+  expect(screen.getByText('contextExperience.documentReader')).toBeVisible()
+  expect(screen.queryByText('contextExperience.savedTextNotice')).toBeNull()
   await fireEvent.press(screen.getByLabelText('source.refreshSavedSource'))
   await screen.findByText('Saved text a')
+  expect(screen.getByText('Document a')).toBeVisible()
+  expect(screen.getByText('contextExperience.savedTextNotice')).toBeVisible()
 })
 
 const refreshFocusCases: { initial: 'ready' | 'error' | 'missing'; result: 'updated' | 'missing' | 'failed'; os: 'web' | 'android'; focus: 'trigger' | 'other' | 'move during wait' }[] = [

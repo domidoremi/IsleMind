@@ -2267,6 +2267,20 @@
       "history": "Activity · {{count}} entries",
       "expandHistory": "Show activity",
       "collapseHistory": "Hide activity",
+      "fileReview": {
+        "apply": "File operation",
+        "undo": "Undo file changes",
+        "changed": "Some changes took effect. Check your files first.",
+        "uncertain": "Files or folders may have changed. Check them first.",
+        "nextStep": "Check the source and destination in your file manager. Request only the changes that are still needed.",
+        "permission": "File access was denied. Check the source and destination before granting access for any remaining changes."
+      },
+      "androidHandoff": {
+        "calendarEvent": "Event editor opened. Confirm and save in Calendar.",
+        "calendarTodo": "To-do editor opened. Confirm and save in Calendar.",
+        "alarmOpened": "Clock opened. Confirm the alarm there.",
+        "alarmRequested": "Alarm request sent. Check the alarm in Clock."
+      },
       "runningCommand": "Running a command",
       "preparing": {
         "active": "Preparing reply",

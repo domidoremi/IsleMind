@@ -7,7 +7,7 @@ import { SettingsSection, SettingsSectionContext } from './SettingsSection'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsHelpButton } from './SettingsHelp'
 import { useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet, View, type TextInput } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
@@ -60,6 +60,8 @@ export function McpSettingsContent() {
   const [draft, setDraft] = useState<McpConfigurationDraft>(() => ({ name: '', url: '', editingServer: null, activeTask: null, visit: {} }))
   const { name, url, editingServer, activeTask } = draft
   const liveDraft = useRef(draft)
+  const urlInput = useRef<TextInput>(null)
+  const [draftError, setDraftError] = useState<'mcp.urlRequired' | 'settingsWorkspace.saveFailed'>()
   const [saving, setSaving] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -83,13 +85,17 @@ export function McpSettingsContent() {
   const [installingPresetId, setInstallingPresetId] = useState<string | null>(null)
   function replaceDraft(next: McpConfigurationDraft) {
     if (next.activeTask !== liveDraft.current.activeTask) next = { ...next, visit: {} }
+    if (next.visit !== liveDraft.current.visit) setDraftError(undefined)
     liveDraft.current = next
     setDraft(next)
   }
   const isCurrentDraftVisit = () => liveDraft.current.visit === draft.visit
   function changeDraftField(key: 'name' | 'url', value: string) {
-    if (!isCurrentDraftVisit()) return
-    if (liveDraft.current[key] !== value) replaceDraft({ ...liveDraft.current, [key]: value })
+    if (!isCurrentDraftVisit() || liveDraft.current[key] === value) return
+    replaceDraft({ ...liveDraft.current, [key]: value })
+    if (key === 'url') {
+      setDraftError(error => error === 'mcp.urlRequired' && normalizeMcpServerUrl({ id: '', url: value }) ? undefined : error)
+    }
   }
   function openDraft(server: McpServerConfig) {
     draftServerId.current = server.id
@@ -115,6 +121,10 @@ export function McpSettingsContent() {
     () => saveLock.current || operationLock.current)
   const remotePresets = useMemo(() => listMcpRemotePresets(), [])
   const userServers = useMemo(() => servers.filter((server) => server.id !== 'islemind-builtins'), [servers])
+  const hasRemoteServers = userServers.length > 0
+  useEffect(() => {
+    if (!hasRemoteServers) setQuery('')
+  }, [hasRemoteServers])
   const installedPresetIds = useMemo(() => new Set(remotePresets.flatMap((preset) => (
     userServers.some((server) => normalizeMcpServerUrl(server) === preset.url) ? [preset.id] : []
   ))), [remotePresets, userServers])
@@ -187,9 +197,11 @@ export function McpSettingsContent() {
     setOperationError(undefined)
     const endpoint = normalizeMcpServerUrl({ id: '', url: reviewed.url })
     if (!endpoint) {
-      dialog.toast({ title: t('mcp.urlRequired'), tone: 'amber', replaceKey: configurationFeedbackKey })
+      setDraftError('mcp.urlRequired')
+      urlInput.current?.focus()
       return
     }
+    setDraftError(undefined)
     saveLock.current = true
     readGeneration.current += 1
     setSaving(true)
@@ -232,9 +244,9 @@ export function McpSettingsContent() {
     dialog.toast({ title: t(reviewedServer ? 'settingsWorkspace.saved' : 'mcp.added'), message: endpointChanged ? t('settingsSubsystem.configurationChanged') : server.name, tone: 'mint', replaceKey: configurationFeedbackKey })
     } catch (error) {
       if (signal?.aborted || liveDraft.current.visit !== reviewed.visit) return
-      const key = error instanceof McpCatalogConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'
-      setOperationError(key)
-      dialog.toast({ title: t(key), tone: 'danger', replaceKey: configurationFeedbackKey })
+      // Catalog conflicts still need a reload even after the draft is closed.
+      if (error instanceof McpCatalogConflictError) setOperationError('settingsWorkspace.conflict')
+      else setDraftError('settingsWorkspace.saveFailed')
     } finally { saveLock.current = false; if (!signal?.aborted) setSaving(false) }
   }
 
@@ -402,6 +414,11 @@ export function McpSettingsContent() {
     finally { operationLock.current = false; if (!signal?.aborted) setPendingServerId(null) }
   }
 
+  const summary = !loaded ? t('common.loading') : !hasRemoteServers ? t('settingsUx.noRemoteTools') : t('settingsSubsystem.remoteSummary', {
+    enabled: userServers.filter(server => server.enabled).length,
+    disabled: userServers.filter(server => !server.enabled).length,
+  })
+  const urlRequired = draftError === 'mcp.urlRequired'
   return <View style={{ gap: 12 }}>
     {operationError ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground }}>{t(operationError)}</Text> : null}
     {operationError === 'settingsWorkspace.conflict' ? <IsleButton label={t('settingsWorkspace.reload')} disabled={saving || pendingServerId !== null} onPress={() => void reloadConfiguration()} /> : null}
@@ -409,10 +426,10 @@ export function McpSettingsContent() {
     {!enabled ? <Text style={{ color: colors.ui.tone.warning.foreground }}>{t('settingsSubsystem.paused')}</Text> : null}
     {!activeTask && !selectedServer ? <IsleToggle title={t('settings.mcp')} active={enabled} onPress={() => updateSettings({ mcpEnabled: !enabled })} /> : null}
     {!activeTask && !selectedServer ? <>
-      {!loadFailed ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{!loaded ? t('common.loading') : t('settingsSubsystem.remoteSummary', { enabled: userServers.filter(server => server.enabled).length, disabled: userServers.filter(server => !server.enabled).length })}</Text> : null}
+      {!loadFailed ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{summary}</Text> : null}
       <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.connectionScope')}</Text>
-      <IsleField label={t('capabilityExperience.searchServers')} inputProps={{ testID: 'mcp-search', value: query, onChangeText: setQuery, autoCorrect: false }} />
-      <View style={{ marginTop: 20, gap: 8 }}>
+      {hasRemoteServers ? <IsleField label={t('capabilityExperience.searchServers')} inputProps={{ testID: 'mcp-search', value: query, onChangeText: setQuery, autoCorrect: false }} /> : null}
+      {hasRemoteServers ? <View style={{ marginTop: 20, gap: 8 }}>
       <Text accessibilityRole="header" style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>{t('settingsUx.configuredTools')}</Text>
       {visibleServers.map(server => <IslePressable key={server.id} testID={`mcp-connection-${server.id}`} accessibilityRole="button" accessibilityLabel={server.name} onPress={() => { resetScroll?.(false); setSelectedServerId(server.id) }}
         style={{ minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 0.5, borderBottomColor: colors.ui.section.divider }}>
@@ -422,9 +439,8 @@ export function McpSettingsContent() {
           <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{t('settingsSubsystem.approvedTools', { count: server.tools.filter(tool => tool.enabled && server.approvedToolNames.includes(tool.name)).length, total: server.tools.length })}</Text></View>
         <AppIcon name="back-next" color={colors.textSecondary} size={18} />
       </IslePressable>)}
-      {loaded && !userServers.length ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{t('settingsUx.noRemoteTools')}</Text> : null}
-      {loaded && userServers.length > 0 && !visibleServers.length ? <Text style={{ color: colors.textSecondary }}>{t('capabilityExperience.noResults')}</Text> : null}
-    </View>
+      {loaded && !visibleServers.length ? <Text style={{ color: colors.textSecondary }}>{t('capabilityExperience.noResults')}</Text> : null}
+      </View> : null}
     </> : null}
     {selectedServer ? <SettingsTaskWorkspace value={selectedServer.id} onTaskChange={id => setSelectedServerId(id ?? null)} tasks={[{
       id: selectedServer.id, title: selectedServer.name, description: t('mcp.showDetails'), icon: 'mcp-network', content:
@@ -434,7 +450,10 @@ export function McpSettingsContent() {
           <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.connectionHint')}</Text>
           <View style={{ gap: 10 }}>
             <IsleField label={t('mcp.name')} inputProps={{ editable: !saving, value: name, onChangeText: value => changeDraftField('name', value), placeholder: 'Local tools' }} />
-            <IsleField label={t('mcp.url')} inputProps={{ editable: !saving, value: url, onChangeText: value => changeDraftField('url', value), placeholder: 'https://example.com/mcp', keyboardType: 'url', autoCapitalize: 'none', autoCorrect: false }} />
+            <IsleField label={t('mcp.url')} inputRef={urlInput} status={urlRequired ? 'warning' : undefined}
+              inputProps={{ editable: !saving, value: url, onChangeText: value => changeDraftField('url', value), placeholder: 'https://example.com/mcp', keyboardType: 'url', autoCapitalize: 'none', autoCorrect: false,
+                accessibilityHint: urlRequired ? t('mcp.urlRequired') : undefined }} />
+            {draftError ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: urlRequired ? colors.ui.tone.warning.foreground : colors.ui.tone.danger.foreground }}>{t(draftError)}</Text> : null}
             {editingServer && normalizeMcpServerUrl(editingServer) !== normalizeMcpServerUrl({ id: '', url }) ? <Text accessibilityLiveRegion="polite" style={{ color: colors.ui.tone.warning.foreground }}>{t('capabilityExperience.endpointChanged')}</Text> : null}
             <IsleButton label={t(saving ? 'settingsWorkspace.saving' : 'settingsWorkspace.save')} disabled={saving || pendingServerId !== null || installingPresetId !== null} icon={foreground => <AppIcon name="add" color={foreground} size={16} />} tone="primary" onPress={() => void addServer()} style={actionCompact ? { alignSelf: 'stretch' } : { alignSelf: 'flex-start', minWidth: 0 }} />
             <IsleButton label={t('settingsWorkspace.cancel')} disabled={saving} onPress={() => { if (isCurrentDraftVisit()) void requestCloseDraft(() => undefined) }} />
@@ -445,7 +464,7 @@ export function McpSettingsContent() {
                     {remotePresets.map((preset) => {
                       const installed = installedPresetIds.has(preset.id)
                       const installing = installingPresetId === preset.id
-                      const action = t(installed ? 'mcp.presetInstalledState' : installing ? 'mcp.presetInstalling' : 'mcp.installPreset')
+                      const actionLabel = t(installed ? 'mcp.presetInstalledState' : installing ? 'mcp.presetInstalling' : 'mcp.installPreset')
                       return (
                         <SettingsCapabilityCard
                           key={preset.id}
@@ -454,8 +473,8 @@ export function McpSettingsContent() {
                           metadata={<IsleChip active={installed}>{t(installed ? 'mcp.presetInstalledState' : 'mcp.presetAvailable')}</IsleChip>}
                           children={
                             <IsleButton
-                              label={action}
-                              accessibilityLabel={`${action} · ${preset.name}`}
+                              label={actionLabel}
+                              accessibilityLabel={`${actionLabel} · ${preset.name}`}
                               compact
                               disabled={installed || saving || pendingServerId !== null || installingPresetId !== null}
                               icon={foreground => <AppIcon name={installed ? 'check' : 'add'} color={foreground} size={14} />}
