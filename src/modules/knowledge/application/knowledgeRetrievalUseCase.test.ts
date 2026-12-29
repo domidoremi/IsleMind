@@ -168,6 +168,41 @@ describe('knowledge retrieval diagnostics', () => {
     await diagnostic.expectCancellation(controller, search)
   })
 
+  it.each(['completed', 'failed'] as const)('removes the diagnostic cancellation listener after reporting %s', async completion => {
+    const controller = new AbortController()
+    const addListener = jest.spyOn(controller.signal, 'addEventListener')
+    const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title?: string }>({
+      async searchFts() { return [] },
+      indexedSearch: {
+        async searchHybrid() { return [] },
+        async searchAgentic() { throw new Error('Index unavailable') },
+      },
+      async report() { if (completion === 'failed') throw new Error('Log unavailable') },
+    })
+    try {
+      await expect(retrieval.searchAgentic({ query: 'local note', limit: 1, signal: controller.signal })).resolves.toEqual([])
+      const listener = addListener.mock.calls.find(([type]) => type === 'abort')![1]
+      expect(removeListener).toHaveBeenCalledWith('abort', listener)
+    } finally { addListener.mockRestore(); removeListener.mockRestore() }
+  })
+
+  it('observes cancellation triggered synchronously by a failing diagnostic', async () => {
+    const controller = new AbortController()
+    const searchFts = jest.fn(async () => [])
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title?: string }>({
+      searchFts,
+      indexedSearch: {
+        async searchHybrid() { throw new Error('Index unavailable') },
+        async searchAgentic() { return [] },
+      },
+      report() { controller.abort(); return Promise.reject(new Error('Log unavailable')) },
+    })
+    await expect(retrieval.searchWithFallback({ query: 'local note', limit: 1, ragMode: 'hybrid',
+      embeddingMode: 'local', signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(searchFts).not.toHaveBeenCalled()
+  })
+
   it('keeps fast Chat retrieval on FTS without invoking advanced indexes', async () => {
     const retrievalModes: Array<'baseline' | 'advanced' | undefined> = []
     let agenticCalls = 0

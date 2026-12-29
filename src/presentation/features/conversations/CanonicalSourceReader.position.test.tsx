@@ -8,6 +8,7 @@ import { useSourceReadingSession } from './useSourceReadingSession'
 
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+  useIsFocused: () => true,
 }))
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),

@@ -176,6 +176,15 @@ export interface KnowledgeMemoryMutationOptions extends KnowledgeRepositoryOpera
   expectedActiveMemory?: Readonly<KnowledgeMemoryRecord> | null
 }
 
+export interface KnowledgeMemorySaveOptions extends KnowledgeRepositoryOperationOptions {
+  /** Create a new intent without overwriting a record with the same ID. */
+  createOnly?: true
+}
+
+export interface KnowledgeMemoryTextMutationOptions extends KnowledgeRepositoryOperationOptions {
+  expectedMemory: Readonly<KnowledgeMemoryRecord>
+}
+
 export interface KnowledgeMemoryClearOptions extends KnowledgeRepositoryOperationOptions {
   /** A guarded clear only removes these records; new/unseen records are retained. */
   expectedMemories?: readonly KnowledgeMemoryRecord[]
@@ -224,8 +233,10 @@ export interface KnowledgeMemoryRepository extends MemoryCandidateRepository {
   ): Promise<readonly (KnowledgeMemoryRecord & { status: Status })[]>
   saveMemory(
     input: KnowledgeMemoryWrite,
-    options?: KnowledgeRepositoryOperationOptions,
+    options?: KnowledgeMemorySaveOptions,
   ): Promise<KnowledgeMemoryRecord>
+  /** Correct only the reviewed text/value, without changing scope or activation. */
+  updateMemoryText(id: string, text: string, options: KnowledgeMemoryTextMutationOptions): Promise<KnowledgeMemoryRecord>
   updateMemoryStatus(
     id: string,
     status: KnowledgeMemoryStatus,

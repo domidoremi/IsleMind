@@ -30,6 +30,121 @@ function collect(scan: Generator<void, HistorySearchResult[]>) {
   return { results: step.value, yields }
 }
 
+function documentMessage(title: string, text: string): Message {
+  return {
+    ...assistant('Please review the attached source'), id: 'sent/source?draft', role: 'user',
+    attachments: [{ id: 'saved-document:source', type: 'text', uri: '', name: title, mimeType: 'text/plain', size: text.length,
+      textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'source', revision: 'captured-revision',
+        title, text, updatedAt: 1 } }],
+  }
+}
+
+describe('sent attachment filenames', () => {
+  it.each([
+    { type: 'pdf', name: 'Budget Q4.PDF', query: 'budget q4' },
+    { type: 'image', name: '設計図😀.png', query: '設計図😀' },
+    { type: 'text', name: 'README.Markdown', query: 'readme.markdown' },
+    { type: 'document', name: 'Archive data.zip', query: 'archive data' },
+  ] as const)('finds $name and addresses its containing message without requiring file bytes', ({ type, name, query }) => {
+    const source: Message = { ...assistant('Please review the attached file'), id: 'sent/file?upload', role: 'user',
+      attachments: [{ id: 'file-a', type, name, uri: '', mimeType: 'application/octet-stream', size: 42 }] }
+    const [match] = search(thread([source]), query).results
+    expect(match).toMatchObject({ field: 'attachment', messageId: source.id, preview: name })
+    expect(match.conversation).not.toHaveProperty('messages')
+  })
+
+  it('matches the visible filename without reading file bytes or locations', () => {
+    const attachment = { id: 'file-a', type: 'pdf' as const, name: 'Harbor diagram.pdf', mimeType: 'application/pdf', size: 42,
+      get uri(): string { throw new Error('File locations must not be read by filename search') },
+      get base64(): string { throw new Error('File bytes must not be read by filename search') },
+    }
+    const attachments = [attachment]
+    const source: Message = { ...assistant('Please review the attached file'), id: 'file-message', role: 'user', attachments }
+    expect(search(thread([source]), 'harbor diagram').results).toMatchObject([{
+      field: 'attachment', messageId: source.id, preview: attachment.name,
+    }])
+    expect(source.attachments).toBe(attachments)
+  })
+
+  it('keeps one ranked result and prefers a better message or title match', () => {
+    const source: Message = { ...assistant('Please review the attached file'), id: 'file-message', role: 'user',
+      attachments: [{ id: 'file-a', type: 'pdf', name: 'Annual report.pdf', uri: '', mimeType: 'application/pdf', size: 42 }] }
+    const answer = { ...assistant('Annual report'), id: 'answer-message' }
+    expect(search(thread([source, answer]), 'annual report').results).toMatchObject([{
+      field: 'message', messageId: answer.id, preview: 'Annual report',
+    }])
+    expect(search(thread([source, answer], 'Annual report'), 'annual report').results).toMatchObject([{
+      field: 'title', preview: 'Annual report',
+    }])
+  })
+
+  it('yields between filenames instead of eagerly walking every attachment in a large legacy message', () => {
+    let readLastName = false
+    const source: Message = { ...assistant('Please review the attached files'), id: 'file-message', role: 'user',
+      attachments: Array.from({ length: 4_000 }, (_, index) => ({
+        id: `file-${index}`, type: 'document', uri: '', mimeType: 'application/octet-stream', size: 0,
+        get name() {
+          if (index !== 3_999) return `Routine-${index}.txt`
+          readLastName = true
+          return 'Harbor diagram.pdf'
+        },
+      })),
+    }
+    const scanner = createHistoryConversationScanner('harbor diagram', new Map(), st)([thread([source])])
+    for (let step = 0; step < 10; step++) expect(scanner.next().done).toBe(false)
+    expect(readLastName).toBe(false)
+    expect(collect(scanner).results).toMatchObject([{ field: 'attachment', messageId: source.id, preview: 'Harbor diagram.pdf' }])
+    expect(readLastName).toBe(true)
+  })
+})
+
+describe('sent document snapshots', () => {
+  it.each(['Harbor checklist', 'copper lantern'])('finds the captured title or text (%s) and addresses the containing message', query => {
+    const source = documentMessage('Harbor checklist', 'Review the copper\n  LANTERN before departure.')
+    const [match] = search(thread([source]), query).results
+    expect(match).toMatchObject({ field: 'document', messageId: source.id })
+    expect(normalizeSearchText(match.preview)).toContain(normalizeSearchText(query))
+    expect(match.conversation).not.toHaveProperty('messages')
+    expect(match).not.toHaveProperty('documentId')
+  })
+
+  it('searches literal quoted document text without treating it as an assistant private block', () => {
+    const source = documentMessage('Markup guide', 'Explain <think>quoted example</think> in the document.')
+    expect(search(thread([source]), 'quoted example').results).toMatchObject([{
+      field: 'document', messageId: source.id, preview: expect.stringContaining('<think>quoted example</think>'),
+    }])
+  })
+
+  it('never reads live document selections, attachment transport fields, or image data', () => {
+    const source = documentMessage('Captured title', 'Retained source wording')
+    const { textSnapshot: _snapshot, ...attachment } = source.attachments![0]
+    const live = { ...attachment, savedDocumentId: 'unresolved selection', name: 'unread filename',
+      uri: 'unread transport location', base64: 'unread binary data' }
+    expect(search(thread([{ ...source, attachments: [live] }]), 'unread').results).toEqual([])
+    expect(search(thread([{ ...source, attachments: [live] }]), 'unresolved').results).toEqual([])
+  })
+
+  it('keeps one ranked result per conversation and prefers a better ordinary message excerpt', () => {
+    const source = documentMessage('Imported notes', 'Read the harbor forecast before departure')
+    const better = { ...assistant('Harbor forecast'), id: 'public-answer' }
+    expect(search(thread([source, better]), 'harbor forecast').results).toMatchObject([{
+      field: 'message', messageId: better.id, preview: 'Harbor forecast',
+    }])
+    expect(search(thread([source], 'Harbor forecast'), 'harbor forecast').results).toMatchObject([{
+      field: 'title', preview: 'Harbor forecast',
+    }])
+  })
+
+  it('yields through a long captured document and keeps its excerpt bounded', () => {
+    const source = documentMessage('Archived source', `${'Routine wording. '.repeat(2500)} Copper lantern inspected.`)
+    const { results, yields } = search(thread([source]), 'copper lantern')
+    expect(results).toMatchObject([{ field: 'document', messageId: source.id }])
+    expect(results[0].preview).toContain('Copper lantern inspected')
+    expect(results[0].preview.length).toBeLessThanOrEqual(240)
+    expect(yields).toBeGreaterThan(4)
+  })
+})
+
 it('yields repeatedly within one conversation before reaching a match after thousands of short messages', () => {
   const target = 'Archived wording'
   let reachedTarget = false

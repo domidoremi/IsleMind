@@ -271,6 +271,7 @@ it.each([
   useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
   let finish!: () => void
   const waiting = new Promise<void>(resolve => { finish = resolve })
+  if (action === 'export' && phase === 'clipboard') jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(false)
   if (phase === 'clipboard') jest.mocked(Clipboard.setStringAsync).mockImplementationOnce(async () => { await waiting; return true })
   if (phase === 'availability') jest.mocked(Sharing.isAvailableAsync).mockImplementationOnce(async () => { await waiting; return true })
   if (phase === 'directory') jest.mocked(FileSystem.makeDirectoryAsync).mockImplementationOnce(() => waiting)
@@ -309,7 +310,7 @@ it.each([
       availability: jest.mocked(Sharing.isAvailableAsync).mock.calls.length,
       directories: jest.mocked(FileSystem.makeDirectoryAsync).mock.calls.length,
       files: jest.mocked(FileSystem.writeAsStringAsync).mock.calls.length, shares: jest.mocked(Sharing.shareAsync).mock.calls.length })
-      .toEqual({ feedback: 0, copies: 1, availability: phase === 'clipboard' ? 0 : 1,
+      .toEqual({ feedback: 0, copies: phase === 'clipboard' ? 1 : 0, availability: action === 'export' ? 1 : 0,
         directories: ['directory', 'write', 'share'].includes(phase) ? 1 : 0,
         files: ['write', 'share'].includes(phase) ? 1 : 0, shares: phase === 'share' ? 1 : 0 })
     const abandonedBeforeSharing = phase === 'directory' || phase === 'write'
@@ -328,9 +329,9 @@ it.each([
     await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
     await fireEvent.press(view.getByRole('button', { name: entry }))
     await act(async () => { await (action === 'export' ? mockExporting : mockCopying) })
-    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(action === 'export' ? phase === 'clipboard' ? 1 : 0 : 2)
     expect(toast).toHaveBeenCalledTimes(1)
-    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: action === 'copy link' ? 'chat.linkCopied' : 'common.copied', tone: 'mint' }))
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: action === 'copy link' ? 'chat.linkCopied' : action === 'export' ? 'messageBubble.export' : 'common.copied', tone: 'mint' }))
     if (action === 'export') {
       expect(Sharing.shareAsync).toHaveBeenCalledTimes(phase === 'share' ? 2 : 1)
       expect(Sharing.shareAsync).toHaveBeenLastCalledWith(`${directory}Synthetic-source-messages.md`, expect.objectContaining({ mimeType: 'text/markdown' }))
@@ -383,7 +384,7 @@ it.each([
     expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expected)
     await fireEvent.press(view.getByRole('button', { name: 'Export selected messages' }))
     await act(async () => { await mockExporting })
-    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
     expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expected)
     const uri = 'file://synthetic-export/message-export-00000000-0000-4000-8000-000000000001/Synthetic-source-messages.md'
     expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(uri, expected, { encoding: 'utf8' })
@@ -432,10 +433,11 @@ it.each((['copy', 'export'] as const).flatMap(action =>
       await act(async () => { await (action === 'copy' ? mockCopying : mockExporting) })
       const timestamp = new Date(source.messages[0].timestamp).toLocaleString(currentLanguage)
       const expected = `## 1. ${mockTranslationInstance.t('messageBubble.roleUser')} · ${timestamp}\n\n${source.messages[0].content}`
-      expect(jest.mocked(Clipboard.setStringAsync).mock.calls.at(-1)?.[0]).toBe(expected)
+      if (action === 'copy') expect(jest.mocked(Clipboard.setStringAsync).mock.calls.at(-1)?.[0]).toBe(expected)
       if (action === 'export') {
+        expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
         expect(FileSystem.writeAsStringAsync).toHaveBeenLastCalledWith(expect.stringMatching(/\/Synthetic-source-messages\.md$/), expected, { encoding: 'utf8' })
-        expect(Sharing.shareAsync).toHaveBeenCalledTimes(jest.mocked(Clipboard.setStringAsync).mock.calls.length)
+        expect(Sharing.shareAsync).toHaveBeenCalledTimes(jest.mocked(FileSystem.writeAsStringAsync).mock.calls.length)
       }
       expect(JSON.stringify(useChatStore.getState().conversations)).toBe(`[${original}]`)
       expect(JSON.stringify(source)).toBe(original)
@@ -444,7 +446,7 @@ it.each((['copy', 'export'] as const).flatMap(action =>
       expect(persistence.replaceRecords).not.toHaveBeenCalled()
       expect(mockApplyStarter).not.toHaveBeenCalled()
     }
-    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(action === 'copy' ? 2 : 0)
   } finally {
     await view?.unmount()
     releaseConversationStorePersistence(persistence)
@@ -2035,8 +2037,8 @@ it.each(['back', 'covered', 'changed conversation', 'restored'] as const)(
       const currentExport = mockExporting!
       await fireEvent.press(view.getByRole('button', { name: 'messageBubble.export' }))
       expect(await currentExport).toBe(true)
-      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
-      const [[text]] = jest.mocked(Clipboard.setStringAsync).mock.calls
+      expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+      const [[, text]] = jest.mocked(FileSystem.writeAsStringAsync).mock.calls
       expect(text).toContain(current.messages[0].content)
       if (navigation === 'restored') expect(text).not.toContain(source.messages[0].content)
       expect(text).toContain('Synthetic reference')

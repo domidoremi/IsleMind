@@ -157,6 +157,40 @@ describe('usage statistics retry attribution', () => {
   })
 })
 
+describe('cache hit measurement coverage', () => {
+  it.each([
+    { label: 'missing cache reads', tokens: [{ inputTokens: 100, cacheReadInputTokens: 20 }, { inputTokens: 900 }], totals: { inputTokens: 1_000, cacheReadInputTokens: 20 } },
+    { label: 'missing input counts', tokens: [{ inputTokens: 100, cacheReadInputTokens: 20 }, { cacheReadInputTokens: 80 }], totals: { inputTokens: 100, cacheReadInputTokens: 100 } },
+    { label: 'disjoint measurements', tokens: [{ inputTokens: 100 }, { cacheReadInputTokens: 50 }], totals: { inputTokens: 100, cacheReadInputTokens: 50 } },
+    { label: 'an unmeasured attempt', tokens: [{ inputTokens: 100, cacheReadInputTokens: 20 }, {}], totals: { inputTokens: 100, cacheReadInputTokens: 20 } },
+  ])('retains known totals without inferring a cache hit rate from $label', ({ tokens, totals }) => {
+    const records = tokens.map((tokens, index) => usageRecord({ id: 'cache-' + index, tokens }))
+    const summary = summarizeUsageRecords(records)
+
+    expect(summary).toMatchObject({ requestCount: records.length, ...totals })
+    expect(summary.cacheHitRate).toBeUndefined()
+  })
+
+  it('weights complete cache measurements by input tokens and retains legacy cache-read conversion', () => {
+    const summary = summarizeUsageRecords([
+      usageRecord({ id: 'read', tokens: { inputTokens: 100, cacheReadInputTokens: 20 } }),
+      usageRecord({ id: 'legacy', tokens: { inputTokens: 300, cachedInputTokens: 120, cacheCreationInputTokens: 30 } }),
+      usageRecord({ id: 'explicit-zero', tokens: { inputTokens: 0, cacheReadInputTokens: 0 } }),
+    ])
+
+    expect(summary).toMatchObject({ inputTokens: 400, cacheReadInputTokens: 110, cachedInputTokens: 140 })
+    expect(summary.cacheHitRate).toBeCloseTo(110 / 400)
+  })
+
+  it.each([
+    { tokens: { inputTokens: 100, cacheReadInputTokens: 0 }, expected: 0 },
+    { tokens: { inputTokens: 0, cacheReadInputTokens: 0 }, expected: undefined },
+    { tokens: { inputTokens: 100, cacheReadInputTokens: 120 }, expected: undefined },
+  ])('does not invent a nonfinite or out-of-range rate from $tokens', ({ tokens, expected }) => {
+    expect(summarizeUsageRecords([usageRecord({ tokens })]).cacheHitRate).toBe(expected)
+  })
+})
+
 describe('usage pricing', () => {
   const directOpenAiPrice: UsagePricingEntry = {
     id: 'openai:gpt-5',

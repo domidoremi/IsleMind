@@ -2479,6 +2479,97 @@ it('does not offer a browser Markdown download on Android', async () => {
   expect(view.queryByTestId('document-download')).toBeNull()
 })
 
+it.each(['android', 'ios'] as const)('shares only the requested %s draft as Markdown and permits retry without claiming a save', async platform => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  const f = fixture(), pending = deferred<void>()
+  f.durable().reviewContext = { title: 'Earlier title', body: 'Earlier body', acceptedAt: 1, sources: [f.source] }
+  const share = jest.fn().mockRejectedValueOnce(new Error('Sharing unavailable')).mockReturnValueOnce(pending.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} shareMarkdown={share} />)
+  try {
+    const button = view.getByTestId('document-share')
+    expect(view.queryByTestId('document-download')).toBeNull()
+    await fireEvent.changeText(view.getByTestId('document-body'), '')
+    expect(button).toBeDisabled()
+    const body = '  # 修訂案\r\n\r\n**résumé** 🏝️  \r\n後記\n'
+    await fireEvent.changeText(view.getByTestId('document-title'), ' 新稿 / 共有.MD ')
+    await fireEvent.changeText(view.getByTestId('document-body'), body)
+    await fireEvent.press(button)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'messageBubble.multiSelectExportFailed' }))
+    expect(button).toBeEnabled()
+    const press = retainedPress(button)
+    await act(() => { press(); press() })
+    expect(share).toHaveBeenCalledTimes(2)
+    expect(share.mock.calls.map(([text, filename]) => [text, filename])).toEqual([[body, '新稿-共有.md'], [body, '新稿-共有.md']])
+    expect(share.mock.lastCall?.[2].signal.aborted).toBe(false)
+    expect(button).toBeDisabled()
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Further unsaved writing')
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect(button).toBeEnabled()
+    expect(mockToast).toHaveBeenCalledTimes(1)
+    expect(view.getByTestId('document-body')).toHaveProp('value', 'Further unsaved writing')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+    expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.port.readSource).not.toHaveBeenCalled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+  } finally { pending.resolve(); await view.unmount() }
+})
+
+it.each(['blur', 'route', 'background', 'unmount'] as const)('cancels pending Markdown preparation on %s and ignores its late failure', async exit => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const f = fixture(), pending = deferred<void>()
+  let change!: (state: AppStateStatus) => void
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => { change = listener; return { remove: jest.fn() } })
+  const share = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(undefined)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  const original = view.result.current
+  let request: Promise<void> | undefined
+  try {
+    await act(() => { request = original.shareText(share) })
+    const signal = share.mock.calls[0][2].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    expect(view.result.current.sharing).toBe(true)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    if (exit === 'unmount') await view.unmount()
+    else if (exit === 'background') await act(() => change('background'))
+    else {
+      if (exit === 'blur') mockEditorFocused = false
+      else {
+        mockRoute.id = 'other'
+        f.get.mockResolvedValueOnce({ ...f.durable(), id: 'other', title: 'Another document', body: 'Other body' })
+      }
+      await view.rerender(undefined)
+    }
+    expect(signal.aborted).toBe(true)
+    if (exit !== 'unmount') {
+      await act(() => view.result.current.shareText(share))
+      expect(share).toHaveBeenCalledTimes(1)
+    }
+    await act(async () => { pending.reject(new Error('Late preparation failure')); await request })
+    expect(mockToast).not.toHaveBeenCalled()
+    if (exit !== 'unmount') {
+      if (exit === 'blur') { mockEditorFocused = true; await view.rerender(undefined) }
+      expect(view.result.current.sharing).toBe(false)
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+      await act(() => view.result.current.shareText(share))
+      expect(share).toHaveBeenCalledTimes(2)
+      expect(share.mock.lastCall?.slice(0, 2)).toEqual(exit === 'route' ? ['Other body', 'Another-document.md'] : ['Before body', 'Report.md'])
+      expect(share.mock.lastCall?.[2].signal.aborted).toBe(false)
+      if (exit === 'route') {
+        await act(() => original.shareText(share))
+        expect(share).toHaveBeenCalledTimes(2)
+      }
+    }
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+  } finally {
+    pending.resolve()
+    await request
+    if (exit !== 'unmount') await view.unmount()
+  }
+})
+
 it.each(['success', 'false', 'reject'] as const)('confirms only a real document-copy outcome: %s', async outcome => {
   if (outcome === 'reject') jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Clipboard unavailable'))
   else jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(outcome === 'success')
@@ -3858,9 +3949,94 @@ it.each(['🙂', '𠮷'])('keeps %s complete at the revision source preview boun
     await fireEvent.press(view.getByRole('button', { name: 'documents.revision.refreshSource' }))
     expect(view.getByTestId('document-revision-source-cite').props.children === f.source.text).toBe(true)
     await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    // The source itself fits the preview; the complete request cannot fit.
+    expect(view.getByText('documents.revision.inputTooLong')).toBeTruthy()
+    expect(view.getByRole('button', { name: 'documents.revision.generate' })).toBeDisabled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+
+    f.source.text = 'x'.repeat(21_998) + character
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.refreshSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    expect(view.queryByText('documents.revision.inputTooLong')).toBeNull()
     await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
     expect(jest.mocked(f.port.propose).mock.calls[0][0].sources).toEqual([f.source])
     expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('requires a nonblank title before preview or generation, without discarding the instruction', async () => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const generate = () => view.getByRole('button', { name: 'documents.revision.generate' })
+    await fireEvent.changeText(view.getByTestId('document-title'), '   ')
+    expect(generate()).toBeDisabled()
+    expect(view.queryByTestId('document-revision-request-toggle')).toBeNull()
+    expect(view.getByText('documents.documentTitle · scenes.required')).toBeTruthy()
+    await act(retainedPress(generate()))
+    expect(f.port.propose).not.toHaveBeenCalled()
+    await fireEvent.changeText(view.getByTestId('document-title'), '  Updated report  ')
+    await fireEvent.press(view.getByTestId('document-revision-request-toggle'))
+    const request = within(view.getByTestId('document-revision-request'))
+    expect(request.getByText('Updated report').props.children).toBe('  Updated report  ')
+    await fireEvent.press(generate())
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ instruction: revisionInstruction,
+      draft: expect.objectContaining({ title: '  Updated report  ' }) }), expect.any(AbortSignal))
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('reviews only the chosen inputs in send order and lets users undo an over-budget selection before sending', async () => {
+  const f = fixture()
+  const memory: DocumentRevisionSource = { citationId: 'note', type: 'memory', title: f.source.title, updatedAt: 35,
+    text: '  First source.\r\nSecond line.\n' }
+  f.durable().origin!.citations.push({ id: memory.citationId, type: memory.type, title: memory.title })
+  jest.mocked(f.port.readSource).mockImplementation(async (_origin, id) => id === memory.citationId ? memory : f.source)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    const button = (name: string) => view.getByRole('button', { name: 'documents.revision.' + name })
+    await fireEvent.changeText(view.getByTestId('document-revision-instruction'), '  Keep facts.  ')
+    await fireEvent.press(view.getAllByRole('button', { name: 'documents.revision.readSource' })[1])
+    await fireEvent.press(button('includeSource'))
+    await fireEvent.press(button('readSource'))
+    const preview = () => within(view.getByTestId('document-revision-request'))
+    expect(view.queryByTestId('document-revision-request')).toBeNull()
+    await fireEvent.press(view.getByTestId('document-revision-request-toggle'))
+    expect(preview().getByText('Keep facts.').props.children).toBe('Keep facts.')
+    expect(preview().getByText('Report')).toBeTruthy()
+    expect(preview().getByText('Before body')).toBeTruthy()
+    expect(preview().queryByText('Original interrupted answer')).toBeNull()
+    expect(preview().queryByText('Captured excerpt')).toBeNull()
+    expect(preview().queryByText(f.source.text)).toBeNull()
+    expect(preview().queryByRole('button', { name: /source.knowledge/ })).toBeNull()
+    await fireEvent.press(button('includeSource'))
+    await fireEvent.press(preview().getByRole('button', { name: '[S1] Local source · source.memory' }))
+    expect(preview().getByText(/First source/).props.children).toBe(memory.text)
+    expect(preview().getByRole('button', { name: '[S2] Local source · source.knowledge' })).toBeTruthy()
+    expect(f.port.readSource).toHaveBeenCalledTimes(2)
+    expect(f.port.propose).not.toHaveBeenCalled()
+
+    // Escaping the text together with the rest of the request exceeds the cap.
+    f.source.text = '\\'.repeat(11_400)
+    await fireEvent.press(view.getAllByRole('button', { name: 'documents.revision.refreshSource' })[0])
+    await fireEvent.changeText(view.getByTestId('document-revision-instruction'), 'a'.repeat(700))
+    const generate = retainedPress(button('generate'))
+    const include = retainedPress(button('includeSource'))
+    await act(() => { include(); generate() })
+    expect(view.getByText('documents.revision.inputTooLong')).toBeTruthy()
+    expect(button('generate')).toBeDisabled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+    expect(f.port.readSource).toHaveBeenCalledTimes(3)
+    await fireEvent.press(view.getAllByRole('button', { name: 'documents.revision.excludeSource' })[0])
+    expect(view.queryByText('documents.revision.inputTooLong')).toBeNull()
+    await fireEvent.press(button('generate'))
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ sources: [memory] }), expect.any(AbortSignal))
+    expect(view.queryByTestId('document-revision-request')).toBeNull()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
   } finally { await view.unmount() }
 })
 
@@ -4216,6 +4392,26 @@ it('cancels a revision when leaving its context and rejects its late result', as
   expect(view.queryByTestId('document-revision-proposal')).toBeNull()
   expect(view.getByTestId('document-body').props.value).toBe('Before body')
   expect(f.save).not.toHaveBeenCalled()
+})
+
+it.each(['body', 'title'] as const)('does not send the old preview when a %s edit and Generate arrive before rendering', async field => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByTestId('document-revision-request-toggle'))
+    const generate = () => view.getByRole('button', { name: 'documents.revision.generate' })
+    const oldGenerate = retainedPress(generate())
+    const edit = view.getByTestId('document-' + field).props.onChangeText
+    await act(() => { edit('Updated for sending'); oldGenerate() })
+    expect(f.port.propose).not.toHaveBeenCalled()
+    expect(within(view.getByTestId('document-revision-request')).getByText('Updated for sending')).toBeTruthy()
+    await fireEvent.press(generate())
+    expect(f.port.propose).toHaveBeenCalledTimes(1)
+    expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({
+      draft: expect.objectContaining({ [field]: 'Updated for sending' }),
+    }), expect.any(AbortSignal))
+  } finally { await view.unmount() }
 })
 
 it.each(['body', 'title'] as const)('ignores a generation press from a retired document draft after its %s changes', async field => {

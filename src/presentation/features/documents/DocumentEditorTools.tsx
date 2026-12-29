@@ -11,12 +11,14 @@ import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
 import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
 import type { ActionFeedbackPhase } from '@/hooks/useActionFeedback'
 
-export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, onDownload, bodyEmpty = false, undoRevision, findOpen, onToggleFind, findDisabled }: {
+export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, onDownload, onShare, sharing = false, bodyEmpty = false, undoRevision, findOpen, onToggleFind, findDisabled }: {
   preview: boolean
   onPreviewChange: (preview: boolean, focusBody?: boolean) => void
   copyPhase: ActionFeedbackPhase
   onCopy: () => void
   onDownload?: () => void
+  onShare?: () => void
+  sharing?: boolean
   bodyEmpty?: boolean
   undoRevision?: { run: () => boolean; disabled: boolean }
   findOpen?: boolean
@@ -77,6 +79,10 @@ export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onC
         accessibilityLabel={`${t('documents.body')} · ${t('messageBubble.export')}`}
         icon={foreground => <AppIcon name="download" size={16} color={foreground} />}
         disabled={bodyEmpty} onPress={onDownload} style={styles.action} /> : null}
+      {!web && onShare ? <IsleButton compact multiline label={`${t('messageBubble.export')} .md`} testID="document-share"
+        accessibilityLabel={`${t('documents.body')} · ${t('messageBubble.export')}`}
+        icon={foreground => <AppIcon name="download" size={16} color={foreground} />}
+        feedbackPhase={sharing ? 'pending' : 'idle'} disabled={bodyEmpty || sharing} onPress={onShare} style={styles.action} /> : null}
     </View>
   </View>
 }

@@ -55,6 +55,26 @@ function readWebInputSelection(input: TextInput | null, text: string): ComposerT
   return { start: field.selectionStart, end: field.selectionEnd };
 }
 
+function mapWebComposerSelection(
+  text: string,
+  selection: ComposerTextSelection,
+  direction: "from-input" | "to-input",
+): ComposerTextSelection {
+  if (Platform.OS !== "web" || !text.includes("\r\n")) return selection;
+  // Textareas expose LF offsets even when the restored draft still contains CRLF.
+  // Keep edit history in original-text offsets and translate only at the input boundary.
+  const fromInput = direction === "from-input";
+  const mapOffset = (position: number) => {
+    let raw = 0, displayed = 0;
+    while (raw < text.length && (fromInput ? displayed : raw) < position) {
+      raw += text[raw] === "\r" && text[raw + 1] === "\n" ? 2 : 1;
+      displayed += 1;
+    }
+    return fromInput ? raw : displayed;
+  };
+  return { start: mapOffset(selection.start), end: mapOffset(selection.end) };
+}
+
 function nextTypingSelection(
   previousText: string,
   nextText: string,
@@ -150,6 +170,10 @@ export function useComposerLongDraftEditor({
     };
     setSelection(normalized);
   }, []);
+
+  const changeInputSelection = useCallback((next: ComposerTextSelection) => {
+    changeSelection(mapWebComposerSelection(valueRef.current, next, "from-input"));
+  }, [changeSelection]);
 
   const focusAfterTool = useCallback(() => {
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -320,7 +344,7 @@ export function useComposerLongDraftEditor({
 
   return {
     inputRef,
-    selection,
+    selection: mapWebComposerSelection(valueRef.current, selection, "to-input"),
     sizeState,
     sizeMode: sizeState.mode,
     visualLineCount: sizeState.visualLineCount,
@@ -328,7 +352,7 @@ export function useComposerLongDraftEditor({
     canRedo: history.future.length > 0,
     currentText: () => valueRef.current,
     refocus: focusAfterTool,
-    changeSelection,
+    changeSelection: changeInputSelection,
     changeText,
     measureContentHeight,
     notifyBlur: () => resolveSize("blur"),

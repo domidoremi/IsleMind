@@ -12,24 +12,42 @@ export interface SentenceChunk {
 
 /** Keep source separators and punctuation so rejoining segments preserves the text. */
 export function segmentKnowledgeSentences(text: string): string[] {
+  return finishScan(scanKnowledgeSentences(text))
+}
+
+function* scanKnowledgeSentences(text: string): Generator<void, string[]> {
   const Segmenter = (Intl as typeof Intl & { Segmenter?: new (
     locale?: string,
     options?: Record<string, string>,
   ) => { segment: (input: string) => Iterable<{ segment: string }> } }).Segmenter
   if (Segmenter) {
     try {
-      const result = Array.from(new Segmenter(undefined, { granularity: 'sentence' }).segment(text), item => item.segment)
+      const result: string[] = []
+      for (const item of new Segmenter(undefined, { granularity: 'sentence' }).segment(text)) {
+        result.push(item.segment)
+        yield
+      }
       if (result.length) return result
     } catch {}
   }
-  return text.match(/[^。！？!?;；\n]+[。！？!?;；]*|[。！？!?;；]+|\n+/g) ?? [text]
+  const result: string[] = []
+  for (const match of text.matchAll(/[^。！？!?;；\n]+[。！？!?;；]*|[。！？!?;；]+|\n+/g)) {
+    result.push(match[0])
+    yield
+  }
+  return result.length ? result : [text]
 }
 
 /** Keep sentence ranges aligned across import and retrieval. Overlap must leave room for new text. */
 export function splitTextIntoSentenceChunks(text: string, targetLength = DEFAULT_TARGET_CHUNK_LENGTH): SentenceChunk[] {
+  return finishScan(scanKnowledgeSentenceChunks(text, targetLength))
+}
+
+/** Pure preparation steps can be drained synchronously or scheduled cooperatively by an importer. */
+export function* scanKnowledgeSentenceChunks(text: string, targetLength = DEFAULT_TARGET_CHUNK_LENGTH): Generator<void, SentenceChunk[]> {
   const normalized = normalizeKnowledgeLineEndings(text).trim()
   if (!normalized) return []
-  const sentences = segmentKnowledgeSentences(normalized)
+  const sentences = yield* scanKnowledgeSentences(normalized)
   const chunks: SentenceChunk[] = []
   const limit = targetLength < MAX_CHUNK_LENGTH ? targetLength : MAX_CHUNK_LENGTH
   let start = 0
@@ -50,6 +68,7 @@ export function splitTextIntoSentenceChunks(text: string, targetLength = DEFAULT
         const content = sentence.slice(offset, end).trim()
         if (content) chunks.push({ content, sentenceStart: index, sentenceEnd: index })
         offset = end
+        yield
       }
       start = index + 1
       length = 0
@@ -66,7 +85,14 @@ export function splitTextIntoSentenceChunks(text: string, targetLength = DEFAULT
       }
     }
     length += sentence.length
+    yield
   }
   flush(sentences.length)
   return chunks
+}
+
+function finishScan<Result>(work: Generator<void, Result>): Result {
+  let next = work.next()
+  while (!next.done) next = work.next()
+  return next.value
 }

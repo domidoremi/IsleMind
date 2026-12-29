@@ -58,7 +58,8 @@ export function createMemoryExtractionUseCase(
         } catch (error) {
           if (isMemoryExtractionCancellation(error, input.signal)) throw toMemoryExtractionAbortError(error)
           try {
-            await input.modelExtraction.onFailure?.(error)
+            // Observational diagnostics must not hold deterministic persistence or cancellation open.
+            void input.modelExtraction.onFailure?.(error).catch(() => undefined)
           } catch {
             // Runtime telemetry must never suppress deterministic extraction.
           }

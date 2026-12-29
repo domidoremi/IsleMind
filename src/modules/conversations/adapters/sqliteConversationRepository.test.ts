@@ -64,7 +64,7 @@ it.each(['save', 'replaceAll'] as const)('omits live files from both normalized 
 })
 
 it('keeps document snapshot text through real SQLite reads and rejects uncaptured handles and invalid snapshots', async () => {
-  const { native, repository } = referenceDatabase()
+  const { native, repository, provider } = referenceDatabase()
   try {
     const record = referenceRecord('captured-document')
     const snapshot = { schema: 'islemind.document-attachment.v1' as const, documentId: 'doc', revision: 'saved-r1',
@@ -74,6 +74,11 @@ it('keeps document snapshot text through real SQLite reads and rejects uncapture
     await repository.save(record)
     const loaded = await repository.loadRecord(record.id)
     expect(loaded?.messages[0].attachments?.[0].textSnapshot).toEqual(snapshot)
+    const reopened = createSqliteConversationRepository(provider)
+    expect(await reopened.loadSearchPage()).toMatchObject({
+      conversations: [{ id: record.id, messages: [{ id: 'u', attachments: [{ textSnapshot: snapshot }] }] }],
+      unreadable: 0, hasMore: false,
+    })
     expect((await repository.get(record.id))?.messages[0].text).toContain(snapshot.text)
     record.messages[0].attachments![0].savedDocumentId = 'doc'
     await expect(repository.save(record)).rejects.toThrow('uncaptured')

@@ -270,6 +270,39 @@ it('does not return unvalidated FTS sources when final validation fails on both 
   expect(mockLog).toHaveBeenCalledWith(expect.objectContaining({ detail: 'fts_fallback_failed', error: failure }))
 })
 
+it.each(['resolves', 'rejects'] as const)('releases a cancelled local retrieval while its diagnostic later %s', async completion => {
+  const caller = new AbortController(), started = deferred<void>(), diagnostic = deferred<void>()
+  const resources = createExecutionResources()
+  const addListener = jest.spyOn(caller.signal, 'addEventListener')
+  const removeListener = jest.spyOn(caller.signal, 'removeEventListener')
+  mockFtsSearch.mockRejectedValueOnce(new Error('FTS read failed'))
+  mockLog.mockImplementationOnce(() => { started.resolve(); return diagnostic.promise })
+  const pending = resources.runLocal(caller.signal, () => searchKnowledgeWithFallback({ ...ftsInput, signal: caller.signal }))
+  let following: Promise<void> | undefined
+  let entered = false
+  try {
+    await started.promise
+    following = resources.runLocal(new AbortController().signal, async () => { entered = true })
+    const outcome = pending.then(() => undefined, error => error)
+    caller.abort()
+    expect(await Promise.race([
+      outcome, new Promise(resolve => setImmediate(() => resolve('still waiting for diagnostics'))),
+    ])).toMatchObject({ name: 'AbortError' })
+    await following
+    expect(entered).toBe(true)
+    expect(mockFtsSearch).toHaveBeenCalledTimes(1)
+    expect(mockLog).toHaveBeenCalledTimes(1)
+    const listener = addListener.mock.calls.find(([type]) => type === 'abort')![1]
+    expect(removeListener).toHaveBeenCalledWith('abort', listener)
+  } finally {
+    if (completion === 'resolves') diagnostic.resolve()
+    else diagnostic.reject(new Error('Late diagnostic failure'))
+    await Promise.allSettled([pending, following])
+  }
+  expect(mockFtsSearch).toHaveBeenCalledTimes(1)
+  expect(mockHybridSearch).not.toHaveBeenCalled()
+})
+
 it('passes the exact selection to both indexes before ranking and still filters returned results', async () => {
   const knowledgeScope = buildExactKnowledgeScope(['selected'])
   mockAgenticSearch.mockResolvedValueOnce([{

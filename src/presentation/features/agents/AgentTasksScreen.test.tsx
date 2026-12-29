@@ -14,6 +14,7 @@ import { asAssistantRunId, asTaskId, CHAT_REQUEST_SCHEMA } from '@/core'
 import type { TaskEffectPage } from '@/modules/tasks'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { getColors } from '@/theme/colors'
+import { writeClipboardText } from '@/presentation/app-shell/clipboardRuntime'
 
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
@@ -46,6 +47,8 @@ jest.mock('@/hooks/useTransparencyPreference', () => ({ useTransparencyPreferenc
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+jest.mock('@/presentation/app-shell/clipboardRuntime', () => ({ writeClipboardText: jest.fn() }))
+beforeEach(() => { jest.mocked(writeClipboardText).mockReset().mockResolvedValue(true) })
 
 function fixture(patch: Partial<AssistantRun> = {}) {
   const definition = createAgentDefinition({ id: 'agent', name: 'Research', providerId: 'provider', modelId: 'model' })
@@ -67,7 +70,7 @@ function fixture(patch: Partial<AssistantRun> = {}) {
     backgroundEnabled: jest.fn(() => false), setBackground: jest.fn(async () => {}),
     start: jest.fn(async () => run), resume: jest.fn(async () => run), approve: jest.fn(async () => run),
     pause: jest.fn(async () => ({ ok: true, value: run })), cancel: jest.fn(async () => ({ ok: true, value: run })),
-    steer: jest.fn(async () => ({ ok: true, value: run })), saveDocument: jest.fn(async () => ({ id: 'saved-result', title: 'Summary' })),
+    steer: jest.fn(async () => ({ ok: true, value: run })), saveDocument: jest.fn(async () => ({ id: 'saved-document' })),
   }
   return { runtime: runtime as unknown as AgentTaskPort, mocks: runtime, run, unsubscribe,
     check: (id: string) => { for (const listener of checks) listener(id) },
@@ -2525,16 +2528,141 @@ it.each(['activities', 'effects'] as const)('retains the current %s while refocu
   await view.unmount()
 })
 
-it.each(['  \n', '  <islemind_delegate>hidden task</islemind_delegate>\n'])(
-  'hides the output and save action when the completed result has no visible text (%#)', async outputText => {
-    const fx = fixture({ status: 'succeeded', result: { outputText, streamEventCount: 1 } })
+it.each((['succeeded', 'failed', 'cancelled'] as const).flatMap(status =>
+  ['  \n', '  <islemind_delegate>hidden task</islemind_delegate>\n'].map(outputText => ({ status, outputText }))))(
+  'hides the output and save action when the $status result has no visible text ($#)', async ({ status, outputText }) => {
+    const fx = fixture({ status, result: { outputText, streamEventCount: 1 } })
     const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
     await view.findByTestId('agent-run-status')
     expect(view.queryByTestId('agent-run-output')).toBeNull()
     expect(view.queryByTestId('agent-run-save-toggle')).toBeNull()
+    expect(view.queryByTestId('agent-run-copy-output')).toBeNull()
     await view.unmount()
   },
 )
+
+it.each(['running', 'paused', 'failed', 'cancelled', 'succeeded'] as const)(
+  'copies the entire visible %s output across pages without restarting or saving the task', async status => {
+    const outputText = 'First page 🌴\n'.padEnd(6_000, '.') + 'Second page\n'.padEnd(6_000, '.') + 'Final paragraph [1]'
+    const stored = '<islemind_delegate>internal task envelope</islemind_delegate>' + outputText
+    const fx = fixture({ status, ...(status === 'succeeded'
+      ? { result: { outputText: stored, streamEventCount: 1 } }
+      : { checkpoint: { outputText: stored, streamEventCount: 1 } }) })
+    const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+    await view.findByTestId('agent-run-output')
+    expect(writeClipboardText).not.toHaveBeenCalled()
+    if (status === 'failed' || status === 'cancelled') {
+      expect(view.getByText('agentTasks.partialOutputSaveHint')).toBeTruthy()
+      expect(view.getByTestId('agent-run-save-toggle')).toBeTruthy()
+    } else if (status === 'succeeded') expect(view.queryByText('agentTasks.partialOutputHint')).toBeNull()
+    else {
+      expect(view.getByText('agentTasks.partialOutputHint')).toBeTruthy()
+      expect(view.queryByTestId('agent-run-save-toggle')).toBeNull()
+    }
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.nextPage' }))
+    await fireEvent.press(view.getByRole('button', { name: 'agentTasks.copyOutput' }))
+    await view.findByRole('button', { name: 'common.copied' })
+    expect(jest.mocked(writeClipboardText).mock.calls).toEqual([[outputText]])
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+    expect(fx.mocks.resume).not.toHaveBeenCalled()
+    expect(fx.mocks.saveDocument).not.toHaveBeenCalled()
+    await view.unmount()
+  },
+)
+
+it.each(['false', 'rejected'] as const)('keeps task output available after a %s clipboard write and allows retry', async failure => {
+  const fx = fixture({ status: 'cancelled', checkpoint: { outputText: 'Recoverable partial output', streamEventCount: 1 } })
+  if (failure === 'false') jest.mocked(writeClipboardText).mockResolvedValueOnce(false)
+  else jest.mocked(writeClipboardText).mockRejectedValueOnce(new Error('Synthetic clipboard unavailable'))
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByText('Recoverable partial output')
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.copyOutput' }))
+  expect(await view.findByText('chat.clipboardUnavailable')).toHaveProp('accessibilityRole', 'alert')
+  expect(view.getByText('Recoverable partial output')).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.copyOutput' }))
+  await view.findByRole('button', { name: 'common.copied' })
+  expect(view.queryByText('chat.clipboardUnavailable')).toBeNull()
+  expect(writeClipboardText).toHaveBeenCalledTimes(2)
+  await view.unmount()
+})
+
+it('coalesces repeated Copy presses without blocking task cancellation', async () => {
+  const fx = fixture({ status: 'running', checkpoint: { outputText: 'Current progress', streamEventCount: 1 } })
+  let finish!: (copied: boolean) => void
+  jest.mocked(writeClipboardText).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByTestId('agent-run-copy-output')
+  const press = view.getByRole('button', { name: 'agentTasks.copyOutput' }).props.onClick
+  await act(() => { press({ nativeEvent: {} }); press({ nativeEvent: {} }) })
+  expect(writeClipboardText).toHaveBeenCalledTimes(1)
+  expect(view.getByRole('button', { name: 'agentTasks.copyOutput' })).toBeDisabled()
+  expect(view.getByRole('button', { name: 'agentTasks.cancel' })).toBeEnabled()
+  await act(async () => finish(true))
+  await view.findByRole('button', { name: 'common.copied' })
+  await view.unmount()
+})
+
+it('copies the latest visible snapshot but ignores presses while the task is covered', async () => {
+  const fx = fixture({ status: 'running', checkpoint: { outputText: 'Earlier snapshot', streamEventCount: 1 } })
+  const element = () => <AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element())
+  await view.findByTestId('agent-run-copy-output')
+  const copyPress = () => view.getByRole('button', { name: /^(agentTasks.copyOutput|common.copied)$/ }).props.onClick
+  const oldCopy = copyPress()
+  await act(() => fx.emit({ ...fx.run, journalSequence: 3,
+    checkpoint: { outputText: 'Current snapshot', streamEventCount: 2 } }, { type: 'stream.event', data: { eventType: 'text_delta' } }))
+  await act(() => oldCopy({ nativeEvent: {} }))
+  // Native press handlers can outlive a text render; this action copies the current displayed output.
+  expect(jest.mocked(writeClipboardText).mock.calls).toEqual([['Current snapshot']])
+  const currentCopy = copyPress()
+  mockFocused = false
+  await view.rerender(element())
+  await act(() => currentCopy({ nativeEvent: {} }))
+  expect(writeClipboardText).toHaveBeenCalledTimes(1)
+  mockFocused = true
+  await view.rerender(element())
+  await view.findByText('Current snapshot')
+  await act(() => copyPress()({ nativeEvent: {} }))
+  expect(jest.mocked(writeClipboardText).mock.calls).toEqual([['Current snapshot'], ['Current snapshot']])
+  await view.unmount()
+})
+
+it('keeps the clicked output snapshot while the task streams and does not mark later text as copied', async () => {
+  const fx = fixture({ status: 'running', checkpoint: { outputText: 'Earlier snapshot', streamEventCount: 1 } })
+  let finish!: (copied: boolean) => void
+  jest.mocked(writeClipboardText).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByTestId('agent-run-copy-output')
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.copyOutput' }))
+  await act(() => fx.emit({ ...fx.run, journalSequence: 3,
+    checkpoint: { outputText: 'Current snapshot', streamEventCount: 2 } }, { type: 'stream.event', data: { eventType: 'text_delta' } }))
+  await act(async () => finish(true))
+  expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+  expect(jest.mocked(writeClipboardText).mock.calls).toEqual([['Earlier snapshot']])
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.copyOutput' }))
+  expect(jest.mocked(writeClipboardText).mock.calls).toEqual([['Earlier snapshot'], ['Current snapshot']])
+  await view.unmount()
+})
+
+it('does not show a late copy receipt for another task', async () => {
+  const fx = fixture({ status: 'cancelled', checkpoint: { outputText: 'First task output', streamEventCount: 1 } })
+  let finish!: (copied: boolean) => void
+  jest.mocked(writeClipboardText).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const element = (runId: string) => <AgentRunScreen runtime={fx.runtime} runId={runId} onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element('run-1'))
+  await view.findByTestId('agent-run-copy-output')
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.copyOutput' }))
+  fx.mocks.get.mockResolvedValueOnce({ ...fx.run, id: asAssistantRunId('run-2'),
+    checkpoint: { outputText: 'Second task output', streamEventCount: 1 } })
+  await view.rerender(element('run-2'))
+  await view.findByText('Second task output')
+  await act(async () => finish(true))
+  expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+  expect(view.getByRole('button', { name: 'agentTasks.copyOutput' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.copyOutput' }))
+  expect(jest.mocked(writeClipboardText).mock.calls).toEqual([['First task output'], ['Second task output']])
+  await view.unmount()
+})
 
 it('shows a checkpoint without offering to save it as a completed result', async () => {
   const fx = fixture({ status: 'succeeded', checkpoint: { outputText: 'Last checkpoint', streamEventCount: 1 } })
@@ -2542,6 +2670,32 @@ it('shows a checkpoint without offering to save it as a completed result', async
   await view.findByText('Last checkpoint')
   expect(view.queryByTestId('agent-run-save-toggle')).toBeNull()
   await view.unmount()
+})
+
+it.each(['failed', 'cancelled'] as const)('explicitly saves and opens the partial %s output without resuming the task', async status => {
+  const fx = fixture({ status, checkpoint: { outputText: 'Partial output to retain [1]', streamEventCount: 3 } })
+  const open = jest.fn()
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} onOpenDocument={open} />)
+  try {
+    await view.findByTestId('agent-run-output')
+    expect(view.getByText('agentTasks.partialOutputSaveHint')).toBeTruthy()
+    expect(view.getByRole('button', { name: 'agentTasks.savePartialDocument' })).toBeTruthy()
+    expect(fx.mocks.saveDocument).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByTestId('agent-run-save-toggle'))
+    await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), 'Retained partial draft')
+    await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+    expect(fx.mocks.saveDocument.mock.calls).toEqual([['run-1', 'Retained partial draft']])
+    expect(open).not.toHaveBeenCalled()
+    expect(view.getByRole('button', { name: 'common.save' })).toBeDisabled()
+    await fireEvent.press(view.getByTestId('agent-run-open-document'))
+    expect(open).toHaveBeenCalledWith('saved-document')
+    expect(within(view.getByTestId('agent-run-status')).getByText(`agentTasks.status.${status}`)).toBeTruthy()
+    for (const command of [fx.mocks.start, fx.mocks.resume, fx.mocks.approve, fx.mocks.pause, fx.mocks.cancel]) {
+      expect(command).not.toHaveBeenCalled()
+    }
+  } finally {
+    await view.unmount()
+  }
 })
 
 it('legacy and uncertain runs never offer resume; completed output saves only after explicit action', async () => {
@@ -2558,7 +2712,7 @@ it('legacy and uncertain runs never offer resume; completed output saves only af
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
   expect(fx.mocks.saveDocument).toHaveBeenCalledWith('run-1', 'Reviewed result')
   await fireEvent.press(await view.findByTestId('agent-run-open-document'))
-  expect(openDocument).toHaveBeenCalledWith('saved-result')
+  expect(openDocument).toHaveBeenCalledWith('saved-document')
   await view.unmount()
   const uncertain = fixture({ lifecycleCheckpoint: { recovery: 'reconciliation-required', effectCertainty: 'uncertain' } as AssistantRun['lifecycleCheckpoint'] })
   const other = await render(<AgentRunScreen runtime={uncertain.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
@@ -2653,6 +2807,92 @@ it('keeps a failed result save with its original title and replaces the output f
   expect(view.queryByText('agentTasks.failed')).toBeNull()
   expect(view.queryByText('Synthetic storage unavailable')).toBeNull()
   expect(fx.mocks.saveDocument.mock.calls).toEqual([['run-1', 'Reviewed title'], ['run-1', 'Reviewed title']])
+  await view.unmount()
+})
+
+it('opens the acknowledged saved document and prevents the same title from being saved twice on the page', async () => {
+  const fx = fixture({ status: 'succeeded', result: { outputText: 'Reviewed task output', streamEventCount: 1 } })
+  const open = jest.fn()
+  fx.mocks.saveDocument.mockResolvedValueOnce({ id: 'saved/document?draft' }).mockResolvedValueOnce({ id: 'second-document' })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} onOpenDocument={open} />)
+  await view.findByTestId('agent-run-save-toggle')
+  expect(view.queryByRole('button', { name: 'agentTasks.openDocument' })).toBeNull()
+  await fireEvent.press(view.getByTestId('agent-run-save-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), 'Reviewed title')
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  const saved = await view.findByRole('button', { name: 'agentTasks.openDocument' })
+  expect(open).not.toHaveBeenCalled()
+  expect(view.getByRole('button', { name: 'common.save' })).toBeDisabled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  expect(fx.mocks.saveDocument).toHaveBeenCalledTimes(1)
+  await fireEvent.press(saved)
+  expect(open.mock.calls).toEqual([['saved/document?draft']])
+  await fireEvent.press(view.getByTestId('agent-run-save-toggle'))
+  expect(view.queryByRole('button', { name: 'common.save' })).toBeNull()
+  expect(view.getByRole('button', { name: 'agentTasks.openDocument' })).toBeTruthy()
+  await fireEvent.press(view.getByTestId('agent-run-save-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), '  Reviewed title  ')
+  expect(view.getByRole('button', { name: 'common.save' })).toBeDisabled()
+  await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), 'A deliberate new copy')
+  expect(view.queryByRole('button', { name: 'agentTasks.openDocument' })).toBeNull()
+  expect(view.getByRole('button', { name: 'common.save' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  await fireEvent.press(await view.findByRole('button', { name: 'agentTasks.openDocument' }))
+  expect(fx.mocks.saveDocument).toHaveBeenCalledTimes(2)
+  expect(open.mock.calls).toEqual([['saved/document?draft'], ['second-document']])
+  await view.unmount()
+})
+
+it('does not offer an unsaved document after failure and opens the successful retry receipt', async () => {
+  const fx = fixture({ status: 'succeeded', result: { outputText: 'Reviewed task output', streamEventCount: 1 } })
+  fx.mocks.saveDocument.mockRejectedValueOnce(new Error('Synthetic storage unavailable'))
+  const open = jest.fn()
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} onOpenDocument={open} />)
+  await view.findByTestId('agent-run-save-toggle')
+  await fireEvent.press(view.getByTestId('agent-run-save-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), 'Keep this title')
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  await view.findByText('Synthetic storage unavailable')
+  expect(view.queryByRole('button', { name: 'agentTasks.openDocument' })).toBeNull()
+  expect(view.getByRole('button', { name: 'common.save' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  await fireEvent.press(await view.findByRole('button', { name: 'agentTasks.openDocument' }))
+  expect(open).toHaveBeenCalledWith('saved-document')
+  expect(fx.mocks.saveDocument.mock.calls).toEqual([['run-1', 'Keep this title'], ['run-1', 'Keep this title']])
+  await view.unmount()
+})
+
+it('does not repeat an acknowledged document save from a delayed button event', async () => {
+  const fx = fixture({ status: 'succeeded', result: { outputText: 'Reviewed task output', streamEventCount: 1 } })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByTestId('agent-run-save-toggle')
+  await fireEvent.press(view.getByTestId('agent-run-save-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), 'Reviewed title')
+  const save = view.getByRole('button', { name: 'common.save' }).props.onClick
+  await act(async () => save({ nativeEvent: {} }))
+  await waitFor(() => expect(view.getByRole('button', { name: 'common.save' })).toBeDisabled())
+  await act(async () => save({ nativeEvent: {} }))
+  expect(fx.mocks.saveDocument).toHaveBeenCalledTimes(1)
+  await view.unmount()
+})
+
+it('does not attach a late document save receipt to another task', async () => {
+  const fx = fixture({ status: 'succeeded', result: { outputText: 'First task result', streamEventCount: 1 } })
+  let finish!: (document: { id: string }) => void
+  fx.mocks.saveDocument.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const open = jest.fn()
+  const element = (runId: string) => <AgentRunScreen runtime={fx.runtime} runId={runId} onFreshRun={() => {}} onOpenRun={() => {}} onOpenDocument={open} />
+  const view = await render(element('run-1'))
+  await view.findByTestId('agent-run-save-toggle')
+  await fireEvent.press(view.getByTestId('agent-run-save-toggle'))
+  await fireEvent.changeText(view.getByLabelText('agentTasks.documentTitle'), 'First saved title')
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  fx.mocks.get.mockResolvedValueOnce({ ...fx.run, id: asAssistantRunId('run-2'), result: { outputText: 'Second task result', streamEventCount: 1 } })
+  await view.rerender(element('run-2'))
+  await view.findByText('Second task result')
+  await act(async () => finish({ id: 'first-task-document' }))
+  expect(view.queryByRole('button', { name: 'agentTasks.openDocument' })).toBeNull()
+  expect(open).not.toHaveBeenCalled()
   await view.unmount()
 })
 

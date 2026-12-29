@@ -33,6 +33,33 @@ export interface PortableKnowledgeSnapshot {
   chunks: KnowledgeChunk[]
 }
 
+export interface SelectiveKnowledgeRestoreTargets {
+  readonly reviewedAt: number
+  readonly memories: readonly KnowledgeMemoryWrite[]
+  readonly documentIds: readonly string[]
+  readonly chunkOwners: ReadonlyMap<string, string>
+}
+
+export interface KnowledgeRestoreRevisionOptions extends KnowledgeRepositoryOperationOptions {
+  /** Omitted for a full replacement, which can also remove records missing from the backup. */
+  readonly selective?: SelectiveKnowledgeRestoreTargets
+}
+
+export interface KnowledgeImportMergeBase extends KnowledgeRepositorySnapshot {
+  /** Timestamps affect which duplicate a later memory in the same batch updates. */
+  readonly reviewedAt?: number
+}
+
+/** Use the import normalization without building metadata for the incoming chunks. */
+export function selectiveKnowledgeRestoreTargets(snapshot: Partial<PortableKnowledgeSnapshot>, now: number): SelectiveKnowledgeRestoreTargets {
+  return {
+    reviewedAt: now,
+    memories: (snapshot.memories ?? []).map(memory => toImportedMemoryWrite(memory, now)),
+    documentIds: (snapshot.documents ?? []).map(document => normalizeText(document.id)),
+    chunkOwners: new Map((snapshot.chunks ?? []).map(chunk => [normalizeText(chunk.id), normalizeText(chunk.documentId)])),
+  }
+}
+
 /** Validate the selected backup before preview and preparation without rebuilding chunk metadata. */
 export function assertPortableKnowledgeSnapshot(snapshot: PortableKnowledgeSnapshot): void {
   if (!Array.isArray(snapshot?.memories) || !Array.isArray(snapshot.documents) || !Array.isArray(snapshot.chunks)) {
@@ -102,7 +129,7 @@ export interface PortableKnowledgeSnapshotDependencies {
 
 export interface PortableKnowledgeSnapshotService {
   exportSnapshot(options?: KnowledgeRepositoryOperationOptions): Promise<PortableKnowledgeSnapshot>
-  prepareImportSnapshot(snapshot: Partial<PortableKnowledgeSnapshot>, mergeBase?: KnowledgeRepositorySnapshot): KnowledgeRepositorySnapshot
+  prepareImportSnapshot(snapshot: Partial<PortableKnowledgeSnapshot>, mergeBase?: KnowledgeImportMergeBase): KnowledgeRepositorySnapshot
   importSnapshot(
     snapshot: Partial<PortableKnowledgeSnapshot>,
     options?: KnowledgeRepositoryOperationOptions,
@@ -130,7 +157,7 @@ export function createPortableKnowledgeSnapshotService(
     },
 
     prepareImportSnapshot(snapshot, mergeBase) {
-      const imported = prepareImportedKnowledgeSnapshot(snapshot, dependencies.clock.now(), dependencies.fallbackChunkTitle)
+      const imported = prepareImportedKnowledgeSnapshot(snapshot, mergeBase?.reviewedAt ?? dependencies.clock.now(), dependencies.fallbackChunkTitle)
       return dependencies.repository.prepareReplacementSnapshot(imported, mergeBase)
     },
 

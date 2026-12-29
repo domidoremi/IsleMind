@@ -78,8 +78,8 @@ jest.mock('react-native-safe-area-context', () => ({
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: mockHistoryI18n }) }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput } = require('react-native')
-  const Button = ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>
+  const Button = ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} disabled={disabled}><Text>{label}</Text></Pressable>
   )
   return {
     ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleButton: Button,
@@ -875,7 +875,60 @@ it('ignores a continuation conflict after departing History', async () => {
   expectBrowsingUnchanged()
 })
 
-it('allows an explicit row choice when some records were skipped, without Enter or a retry action', async () => {
+it.each([0, 2])('restarts a completed search from the first page while retaining the query and replacing %s skipped records', async unreadable => {
+  const refreshed = deferredPage()
+  const fresh = { ...target, title: 'Updated notes', messages: [message('fresh-match', 'Archived revised answer')] }
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial], undefined, unreadable)).mockReturnValueOnce(refreshed.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    expect(await screen.findByRole('button', { name: partial.title })).toBeEnabled()
+    const restart = screen.getByRole('button', { name: 'conversation.refreshSearch' })
+    expect(restart).toBeEnabled()
+    await fireEvent.press(restart)
+    await waitFor(() => expect(searchCursors()).toEqual([undefined, undefined]))
+    expect(screen.getByLabelText(searchLabel)).toHaveDisplayValue('Archived')
+    expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+    expect(screen.getByRole('button', { name: 'conversation.refreshSearch' })).toBeDisabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'conversation.refreshSearch' }))
+    expect(searchCursors()).toEqual([undefined, undefined])
+    expect(router.push).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    await act(async () => refreshed.resolve(searchPage([fresh])))
+    expect(await screen.findByRole('button', { name: fresh.title })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'conversation.refreshSearch' })).toBeEnabled()
+    expect(screen.queryByText('conversation.searchRecordsSkipped')).toBeNull()
+    expect(screen.getByLabelText(searchLabel)).toHaveDisplayValue('Archived')
+    expect(router.push).not.toHaveBeenCalled()
+    await fireEvent.press(screen.getByRole('button', { name: fresh.title }))
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: fresh.id, returnTo: 'history', messageId: 'fresh-match' } })
+    expectBrowsingUnchanged()
+  } finally {
+    refreshed.resolve(searchPage([]))
+    await screen.unmount()
+  }
+})
+
+it('allows searching again after no matches and keeps an unreadable rescan incomplete without looping', async () => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([])).mockResolvedValueOnce(searchPage([], undefined, 1))
+  const screen = await render(<ConversationsScreenContent />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    expect(await screen.findByText('conversation.noSearchResults')).toBeVisible()
+    await fireEvent.press(screen.getByRole('button', { name: 'conversation.refreshSearch' }))
+    expect(await screen.findByText('conversation.searchRecordsSkipped')).toBeVisible()
+    expect(screen.queryByText('conversation.noSearchResults')).toBeNull()
+    expect(screen.getByLabelText(searchLabel)).toHaveDisplayValue('Archived')
+    expect(screen.getByRole('button', { name: 'conversation.refreshSearch' })).toBeEnabled()
+    await fireEvent(screen.getByLabelText(searchLabel), 'submitEditing')
+    expect(searchCursors()).toEqual([undefined, undefined])
+    expect(router.push).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expectBrowsingUnchanged()
+  } finally { await screen.unmount() }
+})
+
+it('allows an explicit row choice when some records were skipped, without opening it automatically on Enter', async () => {
   mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target], undefined, 2))
   const screen = await render(<ConversationsScreenContent />)
   const input = screen.getByLabelText(searchLabel)
@@ -1008,6 +1061,121 @@ it.each(['clearing search', 'leaving history'])('aborts the search on %s and res
   expect(searchCursors()).toEqual([undefined, undefined])
   expect(router.push).not.toHaveBeenCalled()
   expectBrowsingUnchanged()
+})
+
+describe('sent attachment filenames in history search', () => {
+  function fileRecord(): Conversation {
+    return { ...record('file-history', 'Budget discussion'), messages: [{
+      ...message('sent/file?upload', 'Please review the attached file'), role: 'user',
+      attachments: [{ id: 'file-a', type: 'pdf', name: 'Annual Report 日本語.pdf', mimeType: 'application/pdf', size: 42, uri: '' }],
+    }] }
+  }
+
+  it.each([
+    { os: 'web', query: 'report 日本語', open: 'row' },
+    { os: 'ios', query: 'ANNUAL report', open: 'enter' },
+  ] as const)('finds a file on $os and opens its containing message with $open', async ({ os, query, open }) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os)
+    const source = fileRecord()
+    mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([source]))
+    try {
+      const screen = await render(<ConversationsScreenContent />)
+      const input = screen.getByLabelText(searchLabel)
+      await fireEvent.changeText(input, query)
+      const preview = await screen.findByTestId(`search-preview-${source.id}`)
+      expect(preview.props.children).toBe('Annual Report 日本語.pdf')
+      expect(preview).toHaveProp('accessibilityLabel', 'conversation.searchMatchAttachment: Annual Report 日本語.pdf')
+      expect(router.push).not.toHaveBeenCalled()
+      if (open === 'row') await fireEvent.press(screen.getByRole('button', { name: source.title }))
+      else await fireEvent(input, 'submitEditing')
+      expect(router.push).toHaveBeenCalledTimes(1)
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: {
+        id: source.id, messageId: 'sent%2Ffile%3Fupload', returnTo: 'history',
+      } })
+      expect(persistence.loadRecord).not.toHaveBeenCalled()
+      expect(persistence.saveRecord).not.toHaveBeenCalled()
+      expectBrowsingUnchanged()
+    } finally { platform.restore() }
+  })
+
+  it('reveals the exact file message through the real detail route without changing saved attachment metadata', async () => {
+    const source = fileRecord()
+    const original = JSON.stringify(source)
+    mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([source]))
+    jest.mocked(persistence.loadRecord).mockImplementation(async id => id === source.id ? source : undefined)
+    await withHistoryRouter(async view => {
+      await fireEvent.changeText(view.getByLabelText(searchLabel), 'report 日本語')
+      await fireEvent.press(await view.findByRole('button', { name: source.title }))
+      expect(await view.findByTestId('opened-history-conversation')).toHaveTextContent(source.title)
+      expect(view.getByTestId('opened-history-message')).toHaveTextContent(JSON.stringify([source.messages[0].id, source.messages[0].id]))
+      expect(persistence.loadRecord).toHaveBeenCalledTimes(1)
+      expect(persistence.loadRecord).toHaveBeenCalledWith(source.id, expect.any(AbortSignal))
+      expect(persistence.saveRecord).not.toHaveBeenCalled()
+      expect(useChatStore.getState().conversations.find(item => item.id === source.id)?.messages).toEqual(source.messages)
+      expect(JSON.stringify(source)).toBe(original)
+    })
+  })
+})
+
+describe('sent document snapshots in history search', () => {
+  function sourceRecord(): Conversation {
+    return { ...record('source-history', 'Departure notes'), messages: [{
+      ...message('sent/source?draft', 'Please review the attached source'), role: 'user',
+      attachments: [{ id: 'saved-document:source', type: 'text', uri: '', name: 'Harbor checklist',
+        mimeType: 'text/plain', size: 42, textSnapshot: { schema: 'islemind.document-attachment.v1',
+          documentId: 'source', revision: 'captured-revision', title: 'Harbor checklist',
+          text: 'Review the copper lantern before departure.', updatedAt: 1 } }],
+    }] }
+  }
+
+  it.each([
+    { os: 'web', query: 'Harbor checklist', open: 'row' },
+    { os: 'android', query: 'copper lantern', open: 'enter' },
+  ] as const)('finds the captured source on $os and opens its containing message with $open', async ({ os, query, open }) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os)
+    const source = sourceRecord()
+    mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([source]))
+    try {
+      const screen = await render(<ConversationsScreenContent />)
+      const input = screen.getByLabelText(searchLabel)
+      await fireEvent.changeText(input, query)
+      const preview = await screen.findByTestId(`search-preview-${source.id}`)
+      expect((preview.props.children as string).toLowerCase()).toContain(query.toLowerCase())
+      expect(preview).toHaveProp('accessibilityLabel', `conversation.searchMatchDocument: ${preview.props.children}`)
+      expect(router.push).not.toHaveBeenCalled()
+      if (open === 'row') await fireEvent.press(screen.getByRole('button', { name: source.title }))
+      else await fireEvent(input, 'submitEditing')
+      expect(router.push).toHaveBeenCalledTimes(1)
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: {
+        id: source.id, messageId: 'sent%2Fsource%3Fdraft', returnTo: 'history',
+      } })
+      expect(persistence.loadRecord).not.toHaveBeenCalled()
+      expect(persistence.saveRecord).not.toHaveBeenCalled()
+      expectBrowsingUnchanged()
+    } finally {
+      platform.restore()
+    }
+  })
+
+  it('reveals the exact historical message through the real detail route without changing its captured document', async () => {
+    const source = sourceRecord()
+    const original = JSON.stringify(source)
+    mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([source]))
+    jest.mocked(persistence.loadRecord).mockImplementation(async id => id === source.id ? source : undefined)
+    await withHistoryRouter(async view => {
+      await fireEvent.changeText(view.getByLabelText(searchLabel), 'copper lantern')
+      await fireEvent.press(await view.findByRole('button', { name: source.title }))
+      expect(await view.findByTestId('opened-history-conversation')).toHaveTextContent(source.title)
+      expect(view.getByTestId('opened-history-message')).toHaveTextContent(JSON.stringify([source.messages[0].id, source.messages[0].id]))
+      expect(persistence.loadRecord).toHaveBeenCalledTimes(1)
+      expect(persistence.loadRecord).toHaveBeenCalledWith(source.id, expect.any(AbortSignal))
+      expect(persistence.saveRecord).not.toHaveBeenCalled()
+      const opened = useChatStore.getState().conversations.find(item => item.id === source.id)
+      expect(opened).toMatchObject(source)
+      expect(opened?.messages).toEqual(source.messages)
+      expect(JSON.stringify(source)).toBe(original)
+    })
+  })
 })
 
 it('finds the middle of a long rendered answer and gives the reader a short excerpt at the match', async () => {

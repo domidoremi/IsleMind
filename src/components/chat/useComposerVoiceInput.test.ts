@@ -40,6 +40,109 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks())
 
+it('retries a failed transcription from the same local recording without recording or appending twice', async () => {
+  mockTranscribe.mockRejectedValueOnce(new Error('Synthetic transcription unavailable'))
+    .mockResolvedValueOnce('Recovered dictation')
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  await act(() => view.result.current.begin())
+  await act(() => view.result.current.stop())
+  expect(view.result.current.canRetryTranscription).toBe(true)
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(onTranscript).not.toHaveBeenCalled()
+
+  const retry = view.result.current.retry
+  await act(async () => { await Promise.all([retry(), retry()]) })
+  await act(() => retry())
+  expect(mockTranscribe.mock.calls.map(([uri]) => uri)).toEqual(['file:///recording.m4a', 'file:///recording.m4a'])
+  expect(mockPermission).toHaveBeenCalledTimes(1)
+  expect(mockStart).toHaveBeenCalledTimes(1)
+  expect(mockStop).toHaveBeenCalledTimes(1)
+  expect(onTranscript.mock.calls).toEqual([['Recovered dictation']])
+  expect(mockDelete.mock.calls).toEqual([['file:///recording.m4a']])
+  expect(view.result.current.canRetryTranscription).toBe(false)
+  expect(view.result.current.state.phase).toBe('success')
+  await view.unmount()
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+})
+
+it('requires a fresh retry action after another transcription failure', async () => {
+  mockTranscribe.mockRejectedValueOnce(new Error('First synthetic outage'))
+    .mockRejectedValueOnce(new Error('Second synthetic outage')).mockResolvedValueOnce('Recovered dictation')
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  await act(() => view.result.current.begin())
+  await act(() => view.result.current.stop())
+  const oldRetry = view.result.current.retry
+  await act(() => oldRetry())
+  expect(view.result.current.canRetryTranscription).toBe(true)
+  await act(() => oldRetry())
+  expect(mockTranscribe).toHaveBeenCalledTimes(2)
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(onTranscript).not.toHaveBeenCalled()
+  await act(() => view.result.current.retry())
+  expect(onTranscript.mock.calls).toEqual([['Recovered dictation']])
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+  await view.unmount()
+})
+
+it.each(['resolved', 'rejected'] as const)('ignores a cancelled retry that is later %s without deleting a new recording', async outcome => {
+  let finish!: (transcript: string) => void
+  let fail!: (error: Error) => void
+  const transcription = new Promise<string>((resolve, reject) => { finish = resolve; fail = reject })
+  mockTranscribe.mockRejectedValueOnce(new Error('Synthetic transcription unavailable')).mockReturnValueOnce(transcription)
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+  await act(() => view.result.current.begin())
+  mockDurationMillis = 8400
+  await view.rerender({})
+  await act(() => view.result.current.stop())
+  let retrying!: Promise<void>
+  await act(() => { retrying = view.result.current.retry() })
+  expect(view.result.current.state).toEqual({ phase: 'transcribing', durationMillis: 8400 })
+  const signal = mockTranscribe.mock.calls[1][2] as AbortSignal
+  await act(() => view.result.current.cancel())
+  expect(signal.aborted).toBe(true)
+  expect(view.result.current.state.phase).toBe('idle')
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+  await act(() => view.result.current.begin())
+  try {
+    await act(async () => {
+      if (outcome === 'resolved') finish('Outdated dictation')
+      else fail(new Error('Synthetic cancelled retry'))
+      await retrying
+    })
+    expect(onTranscript).not.toHaveBeenCalled()
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(view.result.current.state.phase).toBe('recording')
+  } finally {
+    await act(async () => { finish(''); await retrying })
+    await view.unmount()
+  }
+})
+
+it.each(['cancel', 'disable', 'unmount'] as const)('discards a failed recording on %s without another transcription', async exit => {
+  mockTranscribe.mockRejectedValueOnce(new Error('Synthetic transcription unavailable'))
+  const view = await renderHook(({ enabled }: { enabled: boolean }) => useComposerVoiceInput({ enabled, onTranscript: jest.fn() }), {
+    initialProps: { enabled: true },
+  })
+  await act(() => view.result.current.begin())
+  await act(() => view.result.current.stop())
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(view.result.current.canRetryTranscription).toBe(true)
+  if (exit === 'cancel') await act(() => view.result.current.cancel())
+  else if (exit === 'disable') await view.rerender({ enabled: false })
+  else await view.unmount()
+  expect(mockDelete.mock.calls).toEqual([['file:///recording.m4a']])
+  expect(mockTranscribe).toHaveBeenCalledTimes(1)
+  if (exit !== 'unmount') {
+    expect(view.result.current.canRetryTranscription).toBe(false)
+    expect(view.result.current.state.phase).toBe('idle')
+    await view.unmount()
+  }
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+})
+
 it.each(['begin', 'retry', 'stop', 'cancel'] as const)('ignores a late %s callback after the voice input owner unmounts', async action => {
   const onTranscript = jest.fn()
   const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
@@ -226,6 +329,7 @@ it.each(['cancel', 'transcription failure'] as const)('resets the timer when rec
   } else {
     await act(() => view.result.current.stop())
     expect(view.result.current.state).toMatchObject({ phase: 'error', kind: 'transcription' })
+    await act(() => view.result.current.cancel())
   }
 
   await act(() => view.result.current.retry())

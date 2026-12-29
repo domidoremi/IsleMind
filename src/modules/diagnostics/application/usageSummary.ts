@@ -69,6 +69,13 @@ export function summarizeUsageRecords(
       ...rollups.map(value => value.measurements ? value.measurements.unclassifiedCostNanodollars
         : value.costSampleCount ? value.totalCostNanodollars : undefined)]),
   }
+  // Independent known totals can describe different attempts. A ratio needs
+  // both fields for every attempt; equal partial rollup counts do not prove overlap.
+  const completeCacheCoverage = records.every(record => record.tokens.inputTokens !== undefined && cacheReadTokens(record.tokens) !== undefined)
+    && rollups.every(rollup => rollup.requestCount === 0 || (rollup.measurements?.tokenSampleCounts.inputTokens === rollup.requestCount
+      && rollup.measurements.tokenSampleCounts.cacheReadInputTokens === rollup.requestCount))
+  const cacheHitRate = completeCacheCoverage && totals.inputTokens && totals.cacheReadInputTokens !== undefined
+    && totals.cacheReadInputTokens <= totals.inputTokens ? totals.cacheReadInputTokens / totals.inputTokens : undefined
   return {
     requestCount: attemptCount,
     logicalRequestCount,
@@ -92,7 +99,7 @@ export function summarizeUsageRecords(
     ...(totalCostNanodollars === undefined ? {} : { totalCostNanodollars }),
     ...(durationCount && Number.isFinite(durationTotal) ? { averageDurationMs: durationTotal / durationCount } : {}),
     ...(firstTokenSampleCount && Number.isFinite(firstTokenTotal) ? { averageFirstTokenMs: firstTokenTotal / firstTokenSampleCount } : {}),
-    ...(totals.inputTokens && totals.cacheReadInputTokens !== undefined ? { cacheHitRate: totals.cacheReadInputTokens / totals.inputTokens } : {}),
+    ...(cacheHitRate === undefined ? {} : { cacheHitRate }),
     ...(totalsOverflowed ? { totalsOverflowed: true } : {}),
     ...(costTotalOverflowed ? { costTotalOverflowed: true } : {}),
   }

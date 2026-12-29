@@ -60,23 +60,33 @@ export function useConversationRenameDraft(id: string) {
     return mountedId.current === id && replace(expected, next)
   }
 
-  function setTitle(title: string) {
+  function currentDraft() {
     const latest = drafts.getState().get(id)
     // A burst of input can precede a render, but a reopened editor is a new session.
-    if (latest && !latest.saving && latest.session === draft?.session) edit(latest, { ...latest, title })
+    return mountedId.current === id && latest?.session === draft?.session ? latest : undefined
+  }
+
+  function setTitle(title: string) {
+    const latest = currentDraft()
+    if (latest && !latest.saving) edit(latest, { ...latest, title })
   }
 
   function beginSave() {
-    if (!draft || draft.saving) return
-    const pending = { ...draft, saving: true }
-    if (!edit(draft, pending)) return
+    const latest = currentDraft()
+    if (!latest || latest.saving) return
+    const pending = { ...latest, saving: true }
+    if (!edit(latest, pending)) return
     // A late write must not retire or revive an editor opened after replacement.
-    return (saved: boolean) => replace(pending, saved ? undefined : draft)
+    return (saved: boolean) => replace(pending, saved ? undefined : latest)
+  }
+
+  function cancel() {
+    const latest = currentDraft()
+    return latest && !latest.saving && edit(latest, undefined)
   }
 
   return {
-    draft, setTitle, beginSave, autoFocus: draft?.session.startedBy === rowId,
+    draft, setTitle, beginSave, cancel, readTitle: () => currentDraft()?.title, autoFocus: draft?.session.startedBy === rowId,
     start: (title: string) => edit(undefined, { title, session: { startedBy: rowId }, saving: false }),
-    cancel: () => draft && !draft.saving && edit(draft, undefined),
   }
 }

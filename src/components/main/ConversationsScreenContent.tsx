@@ -1160,29 +1160,39 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
       ? searchHistoryChanged ? 'conversation.searchHistoryChanged' : 'conversation.searchHistoryIncomplete'
       : hasLoadedHistoryPage ? 'conversation.historyPageFailed' : 'conversation.historyInitialReadFailed')
     : searchIncomplete ? t('conversation.searchRecordsSkipped') : ''
+  const refreshSearchAction = active && searchActive && !listReadFailed ? (
+    <IsleButton compact label={t('conversation.refreshSearch')} disabled={searchPending}
+      onPress={() => {
+        pendingSearchSubmitRef.current = null
+        refreshSearch()
+      }} />
+  ) : null
   const historySummary = listWarning ? (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, marginTop: 8 }}>
       <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ flexShrink: 1, color: listReadFailed ? colors.ui.tone.danger.foreground : colors.ui.tone.warning.foreground }}>
         {listWarning}
       </Text>
       {listReadFailed ? <IsleButton compact label={t('common.retry')}
-        onPress={searchActive ? retrySearch : () => { void loadMoreConversations({ retry: true }) }} /> : null}
+        onPress={searchActive ? retrySearch : () => { void loadMoreConversations({ retry: true }) }} /> : refreshSearchAction}
     </View>
   ) : showHistoryListSummary && listSummaryDisplayLabel ? (
-    <Text
-      accessibilityLabel={listSummaryAccessibilityLabel || undefined}
-      accessibilityLiveRegion={searchActive || searchPending ? 'polite' : 'none'}
-      style={{
-        color: colors.textTertiary,
-        fontSize: 12,
-        lineHeight: 16,
-        marginTop: 8,
-        paddingHorizontal: 2,
-        fontWeight: '500',
-      }}
-    >
-      {searchPending ? t('conversation.searchPending') : t('conversation.matchCount', { count: filteredConversations.length })}
-    </Text>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, marginTop: 8 }}>
+      <Text
+        accessibilityLabel={listSummaryAccessibilityLabel || undefined}
+        accessibilityLiveRegion={searchActive || searchPending ? 'polite' : 'none'}
+        style={{
+          flexShrink: 1,
+          color: colors.textTertiary,
+          fontSize: 12,
+          lineHeight: 16,
+          paddingHorizontal: 2,
+          fontWeight: '500',
+        }}
+      >
+        {searchPending ? t('conversation.searchPending') : t('conversation.matchCount', { count: filteredConversations.length })}
+      </Text>
+      {refreshSearchAction}
+    </View>
   ) : null
 
   const listProps = {

@@ -792,6 +792,61 @@ it.each(['first send', 'saved document', 'streaming choice'] as const)('blocks n
   }
 })
 
+it.each(['retry', 'discard', 'switch owner', 'reset'] as const)('recovers a failed dictation through an explicit %s action', async action => {
+  const key = 'voice-failed-dictation'
+  const otherKey = 'voice-failed-dictation-other'
+  let stored: unknown = null
+  const persistence = createConversationComposerDraftPersistence({ storage: {
+    read: async () => stored, write: async value => { stored = value }, remove: async () => { stored = null },
+  } })
+  await persistence.save(key, 'Original draft')
+  await persistence.save(otherKey, 'Other draft')
+  mockTranscribeLocalAudio.mockReset().mockRejectedValueOnce(new Error('Synthetic transcription unavailable'))
+    .mockResolvedValueOnce('Recovered dictation')
+  mockUseActualVoiceInput = true
+  bindConversationComposerDraftPersistence(persistence)
+  const onSend = jest.fn()
+  const composer = (draftKey: string) => <Composer key={draftKey} draftPersistenceKey={draftKey} onSend={onSend} viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(composer(key))
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    expect(input()).toHaveProp('value', 'Original draft')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.voiceInput' }))
+    await fireEvent.press((await screen.findAllByRole('button', { name: 'chat.stopRecording' }))[0])
+    const retry = await screen.findByRole('button', { name: 'chat.retryVoiceTranscription' })
+    expect(screen.getByText('chat.voiceTranscriptionRetryMessage')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'chat.voiceInput' })).toBeDisabled()
+    expect(input()).toHaveProp('value', 'Original draft')
+    expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1)
+    if (action === 'retry') {
+      await fireEvent.press(retry)
+    } else {
+      const oldRetry = retry.props.onClick
+      if (action === 'discard') await fireEvent.press(screen.getByRole('button', { name: 'chat.discardVoiceRecording' }))
+      else if (action === 'switch owner') await screen.rerender(composer(otherKey))
+      else await act(() => resetConversationComposerDrafts(() => persistence.clear()))
+      expect(screen.queryByRole('button', { name: 'chat.retryVoiceTranscription' })).toBeNull()
+      await act(async () => oldRetry({ nativeEvent: {} }))
+      expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'chat.voiceInput' })).toBeEnabled())
+      await fireEvent.press(screen.getByRole('button', { name: 'chat.voiceInput' }))
+      await fireEvent.press((await screen.findAllByRole('button', { name: 'chat.stopRecording' }))[0])
+    }
+    const base = action === 'switch owner' ? 'Other draft' : action === 'reset' ? '' : 'Original draft'
+    await waitFor(() => expect(input()).toHaveProp('value', base ? `${base}\nRecovered dictation` : 'Recovered dictation'))
+    expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(2)
+    expect(onSend).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    mockUseActualVoiceInput = false
+    mockTranscribeLocalAudio.mockReset()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
 it('ignores a pending voice transcript after draft reset and accepts a fresh recording', async () => {
   const key = 'voice-transcript-reset'
   let stored: unknown = null
@@ -4188,6 +4243,98 @@ it.each(['selected', 'cancelled', 'failed'] as const)('opens only one attachment
     expect(view.getByText(next.name)).toBeTruthy()
   } finally {
     await act(async () => { finishPick(null); await pressingPicker })
+    await view.unmount()
+    jest.mocked(pickDocument).mockReset()
+  }
+})
+
+it.each([
+  { entry: 'chat.attachFile', picker: pickDocument },
+  { entry: 'chat.attachImage', picker: pickImage },
+  { entry: 'chat.attachCamera', picker: takePhoto },
+].flatMap(entry => ['success', 'failure'].map(outcome => ({ ...entry, outcome }))))(
+  'cancels attachment selection from $entry before late $outcome without losing the draft or a retry', async ({ entry, picker, outcome }) => {
+    const existing: Attachment = { id: 'existing', type: 'text', name: 'Already selected.txt', uri: '', mimeType: 'text/plain', size: 1, base64: 'YQ==' }
+    const late = { ...existing, id: 'late', name: 'Cancelled selection.txt' }
+    const next = { ...existing, id: 'retry', name: 'Retry selection.txt' }
+    const original = Promise.withResolvers<Attachment | null>()
+    const retry = Promise.withResolvers<Attachment | null>()
+    jest.mocked(picker).mockReset().mockReturnValueOnce(original.promise)
+    const onSend = jest.fn()
+    const toastCount = mockToast.mock.calls.length
+    const view = await render(<Composer initialDraft="Keep this question" initialAttachments={[existing]} onSend={onSend}
+      utilitiesOpen viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    let firstPress: ReturnType<typeof fireEvent.press> | undefined
+    let retryPress: ReturnType<typeof fireEvent.press> | undefined
+    try {
+      const choose = () => view.getByRole('button', { name: entry })
+      const send = () => view.getByRole('button', { name: 'chat.sendMessage' })
+      await act(() => { firstPress = fireEvent.press(choose()) })
+      const firstSignal = jest.mocked(picker).mock.calls[0][0]
+      const cancel = view.getByRole('button', { name: 'chat.cancelAttachmentSelection' })
+      const oldCancel = cancel.props.onClick
+      expect(send()).toBeDisabled()
+      await fireEvent.press(cancel)
+      expect(firstSignal?.aborted).toBe(true)
+      expect(view.queryByRole('progressbar', { name: 'chat.attachmentPickerPending' })).toBeNull()
+      expect(view.queryByRole('button', { name: 'chat.cancelAttachmentSelection' })).toBeNull()
+      expect(view.getByLabelText('chat.inputAccessibility')).toHaveProp('value', 'Keep this question')
+      expect(view.getByText(existing.name)).toBeVisible()
+      expect(send()).toBeEnabled()
+      expect(onSend).not.toHaveBeenCalled()
+
+      jest.mocked(picker).mockReturnValueOnce(retry.promise)
+      await act(() => { retryPress = fireEvent.press(choose()) })
+      const retrySignal = jest.mocked(picker).mock.calls[1][0]
+      expect(retrySignal).toBeDefined()
+      expect(retrySignal).not.toBe(firstSignal)
+      await act(() => oldCancel({ nativeEvent: {} }))
+      expect(retrySignal?.aborted).toBe(false)
+      await act(async () => {
+        if (outcome === 'failure') original.reject(new Error('Late read failure'))
+        else original.resolve(late)
+        await firstPress
+      })
+      expect(view.queryByText(late.name)).toBeNull()
+      expect(view.getByRole('progressbar', { name: 'chat.attachmentPickerPending' })).toBeVisible()
+      expect(choose()).toBeDisabled()
+      expect(send()).toBeDisabled()
+      expect(mockToast).toHaveBeenCalledTimes(toastCount)
+      await act(async () => { retry.resolve(next); await retryPress })
+      expect(view.getByText(next.name)).toBeVisible()
+      expect(send()).toBeEnabled()
+      await act(() => oldCancel({ nativeEvent: {} }))
+      await fireEvent.press(send())
+      expect(onSend).toHaveBeenCalledWith('Keep this question', [existing, next])
+    } finally {
+      await act(async () => { original.resolve(null); retry.resolve(null); await firstPress; await retryPress })
+      await view.unmount()
+      jest.mocked(picker).mockReset()
+    }
+  },
+)
+
+it('releases an attachment-only update blocker when adding is cancelled with the tools panel closed', async () => {
+  const pending = Promise.withResolvers<Attachment | null>()
+  jest.mocked(pickDocument).mockReset().mockReturnValueOnce(pending.promise)
+  const onSend = jest.fn()
+  const composer = (utilitiesOpen: boolean) => <Composer onSend={onSend} utilitiesOpen={utilitiesOpen} viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  const view = await render(composer(true))
+  let pressing: ReturnType<typeof fireEvent.press> | undefined
+  try {
+    await act(() => { pressing = fireEvent.press(view.getByRole('button', { name: 'chat.attachFile' })) })
+    await view.rerender(composer(false))
+    expect(view.queryByRole('button', { name: 'chat.attachFile' })).toBeNull()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    await fireEvent.press(view.getByRole('button', { name: 'chat.cancelAttachmentSelection' }))
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    expect(view.queryByRole('progressbar', { name: 'chat.attachmentPickerPending' })).toBeNull()
+    expect(onSend).not.toHaveBeenCalled()
+    await act(async () => { pending.resolve(null); await pressing })
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  } finally {
+    await act(async () => { pending.resolve(null); await pressing })
     await view.unmount()
     jest.mocked(pickDocument).mockReset()
   }

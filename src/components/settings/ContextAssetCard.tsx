@@ -77,10 +77,10 @@ export function ContextAssetList({ title, empty, emptyDetail, emptyVisible = fal
 
 export interface ContextAssetCardProps {
   title: string; description: string; statusLabel?: string; meta?: string; deleteName?: string; trailing?: string
-  testID?: string; disabled?: boolean; onOpen?: () => void; onToggle?: () => Promise<void>; onDelete: () => Promise<void>
+  testID?: string; disabled?: boolean; onOpen?: () => void; onEdit?: () => void; onToggle?: () => Promise<void>; onDelete: () => Promise<void>
 }
 
-export function ContextAssetCard({ title, description, statusLabel, meta, deleteName, trailing, testID, disabled = false, onOpen, onToggle, onDelete }: ContextAssetCardProps) {
+export function ContextAssetCard({ title, description, statusLabel, meta, deleteName, trailing, testID, disabled = false, onOpen, onEdit, onToggle, onDelete }: ContextAssetCardProps) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const typography = colors.design!.semantic.typography
@@ -101,6 +101,11 @@ export function ContextAssetCard({ title, description, statusLabel, meta, delete
       {detailsOpen ? <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{meta}</Text> : null}
     </> : null}
     <SettingsCapabilityActions primary={<>
+      {onEdit ? <IslePressable accessibilityRole="button" accessibilityLabel={t('contextPanel.editMemory')}
+        disabled={actionsDisabled} accessibilityState={{ disabled: actionsDisabled }}
+        onPress={onEdit} style={{ minHeight: 44, justifyContent: 'center' }}>
+        <Text style={[typography.label, { color: colors.ui.icon.accentForeground }]}>{t('contextPanel.editMemory')}</Text>
+      </IslePressable> : null}
       {onOpen ? <IslePressable accessibilityRole="button" accessibilityLabel={t('contextExperience.readDocument', { title })}
         onPress={onOpen} style={{ minHeight: 44, justifyContent: 'center' }}>
         <Text style={[typography.label, { color: colors.ui.icon.accentForeground }]}>{t('contextExperience.read')}</Text>

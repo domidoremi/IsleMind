@@ -49,6 +49,7 @@ interface MemoryReviewSectionProps<Memory extends MemoryItem> {
   onDeleteMemory: (memory: Memory) => Promise<void>
   renderDebugStat: (label: string, value: string) => ReactNode
   renderItemRow: (input: {
+    memory: Memory
     key: string
     title: string
     description: string
@@ -355,6 +356,7 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
         </Text>
       ) : null}
       {visibleMemories.map((memory) => renderItemRow({
+        memory,
         key: memory.id,
         title: memory.status === 'pending' ? t('contextPanel.pendingMemory') : memory.status === 'active' ? t('settings.longMemory') : t('contextPanel.disabledMemory'),
         description: memory.content,

@@ -51,7 +51,7 @@ export function buildQuotedMessageDraft(message: Message, t: TFunction): string 
   return `${t('messageBubble.quoteDraftHeader', { role })}\n${quoted}\n\n`
 }
 
-function formatSourceTitle(title: string): string {
+function formatExportTitle(title: string): string {
   const text = redactSensitiveText(title)
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, ' ')
     .trim()
@@ -63,12 +63,24 @@ function formatSourceTitle(title: string): string {
   return `${delimiter} ${text} ${delimiter}`
 }
 
+function formatMessageAttachmentNames(message: Message, t: TFunction): string {
+  const names = message.attachments?.flatMap(attachment => {
+    // An unresolved editor selection is not a sent document. Never read file bytes or a live document.
+    if (attachment.savedDocumentId !== undefined && !attachment.textSnapshot) return []
+    const name = formatExportTitle(attachment.name)
+    return name ? [`- ${name}`] : []
+  })
+  return names?.length
+    ? `### ${t('messageBubble.exportAttachmentsTitle')}\n\n${t('messageBubble.exportAttachmentsNotice')}\n\n${names.join('\n')}`
+    : ''
+}
+
 function formatMessageSources(message: Message, t: TFunction): string {
   if (!message.citations?.length) return ''
   // Match the source reader's retained order, without global Markdown reference
   // definitions that could rebind another message's [1]. Never read source bodies.
   const sources = message.citations.map((citation, index) => {
-    const title = formatSourceTitle(citation.title) || t('source.capturedCitation')
+    const title = formatExportTitle(citation.title) || t('source.capturedCitation')
     const url = safeHttpUrl(citation.url)
     const link = url && !containsSensitiveText(url)
       ? `<${new URL(url).href}>`
@@ -102,9 +114,11 @@ export function formatSelectedMessagesForExport(
     const role = messageRoleLabel(message, t)
     const date = new Date(message.timestamp)
     const timestamp = Number.isFinite(date.getTime()) ? date.toLocaleString(language) : '—'
-    const body = readVisibleChatMessageText(message, t).trim() || t('messageBubble.emptyResponse')
+    const attachments = formatMessageAttachmentNames(message, t)
+    const body = readVisibleChatMessageText(message, t).trim() || (attachments ? '' : t('messageBubble.emptyResponse'))
     const sources = includeSources ? formatMessageSources(message, t) : ''
-    const boundedBody = sources || index < messages.length - 1 ? closeMessageCodeFence(body) : body
-    return `## ${index + 1}. ${role} · ${timestamp}\n\n${boundedBody}${sources}`
+    const boundedBody = attachments || sources || index < messages.length - 1 ? closeMessageCodeFence(body) : body
+    const sections = [boundedBody, attachments, sources.trimStart()].filter(Boolean)
+    return `## ${index + 1}. ${role} · ${timestamp}\n\n${sections.join('\n\n')}`
   }).join('\n\n---\n\n')
 }

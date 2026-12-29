@@ -6,7 +6,9 @@ import {
   type SqliteValue,
 } from '@/platform/storage'
 import * as v from 'valibot'
+import type { KnowledgeImportMergeBase, KnowledgeRestoreRevisionOptions } from '../application/portableKnowledgeSnapshot'
 import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
+import { KNOWLEDGE_MEMORY_TEXT_MAX_LENGTH, memoryCorrectionPreview, memoryCorrectionText } from '../domain/memoryTextCorrection'
 import {
   assertKnowledgeDocumentUnchanged,
   assertKnowledgeChunkSourcesUnchanged,
@@ -37,6 +39,8 @@ import {
   type KnowledgeFtsSearchInput,
   type KnowledgeMemoryListInput,
   type KnowledgeMemoryMutationOptions,
+  type KnowledgeMemorySaveOptions,
+  type KnowledgeMemoryTextMutationOptions,
   type KnowledgeMemoryClearOptions,
   type KnowledgeMemoryRecord,
   type KnowledgeMemoryScope,
@@ -58,7 +62,7 @@ import {
 
 const MIGRATION_SCOPE = 'knowledge'
 const MIGRATION_VERSION = 3
-const MAX_MEMORY_CONTENT_LENGTH = 4_000
+const MAX_MEMORY_CONTENT_LENGTH = KNOWLEDGE_MEMORY_TEXT_MAX_LENGTH
 const MAX_MEMORY_FACT_FIELD_LENGTH = 512
 const MAX_MEMORY_SOURCE_MESSAGE_IDS = 64
 const MAX_DOCUMENT_TITLE_LENGTH = 512
@@ -185,6 +189,13 @@ export class KnowledgeRepositoryDataError extends Error {
   }
 }
 
+export class KnowledgeImportOwnershipError extends KnowledgeRepositoryDataError {
+  constructor(record: 'memory' | 'chunk') {
+    super(record === 'memory' ? 'A memory import ID conflicts with a different scope.' : 'A chunk import ID belongs to another document.')
+    this.name = 'KnowledgeImportOwnershipError'
+  }
+}
+
 export class KnowledgeRepositoryCancelledError extends Error {
   constructor() {
     super('The knowledge repository operation was cancelled.')
@@ -201,7 +212,7 @@ export function createSqliteKnowledgeRepository(
   databaseProvider: SqliteDatabaseProvider,
   options: SqliteKnowledgeRepositoryOptions = {},
 ): KnowledgeRepository & {
-  loadRestoreRevision(operation?: KnowledgeRepositoryOperationOptions): Promise<string>
+  loadRestoreRevision(operation?: KnowledgeRestoreRevisionOptions): Promise<string>
 } {
   const clock = options.clock ?? systemClock
   const ids = options.ids ?? createSystemIdGenerator(clock)
@@ -345,11 +356,14 @@ export function createSqliteKnowledgeRepository(
 
   async function saveMemory(
     input: KnowledgeMemoryWrite,
-    operation: KnowledgeRepositoryOperationOptions = {},
+    operation: KnowledgeMemorySaveOptions = {},
   ): Promise<KnowledgeMemoryRecord> {
     let record = normalizeMemoryWrite(input, clock, ids)
     const value = await database(operation.signal)
     await value.transaction(async (transaction) => {
+      if (operation.createOnly && await readMemoryById(transaction, record.id, operation.signal)) {
+        throw new KnowledgeRepositoryConflictError()
+      }
       record = await resolveMemoryWrite(
         transaction,
         record,
@@ -360,6 +374,36 @@ export function createSqliteKnowledgeRepository(
     })
     throwIfAborted(operation.signal)
     return record
+  }
+
+  async function updateMemoryText(
+    id: string,
+    text: string,
+    operation: KnowledgeMemoryTextMutationOptions,
+  ): Promise<KnowledgeMemoryRecord> {
+    operation = snapshotKnowledgeMutationOptions(operation)
+    const memoryId = normalizeIdentifier(id, 'memory id')
+    const value = await database(operation.signal)
+    const corrected = await value.transaction(async transaction => {
+      const current = await readMemoryById(transaction, memoryId, operation.signal)
+      assertKnowledgeMemoryUnchanged(current, operation.expectedMemory)
+      if (current.status === 'superseded') throw new KnowledgeRepositoryConflictError()
+      const nextText = normalizeRequiredText(text, 'memory correction', MAX_MEMORY_CONTENT_LENGTH)
+      if (nextText === memoryCorrectionText(current)) return current
+      const now = assertTimestamp(clock.now(), 'clock timestamp')
+      const record = normalizeMemoryRecord({
+        ...current, content: memoryCorrectionPreview(current, nextText),
+        ...(current.value === undefined ? {} : { value: nextText }),
+        sourceKind: 'manual', sourceDetail: undefined, confidence: undefined, lastHitAt: undefined,
+        lastConfirmedAt: current.status === 'active' ? now : undefined, updatedAt: now,
+      })
+      // Do not use resolveMemoryWrite: an edit must not merge a pending record
+      // into a competing active fact or grant it different authority.
+      await writeMemoryRecord(transaction, record, operation.signal)
+      return record
+    })
+    throwIfAborted(operation.signal)
+    return corrected
   }
 
   async function updateMemoryStatus(
@@ -751,16 +795,72 @@ export function createSqliteKnowledgeRepository(
     return source
   }
 
-  async function loadRestoreRevision(operation: KnowledgeRepositoryOperationOptions = {}): Promise<string> {
-    const value = await database(operation.signal)
-    // Review source changes without loading memory or chunk text, hit times or derived indexes.
-    const rows = await value.transaction(transaction => Promise.all([
-      transaction.getAll('SELECT id, retrievalRevision FROM memories ORDER BY id'),
-      transaction.getAll(`SELECT ${DOCUMENT_SELECT_COLUMNS} FROM knowledge_documents ORDER BY id`),
-      transaction.getAll('SELECT id, retrievalRevision FROM knowledge_chunks ORDER BY id'),
+  async function loadRestoreRevision({ signal, selective }: KnowledgeRestoreRevisionOptions = {}): Promise<string> {
+    throwIfAborted(signal)
+    if (selective && !selective.memories.length && !selective.documentIds.length) return snapshotValueKey([[], [], []])
+    const value = await database(signal)
+    if (!selective) {
+      // Full replacement needs all revisions, but no memory or chunk text.
+      const rows = await value.transaction(transaction => Promise.all([
+        transaction.getAll('SELECT id, retrievalRevision FROM memories ORDER BY id'),
+        transaction.getAll(`SELECT ${DOCUMENT_SELECT_COLUMNS} FROM knowledge_documents ORDER BY id`),
+        transaction.getAll('SELECT id, retrievalRevision FROM knowledge_chunks ORDER BY id'),
+      ]))
+      throwIfAborted(signal)
+      return snapshotValueKey(rows)
+    }
+
+    const imported = memoryReplacementsById(selective.memories.map(normalizeSnapshotMemory))
+    const scopes = new Set([...imported.values()].map(memory => memory.scope.id))
+    const memoryParameters = [JSON.stringify([...imported.keys()]), JSON.stringify([...scopes])]
+    const documentIds = [JSON.stringify(selective.documentIds)]
+    const chunkParameters = [...documentIds, JSON.stringify([...selective.chunkOwners.keys()])]
+    const skipDocuments = !selective.documentIds.length
+    const selected = 'IN (SELECT value FROM json_each(?))'
+    const [rows, documents, chunks] = await value.transaction(transaction => Promise.all([
+      // Match the merge base order: it breaks ties between otherwise equal duplicates.
+      !imported.size ? [] : transaction.getAll<{ id: string; retrievalRevision: string }>(
+        `SELECT ${MEMORY_SELECT_COLUMNS}, retrievalRevision FROM memories
+         WHERE id ${selected} OR scopeId ${selected} ORDER BY updatedAt DESC, id ASC`,
+        memoryParameters,
+      ),
+      skipDocuments ? [] : transaction.getAll(`SELECT ${DOCUMENT_SELECT_COLUMNS} FROM knowledge_documents WHERE id ${selected} ORDER BY id`, documentIds),
+      // Replace the whole old chunk set; a new ID must not belong to another document.
+      skipDocuments ? [] : transaction.getAll<{ id: string; documentId: string; retrievalRevision: string }>(
+        `SELECT id, documentId, retrievalRevision FROM knowledge_chunks
+         WHERE documentId ${selected} OR id ${selected} ORDER BY id`,
+        chunkParameters,
+      ),
     ]))
-    throwIfAborted(operation.signal)
-    return snapshotValueKey(rows)
+    throwIfAborted(signal)
+    for (const chunk of chunks) assertMatchingChunkOwner(chunk, selective.chunkOwners)
+    if (!rows.length) return snapshotValueKey([rows, documents, chunks])
+
+    // After removing same-ID replacements, writes can interact only within one scoped
+    // fact key or plain text. Skip incoming-only groups and do the work outside SQLite.
+    const local = rows.map(normalizeMemoryRow)
+    const groups = new Map<string, KnowledgeMemoryRecord[]>()
+    for (const memory of local) {
+      const replacement = imported.get(memory.id)
+      if (replacement) {
+        assertMatchingMemoryImportScope(memory, replacement)
+        continue
+      }
+      const key = memoryMergeGroup(memory)
+      const group = groups.get(key)
+      if (group) group.push(memory)
+      else groups.set(key, [memory])
+    }
+    if (groups.size) {
+      for (const memory of imported.values()) {
+        const group = groups.get(memoryMergeGroup(memory))
+        if (group) mergeReplacementMemory(group, memory, selective.reviewedAt)
+      }
+    }
+    // The merge replaces records by reference, leaving unchosen duplicates untouched.
+    const retained = new Set([...groups.values()].flat())
+    const memories = rows.flatMap(({ id, retrievalRevision }, index) => retained.has(local[index]) ? [] : [{ id, retrievalRevision }])
+    return snapshotValueKey([memories, documents, chunks])
   }
 
   async function loadSnapshot(
@@ -1008,43 +1108,39 @@ export function createSqliteKnowledgeRepository(
 
   function prepareReplacementSnapshot(
     snapshot: KnowledgeRepositorySnapshot,
-    mergeBase?: KnowledgeRepositorySnapshot,
+    mergeBase?: KnowledgeImportMergeBase,
   ): KnowledgeRepositorySnapshot & { memories: readonly KnowledgeMemoryRecord[] } {
     const { documents, chunks } = prepareDocumentReplacement(snapshot, mergeBase)
+    const imported = snapshot.memories.map(memory => normalizeMemoryWrite(memory, clock, ids))
     // Keep the last imported record for each ID, replacing the saved record
     // before checking incoming facts against the remaining local facts.
-    const imported = snapshot.memories.map(memory => normalizeMemoryWrite(memory, clock, ids))
     const baseById = new Map(mergeBase?.memories.map(memory => {
       const record = normalizeSnapshotMemory(memory)
       return [record.id, record] as const
     }))
-    const replacements = new Map<string, KnowledgeMemoryRecord>()
-    if (mergeBase) {
-      for (const incoming of imported) {
-        const existing = baseById.get(incoming.id) ?? replacements.get(incoming.id)
-        if (existing) assertMatchingMemoryImportScope(existing, incoming)
-        replacements.set(incoming.id, incoming)
-      }
+    const replacements = mergeBase ? memoryReplacementsById(imported) : undefined
+    for (const incoming of replacements?.values() ?? []) {
+      const existing = baseById.get(incoming.id)
+      if (existing) assertMatchingMemoryImportScope(existing, incoming)
+      baseById.delete(incoming.id)
     }
-    const memories = [...baseById.values()].filter(memory => !replacements.has(memory.id))
-    for (const input of mergeBase ? replacements.values() : imported) {
-      const incoming = resolveMemoryCollectionWrite(
-        memories,
-        input,
-        assertTimestamp(clock.now(), 'clock timestamp'),
-      )
-      const duplicateIndex = findMemoryDuplicateIndex(memories, incoming)
-      if (duplicateIndex < 0) {
-        memories.push(incoming)
-      } else {
-        memories[duplicateIndex] = mergeMemoryRecords(
-          memories[duplicateIndex],
-          incoming,
-          assertTimestamp(clock.now(), 'clock timestamp'),
-        )
-      }
+    const memories = [...baseById.values()]
+    for (const input of replacements?.values() ?? imported) {
+      mergeReplacementMemory(memories, input, mergeBase?.reviewedAt)
     }
     return { memories, documents, chunks }
+  }
+
+  function mergeReplacementMemory(memories: KnowledgeMemoryRecord[], input: KnowledgeMemoryRecord, reviewedAt?: number) {
+    const incoming = resolveMemoryCollectionWrite(memories, input, assertTimestamp(reviewedAt ?? clock.now(), 'clock timestamp'))
+    const duplicateIndex = findMemoryDuplicateIndex(memories, incoming)
+    if (duplicateIndex < 0) {
+      memories.push(incoming)
+    } else {
+      memories[duplicateIndex] = mergeMemoryRecords(
+        memories[duplicateIndex], incoming, assertTimestamp(reviewedAt ?? clock.now(), 'clock timestamp'),
+      )
+    }
   }
 
   return {
@@ -1075,6 +1171,7 @@ export function createSqliteKnowledgeRepository(
 
     listMemories,
     saveMemory,
+    updateMemoryText,
     updateMemoryStatus,
     deleteMemory,
     clearMemories,
@@ -1226,6 +1323,11 @@ async function ensureColumns(
   }
 }
 
+function assertMatchingChunkOwner(chunk: Pick<KnowledgeChunkRecord, 'id' | 'documentId'>, owners: ReadonlyMap<string, string>) {
+  const owner = owners.get(chunk.id)
+  if (owner !== undefined && owner !== chunk.documentId) throw new KnowledgeImportOwnershipError('chunk')
+}
+
 function prepareDocumentReplacement(snapshot: KnowledgeRepositorySnapshot, base?: KnowledgeRepositorySnapshot) {
   const documents = snapshot.documents.map(normalizeDocumentRecord)
   const chunks = snapshot.chunks.map(normalizeChunkRecord)
@@ -1252,10 +1354,7 @@ function prepareDocumentReplacement(snapshot: KnowledgeRepositorySnapshot, base?
   }
   for (const record of base.chunks) {
     const chunk = normalizeChunkRecord(record)
-    const owner = owners.get(chunk.id)
-    if (owner !== undefined && owner !== chunk.documentId) {
-      throw new KnowledgeRepositoryDataError('A chunk import ID belongs to another document.')
-    }
+    assertMatchingChunkOwner(chunk, owners)
     if (!byDocument.has(chunk.documentId)) chunks.push(chunk)
   }
   return { documents, chunks }
@@ -1875,6 +1974,22 @@ function memoryRankScore(memory: KnowledgeMemorySearchHit, now: number): number 
   return (memory.score * Math.max(recencyBoost, 0.05)) / confidencePenalty
 }
 
+function memoryReplacementsById(imported: readonly KnowledgeMemoryRecord[]) {
+  const replacements = new Map<string, KnowledgeMemoryRecord>()
+  for (const incoming of imported) {
+    const existing = replacements.get(incoming.id)
+    if (existing) assertMatchingMemoryImportScope(existing, incoming)
+    replacements.set(incoming.id, incoming)
+  }
+  return replacements
+}
+
+function memoryMergeGroup({ scope, subject, key, content }: KnowledgeMemoryRecord): string {
+  return subject && key
+    ? JSON.stringify([scope.kind, scope.id, knowledgeMemoryLogicalKey(subject), knowledgeMemoryLogicalKey(key)])
+    : JSON.stringify([scope.kind, scope.id, content])
+}
+
 function findMemoryDuplicateIndex(
   memories: readonly KnowledgeMemoryRecord[],
   incoming: KnowledgeMemoryRecord,
@@ -1899,7 +2014,7 @@ function findMemoryDuplicateIndex(
 
 function assertMatchingMemoryImportScope(existing: KnowledgeMemoryRecord, incoming: KnowledgeMemoryRecord): void {
   if (existing.scope.kind !== incoming.scope.kind || existing.scope.id !== incoming.scope.id) {
-    throw new KnowledgeRepositoryDataError('A memory import ID conflicts with a different scope.')
+    throw new KnowledgeImportOwnershipError('memory')
   }
 }
 

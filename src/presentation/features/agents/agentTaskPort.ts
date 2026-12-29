@@ -31,5 +31,5 @@ export interface AgentTaskPort {
   pause(id: string): ReturnType<AssistantRuntime['pause']>
   cancel(id: string): ReturnType<AssistantRuntime['cancel']>
   steer(id: string, text: string): ReturnType<AssistantRuntime['steer']>
-  saveDocument(id: string, title: string): Promise<{ id: string; title: string }>
+  saveDocument(id: string, title: string): Promise<{ id: string }>
 }

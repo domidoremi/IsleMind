@@ -12,7 +12,7 @@ import { DocumentRevisionPanel, type DocumentRevisionBase } from './DocumentRevi
 import { DocumentSourceContext } from './DocumentSourceContext'
 import type { DocumentEditorViewAction, DocumentEditorViewState } from './documentEditorViewState'
 
-export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, revision, routeKey, wide, onAccept, onDelete, onRestoreReview, onRemoveReview, onInputFocus, onInputBlur, onInputLayout }: {
+export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, revision, routeKey, wide, canRequestRevision, onAccept, onDelete, onRestoreReview, onRemoveReview, onInputFocus, onInputBlur, onInputLayout }: {
   draft: DocumentDraft
   saved: SavedDocument | null
   busy: boolean
@@ -21,6 +21,7 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
   revision: DocumentRevisionPort
   routeKey: string
   wide: boolean
+  canRequestRevision: () => boolean
   onAccept: (base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]) => Promise<boolean>
   onDelete: () => void
   onRestoreReview?: () => Promise<boolean>
@@ -78,7 +79,7 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
         busy={busy} onRestoreReview={onRestoreReview} onRemoveReview={onRemoveReview} /> : null}
       <DocumentRevisionPanel key={routeKey} draft={draft} saved={saved} port={revision} disabled={busy}
         instruction={revisionInstruction} onInstructionChange={setRevisionInstruction}
-        open={view.panel === 'revision'} embedded onAccept={onAccept}
+        open={view.panel === 'revision'} embedded canRequestRevision={canRequestRevision} onAccept={onAccept}
         onInputFocus={onInputFocus} onInputBlur={onInputBlur} onInputLayout={onInputLayout} />
       <View style={view.panel === 'details' ? { gap: 16 } : styles.hidden}
         accessibilityElementsHidden={view.panel !== 'details'} importantForAccessibility={view.panel === 'details' ? 'auto' : 'no-hide-descendants'}>
