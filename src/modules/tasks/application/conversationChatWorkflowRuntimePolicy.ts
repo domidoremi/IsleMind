@@ -332,16 +332,14 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
             input.settings,
           )
         : undefined
-    const blockedWorkflowStates = input.blockedWorkflowStates
-    const enabledWorkflowIds = filterBlockedWorkflowIds(input.enabledWorkflowIds, blockedWorkflowStates)
     const workflowSelection =
       !input.explicitToolRequest && manifests
         ? selectRuntimeWorkflowDefinition({
             snapshot: input.conversation.skillSnapshot,
             workflowId: input.workflowId,
             manifests,
-            enabledWorkflowIds,
-            blockedWorkflowStates,
+            enabledWorkflowIds: input.enabledWorkflowIds,
+            blockedWorkflowStates: input.blockedWorkflowStates,
             now: input.now,
           })
         : undefined
@@ -417,6 +415,10 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     const ragRuntime = input.ragRuntime ?? createRuntimeRagAdapter(input)
     const hasWorkflowDefinitions = hasWorkflowDefinitionCandidates(input.conversation)
     const hasWorkflowSelection = Boolean(input.workflowId) || hasWorkflowDefinitions
+    const checkSelection = hasWorkflowDefinitions && !input.explicitToolRequest
+    if (checkSelection && input.signal?.aborted) {
+      return resolveCancelledRuntimeWorkflowSelection(input, ragRuntime, input.manifests)
+    }
     const initialManifests = input.manifests
       ? filterLocalSearchToolManifests(input.manifests, input.settings)
       : hasWorkflowSelection
@@ -425,16 +427,18 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
             input.settings,
           )
         : undefined
-    const blockedWorkflowStates =
-      input.blockedWorkflowStates ??
-      (hasWorkflowDefinitions
-        ? await listBlockedWorkflowStatesForSkillSnapshot(input.conversation.skillSnapshot, initialManifests ?? [])
-        : undefined)
-    const enabledWorkflowIds =
-      filterBlockedWorkflowIds(input.enabledWorkflowIds, blockedWorkflowStates) ??
-      (hasWorkflowDefinitions
+    // A chat decision can precede queueing and persistence. Recheck the selected
+    // definitions here, without granting anything excluded by the original decision.
+    const enabledWorkflowIds = input.enabledWorkflowIds ??
+      (checkSelection && !input.signal?.aborted
         ? await listEnabledWorkflowIdsForSkillSnapshot(input.conversation.skillSnapshot)
         : undefined)
+    const currentBlocks = checkSelection && !input.signal?.aborted
+      ? await listBlockedWorkflowStatesForSkillSnapshot(input.conversation.skillSnapshot, initialManifests ?? [])
+      : []
+    if (checkSelection && input.signal?.aborted) {
+      return resolveCancelledRuntimeWorkflowSelection(input, ragRuntime, initialManifests)
+    }
     const workflowSelection =
       !input.explicitToolRequest && initialManifests
         ? selectRuntimeWorkflowDefinition({
@@ -442,7 +446,7 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
             workflowId: input.workflowId,
             manifests: initialManifests,
             enabledWorkflowIds,
-            blockedWorkflowStates,
+            blockedWorkflowStates: [...(input.blockedWorkflowStates ?? []), ...currentBlocks],
             now: input.now ?? input.startedAt,
           })
         : undefined
@@ -453,7 +457,7 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
       const reason = resolveDisabledWorkflowSkipReason(workflowSelection.disabledTrace)
       return skippedWorkflowRuntimeResolution(
         reason,
-        formatDisabledWorkflowSkip(workflowSelection.disabledTrace),
+        formatDisabledWorkflowSkip(workflowSelection.disabledTrace, input.settings.language),
         [workflowSelection.disabledTrace],
         { handled: true, startedAt: input.startedAt },
       )
@@ -598,70 +602,52 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     blockedWorkflowStates?: WorkflowRuntimeBlockState[]
     now?: number
   }): RuntimeWorkflowSelection {
-    const skillWorkflowCandidates = extractWorkflowDefinitionsFromSkillSnapshot(input.snapshot)
-    const workflowCandidates = [
-      ...(input.workflowId
-        ? skillWorkflowCandidates.filter((workflow) => workflow.id === input.workflowId)
-        : skillWorkflowCandidates),
-      ...(input.workflowId
-        ? androidWorkflowCatalog.list({ now: input.now }).filter((workflow) => workflow.id === input.workflowId)
-        : []),
-    ]
-    const selection = selectWorkflowDefinitionFromCandidates(
-      workflowCandidates,
-      input.manifests,
-      { enabledWorkflowIds: input.enabledWorkflowIds },
-    )
-    if (selection) return { workflow: selection.workflow }
-    const disabledTrace = buildDisabledSelectedWorkflowTrace(
-      workflowCandidates,
-      input.enabledWorkflowIds,
-      input.blockedWorkflowStates,
-      input.now,
-      input.workflowId,
-    )
-    if (disabledTrace) return { disabledTrace }
-    return {
-      ambiguousTrace: buildAmbiguousSelectedWorkflowTrace(
-        workflowCandidates,
-        input.manifests,
-        input.enabledWorkflowIds,
-        input.now,
-      ),
-    }
-  }
+    const selected = extractWorkflowDefinitionsFromSkillSnapshot(input.snapshot)
+      .filter(workflow => !input.workflowId || workflow.id === input.workflowId)
+    const blocked = input.blockedWorkflowStates?.find(state => input.workflowId
+      ? state.workflowId === input.workflowId
+      : !selected.length || selected.some(workflow => workflow.id === state.workflowId))
+    if (blocked) return { disabledTrace: buildDisabledSelectedWorkflowTrace(selected, blocked, input.now) }
 
-  function filterBlockedWorkflowIds(
-    enabledWorkflowIds: string[] | undefined,
-    blockedWorkflowStates: WorkflowRuntimeBlockState[] | undefined,
-  ): string[] | undefined {
-    if (!enabledWorkflowIds) return undefined
-    if (!blockedWorkflowStates?.length) return enabledWorkflowIds
-    const blockedWorkflowIds = new Set(blockedWorkflowStates.map((state) => state.workflowId))
-    return enabledWorkflowIds.filter((workflowId) => !blockedWorkflowIds.has(workflowId))
+    // A narrowed approval must not silently switch a multi-skill chat to another workflow.
+    const excluded = selected.find(workflow => input.enabledWorkflowIds && !input.enabledWorkflowIds.includes(workflow.id))
+    if (excluded) {
+      return { disabledTrace: buildDisabledSelectedWorkflowTrace(selected, {
+        workflowId: excluded.id, reason: 'workflow-disabled',
+      }, input.now) }
+    }
+    // An installed Android template is a skill too. Only an explicit catalog
+    // selection with no matching chat copy can use the built-in definition.
+    const candidates = !selected.length && input.workflowId && androidWorkflowCatalog.isBuiltInWorkflowId(input.workflowId)
+      ? androidWorkflowCatalog.list({ now: input.now }).filter(workflow => workflow.id === input.workflowId)
+      : selected
+    const valid: WorkflowDefinition[] = []
+    for (const candidate of candidates) {
+      const validation = workflowDefinitionPolicy.validate(candidate, input.manifests)
+      if (!validation.ok || !validation.definition?.enabled) {
+        return { disabledTrace: buildDisabledSelectedWorkflowTrace(candidates, {
+          workflowId: candidate.id, reason: validation.ok ? 'workflow-disabled' : 'workflow-invalid',
+        }, input.now) }
+      }
+      valid.push(validation.definition)
+    }
+    if (valid.length > 1) return { ambiguousTrace: buildAmbiguousSelectedWorkflowTrace(valid, input.now) }
+    if (!valid.length && input.workflowId) {
+      return { disabledTrace: buildDisabledSelectedWorkflowTrace([], {
+        workflowId: input.workflowId, reason: 'workflow-disabled',
+      }, input.now) }
+    }
+    return { workflow: valid[0] }
   }
 
   function buildDisabledSelectedWorkflowTrace(
     workflows: WorkflowDefinition[],
-    enabledWorkflowIds: string[] | undefined,
-    blockedWorkflowStates: WorkflowRuntimeBlockState[] | undefined,
+    blockedState: WorkflowRuntimeBlockState,
     now = dependencies.clock.now(),
-    requestedWorkflowId?: string,
-  ): ProcessTrace | undefined {
-    if (workflows.length > 1) return undefined
-    const workflow = workflows[0]
-    if (workflow && isBuiltInRuntimeWorkflowId(workflow.id)) return undefined
-    const blockedState = blockedWorkflowStates?.find((state) => (
-      state.workflowId === (workflow?.id ?? requestedWorkflowId)
-    )) ?? (
-      !workflow && !requestedWorkflowId && blockedWorkflowStates?.length === 1
-        ? blockedWorkflowStates[0]
-        : undefined
-    )
-    if (!workflow && !blockedState) return undefined
-    const workflowId = workflow?.id ?? blockedState!.workflowId
-    if (!blockedState && (!enabledWorkflowIds || enabledWorkflowIds.includes(workflowId))) return undefined
-    const reason = blockedState?.reason ?? 'workflow-disabled'
+  ): ProcessTrace {
+    const { workflowId, reason, snapshotChanged } = blockedState
+    const matches = workflows.filter(workflow => workflow.id === workflowId)
+    const workflow = matches.length === 1 ? matches[0] : undefined
     const workflowName = safeRuntimeWorkflowText(workflow?.name, 'Selected workflow', WORKFLOW_SKIP_NAME_LIMIT)
     const workflowExpectedOutput = safeRuntimeWorkflowText(
       workflow?.expectedOutput ?? 'reply',
@@ -673,7 +659,9 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
       id: `agent-workflow-skill-disabled-${now}`,
       type: 'system',
       title: 'Agent workflow skill',
-      content: formatBlockedWorkflowTraceContent(workflowName, reason),
+      content: snapshotChanged
+        ? 'The selected workflow no longer matches the approved steps. It was not executed.'
+        : formatBlockedWorkflowTraceContent(workflowName, reason),
       status: 'skipped',
       startedAt: now,
       completedAt: now,
@@ -683,7 +671,8 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
         workflowName,
         workflowExpectedOutput,
         workflowCount: workflows.length,
-        failureNextStep: formatBlockedWorkflowNextStep(reason),
+        ...(snapshotChanged ? { workflowSnapshotChanged: true } : {}),
+        failureNextStep: formatBlockedWorkflowNextStep(reason, snapshotChanged),
       },
     })
   }
@@ -701,7 +690,8 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     return `Workflow "${workflowName}" is disabled or no longer enabled in Skills. It was not executed.`
   }
 
-  function formatBlockedWorkflowNextStep(reason: WorkflowRuntimeBlockState['reason']): string {
+  function formatBlockedWorkflowNextStep(reason: WorkflowRuntimeBlockState['reason'], snapshotChanged?: boolean): string {
+    if (snapshotChanged) return 'Review the current workflow and reapply it to this chat.'
     if (reason === 'workflow-review-required') {
       return 'Review and enable the imported workflow in Skills before running it again.'
     }
@@ -712,22 +702,9 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
   }
 
   function buildAmbiguousSelectedWorkflowTrace(
-    workflows: WorkflowDefinition[],
-    manifests: WorkflowToolManifest[],
-    enabledWorkflowIds: string[] | undefined,
+    validWorkflows: WorkflowDefinition[],
     now = dependencies.clock.now(),
-  ): ProcessTrace | undefined {
-    const enabledWorkflowIdSet = enabledWorkflowIds ? new Set(enabledWorkflowIds) : undefined
-    const validWorkflows = workflows
-      .map((workflow) => workflowDefinitionPolicy.validate(workflow, manifests))
-      .filter((validation) => validation.ok && validation.definition?.enabled)
-      .map((validation) => validation.definition!)
-      .filter(
-        (workflow) =>
-          !enabledWorkflowIdSet || enabledWorkflowIdSet.has(workflow.id) || isBuiltInRuntimeWorkflowId(workflow.id),
-      )
-
-    if (validWorkflows.length <= 1) return undefined
+  ): ProcessTrace {
     const workflowNames = validWorkflows
       .map((workflow) => safeRuntimeWorkflowText(workflow.name, 'Agent workflow', WORKFLOW_SKIP_NAME_LIMIT))
       .slice(0, WORKFLOW_SKIP_NAME_LIST_LIMIT)
@@ -751,34 +728,6 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
         failureNextStep: 'Name one workflow in the request or disable extra selected workflows before running again.',
       },
     })
-  }
-
-  function selectWorkflowDefinitionFromCandidates(
-    workflows: WorkflowDefinition[],
-    manifests: WorkflowToolManifest[],
-    options: { enabledWorkflowIds?: string[] } = {},
-  ): { workflow: WorkflowDefinition } | undefined {
-    const enabledWorkflowIdSet = options.enabledWorkflowIds ? new Set(options.enabledWorkflowIds) : undefined
-    const valid = workflows
-      .map((workflow) => ({
-        workflow,
-        validation: workflowDefinitionPolicy.validate(workflow, manifests),
-      }))
-      .filter((item) => item.validation.ok && item.validation.definition?.enabled)
-      .filter(
-        (item) =>
-          !enabledWorkflowIdSet ||
-          enabledWorkflowIdSet.has(item.validation.definition!.id) ||
-          isBuiltInRuntimeWorkflowId(item.validation.definition!.id),
-      )
-      .map((item) => item.validation.definition!)
-
-    if (valid.length === 1) return { workflow: valid[0] }
-    return undefined
-  }
-
-  function isBuiltInRuntimeWorkflowId(workflowId: string): boolean {
-    return androidWorkflowCatalog.isBuiltInWorkflowId(workflowId)
   }
 
   function createRuntimeRagAdapter(input: ConversationChatWorkflowRuntimeInput): ConversationRagRuntime | undefined {
@@ -1082,7 +1031,12 @@ export function createConversationChatWorkflowRuntimePolicy(dependencies: Conver
     }
   }
 
-  function formatDisabledWorkflowSkip(trace: ProcessTrace): string {
+  function formatDisabledWorkflowSkip(trace: ProcessTrace, language: Settings['language']): string {
+    if (trace.metadata?.workflowSnapshotChanged) {
+      if (language === 'zh-CN') return '此对话中的工作流与当前已审核的版本不一致，未执行。请核对最新步骤后，在此对话中重新应用该技能。'
+      if (language === 'ja') return 'この会話のワークフローは承認済みの最新版と異なるため、実行しませんでした。手順を確認し、この会話にスキルを再適用してください。'
+      return 'The workflow in this chat no longer matches the approved version. Nothing ran. Review the current steps and reapply the skill to this chat.'
+    }
     const workflowName = safeRuntimeWorkflowText(
       trace.metadata?.workflowName,
       'Selected workflow',

@@ -829,6 +829,135 @@ it.each([false, true])('limits URL warnings to the current form visit (editing: 
   expect(mockUpsert).not.toHaveBeenCalled()
 })
 
+it('finds cached tools by name or description without refreshing or changing approval', async () => {
+  mockTarget = undefined
+  mockServers = [{ ...remoteServer(), tools: [
+    { name: 'Read_Notes', description: 'Read saved notes', enabled: true },
+    { name: 'write_note', description: '保存中文資料と日本語メモ', enabled: false },
+    { name: 'list_folders', enabled: false },
+  ], approvedToolNames: ['Read_Notes'] }]
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  const reads = mockList.mock.calls.length
+  const search = screen.getByTestId('mcp-tool-search')
+  expect(search.props.accessibilityLabel).toBe('common.search · mcp.toolsTitle')
+  expect(search.props.autoCapitalize).toBe('none')
+  expect(search.props.autoCorrect).toBe(false)
+  for (const query of ['  READ_NOTES  ', 'saved notes']) {
+    await fireEvent.changeText(search, query)
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
+    expect(screen.getByRole('switch', { name: 'Read_Notes' }).props.accessibilityState.checked).toBe(true)
+  }
+  for (const query of ['中文資料', '日本語']) {
+    await fireEvent.changeText(search, query)
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
+    expect(screen.getByRole('switch', { name: 'write_note' }).props.accessibilityState.checked).toBe(false)
+  }
+  await fireEvent.changeText(search, 'no matching cached tool')
+  expect(screen.queryAllByRole('switch')).toHaveLength(0)
+  expect(screen.getByText('capabilityExperience.noResults')).toBeTruthy()
+  expect(screen.queryByText('mcp.noTools')).toBeNull()
+  await fireEvent.press(screen.getByLabelText('common.clear · mcp.toolsTitle'))
+  expect(screen.getByTestId('mcp-tool-search').props.value).toBe('')
+  expect(screen.getAllByRole('switch')).toHaveLength(3)
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(mockRemove).not.toHaveBeenCalled()
+  expect(mockRefreshManifest).not.toHaveBeenCalled()
+})
+
+it('approves only a filtered tool and keeps approval when the search is cleared', async () => {
+  mockTarget = undefined
+  mockServers = [{ ...remoteServer(), tools: [
+    { name: 'chosen', description: 'A selected local action', enabled: false },
+    { name: 'unreviewed', enabled: true },
+  ] }]
+  mockUpsert.mockImplementation(async value => { mockServers = [value]; return value })
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  await fireEvent.changeText(screen.getByTestId('mcp-tool-search'), 'selected local')
+  await fireEvent.press(screen.getByRole('switch', { name: 'chosen' }))
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ approvedToolNames: ['chosen'] }), {
+    expectedServer: expect.objectContaining({ approvedToolNames: [] }), signal: expect.any(AbortSignal),
+  })
+  expect(screen.getByTestId('mcp-tool-search').props.value).toBe('selected local')
+  expect(screen.queryByRole('switch', { name: 'unreviewed' })).toBeNull()
+  await fireEvent.press(screen.getByLabelText('common.clear · mcp.toolsTitle'))
+  expect(screen.getByRole('switch', { name: 'chosen' }).props.accessibilityState.checked).toBe(true)
+  expect(screen.getByRole('switch', { name: 'unreviewed' }).props.accessibilityState.checked).toBe(false)
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  expect(mockRefreshManifest).not.toHaveBeenCalled()
+})
+
+it('keeps filtering available during an approval write and retains the query and approvals after failure', async () => {
+  mockTarget = undefined
+  const original = { ...remoteServer(), tools: [
+    { name: 'chosen', description: 'selected action', enabled: false },
+    { name: 'another', enabled: false },
+  ] }
+  mockServers = [original]
+  let reject!: (reason: Error) => void
+  mockUpsert.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  await fireEvent.changeText(screen.getByTestId('mcp-tool-search'), 'selected action')
+  await fireEvent.press(screen.getByRole('switch', { name: 'chosen' }))
+  expect(screen.getByRole('switch', { name: 'chosen' })).toBeDisabled()
+  await fireEvent.changeText(screen.getByTestId('mcp-tool-search'), 'another')
+  expect(screen.queryByRole('switch', { name: 'chosen' })).toBeNull()
+  expect(screen.getByRole('switch', { name: 'another' })).toBeDisabled()
+  await fireEvent.press(screen.getByRole('switch', { name: 'another' }))
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  await act(() => reject(new Error('approval write failed')))
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+  expect(screen.getByTestId('mcp-tool-search').props.value).toBe('another')
+  expect(screen.getByRole('switch', { name: 'another' }).props.accessibilityState.checked).toBe(false)
+  await fireEvent.changeText(screen.getByTestId('mcp-tool-search'), 'selected action')
+  expect(screen.getByRole('switch', { name: 'chosen' }).props.accessibilityState.checked).toBe(false)
+  mockUpsert.mockImplementation(async value => { mockServers = [value]; return value })
+  await fireEvent.press(screen.getByRole('switch', { name: 'chosen' }))
+  expect(mockUpsert).toHaveBeenCalledTimes(2)
+  expect(mockUpsert).toHaveBeenLastCalledWith(expect.objectContaining({ approvedToolNames: ['chosen'] }), {
+    expectedServer: original, signal: expect.any(AbortSignal),
+  })
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByTestId('mcp-tool-search').props.value).toBe('selected action')
+  expect(screen.getByRole('switch', { name: 'chosen' }).props.accessibilityState.checked).toBe(true)
+  expect(mockRefreshManifest).not.toHaveBeenCalled()
+})
+
+it('retains the tool query when folded but isolates it from another connection visit', async () => {
+  mockTarget = undefined
+  const tools = [{ name: 'chosen', enabled: false }, { name: 'another', enabled: false }]
+  mockServers = [{ ...remoteServer(), tools }, { ...remoteServer(), id: 'other', name: 'Other MCP', tools }]
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  await fireEvent.changeText(screen.getByTestId('mcp-tool-search'), 'chosen')
+  const disclosure = 'mcp.toolsTitle. mcp.toolsCollapsedDetail'
+  await fireEvent.press(screen.getByLabelText(disclosure))
+  expect(screen.queryByTestId('mcp-tool-search')).toBeNull()
+  await fireEvent.press(screen.getByLabelText(disclosure))
+  expect(screen.getByTestId('mcp-tool-search').props.value).toBe('chosen')
+  expect(screen.queryByRole('switch', { name: 'another' })).toBeNull()
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  await fireEvent.press(screen.getByLabelText('Other MCP'))
+  expect(screen.getByTestId('mcp-tool-search').props.value).toBe('')
+  expect(screen.getAllByRole('switch')).toHaveLength(2)
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(mockRefreshManifest).not.toHaveBeenCalled()
+})
+
+it('keeps a genuinely empty manifest distinct from a tool search with no matches', async () => {
+  mockTarget = undefined
+  mockServers = [remoteServer()]
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  expect(screen.queryByTestId('mcp-tool-search')).toBeNull()
+  expect(screen.getByText('capabilityExperience.noToolsYet')).toBeTruthy()
+  expect(screen.queryByText('capabilityExperience.noResults')).toBeNull()
+})
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(yes => { resolve = yes })

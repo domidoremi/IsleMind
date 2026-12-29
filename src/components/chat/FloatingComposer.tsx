@@ -3,7 +3,7 @@ import { modelRoutingPlanTargets } from '@/core/modelRoutingPlan'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { useCompactKeyboardEditing } from '@/presentation/layout/useCompactKeyboardEditing'
 import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent } from 'react'
 import { KeyboardAvoidingView, Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -176,6 +176,7 @@ export function FloatingComposer({
       messageInputHeight: COMPOSER_INPUT_MIN_HEIGHT,
     })
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const [keepModelSelector, setKeepModelSelector] = useState(false)
   const [modelSelectorAnchor, setModelSelectorAnchor] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
   const modelSelectorRef = useRef<View>(null)
   const modelMenuRequest = useRef(0)
@@ -268,10 +269,19 @@ export function FloatingComposer({
     ),
   )
 
+  const menuPlans = useMemo(() => {
+    const saved = getChatRoutingChoices(conversation.routingPlan, routingPlans)
+    if (!switchableProviders || switchableProviders.length < 2) return saved
+    const generated = buildSameModelRoutingPlans(switchableProviders, modelAccessSettings, model => t('routing.allMatchingGroup', { model }), saved)
+    return [...saved, ...generated.slice(0, 12)]
+  }, [conversation.routingPlan, routingPlans, switchableProviders, modelAccessSettings, t])
+
   const modelMenuItems = useMemo<ModelMenuItem[]>(() => {
     const providers = switchableProviders ?? []
     const labels = createChatConnectionLabels(providers, t('providerSettings.customProvider'), t('routing.memberUnavailable'))
-    const options = buildModelQuickOptions(providers, modelAccessSettings)
+    const options = buildModelQuickOptions(providers, modelAccessSettings, conversation.routingPlan ? undefined : {
+      providerId: conversation.providerId, model: conversation.model,
+    })
     const regular = options.map((option) => {
       const source = getProviderModelSource(option.provider, option.model)
       const sourceLabel = source?.automatic ? t('providerSettings.automaticRouting') : source?.name
@@ -284,10 +294,7 @@ export function FloatingComposer({
         brand: resolveProviderBrand(option.provider, option.model),
       }
     })
-    const saved = getChatRoutingChoices(conversation.routingPlan, routingPlans)
-    const generated = buildSameModelRoutingPlans(providers, modelAccessSettings, model => t('routing.allMatchingGroup', { model }), saved)
-    const plans = [...saved, ...generated.slice(0, 12)]
-    const planned: ModelMenuItem[] = plans.flatMap((plan, index) => {
+    const planned: ModelMenuItem[] = menuPlans.flatMap((plan, index) => {
       const selection = resolveRoutingPlanSelection(plan, providers, modelAccessSettings)
       if (!selection) return []
       const primary = selection.provider
@@ -297,7 +304,7 @@ export function FloatingComposer({
         model: selection.model, modelLabel: plan.name, brand: resolveProviderBrand(primary, selection.model), routingPlan: plan }]
     })
     return [...planned, ...regular]
-  }, [modelAccessSettings, modelDisplayAliases, switchableProviders, t, routingPlans, conversation.routingPlan])
+  }, [modelAccessSettings, modelDisplayAliases, switchableProviders, t, menuPlans, conversation.routingPlan, conversation.providerId, conversation.model])
   const selectedModelMenuId = conversation.routingPlan
     ? `routing:${conversation.routingPlan.id}:0`
     : provider && conversation.model ? getModelQuickOptionId(provider.id, conversation.model) : undefined
@@ -321,6 +328,7 @@ export function FloatingComposer({
 
   useLayoutEffect(() => {
     setModelMenuOpen(false)
+    setKeepModelSelector(false)
     return () => { modelMenuRequest.current += 1 }
   }, [conversation.id, retainComposer])
 
@@ -331,6 +339,15 @@ export function FloatingComposer({
   function handleInputFocus() {
     onCollapseTools()
     onInputFocus?.()
+  }
+
+  function handleWebComposerBlur(event: unknown) {
+    // Shift+Tab leaves the input before focus reaches its leading button.
+    // Keep that button through the menu's focus trap so Escape can return to it.
+    if (modelMenuOpen) return
+    const next = (event as FocusEvent<HTMLElement>).relatedTarget
+    const anchor = modelSelectorRef.current as unknown as HTMLElement | null
+    setKeepModelSelector(!!next && !!anchor?.contains(next))
   }
 
   function handlePromptInputFocus() {
@@ -519,7 +536,11 @@ export function FloatingComposer({
         onTouchEnd={onInteractEnd}
         onTouchCancel={onInteractEnd}
       >
-        <View pointerEvents="box-none" style={{ width: '100%', paddingHorizontal: 0, paddingTop: composerLayout.innerTopPadding, paddingBottom: composerLayout.innerBottomPadding }}>
+        <View
+          pointerEvents="box-none"
+          onBlur={Platform.OS === 'web' ? handleWebComposerBlur : undefined}
+          style={{ width: '100%', paddingHorizontal: 0, paddingTop: composerLayout.innerTopPadding, paddingBottom: composerLayout.innerBottomPadding }}
+        >
           {toolsOpen ? renderComposerToolsPanel() : null}
           {promptOpen ? (
             <View
@@ -593,7 +614,7 @@ export function FloatingComposer({
             showInlineUtilities={false}
             showInlineVoice={false}
             showCommandAction={false}
-            leadingAccessory={showModelSelector ? renderComposerContextRail() : undefined}
+            leadingAccessory={showModelSelector || keepModelSelector ? renderComposerContextRail() : undefined}
             middleAccessory={showReasoningControl && reasoningAvailable ? <ComposerReasoningBar
               modelKey={`${provider?.id}:${conversation.model}`}
               options={reasoningOptions}
@@ -643,6 +664,7 @@ export function FloatingComposer({
         }}
         onOpenConfiguration={() => {
           handleCloseModelMenu()
+          setKeepModelSelector(false)
           onOpenModelPicker()
         }}
         onClose={handleCloseModelMenu}
