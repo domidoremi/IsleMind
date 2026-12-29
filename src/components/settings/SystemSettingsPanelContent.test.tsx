@@ -1724,6 +1724,7 @@ it('reports runtime-log reading failure before clipboard access and lets the use
   expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCopyFailed', tone: 'danger' })
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
   expect(mockClipboardWrite).toHaveBeenCalledWith('runtime fixture')
+  expect(mockClipboardWrite).toHaveBeenCalledTimes(1)
   expect(mockDialog.toast).toHaveBeenLastCalledWith({ title: 'settings.runtimeLogCopied', tone: 'mint' })
 })
 
