@@ -12,7 +12,7 @@ it('persists a fresh Agent task snapshot without inventing conversation history'
   const result = await assembler.assemble({ conversationId: 'chat', conversationMessageIds: [], requestText: 'Do this new task' })
   expect(result.ok).toBe(true)
   expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'chat',
-    snapshot: expect.objectContaining({ conversationMessageIds: [] }), providerContext: '', sources: [], citations: [] }))
+    snapshot: expect.objectContaining({ conversationMessageIds: [] }), providerContext: '', sources: [], citations: [] }), { signal: undefined })
 })
 
 it.each([
@@ -43,7 +43,7 @@ it.each([
   const result = await assembler.assemble({ conversationId: 'chat', conversationMessageIds: [], requestText: 'Find context' })
 
   expect(result).toMatchObject({ ok: true, value: { providerContext: expected } })
-  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ providerContext: expected }))
+  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ providerContext: expected }), { signal: undefined })
 })
 
 it('keeps the default context limit without persisting half of an emoji', async () => {
@@ -55,7 +55,7 @@ it('keeps the default context limit without persisting half of an emoji', async 
   const result = await assembler.assemble({ conversationId: 'chat', conversationMessageIds: [], requestText: 'Find context' })
 
   expect(result).toMatchObject({ ok: true, value: { providerContext: expected } })
-  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ providerContext: expected }))
+  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ providerContext: expected }), { signal: undefined })
 })
 
 it.each([
@@ -84,7 +84,7 @@ it.each([
   }
 
   expect(result).toMatchObject({ ok: true, value: expected })
-  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining(expected))
+  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining(expected), { signal: undefined })
 })
 
 it('derives citations from complete source titles and locations', async () => {
@@ -104,5 +104,5 @@ it('derives citations from complete source titles and locations', async () => {
   }
 
   expect(result).toMatchObject({ ok: true, value: expected })
-  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining(expected))
+  expect(repository.save).toHaveBeenCalledWith(expect.objectContaining(expected), { signal: undefined })
 })

@@ -1,4 +1,4 @@
-import { asContextSnapshotId, type ContextSnapshotId } from '@/core'
+import { asContextSnapshotId, throwIfAborted, type ContextSnapshotId } from '@/core'
 import type { ContextSnapshot } from '@/modules/assistant-runtime'
 import {
   applySqliteMigrations,
@@ -76,8 +76,9 @@ export function createSqliteContextSnapshotRepository(
 ): ContextSnapshotRepository {
   let initialized: Promise<void> | undefined
 
-  async function database() {
+  async function database(signal?: AbortSignal) {
     const value = await databaseProvider.get()
+    throwIfAborted(signal)
     initialized ??= applySqliteMigrations(value, [
       {
         scope: MIGRATION_SCOPE,
@@ -107,9 +108,12 @@ export function createSqliteContextSnapshotRepository(
   }
 
   return {
-    async save(record) {
+    async save(record, { signal } = {}) {
+      throwIfAborted(signal)
       const normalized = parseRecord(record)
-      await (await database()).run(
+      const db = await database(signal)
+      throwIfAborted(signal)
+      await db.run(
         `INSERT INTO knowledge_context_snapshots (
            id, conversationId, requestMessageId, createdAt, payloadJson, schema
          ) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -121,6 +125,7 @@ export function createSqliteContextSnapshotRepository(
           JSON.stringify(normalized),
           normalized.schema,
         ],
+        signal,
       )
     },
 

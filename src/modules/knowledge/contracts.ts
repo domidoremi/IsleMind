@@ -491,7 +491,7 @@ export interface ContextSnapshotRecord {
 }
 
 export interface ContextSnapshotRepository {
-  save(record: ContextSnapshotRecord): Promise<void>
+  save(record: ContextSnapshotRecord, options?: KnowledgeRepositoryOperationOptions): Promise<void>
   get(id: ContextSnapshotId): Promise<ContextSnapshotRecord | undefined>
 }
 

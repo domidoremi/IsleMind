@@ -35,7 +35,7 @@ function enqueueDatabaseOperation<Value>(
   return previous
     .catch(() => undefined)
     .then(() => {
-      if (signal?.aborted) throw Object.assign(new Error('SQLite read was aborted.'), { name: 'AbortError' })
+      if (signal?.aborted) throw Object.assign(new Error('SQLite operation was aborted.'), { name: 'AbortError' })
       return operation()
     })
     .finally(() => {
@@ -182,8 +182,8 @@ function createSqliteDatabase(
       return enqueueDatabaseOperation(databaseName, () => executor.exec(source))
     },
 
-    run(source, parameters = []) {
-      return enqueueDatabaseOperation(databaseName, () => executor.run(source, parameters))
+    run(source, parameters = [], signal) {
+      return enqueueDatabaseOperation(databaseName, () => executor.run(source, parameters), signal)
     },
 
     getFirst<Row extends object>(source: string, parameters: readonly SqliteValue[] = [], signal?: AbortSignal) {
