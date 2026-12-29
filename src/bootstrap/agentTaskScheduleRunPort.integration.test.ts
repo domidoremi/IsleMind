@@ -1114,6 +1114,58 @@ test('a second owner taking the expired lease during preparation fences the late
   }
 }, 10_000)
 
+test.each([
+  { repeat: 'once', fault: 'cancelled' }, { repeat: 'daily', fault: 'read failed' },
+  { repeat: 'weekly', fault: 'cancelled after renewal' }, { repeat: 'weekly', fault: 'lost refusal reply' },
+] as const)('the $repeat dispatch guard yields only a rolled-back preparation on $fault', async ({ repeat, fault }) => {
+  const f = await fixture('succeeded', false, repeat)
+  const controller = new AbortController(), error = new Error('Synthetic guard interruption')
+  try {
+    const first = await f.coordinator('interrupted-guard')
+    const committed = fault === 'lost refusal reply'
+    if (committed) {
+      const compare = first.claims.compareAndSet
+      jest.spyOn(first.claims, 'compareAndSet').mockImplementationOnce(async (...args) => {
+        await mockConversations.remove(plan.conversationId)
+        await compare(...args)
+        throw error
+      })
+    } else {
+      if (fault === 'cancelled after renewal') first.checkDispatchBinding.mockImplementationOnce(async (...args) => {
+        f.setNow(dueAt + 101)
+        return checkAgentTaskDispatchBinding(...args)
+      })
+      first.checkDispatchBinding.mockImplementationOnce(async (...args) => {
+        if (fault === 'read failed') throw error
+        controller.abort(error)
+        return checkAgentTaskDispatchBinding(...args)
+      })
+    }
+    await expect(first.scheduler.tick({ signal: controller.signal })).rejects.toBe(error)
+    const [original] = await f.claims()
+    expect(original).toMatchObject(committed ? { state: 'failed', reason: 'conversation-unavailable' } : { state: 'claimed', reason: null })
+    expect(await agentTaskRuntime.get(original.runId)).toBeUndefined()
+    expect(f.stream).not.toHaveBeenCalled()
+    // No advance to lease expiry. A fresh foreground must observe the exact
+    // same occurrence now, without re-admitting a committed refusal.
+    await f.reopen()
+    const restarted = await f.coordinator('retry-after-guard')
+    const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
+    expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(committed ? next : f.now())
+    f.release.resolve(undefined)
+    expect(await restarted.scheduler.tick()).toMatchObject({ claimed: 0, accepted: committed ? 0 : 1, needsReview: 0 })
+    if (!committed) {
+      await f.waitForExecution(0)
+      expect(await restarted.scheduler.tick()).toMatchObject({ dispatched: 0, reconciled: 1 })
+    }
+    expect(await f.claims()).toEqual([committed ? original : { ...original, state: 'succeeded' }])
+    expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
+    expect(f.stream).toHaveBeenCalledTimes(committed ? 0 : 1)
+    expect((await f.persistence().list(asAssistantRunId(original.runId))).filter(entry => entry.type === 'run.created'))
+      .toHaveLength(committed ? 0 : 1)
+  } finally { await f.dispose() }
+}, 10_000)
+
 test.each([false, true])('a dispatch write error during final preparation surfaces without admitting Harness (committed: %s)', async committed => {
   const f = await fixture(), error = new Error('Synthetic dispatch write error')
   try {

@@ -204,10 +204,34 @@ describe('agent task scheduler failure and recovery', () => {
     })
     await expect(h.scheduler.tick()).rejects.toBe(failure)
     expect(h.launch).not.toHaveBeenCalled()
+    expect(h.claims.current()).toMatchObject(committed
+      ? { state: 'dispatching', leaseUntil: 2000 } : { state: 'claimed', leaseUntil: 0 })
     h.environment.now += 1001
     await h.scheduler.tick()
     expect(h.claims.current().state).toBe(committed ? 'needs-review' : 'accepted')
     expect(h.launch).toHaveBeenCalledTimes(committed ? 0 : 1)
+  })
+
+  it('does not release another owner after a failed dispatch transaction', async () => {
+    const h = harness(), failure = new Error('Synthetic interrupted dispatch')
+    h.claims.compareAndSet.mockImplementationOnce(async claim => {
+      h.claims.seed('claimed', { ...claim, revision: claim.revision + 1, leaseUntil: 3000 })
+      throw failure
+    })
+    await expect(h.scheduler.tick()).rejects.toBe(failure)
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', revision: 2, leaseUntil: 3000 })
+    expect(await h.another().tick()).toMatchObject({ dispatched: 0 })
+    expect(h.launch).not.toHaveBeenCalled()
+  })
+
+  it('preserves both dispatch and release errors and still releases the rest of the batch', async () => {
+    const h = harness(), failure = new Error('Synthetic dispatch failure'), cleanup = new Error('Synthetic release failure')
+    h.claims.planned.push({ ...occurrence, id: 'other', planId: 'other-plan', runId: 'other-run' })
+    h.claims.compareAndSet.mockRejectedValueOnce(failure).mockRejectedValueOnce(cleanup)
+    await expect(h.scheduler.tick()).rejects.toMatchObject({ name: 'AggregateError', errors: [failure, cleanup] })
+    expect(h.claims.current()).toMatchObject({ state: 'claimed', leaseUntil: 2000 })
+    expect(h.claims.current('other')).toMatchObject({ state: 'claimed', leaseUntil: 0 })
+    expect(h.launch).not.toHaveBeenCalled()
   })
 
   it('rejects an expired dispatch CAS without starting work', async () => {

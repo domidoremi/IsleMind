@@ -231,7 +231,20 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
         async function recordPreparation(claim: AgentTaskSchedulerClaim, update: AgentTaskSchedulerClaimUpdate,
           options: AgentTaskSchedulerOperationOptions) {
           let expected = claim
-          let recorded = await dependencies.claims.compareAndSet(expected, update, options)
+          async function write(request: AgentTaskSchedulerOperationOptions) {
+            try { return await dependencies.claims.compareAndSet(expected, update, request) }
+            catch (error) {
+              // A failed binding read or interrupted transaction can leave an
+              // unstarted lease behind. Only yield the exact pre-write revision:
+              // a committed barrier, refusal or takeover must defeat this CAS.
+              if (expected.state === 'claimed' && update.state === 'dispatching') {
+                try { await releaseUnstarted(expected) }
+                catch (cleanup) { throw new AggregateError([error, cleanup], 'Scheduled task dispatch and lease release failed.') }
+              }
+              throw error
+            }
+          }
+          let recorded = await write(options)
           if (!recorded && claim.state === 'claimed' && dependencies.runs.dispatchAfterPreparation && !blocked(signal)) {
             // Preparation itself can be longer than every lease. Never use an
             // expired revision for dispatch or for cleanup after renewal.
@@ -242,7 +255,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
                 return undefined
               }
               expected = fresh
-              recorded = await dependencies.claims.compareAndSet(expected, update, operationOptions())
+              recorded = await write(operationOptions())
             }
           } else if (!recorded && claim.state === 'dispatching' && isAgentTaskPreparationFailure(update)) {
             // This launch proved it never attempted creation, but its barrier
@@ -251,7 +264,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             const fresh = await dependencies.claims.reclaimObservation?.(claim, { now: dependencies.clock.now() })
             if (fresh?.state === 'dispatching') {
               expected = fresh
-              recorded = await dependencies.claims.compareAndSet(expected, update, { now: dependencies.clock.now() })
+              recorded = await write({ now: dependencies.clock.now() })
             }
           }
           if (!recorded) counts.conflicts += 1
