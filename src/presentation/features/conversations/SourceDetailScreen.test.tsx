@@ -17,6 +17,7 @@ let mockSourceFocused = true
 const mockSourceExcerptPress: { current?: () => void } = {}
 const mockNextExcerptPage: { current?: () => void } = {}
 const mockSourceCopyPress: { current?: () => void } = {}
+const mockOriginalPress: { header?: () => void; inline?: () => void } = {}
 const mockShowSavedSource: { current?: () => void } = {}
 let mockSourceTitle: { focus(): void } | undefined
 let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
@@ -50,6 +51,8 @@ jest.mock('@/components/ui/isle', () => {
     if (props.testID === 'source-excerpt-add') mockSourceExcerptPress.current = onPress
     if (label === 'agentTasks.nextPage') mockNextExcerptPage.current = onPress
     if (label === 'common.copy' || label === 'common.copied') mockSourceCopyPress.current = onPress
+    if (label === 'source.openOriginal') mockOriginalPress.header = onPress
+    if (label === 'source.openInBrowser') mockOriginalPress.inline = onPress
     if (label === 'source.currentSavedSource') mockShowSavedSource.current = onPress
     require('react').useLayoutEffect(() => () => {
       const focus = mockRetryFocus
@@ -441,6 +444,7 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     mockSourceTitle = undefined
     mockRetryFocus = undefined
     mockSourceCopyPress.current = undefined
+    mockOriginalPress.header = mockOriginalPress.inline = undefined
     mockShowSavedSource.current = undefined
     citations = [citation]
     content = 'Current answer 日本語 😀'
@@ -1109,6 +1113,83 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(view.queryByText(citation.excerpt!)).toBeNull()
   })
 
+  it.each(['android', 'web'] as const)('uses the same captured web address for preview, copy and handoff on %s despite a stale route URL', async platform => {
+    jest.replaceProperty(Platform, 'OS', platform)
+    const url = 'https://example.test/current'
+    const staleUrl = 'https://example.test/previous'
+    citations = [
+      { id: 'first', type: 'web', title: 'Report', url: staleUrl },
+      { id: 'second', type: 'web', title: 'Report', url, excerpt: 'Second edition' },
+    ]
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: 'second', url: staleUrl })
+    const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+    const canOpen = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true)
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>()
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    if (platform === 'android') expect(WebView.mock.calls.at(-1)?.[0].source).toEqual({ uri: url })
+    else {
+      expect(view.getByText(url)).toBeTruthy()
+      expect(view.queryByText(staleUrl)).toBeNull()
+    }
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write).toHaveBeenCalledWith(['Report', url, 'Second edition'].join('\n\n'))
+    expect(canOpen).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'source.openOriginal' }))
+    expect(canOpen.mock.calls).toEqual([[url]])
+    expect(open.mock.calls).toEqual([[url]])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it.each(['android', 'web'] as const)('shows a web citation with only a source URI as a manual link, never an automatic preview on %s', async platform => {
+    jest.replaceProperty(Platform, 'OS', platform)
+    const sourceUri = 'https://example.test/original'
+    citations = [{ id: 'web', type: 'web', title: 'Captured page', sourceUri, excerpt: 'Saved text' }]
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: 'web', url: 'https://example.test/stale' })
+    const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+    const check = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true)
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+    const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    expect(view.getByText(sourceUri)).toBeTruthy()
+    expect(view.queryByText('taskWorkspace.source.originalUnavailable')).toBeNull()
+    expect(view.queryByText('source.previewUnavailableMessage')).toBeNull()
+    if (platform === 'android') expect(view.queryByText('source.previewUnsupportedWebMessage')).toBeNull()
+    expect(WebView).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write).toHaveBeenCalledWith(['Captured page', sourceUri, 'Saved text'].join('\n\n'))
+    expect(check).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'source.openInBrowser' }))
+    expect(open.mock.calls).toEqual([[sourceUri]])
+  })
+
+  it.each([
+    ['https://example.test/article', 'https://example.test/article\n\nSaved text'],
+    ['https://example.test/article?token=synthetic', 'Saved text'],
+  ])('uses a provider URL only once and only when allowed in the snapshot and copy: %s', async (url, expected) => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    citations = [{ id: 'web', type: 'web', title: url, url, sourceUri: url, excerpt: 'Saved text' }]
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: 'web' })
+    const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+    const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    const snapshot = within(view.getByTestId('web-source-snapshot'))
+    expect(snapshot.queryAllByText(url)).toHaveLength(expected.includes(url) ? 1 : 0)
+    expect(snapshot.getByRole('header', { name: expected.includes(url) ? 'example.test' : 'source.source' })).toBeTruthy()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write).toHaveBeenCalledWith(expected)
+  })
+
+  it.each(['missing URL', 'no citations', 'missing message'] as const)('does not fill an answer link from a route URL with %s', async reason => {
+    jest.replaceProperty(Platform, 'OS', 'android')
+    citations = reason === 'no citations' ? [] : [{ id: 'web', type: 'web', title: 'Report', excerpt: 'Saved text' }]
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a',
+      messageId: reason === 'missing message' ? 'gone' : 'message-a', url: 'https://example.test/previous' })
+    const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    expect(WebView).not.toHaveBeenCalled()
+    expect(view.queryByRole('button', { name: 'source.openOriginal' })).toBeNull()
+    if (reason === 'missing URL') expect(view.getByText('Saved text')).toBeTruthy()
+    else expect(view.getByText('source.noSource')).toBeTruthy()
+  })
+
   it('reads local retained text without opening its origin URL, even with a legacy URL parameter', async () => {
     citations = [{ ...citation, url: 'https://example.test/source' }]
     useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: citation.id, url: citations[0].url })
@@ -1123,11 +1204,14 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     await waitFor(() => expect(open).toHaveBeenCalledWith('https://example.test/source'))
   })
 
-  it('does not offer unsafe original URLs to external apps', async () => {
+  it('does not offer unsafe original URLs to external apps or copy them with the excerpt', async () => {
     citations = [{ ...citation, url: 'https://example.test?token=sensitive', sourceUri: 'file:///private/source.txt' }]
+    const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
     const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
     expect(view.queryByRole('button', { name: 'source.openOriginal' })).toBeNull()
     expect(WebView).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write).toHaveBeenCalledWith('Cited document\n\nCaptured excerpt')
   })
 
   it.each(['ios', 'android'] as const)('preserves a web citation preview and default selection on %s', async (platform) => {
@@ -1339,6 +1423,35 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(view.getByText('source.previewUnsupportedWebMessage')).toBeTruthy()
   })
 
+  it.each(['success', 'failed'] as const)('shares a pending original handoff across header and snapshot until it settles: %s', async outcome => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    citations = [{ ...citation, type: 'web', url: 'https://example.test/current' }]
+    const capability = deferred<boolean>()
+    const handoff = deferred<void>()
+    const canOpen = jest.spyOn(Linking, 'canOpenURL').mockReturnValueOnce(capability.promise).mockResolvedValue(true)
+    const open = jest.spyOn(Linking, 'openURL').mockReturnValueOnce(handoff.promise.then(() => {
+      if (outcome === 'failed') throw Error('Synthetic failure')
+    })).mockResolvedValue(undefined)
+    const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    const header = () => view.getByRole('button', { name: 'source.openOriginal' })
+    const inline = () => view.getByRole('button', { name: 'source.openInBrowser' })
+    await act(() => { mockOriginalPress.header!(); mockOriginalPress.inline!() })
+    expect(canOpen).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
+    expect(header()).toBeDisabled()
+    expect(inline()).toBeDisabled()
+    await act(async () => capability.resolve(true))
+    await fireEvent.press(inline())
+    expect(header()).toBeDisabled()
+    expect(open).toHaveBeenCalledTimes(1)
+    await act(async () => handoff.resolve())
+    expect(toast).toHaveBeenCalledTimes(outcome === 'failed' ? 1 : 0)
+    expect(header()).toBeEnabled()
+    expect(inline()).toBeEnabled()
+    await fireEvent.press(inline())
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['source changed', 'same source revisited', 'route blurred', 'unmounted'] as const)('does not launch an original after the capability check outlives its source: %s', async (departure) => {
     jest.replaceProperty(Platform, 'OS', 'web')
     const first = { ...citation, type: 'web', url: 'https://example.test/first' } as const
@@ -1378,23 +1491,30 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     }
   })
 
-  it('does not show an old launch failure after switching sources', async () => {
+  it('does not show an old launch failure or unlock a new handoff after switching sources', async () => {
     jest.replaceProperty(Platform, 'OS', 'web')
     const firstUrl = 'https://example.test/first'
     const secondUrl = 'https://example.test/second'
     useLocalSearchParams.mockReturnValue({ url: firstUrl })
     const result = deferred<void>()
+    const next = deferred<void>()
     const readLocalSource = async () => undefined
     jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true)
     const open = jest.spyOn(Linking, 'openURL').mockReturnValueOnce(result.promise.then(() => { throw new Error('Synthetic launch failure') }))
+      .mockReturnValueOnce(next.promise)
     const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
     await fireEvent.press(view.getByRole('button', { name: 'source.openInBrowser' }))
     expect(open).toHaveBeenCalledWith(firstUrl)
 
     useLocalSearchParams.mockReturnValue({ url: secondUrl })
     await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    await fireEvent.press(view.getByRole('button', { name: 'source.openOriginal' }))
+    expect(open).toHaveBeenLastCalledWith(secondUrl)
     await act(async () => result.resolve())
     expect(toast).not.toHaveBeenCalled()
+    expect(view.getByRole('button', { name: 'source.openInBrowser' })).toBeDisabled()
+    await act(async () => next.resolve())
+    expect(view.getByRole('button', { name: 'source.openOriginal' })).toBeEnabled()
   })
 
   it('keeps the Web fallback scoped to the selected source and preserves the local reader', async () => {

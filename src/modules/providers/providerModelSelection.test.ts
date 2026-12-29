@@ -44,6 +44,30 @@ it('allows a selected alias and its upstream while retaining access restrictions
   expect(resolveProviderModelAliasAccess({ provider: selected, model: 'short', settings: { modelBlocklist: ['second'] } }).allowed).toBe(false)
 })
 
+it('keeps the exact current choice in bounded lists without turning runtime alias targets into choices', () => {
+  const catalog = { ...provider, modelAliases: [{ alias: 'Short', model: 'unlisted' }] }
+  const sample = (retainModel: string, source: AIProvider = catalog, modelBlocklist?: string[]) =>
+    getPolicyAllowedProviderModels(source, { modelBlocklist }, { limit: 2, retainModel })
+  expect(sample('second')).toEqual(['first', 'second'])
+  expect(sample('manual')).toEqual(['manual', 'first'])
+  expect(sample('Short')).toEqual(['Short', 'first'])
+  expect(sample('short')).toEqual(['first', 'second'])
+  expect(sample('Short', catalog, ['unlisted'])).toEqual(['first', 'second'])
+  expect(providerHasPolicyModel(catalog, 'unlisted')).toBe(true)
+  expect(sample('unlisted')).toEqual(['first', 'second'])
+  expect(sample('unlisted', { ...catalog, enabledModels: ['first', 'second', 'Short'] })).toEqual(['first', 'second'])
+  expect(sample('manual', { ...catalog, enabledModels: [] })).toEqual([])
+})
+
+it('checks only the retained ID beyond a full sample, including chat compatibility', () => {
+  const readPastTarget = jest.fn(() => 'tail')
+  const models = ['first', 'second', 'mimo-v2.5-tts', 'tail']
+  Object.defineProperty(models, 3, { get: readPastTarget })
+  const catalog = { ...provider, models, credentialGroups: undefined }
+  expect(getPolicyAllowedProviderModels(catalog, {}, { limit: 1, retainModel: 'mimo-v2.5-tts' })).toEqual(['first'])
+  expect(readPastTarget).not.toHaveBeenCalled()
+})
+
 it('keeps the first exact catalog match, bundled chat restrictions and alias policy during full enumeration', () => {
   const exact = getModelConfig('Case', provider.type)
   const catalog = { ...provider, credentialGroups: undefined, manualModels: [],

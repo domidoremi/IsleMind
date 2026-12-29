@@ -14,6 +14,8 @@ import {
   bindConversationSkillApplication,
   releaseConversationSkillApplication,
 } from '@/presentation/features/conversations/conversationSkillCommand'
+import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
+import { projectProcessTrace } from '@/core'
 import { createConversationSkillRepository } from '@/modules/conversations'
 import type { SkillDefinition } from '@/types/skillContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -30,9 +32,14 @@ import { loadSettingsReferenceCatalog } from './settingsReferenceCatalog'
 import { workflowDefinitionPolicy } from './workflowDefinitions'
 import {
   createWorkflowSkillSuggestion,
+  createWorkflowSkillSuggestionFromRun,
+  extractWorkflowDefinitionsFromSkillSnapshot,
   getWorkflowSkillState,
+  listBlockedWorkflowStatesForSkillSnapshot,
+  listEnabledWorkflowIdsForSkillSnapshot,
   isWorkflowSkillEnabled,
   isWorkflowSkillReviewRequired,
+  saveApprovedWorkflowSkillSuggestion,
 } from './workflowSkills'
 
 const mockToolCatalog = jest.fn<Promise<ConversationToolCatalogManifest[]>, []>()
@@ -325,6 +332,94 @@ async function workflowsPage(screen: ManagementScreen, skill: SkillDefinition) {
   }
   await waitFor(() => expect(screen.getByText(skill.name)).toBeTruthy())
 }
+
+it.each([
+  { id: 'builtin:app-info', name: 'app_info', source: 'builtin' as const },
+  { id: 'rag:context_pack', name: 'rag.context_pack', source: 'rag' as const },
+  { id: 'mcp:notes:rag.context_pack', name: 'rag.context_pack', source: 'mcp' as const },
+])('saves a reviewed $source run from chat exactly once and reloads its reusable definition', async ({ id, name, source }) => {
+  const profile = { profile: 'offline', profileReason: 'Local only' }
+  const original = createWorkflowSkillSuggestionFromRun({
+    run: {
+      goal: 'Compare the local notes', intent: source === 'rag' ? 'rag_evidence' : 'tool_task', status: 'done',
+      steps: [{
+        id: 'collect', title: 'Compare  notes', status: 'done', trace: [],
+        toolRequest: { toolId: id, source, name, arguments: { ...profile, query: 'Synthetic transient query' } },
+      }],
+    },
+    manifests: [{ id, name, source, description: 'Local notes', permission: 'read-only', enabled: true }],
+    now: 100,
+  })
+  if (!original?.ok || !original.skill) throw new Error('Expected a reusable run')
+  const step = original.workflow.steps[0]
+  const toolRequest = { ...step.toolRequest, arguments: { ...profile, query: 'Transient trace query' } }
+  const traceSuggestion: typeof original = {
+    ...original,
+    skill: source === 'rag' ? { ...original.skill, systemPrompt: 'Unreviewed trace instructions' } : original.skill,
+    workflow: { ...original.workflow, steps: [{ ...step, toolRequest }] },
+  }
+  const suggestion = getWorkflowSkillSuggestionFromMessage({ reasoning: [projectProcessTrace({
+    id: 'suggestion', type: 'system', title: 'Agent workflow', content: '', status: 'done', startedAt: 2,
+    metadata: { workflowSkillSuggestion: JSON.parse(JSON.stringify(traceSuggestion)) },
+  })] })
+  if (!suggestion?.ok || !suggestion.skill) throw new Error('Expected chat review to be available')
+  expect(suggestion.workflow).toEqual(original.workflow)
+  const approval = { approved: true, approvedBy: 'chat-message', approvedAt: 110 }
+  await expect(saveApprovedWorkflowSkillSuggestion({ suggestion })).resolves.toMatchObject({ reason: 'approval_required' })
+  await expect(saveApprovedWorkflowSkillSuggestion({
+    suggestion: { ...suggestion, skill: { ...suggestion.skill, systemPrompt: 'Changed after review' } }, approval,
+  })).resolves.toMatchObject({ status: 'blocked', reason: 'invalid_workflow' })
+  expect(skillWrites()).toHaveLength(0)
+  const saved = await saveApprovedWorkflowSkillSuggestion({ suggestion, approval, now: 120 })
+  expect({ status: saved.status, reason: saved.reason }).toEqual({ status: 'saved', reason: undefined })
+  const skills = await freshRepository().listSkills()
+  const reloaded = skills.find(skill => skill.id === saved.skill?.id)
+  expect(reloaded?.systemPrompt).toBe(original.skill.systemPrompt)
+  expect(extractWorkflowDefinitionsFromSkillSnapshot(reloaded)).toEqual([original.workflow])
+  expect(original.workflow.steps[0].toolRequest?.arguments).toEqual(source === 'rag' ? profile : undefined)
+  if (source === 'rag') expect(reloaded?.systemPrompt).toContain('RAG profile requirements: RAG profile: offline; RAG profile reason: Local only.')
+  else expect(reloaded?.systemPrompt).not.toMatch(/Local only|RAG profile requirements/)
+  expect(records.get(skillKey)).not.toMatch(/Synthetic transient query|Transient trace query|Unreviewed trace instructions/)
+  await expect(saveApprovedWorkflowSkillSuggestion({ suggestion, approval, now: 130 })).resolves.toMatchObject({ status: 'already_saved' })
+  expect(skillWrites()).toHaveLength(1)
+})
+
+it('keeps only the reviewed retrieval preferences from the request, diagnostic or result in that order', async () => {
+  const tool = { id: 'rag:context_pack', name: 'rag.context_pack', source: 'rag' as const }
+  const original = createWorkflowSkillSuggestionFromRun({
+    run: {
+      goal: 'Review notes', intent: 'rag_evidence', status: 'done',
+      steps: ['offline', 'unknown', ''].map((profile, index) => ({
+        id: String(index), title: 'Review notes', status: 'done', trace: [],
+        toolRequest: { toolId: tool.id, name: tool.name, source: tool.source, arguments: {
+          profile, profileReason: index ? '' : 'Keep local',
+        } },
+        observation: {
+          ok: true, status: 'done',
+          diagnostic: { id: String(index), title: 'Lookup', type: 'tool', status: 'done', metadata: index < 2
+            ? { profile: 'fast', profileReason: 'First  scan', query: 'Diagnostic-only query' } : undefined },
+          output: JSON.stringify({ profile: 'deep', profileReason: 'Compare notes '.repeat(30), query: 'Result-only query' }),
+        },
+      })),
+    },
+    manifests: [{ ...tool, description: 'Local notes', permission: 'read-only', enabled: true }],
+    now: 100,
+  })
+  const reviewed = getWorkflowSkillSuggestionFromMessage({ reasoning: [{
+    id: 'suggestion', type: 'system', title: 'Agent workflow', status: 'done', metadata: { workflowSkillSuggestion: original },
+  }] })
+  if (!reviewed?.ok) throw new Error('Expected a reusable retrieval workflow')
+  expect(reviewed.workflow.steps.map(step => step.toolRequest?.arguments)).toEqual([
+    { profile: 'offline', profileReason: 'Keep local' },
+    { profile: 'fast', profileReason: 'First scan' },
+    { profile: 'deep', profileReason: expect.stringMatching(/^Compare notes .*\[truncated\]$/) },
+  ])
+  expect(reviewed.workflow).toEqual(original?.workflow)
+  const saved = await saveApprovedWorkflowSkillSuggestion({ suggestion: reviewed, approval: { approved: true }, now: 120 })
+  expect(saved.status).toBe('saved')
+  expect(extractWorkflowDefinitionsFromSkillSnapshot(saved.skill)).toEqual([reviewed.workflow])
+  expect(records.get(skillKey)).not.toMatch(/Diagnostic-only query|Result-only query/)
+})
 
 it('composes nonempty Skill create, strict JSON save and fresh repository/page reload while preserving configured defaults and unresolved references', async () => {
   const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
@@ -1266,6 +1361,26 @@ it('imports a portable approved workflow as disabled and review-required, then p
     await workflowsPage(screen, imported)
     expect(screen.getByRole('button', { name: 'skills.enableWorkflow' })).toBeTruthy()
   } finally { await screen.unmount() }
+})
+
+it('checks the applied workflow using the same variables and literal SKILL.md rules as the chat', async () => {
+  const source = reviewedWorkflowSkill()
+  for (const literal of [false, true]) {
+    const skill = {
+      ...source, tags: literal ? [...source.tags, 'format:agentskills'] : source.tags,
+      systemPrompt: source.systemPrompt.replaceAll('supplied local notes', '{{topic}}'),
+    }
+    records.set(skillKey, JSON.stringify([skill]))
+    const { snapshot } = conversationSkillApplication.applySkillStack({
+      skills: await conversationSkillApplication.listSkills(), variables: { topic: 'team notes' },
+    })
+    expect(snapshot.systemPrompt).toContain(literal ? 'Review the {{topic}}' : 'Review the team notes')
+    await expect(listEnabledWorkflowIdsForSkillSnapshot(snapshot)).resolves.toEqual(['local-workflow'])
+    await expect(listBlockedWorkflowStatesForSkillSnapshot(snapshot)).resolves.toEqual([])
+    const changed = { ...snapshot, variables: { topic: 'other notes' } }
+    await expect(listEnabledWorkflowIdsForSkillSnapshot(changed)).resolves.toEqual(literal ? ['local-workflow'] : [])
+  }
+  expect(skillWrites()).toHaveLength(0)
 })
 
 it('marks an actual approved workflow definition edit disabled and review-required rather than inheriting saved approval', async () => {

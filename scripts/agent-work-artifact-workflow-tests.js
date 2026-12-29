@@ -114,7 +114,16 @@ function runModelFacingAuditScopeChecks() {
   ].join('\n')
   const completeTemplate = [requestedHandoff, 'Risks', '- Review may slip.',
     'Open questions', '- Has approval been recorded?'].join('\n')
-  for (const [content, qualityAuditOk] of [[requestedHandoff, false], [completeTemplate, true], ['', false]]) {
+  const checkedTemplate = completeTemplate.replace('- Owner:', '- [x] Owner:').replace('Status: pending', 'Status: reviewed')
+  const reviewed = policy.buildWorkArtifactWorkflowOutput(checkedTemplate)
+  assert.equal(reviewed.quality, 'partial')
+  assert.ok(reviewed.qualityGaps.some(gap => gap.code === 'executable_action_missing'))
+  assert.match(reviewed.artifact.actionItems[0].text, /^\[x\] Owner:/)
+  assert.equal(reviewed.artifact.actionItems[0].nextStep, undefined)
+  assert.doesNotMatch(reviewed.handoffText, /Access review/)
+  assert.deepEqual(policy.parseWorkArtifactWorkflowOutputJson(JSON.stringify(reviewed)), reviewed,
+    'a checklist with no remaining action is still a readable v1 receipt')
+  for (const [content, qualityAuditOk] of [[requestedHandoff, false], [completeTemplate, true], [checkedTemplate, false], ['', false]]) {
     const expected = policy.buildWorkArtifactWorkflowOutput(content)
     const result = adapter.execute({ toolId: WORK_ARTIFACT_TOOL_MANIFEST.id, arguments: { content } })
     const metadata = result.trace.metadata

@@ -25,7 +25,11 @@ const workflowDefinitionPolicy = createWorkflowDefinitionPolicy({
   redactSensitiveText,
 })
 
-const { buildWorkflowApprovalSummary } = createWorkflowSkillFormattingPolicy({
+const {
+  buildWorkflowApprovalSummary,
+  buildWorkflowSkillDefinition,
+  collectReusableWorkflowToolArguments,
+} = createWorkflowSkillFormattingPolicy({
   redactSensitiveText,
   clampWorkflowOutput: clampTraceText,
   formatToolRequestIdentity,
@@ -87,7 +91,8 @@ function sanitizeWorkflowSkillSuggestionForUi(
   if (!workflow) return buildRejectedWorkflowSkillSuggestion(['workflow definition could not be bounded safely.'])
   const validation = sanitizeWorkflowSuggestionValidation(record.validation, workflow)
   const matchingSkill = isMatchingWorkflowSuggestionSkill(record.skill, workflow)
-  const unsafeReason = workflowSuggestionUnsafeReason(workflow)
+  // Check the decoded trace before dropping run-only arguments from the review.
+  const unsafeReason = workflowSuggestionUnsafeReason(decoded.definition)
   const safeValidation = unsafeReason
     ? appendWorkflowSuggestionValidationError(validation, unsafeReason)
     : validation
@@ -173,7 +178,7 @@ function sanitizeWorkflowSuggestionDefinitionForUi(
 
 function sanitizeWorkflowSuggestionToolRequest(value: WorkflowDefinitionToolRequest | undefined): WorkflowDefinitionToolRequest | undefined {
   if (!value) return undefined
-  const args = sanitizeWorkflowSuggestionArguments(value.arguments)
+  const args = collectReusableWorkflowToolArguments(value)
   const toolId = sanitizeWorkflowSuggestionToolIdentity(value.toolId)
   const name = sanitizeWorkflowSuggestionToolIdentity(value.name)
   const serverId = sanitizeWorkflowSuggestionToolIdentity(value.serverId)
@@ -203,17 +208,6 @@ function sanitizeWorkflowSuggestionText(value: string): string {
     redactSensitiveText(value).trim(),
     WORKFLOW_SUGGESTION_TEXT_LIMIT,
   ).trim()
-}
-
-function sanitizeWorkflowSuggestionArguments(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const serialized = safeSuggestionStringify(value)
-  if (!serialized || serialized.length > 1200) return undefined
-  try {
-    return JSON.parse(serialized) as Record<string, unknown>
-  } catch {
-    return undefined
-  }
 }
 
 function sanitizeWorkflowSuggestionValidation(
@@ -272,75 +266,15 @@ function buildSanitizedWorkflowSuggestionSkill(
   value: unknown,
 ): SkillDefinition | undefined {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {}
-  const createdAt = typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
-    ? record.createdAt
-    : workflow.createdAt
-  const updatedAt = typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
-    ? record.updatedAt
-    : workflow.updatedAt
-  const skill: SkillDefinition = {
-    schema: 'islemind.skill.v1',
-    id: `skill-${workflow.id}`,
-    name: workflow.name,
-    layer: 'advanced',
-    version: '1.0.0',
-    description: workflow.description ?? `Agentic workflow: ${workflow.name}`,
-    tags: buildWorkflowSuggestionSkillTags(workflow),
-    priority: typeof record.priority === 'number' && Number.isFinite(record.priority) ? record.priority : 50,
-    systemPrompt: buildWorkflowSuggestionSkillPrompt(workflow),
-    enabledTools: collectWorkflowSuggestionToolRefs(workflow),
-    expectedReplyFormat: workflow.expectedOutput
-      ? `agent-workflow-output:${workflow.expectedOutput}`
-      : 'agent-workflow-output:reply',
-    stackPolicy: 'append',
-    createdAt,
-    updatedAt,
-  }
+  const skill = buildWorkflowSkillDefinition({
+    workflow,
+    serializedDefinition: workflowDefinitionPolicy.serialize(workflow),
+    priority: record.priority,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  })
   const serialized = safeSuggestionStringify(skill)
   return serialized && serialized.length > WORKFLOW_SUGGESTION_PAYLOAD_LIMIT ? undefined : skill
-}
-
-function buildWorkflowSuggestionSkillTags(workflow: WorkflowDefinitionRecord): string[] {
-  return [
-    'agent-workflow',
-    `workflow:${workflow.id}`,
-    workflow.enabled ? 'workflow-status:enabled' : 'workflow-status:disabled',
-    `permission:${workflow.permissionCeiling}`,
-    workflow.expectedOutput ? `output:${workflow.expectedOutput}` : 'output:reply',
-    ...workflow.triggerHints.map((hint) => `trigger:${hint}`).slice(0, 5),
-  ].map((tag) => tag.slice(0, 80))
-}
-
-function buildWorkflowSuggestionSkillPrompt(workflow: WorkflowDefinitionRecord): string {
-  const stepLines = workflow.steps.map((step, index) => {
-    const tool = formatWorkflowSuggestionToolRequest(step.toolRequest)
-    const acceptance = step.acceptance?.length ? ` Acceptance: ${step.acceptance.join('; ')}.` : ''
-    return `${index + 1}. ${step.title}${tool ? ` Tool: ${tool}.` : ''}${acceptance}`
-  })
-
-  return [
-    `Agentic workflow: ${workflow.name}`,
-    workflow.description ? `Description: ${workflow.description}` : '',
-    `Permission ceiling: ${workflow.permissionCeiling}.`,
-    `Expected output: ${workflow.expectedOutput ?? 'reply'}.`,
-    'Execution policy: run only when the user selects, enables, or explicitly asks for this workflow. Do not create, modify, enable, or save workflows silently. Respect visible permission gates and preserve trace evidence.',
-    'Steps:',
-    ...stepLines,
-    workflow.acceptanceChecks.length ? `Acceptance checks: ${workflow.acceptanceChecks.join('; ')}` : '',
-    'Workflow definition:',
-    workflowDefinitionPolicy.serialize(workflow),
-  ].filter(Boolean).join('\n')
-}
-
-function collectWorkflowSuggestionToolRefs(workflow: WorkflowDefinitionRecord): string[] {
-  const refs = workflow.steps
-    .map((step) => formatWorkflowSuggestionToolRequest(step.toolRequest))
-    .filter(Boolean)
-  return [...new Set(refs)]
-}
-
-function formatWorkflowSuggestionToolRequest(request?: WorkflowDefinitionToolRequest): string {
-  return formatToolRequestIdentity(request)
 }
 
 function sanitizeWorkflowSuggestionStringList(value: unknown, limit: number): string[] {
@@ -363,7 +297,7 @@ function workflowSuggestionUnsafeReason(workflow: WorkflowDefinitionRecord): str
     ...workflow.triggerHints,
     ...workflow.acceptanceChecks,
     ...workflow.steps.map((step) => step.title),
-    ...workflow.steps.map((step) => formatWorkflowSuggestionToolRequest(step.toolRequest)),
+    ...workflow.steps.map((step) => formatToolRequestIdentity(step.toolRequest)),
     ...workflow.steps.map((step) => safeSuggestionStringify(step.toolRequest?.arguments ?? {}) ?? ''),
   ].join(' ')
   return text.includes(BLOCKED_WORKFLOW_ARGUMENT_EXECUTION_RISK) ||

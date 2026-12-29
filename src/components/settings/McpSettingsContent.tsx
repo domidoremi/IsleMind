@@ -547,6 +547,12 @@ function McpServerDetails({
   const compact = width / fontScale < 430
   const actionCompact = width / fontScale < 360
   const [toolsOpen, setToolsOpen] = useState(true)
+  const [toolQuery, setToolQuery] = useState('')
+  const visibleTools = useMemo(() => {
+    const search = toolQuery.trim().toLocaleLowerCase()
+    return server.tools.filter(tool => tool.name.toLocaleLowerCase().includes(search)
+      || tool.description?.toLocaleLowerCase().includes(search))
+  }, [server.tools, toolQuery])
   const [informationOpen, setInformationOpen] = useState(false)
   const [resourcesOpen, setResourcesOpen] = useState(false)
   const [promptsOpen, setPromptsOpen] = useState(false)
@@ -601,7 +607,13 @@ function McpServerDetails({
           />
           {toolsOpen ? (
             <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={{ gap: 8 }}>
-              {server.tools.map((tool) => (
+              {server.tools.length || toolQuery ? <View style={{ gap: 8 }}>
+                <IsleField label={`${t('common.search')} · ${t('mcp.toolsTitle', { count: server.tools.length })}`} inputProps={{ testID: 'mcp-tool-search', value: toolQuery,
+                  onChangeText: setToolQuery, autoCapitalize: 'none', autoCorrect: false, returnKeyType: 'search' }} />
+                {toolQuery ? <IsleButton compact label={t('common.clear')} accessibilityLabel={`${t('common.clear')} · ${t('mcp.toolsTitle', { count: server.tools.length })}`}
+                  onPress={() => setToolQuery('')} style={{ alignSelf: 'flex-start' }} /> : null}
+              </View> : null}
+              {visibleTools.map((tool) => (
                 <IsleToggle
                   key={tool.name}
                   title={tool.name}
@@ -615,6 +627,7 @@ function McpServerDetails({
                   })}
                 />
               ))}
+              {server.tools.length > 0 && !visibleTools.length ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>{t('capabilityExperience.noResults')}</Text> : null}
               {!server.tools.length ? <McpEmptyRow icon={<AppIcon name="shield" color={colors.textTertiary} size={15} />} label={t(server.status === 'disconnected' ? 'capabilityExperience.noToolsYet' : 'mcp.noTools')} /> : null}
             </MotiView>
           ) : null}

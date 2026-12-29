@@ -9,6 +9,7 @@ import {
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
 import { captureConversationWorkflowSkillSaveReview } from '@/presentation/features/conversations/conversationWorkflowSkillSaveController'
 import { buildWorkflowSkillSavePreview } from '@/bootstrap/workflowSkills'
+import { formatToolRequestIdentity } from '@/modules/integrations'
 import { boundedAndroidUndoResult, safeChatPromptText } from '@/services/chatAndroidUndoPrompt'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message } from '@/types/chatContracts'
@@ -108,20 +109,29 @@ export function buildWorkflowSkillSaveConfirmOptions(message: Message, t: TFunct
     message: t('messageBubble.saveAgentWorkflowMessage'),
     chips,
     sections: [
-      { label: t('messageBubble.saveAgentWorkflowMetricName'), items: [preview.name] },
+      { label: t('messageBubble.saveAgentWorkflowMetricName'), items: [suggestion.workflow.name] },
       { label: t('skills.description'), items: suggestion.workflow.description ? [suggestion.workflow.description] : [] },
       { label: t('messageBubble.saveAgentWorkflowMetricOutput'), items: [t(`capabilityExperience.workflowOutputs.${preview.expectedOutput}`)] },
       {
         label: t('messageBubble.saveAgentWorkflowStepCount', { count: preview.stepCount }),
-        items: suggestion.workflow.steps.map((step, index) =>
-          [`${index + 1}. ${step.title}`, ...(step.acceptance ?? []).map(check => `• ${check}`)].join('\n')),
+        items: suggestion.workflow.steps.map((step, index) => {
+          const tool = formatToolRequestIdentity(step.toolRequest)
+          const { profile, profileReason } = step.toolRequest?.arguments ?? {}
+          const toolLine = [
+            tool && t('trace.meta.workflowRequiredTools', { value: tool }),
+            typeof profile === 'string' && t('trace.meta.ragProfile', { value: t(`contextPanel.ragProfiles.${profile}`) }),
+            typeof profileReason === 'string' && t('trace.meta.ragProfileReason', { value: profileReason }),
+          ].filter(Boolean).join(' · ')
+          return [`${index + 1}. ${step.title}`, toolLine, ...(step.acceptance ?? []).map(check => `• ${check}`)]
+            .filter(Boolean).join('\n')
+        }),
       },
       {
         label: t('messageBubble.saveAgentWorkflowMetricTools'),
         items: preview.requiredTools.length ? preview.requiredTools : [t('messageBubble.saveAgentWorkflowNoTools')],
       },
       { label: t('messageBubble.saveAgentWorkflowMetricRagProfile'), items: preview.ragProfileRequirements },
-      { label: t('messageBubble.saveAgentWorkflowMetricAcceptance'), items: preview.acceptanceChecks },
+      { label: t('messageBubble.saveAgentWorkflowMetricAcceptance'), items: suggestion.workflow.acceptanceChecks },
     ].filter(section => section.items.length > 0),
   }
 }
