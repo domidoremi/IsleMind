@@ -634,7 +634,7 @@ test('a slow missing-run lookup after uncertain dispatch records needs-review on
   } finally { f.dispose() }
 })
 
-test('cancellation after renewing an observation prevents the late result from being written', async () => {
+test('cancellation after renewing an observation discards the late result but permits immediate rereading', async () => {
   const f = fixture(), controller = new AbortController()
   try {
     await f.seed()
@@ -649,7 +649,43 @@ test('cancellation after renewing an observation prevents the late result from b
     } }, () => now)
     expect(await coordinator.tick({ signal: controller.signal })).toMatchObject({ kind: 'cancelled', reconciled: 0 })
     expect((await store.readOccurrence(first.id))?.claim.state).toBe('accepted')
-    expect(await store.readNextWakeAt({ now })).toBe(1_200)
+    expect(await store.readNextWakeAt({ now, recoveryClaimIds: [first.id] })).toBe(now)
+    f.runs.set(first.runId, { runId: first.runId, status: 'failed' })
+    expect(await f.scheduler(f.store('next'), () => now).tick()).toMatchObject({ reconciled: 1, dispatched: 0 })
+    expect((await store.readOccurrence(first.id))?.claim.state).toBe('failed')
+    expect(f.read).toHaveBeenCalledTimes(2)
+    expect(f.launch).not.toHaveBeenCalled()
+  } finally { f.dispose() }
+})
+
+test.each([false, true])('a renewed observation write error only yields the unchanged lease (committed: %s)', async committed => {
+  const f = fixture(), failure = new Error('Synthetic observation write error')
+  try {
+    await f.seed()
+    const store = f.store(), [first] = await store.claimDue({ now: 1_000, limit: 1 })
+    await store.compareAndSet(first, { state: 'needs-review', reason: 'launch-unconfirmed' }, { now: 1_000 })
+    let now = 1_000
+    f.read.mockImplementationOnce(async runId => { now += 100; return { runId, status: 'succeeded' } })
+    let renewed = false
+    const coordinator = f.scheduler({ ...store, async reclaimObservation(expected, input) {
+      const fresh = await store.reclaimObservation(expected, input)
+      renewed = !!fresh
+      return fresh
+    }, async compareAndSet(expected, update, input) {
+      if (!renewed) return store.compareAndSet(expected, update, input)
+      if (committed) await store.compareAndSet(expected, update, input)
+      throw failure
+    } }, () => now)
+    await expect(coordinator.tick()).rejects.toBe(failure)
+    f.reopen()
+    const restarted = f.store('restart')
+    expect(await restarted.readOccurrence(first.id)).toMatchObject({
+      claim: { runId: first.runId, state: committed ? 'succeeded' : 'needs-review' },
+      reason: committed ? null : 'launch-unconfirmed',
+    })
+    f.runs.set(first.runId, { runId: first.runId, status: 'cancelled' })
+    expect(await f.scheduler(restarted, () => now).tick()).toMatchObject({ reconciled: committed ? 0 : 1, dispatched: 0 })
+    expect((await restarted.readOccurrence(first.id))?.claim.state).toBe(committed ? 'succeeded' : 'cancelled')
     expect(f.launch).not.toHaveBeenCalled()
   } finally { f.dispose() }
 })

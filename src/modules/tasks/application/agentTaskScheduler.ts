@@ -385,18 +385,38 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
           return blocked(signal)
         }
 
+        async function releaseObservation(claim: AgentTaskSchedulerClaim) {
+          // A failed observation is not a result. Only post-dispatch states
+          // can yield here without restoring any launch authority.
+          if (claim.state === 'claimed' || !dependencies.claims.releaseObservation) return
+          if (!await dependencies.claims.releaseObservation(claim)) counts.conflicts += 1
+        }
+
         async function observe(claim: AgentTaskSchedulerClaim, snapshot: AgentTaskSchedulerRunSnapshot | null) {
           const update: AgentTaskSchedulerClaimUpdate = !snapshot
             ? { state: 'needs-review', reason: 'missing-run' }
             : snapshot.runId !== claim.runId
               ? { state: 'needs-review', reason: 'run-id-mismatch' }
               : { state: snapshot.status === 'queued' ? 'accepted' : snapshot.status }
-          let recorded = await dependencies.claims.compareAndSet(claim, update, operationOptions())
+          async function write(expected: AgentTaskSchedulerClaim) {
+            try { return await dependencies.claims.compareAndSet(expected, update, operationOptions()) }
+            catch (error) {
+              // Use the exact revision sent to SQLite. A lost commit receipt
+              // or a takeover must defeat cleanup, including after renewal.
+              try { await releaseObservation(expected) }
+              catch (cleanup) { throw new AggregateError([error, cleanup], 'Scheduled result write and lease release failed.') }
+              throw error
+            }
+          }
+          let recorded = await write(claim)
           if (!recorded && !blocked(signal)) {
             // All claims in this batch share a deadline. Later reads may never
             // fit it. Retry this observation once, not the read or the launch.
             const fresh = await dependencies.claims.reclaimObservation?.(claim, operationOptions())
-            if (fresh && !blocked(signal)) recorded = await dependencies.claims.compareAndSet(fresh, update, operationOptions())
+            if (fresh) {
+              if (blocked(signal)) return releaseObservation(fresh)
+              recorded = await write(fresh)
+            }
           }
           if (recorded) {
             recordProgress(claim, true)
@@ -440,11 +460,7 @@ export function createAgentTaskScheduler(dependencies: AgentTaskSchedulerDepende
             const claim = batch[next]
             try {
               if (claim.state === 'claimed') await releaseUnstarted(claim)
-              else if (recovery && dependencies.claims.releaseObservation) {
-                // A failed read is not a result. The next foreground or manual
-                // refresh can observe the same run without a lease-length wait.
-                if (!await dependencies.claims.releaseObservation(claim)) counts.conflicts += 1
-              }
+              else if (recovery) await releaseObservation(claim)
             } catch (error) { errors.push(error) }
           }
           if (errors.length === 1) throw errors[0]

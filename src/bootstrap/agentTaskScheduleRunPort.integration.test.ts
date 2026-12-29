@@ -1255,7 +1255,7 @@ test('background loss of a real admission reply remains uncertain and never rest
 }, 10_000)
 
 test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
-  (['before-claim', 'run-read'] as const).map(stage => ({ repeat, stage })),
+  (['before-claim', 'run-read', 'result-write'] as const).map(stage => ({ repeat, stage })),
 ))(
   'explicit refresh recovers a missed $repeat Harness failure without waiting for the lease ($stage)', async ({ repeat, stage }) => {
     const f = await fixture('failed', false, repeat)
@@ -1268,7 +1268,7 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       tasks: { ...agentTaskRuntime, start: f.start, get, subscribe: listener => agentTaskRuntime.subscribe(event => {
         if (event.journalEntry.type === 'run.failed') {
           if (stage === 'before-claim') provider.get.mockRejectedValueOnce(failure)
-          else get.mockRejectedValueOnce(failure)
+          else if (stage === 'run-read') get.mockRejectedValueOnce(failure)
         }
         return listener(event)
       }) },
@@ -1282,9 +1282,16 @@ test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat =>
       await application.refresh()
       const [claim] = await f.claims()
       expect(claim.state).toBe('running')
+      if (stage === 'result-write') {
+        await mockDatabase.exec(`CREATE TEMP TRIGGER reject_result BEFORE UPDATE OF state ON agent_task_schedule_claims
+          WHEN NEW.state = 'failed' BEGIN SELECT RAISE(ABORT, 'Controlled result write failure'); END`)
+      }
       f.release.resolve(undefined)
       expect((await f.waitForTerminal(claim.runId)).status).toBe('failed')
-      expect(await reported.promise).toBe(failure)
+      if (stage === 'result-write') {
+        expect(await reported.promise).toMatchObject({ message: expect.stringContaining('Controlled result write failure') })
+        await mockDatabase.exec('DROP TRIGGER reject_result')
+      } else expect(await reported.promise).toBe(failure)
       expect(recovery.needed()).toBe(true)
       expect((await application.listLatestOccurrences({ planIds: [plan.id] }))[0].claim.state).toBe('running')
       expect(deadlines.size).toBe(0)
