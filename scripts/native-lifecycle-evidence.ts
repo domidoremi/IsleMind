@@ -1,7 +1,8 @@
 /** Qualification-only commands. Never imported by the application entry. */
 import { AppState, NativeModules } from 'react-native'
 import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, systemClock } from '../src/core'
-import { agentDefinitionDigest, createAgentDefinition, createAssistantRuntime, createSqliteAssistantRunPersistence } from '../src/modules/assistant-runtime'
+import { agentDefinitionDigest, createAgentDefinition, createAssistantRuntime, createSqliteAssistantRunPersistence, parseAgentDefinition } from '../src/modules/assistant-runtime'
+import { conversationResourceScopeRevision } from '../src/modules/conversations'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabase } from '../src/platform/storage'
 import { conversationPersistence } from '../src/bootstrap/conversationPersistence'
 import { documentLibrary } from '../src/bootstrap/documentLibrary'
@@ -37,7 +38,7 @@ function scheduleIdentity(runId: unknown, scenario: ScheduleScenario) {
   const scope = scenario === 'foreground' ? prefix : prefix + scenario + '-'
   const hasAgent = scenario === 'admitted' || scenario === 'source'
   return { id: scope + 'plan-' + runId, agentId: scope + (hasAgent ? 'agent-' : 'missing-') + runId,
-    conversationId: scope + 'absent-chat-' + runId }
+    conversationId: scope + (scenario === 'admitted' ? 'chat-' : 'absent-chat-') + runId }
 }
 function scheduleScope(mode: 'bench' | 'app', scenario: ScheduleScenario = 'foreground') {
   const stage = NativeModules.Stage9
@@ -63,6 +64,9 @@ async function schedulePreflight() {
 function scheduleOwner(): AgentTaskScheduling {
   return require('../src/bootstrap/agentTaskScheduling').agentTaskScheduling
 }
+function scheduleAgents(): typeof import('../src/bootstrap/agentDefinitionManagement').agentDefinitionManagement {
+  return require('../src/bootstrap/agentDefinitionManagement').agentDefinitionManagement
+}
 async function claimCount(id: string) {
   const db = await database.get()
   const count = await db.getFirst<{ n: number }>('SELECT COUNT(*) AS n FROM agent_task_schedule_claims WHERE planId = ?', [id])
@@ -73,7 +77,7 @@ function sourceProbeAgent(id: string) {
 }
 async function createSchedule(scenario: Exclude<ScheduleScenario, 'admitted'>) {
   const identity = scheduleScope('app', scenario)
-  const { agentDefinitionManagement } = require('../src/bootstrap/agentDefinitionManagement') as typeof import('../src/bootstrap/agentDefinitionManagement')
+  const agentDefinitionManagement = scheduleAgents()
   const owner = scheduleOwner()
   if (await agentDefinitionManagement.get(identity.agentId) || await conversationPersistence.loadRecord(identity.conversationId)
     || await owner.plans.get(identity.id)) throw new Error('Qualification schedule, Agent or conversation already exists')
@@ -182,8 +186,7 @@ async function inspectSchedule(launchId: unknown, scenario: Exclude<ScheduleScen
   if (!plan || !latest) throw new Error('Missing qualification schedule or result')
   let sourceBinding
   if (scenario === 'source') {
-    const { agentDefinitionManagement } = require('../src/bootstrap/agentDefinitionManagement') as typeof import('../src/bootstrap/agentDefinitionManagement')
-    const agent = await agentDefinitionManagement.get(agentId)
+    const agent = await scheduleAgents().get(agentId)
     const digest = agentDefinitionDigest(sourceProbeAgent(agentId))
     if (!agent || agentDefinitionDigest(agent) !== digest || await conversationPersistence.loadResourceSummary(conversationId)) {
       throw new Error('Unexpected qualification source binding')
@@ -205,6 +208,17 @@ function readAppStarts(): number {
   return require('../src/bootstrap/agentTaskRuntime').readStage9AdmittedStarts()
 }
 
+const admittedScope = { schema: 'islemind.conversation-resource-scope.v1', tools: 'none', knowledge: 'none' } as const
+async function readAdmittedBinding(agentId: string, conversationId: string, digest: string) {
+  const agent = await scheduleAgents().get(agentId)
+  const source = await conversationPersistence.loadResourceSummary(conversationId)
+  const resourceRevision = conversationResourceScopeRevision({ id: conversationId, resourceScopeOverride: admittedScope })
+  if (!agent || agentDefinitionDigest(agent) !== digest || !source || conversationResourceScopeRevision(source) !== resourceRevision) {
+    throw new Error('Unexpected scheduled qualification source binding')
+  }
+  return { agentId, agentDefinitionDigest: digest, conversationId, resourceRevision }
+}
+
 async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown, readStarts = readAppStarts) {
   const { id, agentId, conversationId } = scheduleIdentity(launchId, 'admitted')
   const [latest] = await owner.listLatestOccurrences({ planIds: [id] })
@@ -217,23 +231,28 @@ async function admittedSnapshot(owner: AgentTaskScheduling, launchId: unknown, r
   // The request lives in a separate table. Read it through the production
   // decoder, but do not duplicate its prompt in the qualification evidence.
   const request = await runs.getRequestSnapshot(runId)
+  const sourceBinding = await readAdmittedBinding(agentId, conversationId, agentDefinitionDigest(parseAgentDefinition(run.agentDefinition)))
   return { plan: await owner.plans.get(id), latest, claimCount: await claimCount(id), run, journal: await runs.list(runId),
+    sourceBinding,
     requestIdentity: request && { runId: request.runId, capturedAt: request.capturedAt,
       requestHash: request.requestHash, capabilityRevision: request.capabilityRevision },
     startAttempts: readStarts() }
 }
 
 // Only the offline bench has no mounted application scheduler. Exercise its
-// real timer, claim store and Harness with synthetic preparation and one delta.
+// real timer, dispatch binding and Harness with a synthetic source and one delta.
 // The next app process must recover these rows without any help from the bench.
 async function admitSchedule() {
   const identity = scheduleScope('bench', 'admitted'), { runId: launchId, text } = launchPayload()
-  await schedulePreflight()
   const { createAgentTaskScheduling } = require('../src/bootstrap/agentTaskScheduling') as typeof import('../src/bootstrap/agentTaskScheduling')
   const ids = { next: (kind: string) => `${kind}-${launchId}` }
   const agentDefinition = createAgentDefinition({ id: identity.agentId, name: 'Offline recovery',
     providerId: compact.providerId, modelId: compact.model })
   const digest = agentDefinitionDigest(agentDefinition)
+  function assertBench() {
+    if (failure) throw failure
+    if (scheduleScope('bench', 'admitted').id !== identity.id) throw new Error('Schedule qualification launch changed')
+  }
   const instance = createAssistantRuntime({ persistence: runs, clock: systemClock, ids,
     providerGateway: { describe: () => undefined, async *stream() {
       yield { type: 'text-delta', text }
@@ -247,12 +266,13 @@ async function admitSchedule() {
       async start(input, scheduled) {
         preparationStartedAt ??= Date.now()
         startAttempts++
-        if (!scheduled?.analysisOnly || scheduled.agentRevision !== agentDefinition.revision || input.background
+        if (!scheduled?.analysisOnly || !scheduled.checksDispatchBinding || scheduled.agentRevision !== agentDefinition.revision || input.background
           || scheduled.agentDefinitionDigest !== digest
           || input.conversationId !== identity.conversationId || input.agentId !== identity.agentId
           || scheduled.runId !== ids.next('scheduled-run')) throw new Error('Unexpected scheduled work')
-        await scheduled.assertCurrent()
-        scheduleScope('bench', 'admitted')
+        const binding = await readAdmittedBinding(input.agentId, input.conversationId, digest)
+        await scheduled.assertCurrent(binding)
+        assertBench()
         scheduled.onAdmissionStarted?.()
         const result = await instance.start({ runId: scheduled.runId, agentDefinition,
           request: { schema: CHAT_REQUEST_SCHEMA, providerId: compact.providerId, model: compact.model,
@@ -269,16 +289,31 @@ async function admitSchedule() {
     if (state !== 'active') { failure = new Error('Interrupted schedule preparation'); owner.stop() }
   })
   try {
-    scheduleScope('bench')
+    await schedulePreflight()
+    assertBench()
+    // The offline bench has a single writer. Refuse a reused launch before
+    // saving any fixture; an insert-only Agent also fences a duplicate command.
+    const agents = scheduleAgents()
+    if (await owner.plans.get(identity.id) || await agents.get(identity.agentId)
+      || await conversationPersistence.loadRecord(identity.conversationId) || await runs.get(asAssistantRunId(ids.next('scheduled-run')))) {
+      throw new Error('Qualification schedule source or run already exists')
+    }
+    assertBench()
+    await agents.save(agentDefinition)
+    assertBench()
+    const now = Date.now()
+    await conversationPersistence.save({ id: identity.conversationId, title: 'Offline scheduled recovery', providerId: null, model: null,
+      systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: now, updatedAt: now, messages: [], resourceScopeOverride: admittedScope })
+    assertBench()
     const requestedAt = Date.now()
     await owner.create({ ...identity, agentRevision: agentDefinition.revision, agentDefinitionDigest: digest,
       text: 'Offline schedule qualification', firstDueAt: requestedAt + 1000,
       repeat: 'once', timeZone: 'UTC', analysisOnly: true })
-    if (failure) throw failure
+    assertBench()
     await owner.start(true)
     await waitForScheduler(owner, () => { if (failure) throw failure; return checkpointed })
     const snapshot = await admittedSnapshot(owner, launchId, () => startAttempts)
-    if (failure) throw failure
+    assertBench()
     // Retain the synthetic stream until process death, not for manual cancellation.
     pending.set(snapshot.run.id, instance)
     return { requestedAt, preparationStartedAt, ...snapshot }

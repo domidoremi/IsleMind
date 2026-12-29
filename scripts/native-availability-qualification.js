@@ -463,9 +463,11 @@ function assertAdmittedSchedule(launchId, snapshot) {
   // The run stores the parsed, compact definition in the same order used to bind the plan.
   const agentDefinitionDigest = createHash('sha256').update(JSON.stringify(run.agentDefinition)).digest('hex')
   const dueAt = requestedAt + 1000, occurrenceId = `schedule:v1:${id}:1:${dueAt}`, runId = 'scheduled-run-' + launchId
-  assert.deepEqual(plan, { id, agentId: prefix + 'agent-' + launchId, conversationId: prefix + 'absent-chat-' + launchId,
+  assert.deepEqual(plan, { id, agentId: prefix + 'agent-' + launchId, conversationId: prefix + 'chat-' + launchId,
     agentRevision: 1, agentDefinitionDigest, text: 'Offline schedule qualification', firstDueAt: dueAt, nextDueAt: null, enabled: true,
     revision: 1, repeat: 'once', timeZone: 'UTC', analysisOnly: true })
+  assert.deepEqual(snapshot.sourceBinding, { agentId: plan.agentId, agentDefinitionDigest, conversationId: plan.conversationId,
+    resourceRevision: JSON.stringify([plan.conversationId, 'none', null, 'none', null]) }, 'Missing or changed scheduled source binding')
   assert.equal(claimCount, 1)
   const { state, revision } = latest.claim
   assert(['accepted', 'running'].includes(state) && Number.isSafeInteger(revision) && revision > 0)
@@ -502,6 +504,7 @@ function assertAdmittedScheduleRecovery(launchId, before, value, previous) {
   assertRestartReconciliation(value)
   assert.equal(value.admittedSchedule?.startAttempts, 0, 'Expected no scheduled Agent start during recovery')
   assert.deepEqual(value.admittedSchedule.requestIdentity, before.requestIdentity, 'Restart changed the scheduled request')
+  assert.deepEqual(value.admittedSchedule.sourceBinding, before.sourceBinding, 'Restart changed the scheduled source binding')
   const { plan, latest, claimCount, run, journal } = value.admittedSchedule
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, before.plan)
@@ -527,6 +530,7 @@ function assertAdmittedScheduleCancellation(paused, saved, activeAt) {
   assert(saved?.run && saved.latest?.claim && Array.isArray(saved.journal), 'Missing scheduled cancellation receipt')
   assert.equal(saved.startAttempts, 0, 'Expected no scheduled Agent start during cancellation')
   assert.deepEqual(saved.requestIdentity, paused.requestIdentity, 'Cancellation changed the scheduled request')
+  assert.deepEqual(saved.sourceBinding, paused.sourceBinding, 'Cancellation changed the scheduled source binding')
   const { plan, latest, claimCount, run, journal } = saved
   assert.equal(claimCount, 1)
   assert.deepEqual(plan, paused.plan)

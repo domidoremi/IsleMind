@@ -637,6 +637,12 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
   const runtime = require('../src/bootstrap/agentTaskRuntime'), tasks = runtime.agentTaskRuntime
   const start = jest.fn(async () => { throw new Error('Unexpected automatic replay') })
   const admittedScheduleLaunchId = randomUUID()
+  const port = require('../src/bootstrap/agentTaskScheduleRunPort'), check = port.checkAgentTaskDispatchBinding
+  const inTransaction = []
+  const dispatch = jest.spyOn(port, 'checkAgentTaskDispatchBinding').mockImplementation((...args) => {
+    inTransaction.push(native.isTransaction)
+    return check(...args)
+  })
   let owner
   try {
     Object.assign(stage, { mode: 'bench', runId: admittedScheduleLaunchId })
@@ -646,6 +652,15 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     stage.packageName = 'com.islemind.stage9.network'
     await expect(command('lifecycle-admit-schedule', {})).rejects.toThrow(/offline/)
     stage.packageName = original.packageName
+    const conversations = require('../src/bootstrap/conversationPersistence').conversationPersistence
+    stage.runId = randomUUID()
+    const existingId = 'local-qualification-admitted-chat-' + stage.runId
+    await conversations.save({ ...seed.conversation, id: existingId, title: 'Preserved fixture', messages: [] })
+    const existing = await conversations.loadRecord(existingId)
+    await expect(command('lifecycle-admit-schedule', {})).rejects.toThrow(/already exists/)
+    expect(await agents.get('local-qualification-admitted-agent-' + stage.runId)).toBeUndefined()
+    expect(await conversations.loadRecord(existingId)).toEqual(existing)
+    stage.runId = admittedScheduleLaunchId
     const bench = { ...stage, package: stage.packageName, processStartUptimeMs: 100 }
     const events = {}
     let pid = 42
@@ -695,6 +710,11 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     expect(startup.pid).toBe(44)
     const before = events['admitted-schedule']
     expect(before.startAttempts).toBe(1)
+    expect(inTransaction).toEqual([true])
+    expect(dispatch.mock.calls[0][1]).toEqual(before.sourceBinding)
+    expect(await agents.get(before.plan.agentId)).toEqual(before.run.agentDefinition)
+    const source = await conversations.loadRecord(before.plan.conversationId)
+    expect(source).toMatchObject({ messages: [], resourceScopeOverride: { tools: 'none', knowledge: 'none' } })
     expect(before.plan.agentDefinitionDigest).toBe(agentDefinitionDigest(before.run.agentDefinition))
     expect(() => assertAdmittedSchedule(admittedScheduleLaunchId, undefined)).toThrow(/receipt/)
     const dueAt = before.plan.firstDueAt
@@ -717,6 +737,8 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       v => { v.preparationStartedAt = v.run.createdAt + 1 }, v => { v.preparationStartedAt = dueAt + 0.5 },
       v => { v.preparationStartedAt = String(dueAt) },
       v => { v.claimCount++ }, v => { v.latest.observationPending = true },
+      v => { delete v.sourceBinding }, v => { v.sourceBinding.resourceRevision = 'other' },
+      v => { v.sourceBinding.agentDefinitionDigest = '0'.repeat(64) },
       v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
       v => { delete v.run.agentDefinition }, v => { delete v.plan.agentDefinitionDigest },
       v => { v.plan.agentDefinitionDigest = '0'.repeat(64) },
@@ -762,6 +784,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
         ...value, admittedSchedule: paused ?? before,
       }, paused)).toThrow(expect.objectContaining({ code: 'ERR_ASSERTION' }))
       for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
+        v => { delete v.sourceBinding }, v => { v.sourceBinding.agentId = 'other' },
         v => { delete v.requestIdentity },
         v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
         v => { delete v.plan.agentDefinitionDigest },
@@ -801,6 +824,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       [activeAt, activeAt, activeAt, String(activeAt)],
     ]) expect(timedCancellation(...times)).toThrow(/cancellation time/)
     for (const change of [v => { v.startAttempts++ }, v => { delete v.startAttempts },
+      v => { delete v.sourceBinding }, v => { v.sourceBinding.conversationId = 'other' },
       v => { delete v.requestIdentity },
       v => { v.run.agentDefinition.instructions = 'Different synthetic instructions' },
       v => { delete v.plan.agentDefinitionDigest },
@@ -831,6 +855,14 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
       previous = next
     }
     expect(start).not.toHaveBeenCalled()
+    // A journal alone must not conceal a changed or missing source on reopening.
+    definition.mockResolvedValueOnce({ ...before.run.agentDefinition, instructions: 'Changed synthetic instructions' })
+    await expect(device.command('lifecycle-inspect', { admittedScheduleLaunchId })).rejects.toThrow(/source binding/)
+    try {
+      await conversations.save({ ...source, resourceScopeOverride: { ...source.resourceScopeOverride, tools: 'selected' } })
+      await expect(device.command('lifecycle-inspect', { admittedScheduleLaunchId })).rejects.toThrow(/source binding/)
+    } finally { await conversations.save(source) }
+    expect(dispatch).toHaveBeenCalledTimes(1)
     // Keep the run and journal intact while changing only the stored request receipt.
     const updateCapture = native.prepare('UPDATE assistant_run_request_snapshots SET capturedAt = ? WHERE runId = ?')
     const { capturedAt } = before.requestIdentity
@@ -849,6 +881,7 @@ test('a scheduled synthetic Agent survives process loss at a real Harness checkp
     stage.mode = 'bench'
     await expect(command('lifecycle-schedule-preflight', {})).resolves.toEqual({ idle: true })
   } finally {
+    dispatch.mockRestore()
     owner?.stop()
     delete tasks.cancel
     delete runtime.readStage9AdmittedStarts
