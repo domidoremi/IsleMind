@@ -26,7 +26,7 @@ let mockRuntime: AssistantRuntime
 let mockPersistence: ReturnType<typeof createSqliteAssistantRunPersistence>
 let mockDatabase: SqliteDatabase
 let mockDefinition: AgentDefinition
-let mockDefinitionRead: () => Promise<AgentDefinition | undefined> = async () => mockDefinition
+let mockDefinitionRead: (id: string) => Promise<AgentDefinition | undefined> = async () => mockDefinition
 let mockGateway: ProviderGateway
 let mockProviderAvailable = true
 const mockContext = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('integration-context'), createdAt: 1000,
@@ -51,7 +51,7 @@ jest.mock('@/types/modelCatalog', () => ({ getModelConfig: () => ({ id: 'integra
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'integration-manual' }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {},
   hydrateProviderKey: async () => ({ id: 'integration-provider', name: 'Synthetic', enabled: mockProviderAvailable, type: 'openai' }) }) } }))
-jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: () => mockDefinitionRead() } }))
+jest.mock('./agentDefinitionManagement', () => ({ agentDefinitionManagement: { get: (id: string) => mockDefinitionRead(id) } }))
 jest.mock('./agentModelBinding', () => ({ assertAgentModelBinding: () => undefined }))
 jest.mock('./applicationAssistantRuntime', () => ({
   applicationAssistantRuntime: {
@@ -449,7 +449,7 @@ test.each([
   try {
     const definitions = createSqliteAgentDefinitionRepository({ get: async () => mockDatabase })
     await definitions.replaceSnapshot([mockDefinition], [[]])
-    mockDefinitionRead = () => definitions.get(plan.agentId)
+    mockDefinitionRead = definitions.get
     // An editor or a restore commits while the launcher's session is being prepared.
     const edited = { ...mockDefinition, instructions: 'Updated synthetic instructions' }
     jest.mocked(createConversationModelOperationSession).mockImplementationOnce(async () => {
@@ -2463,6 +2463,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
   const { summarize } = require('../../scripts/provider-performance-baseline')
   test.each(['once', 'daily', 'weekly'] as const)('host-only durable schedule %s baseline', async repeat => {
     const samples = 30, warmups = 5, retainedTerminalClaims = 1000, priorRevisionClaims = 500
+    const admissionDefinitionReads = 2
     const managementSavedPlans = 100, managementPageSize = 20, managementPeerTextLength = 1024
     const page = { planIds: [plan.id], order: 'plan-revision' } as const
     const admission: number[] = [], settlement: number[] = [], recoveryObservation: number[] = [], interruptedReconciliation: number[] = [], planManagement: number[] = []
@@ -2471,6 +2472,8 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
       const f = await fixture('succeeded', false, 'daily')
       try {
         const first = await f.coordinator('host-baseline-owner')
+        const definitions = createSqliteAgentDefinitionRepository({ get: async () => mockDatabase })
+        await definitions.replaceSnapshot([mockDefinition], [[]])
         await first.claims.readRecoveryClaimIds({ now: dueAt })
         await f.persistence().get(asAssistantRunId('host-baseline-initialize'))
         // Seed in one statement outside the timer. After a clock rollback the
@@ -2492,10 +2495,13 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
         [plan.id, dueAt])).toEqual({ plans: 11, prior: priorRevisionClaims })
         await f.plans().save({ ...plan, repeat }, 1, { now: dueAt - 1 })
         f.release.resolve(undefined)
+        let definitionReads = 0
+        mockDefinitionRead = id => { definitionReads++; return definitions.get(id) }
         global.gc?.()
         const before = process.memoryUsage(), started = performance.now()
         const admitted = await first.scheduler.tick()
         const admissionMs = performance.now() - started
+        const readsAtAdmission = definitionReads
         const [latest] = await first.claims.listLatestOccurrences(page)
         if (latest?.occurrence.planRevision !== 2 || latest.occurrence.dueAt !== dueAt) {
           throw new Error('Host schedule measurement did not admit its revised occurrence')
@@ -2551,6 +2557,8 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
           timeZone: 'UTC', firstDueAt: dueAt, nextDueAt })
         expect(await reopened.claims.readNextWakeAt({ now: dueAt })).toBe(nextDueAt)
         expect(admitted).toMatchObject({ dispatched: 1, accepted: 1, claimed: 1 })
+        expect(readsAtAdmission).toBe(admissionDefinitionReads)
+        expect(definitionReads).toBe(readsAtAdmission)
         expect(latest.previousResult).toBeUndefined()
         expect(terminal.status).toBe('succeeded')
         expect(beforeRestart).toMatchObject({ occurrence: latest.occurrence,
@@ -2582,6 +2590,7 @@ if (process.env.ISLEMIND_SCHEDULE_HOST_PERFORMANCE === '1') {
     }
     console.log(`${REPORT_PREFIX}${JSON.stringify({ schema: SCHEMA, scope: 'host-synthetic-not-android', nativeQualified: false,
       repeat, samples, warmups, retainedTerminalClaims, priorRevisionClaims, latestOrder: page.order,
+      definitionSource: 'sqlite', admissionDefinitionReads,
       managementSavedPlans, managementPageSize, managementPeerTextLength,
       gc: typeof global.gc === 'function' ? 'forced-before-each-sample' : 'runtime-managed',
       metrics: Object.fromEntries(Object.entries({ admission, settlement, recoveryObservation, interruptedReconciliation, planManagement })

@@ -7,6 +7,7 @@ function fixture() {
   return ['once', 'daily', 'weekly'].map(repeat => ({ schema: SCHEMA, repeat,
     scope: 'host-synthetic-not-android', nativeQualified: false, samples: 30, warmups: 5, retainedTerminalClaims: 1000,
     priorRevisionClaims: 500, latestOrder: 'plan-revision',
+    definitionSource: 'sqlite', admissionDefinitionReads: 2,
     managementSavedPlans: 100, managementPageSize: 20, managementPeerTextLength: 1024,
     metrics: Object.fromEntries(['admission', 'settlement', 'recoveryObservation', 'interruptedReconciliation', 'planManagement'].map(name => {
       const latencySamplesMs = Array.from({ length: 30 }, (_, index) => index + 1)
@@ -36,13 +37,21 @@ for (const name of ['missing', 'duplicate', 'unknown']) {
 }
 
 for (const field of ['nativeQualified', 'samples', 'warmups', 'retainedTerminalClaims', 'priorRevisionClaims', 'latestOrder',
-  'managementSavedPlans', 'managementPageSize', 'managementPeerTextLength']) {
+  'admissionDefinitionReads', 'managementSavedPlans', 'managementPageSize', 'managementPeerTextLength']) {
   test(`rejects a forged or different ${field} condition`, () => {
     const scenarios = fixture()
     scenarios[0][field] = field === 'nativeQualified' ? true : field === 'latestOrder' ? 'due-at' : 1
     assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
   })
 }
+
+test('rejects in-memory Agent lookups or records without the SQLite admission condition', () => {
+  const scenarios = fixture()
+  scenarios[1].definitionSource = 'memory'
+  assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
+  delete scenarios[1].definitionSource
+  assert.throws(() => collectScenarios(output(scenarios)), /measurement conditions/)
+})
 
 test('an already-settled restart measurement cannot substitute for interrupted reconciliation', () => {
   const scenarios = fixture()
