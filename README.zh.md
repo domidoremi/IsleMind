@@ -45,19 +45,19 @@ IsleMind 是一款 Android AI 助手。先添加你使用的模型服务商，�
 
 ## 版本更新
 
-[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.452.md)
+[最新 GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest) · [源码更新说明](docs/release/v1.1.453.md)
 
 | 标识 | 版本 | Android 版本代码 |
 | --- | --- | --- |
 | 更新元数据中的 APK 验证候选 | `1.1.2` | `127` |
-| 当前源码 | `1.1.452` | `577` |
+| 当前源码 | `1.1.453` | `578` |
 
 更新元数据尚未记录此 APK 候选的发布日期和附件。实际发布情况请查看 [v1.1.2 Release 页面](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.2)；源码版本号不代表已有对应 APK 可供下载。
 
 ### 当前源码更新亮点
 
-- 定时任务找不到来源会话时，计划会说明原因，并提示如何重新创建。
-- 启动前发现会话的工具或知识范围在准备期间发生变化时，定时任务不会沿用旧设置启动。
+- 定时任务等待派发期间，若 Agent 或会话可用范围已变更，不再使用旧设置启动。
+- 准备或结果核对中断后，返回前台可及时继续处理；明确未启动的失败说明也能在临时保存错误后保留。
 
 ## 文档
 
