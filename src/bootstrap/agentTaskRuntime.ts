@@ -56,13 +56,17 @@ const snapshots = createContextSnapshotAssembler({ clock: systemClock,
   ids: { next: (prefix) => `${prefix}-${Crypto.randomUUID()}` },
   repository: createSqliteContextSnapshotRepository(createExpoSqliteDatabaseProvider()) })
 
-async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
-  const conversation = await conversationPersistence.loadRecord(conversationId, scheduled?.signal)
+function assertSourceConversation(conversation: { id: string } | undefined, scheduled: AgentTaskScheduledStartOptions | undefined): asserts conversation {
   throwIfAborted(scheduled?.signal)
   if (!conversation) {
     scheduled?.onPreparationRejected?.('conversation-unavailable')
     throw new Error('Conversation is unavailable')
   }
+}
+
+async function executionBinding(conversationId: string, definition: AgentDefinition, scheduled?: AgentTaskScheduledStartOptions) {
+  const conversation = await conversationPersistence.loadRecord(conversationId, scheduled?.signal)
+  assertSourceConversation(conversation, scheduled)
   const provider = await useSettingsStore.getState().hydrateProviderKey(definition.modelBinding.providerId)
   if (!provider?.enabled) throw new Error('Agent provider is unavailable')
   assertAgentModelBinding(provider, freezeAgentDefinition(definition))
@@ -165,6 +169,10 @@ export const agentTaskRuntime = {
       const current = await agentDefinitionManagement.get(input.agentId)
       throwIfAborted(scheduled.signal)
       if (JSON.stringify(current) !== JSON.stringify(definition)) rejectAgentBinding(scheduled, 'The scheduled Agent definition has changed')
+      // The source can be removed while preparing the task. Recheck without
+      // loading its transcript a second time, before marking dispatch started.
+      const source = await conversationPersistence.loadContextSummary(input.conversationId, scheduled.signal)
+      assertSourceConversation(source, scheduled)
       // A known resource refusal belongs to this occurrence, not an uncertain
       // launch. Admission can also close while the dispatch barrier is written.
       assertExecutionResourcesAvailable()

@@ -85,6 +85,7 @@ jest.mock('./conversationModelOperationRuntime', () => ({ createConversationMode
 jest.mock('./providerRuntime', () => ({ createProviderRuntimeAdapter: () => ({}) }))
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
   loadRecord: async (id: string) => ({ id }),
+  loadContextSummary: async (id: string) => ({ id, title: 'Synthetic source', providerId: null, model: null }),
 } }))
 jest.mock('./applicationDataRecords', () => ({ readApplicationDataRecord: async () => [] }))
 jest.mock('./contextPacking', () => ({ packChatMessages: (input: { messages: unknown[] }) => ({ messages: input.messages }) }))
@@ -520,17 +521,27 @@ test.each([
   } finally { await f.dispose() }
 }, 10_000)
 
-test.each(['once', 'daily', 'weekly'] as const)('a deleted source conversation settles only the due %s occurrence across restart', async repeat => {
+test.each((['once', 'daily', 'weekly'] as const).flatMap(repeat => [
+  { repeat, duringPreparation: false }, { repeat, duringPreparation: true },
+]))('a deleted source conversation settles only the due $repeat occurrence across restart (during preparation: $duringPreparation)', async ({ repeat, duringPreparation }) => {
   const f = await fixture('succeeded', false, repeat)
   const conversations = createSqliteConversationRepository({ get: async () => mockDatabase })
   const read = jest.spyOn(conversationPersistence, 'loadRecord').mockImplementation(conversations.loadRecord)
+  const recheck = jest.spyOn(conversationPersistence, 'loadContextSummary').mockImplementation(conversations.loadContextSummary)
   try {
     await conversations.save({ id: plan.conversationId, title: 'Synthetic source', providerId: null, model: null,
       systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: dueAt - 1, updatedAt: dueAt - 1, messages: [] })
-    await conversations.remove(plan.conversationId)
+    if (duringPreparation) {
+      jest.mocked(createConversationModelOperationSession).mockImplementationOnce(async () => {
+        await conversations.remove(plan.conversationId)
+        return undefined
+      })
+    } else await conversations.remove(plan.conversationId)
     const first = await f.coordinator()
     expect(await first.scheduler.tick()).toMatchObject({ claimed: 1, accepted: 0, needsReview: 0 })
-    expect(createConversationModelOperationSession).not.toHaveBeenCalled()
+    expect(createConversationModelOperationSession).toHaveBeenCalledTimes(duringPreparation ? 1 : 0)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(recheck).toHaveBeenCalledTimes(duringPreparation ? 1 : 0)
     const [original] = await f.claims()
     expect(original).toMatchObject({ state: 'failed', reason: 'conversation-unavailable' })
     await f.reopen()
@@ -545,7 +556,7 @@ test.each(['once', 'daily', 'weekly'] as const)('a deleted source conversation s
     expect(f.start).toHaveBeenCalledTimes(1)
     const next = repeat === 'once' ? null : dueAt + (repeat === 'daily' ? 1 : 7) * 86_400_000
     expect(await restarted.claims.readNextWakeAt({ now: f.now() })).toBe(next)
-  } finally { read.mockRestore(); await f.dispose() }
+  } finally { recheck.mockRestore(); read.mockRestore(); await f.dispose() }
 }, 10_000)
 
 test.each([true, false])('a foreground preparation slower than every lease finishes once (provider available: %s)', async available => {
