@@ -1,0 +1,102 @@
+name: IsleMind RS host checks
+
+on:
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - '!mobile/**/*.md'
+      - '.github/workflows/rs-fl-host.yml'
+      - 'src/modules/data-management/application/portable*.ts'
+      - 'src/modules/conversations/application/messageUsageExecution.ts'
+      - 'src/core/providerCitationSupport.ts'
+      - 'src/types/chatContracts.ts'
+      - 'src/types/contextContracts.ts'
+  push:
+    branches: [rs-fl]
+    paths:
+      - 'mobile/**'
+      - '!mobile/**/*.md'
+      - '.github/workflows/rs-fl-host.yml'
+      - 'src/modules/data-management/application/portable*.ts'
+      - 'src/modules/conversations/application/messageUsageExecution.ts'
+      - 'src/core/providerCitationSupport.ts'
+      - 'src/types/chatContracts.ts'
+      - 'src/types/contextContracts.ts'
+      - 'scripts/provider-intelligence-tests.js'
+      - 'scripts/node-ts-support.js'
+      - 'scripts/prepare-animal-island-ui.js'
+      - 'package.json'
+      - 'bun.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.0'
+      CARGO_BUILD_JOBS: 2
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select change-specific checks
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          changed() {
+            if ! [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$BASE^{commit}"; then return 0; fi
+            if git diff --quiet "$BASE" HEAD -- "$@"; then return 1; else return 0; fi
+          }
+          inputs=(.github/workflows/rs-fl-host.yml mobile/tool/check-host.ps1)
+          bridge=false
+          legacy=false
+          if changed "${inputs[@]}" mobile/tool/bridge_codegen.ps1 mobile/flutter_rust_bridge.yaml mobile/lib/src/rust mobile/rust/crates/mobile-api/src/api mobile/rust/crates/mobile-api/src/lib.rs mobile/rust/crates/mobile-api/src/frb_generated.rs mobile/rust/crates/mobile-api/Cargo.toml mobile/rust/Cargo.toml mobile/rust/Cargo.lock mobile/pubspec.yaml mobile/pubspec.lock; then bridge=true; fi
+          if changed "${inputs[@]}" mobile/rust/crates/islemind-core mobile/rust/crates/mobile-api mobile/rust/Cargo.toml mobile/rust/Cargo.lock mobile/bench/replay.cjs src/modules/data-management src/modules/conversations/application/messageUsageExecution.ts src/core/providerCitationSupport.ts src/types/chatContracts.ts src/types/contextContracts.ts scripts/provider-intelligence-tests.js scripts/node-ts-support.js scripts/prepare-animal-island-ui.js package.json bun.lock; then legacy=true; fi
+          printf 'bridge=%s\nlegacy=%s\n' "$bridge" "$legacy" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.21.0'
+          package-manager-cache: false
+      - name: Prepare pinned host SDKs
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          sdk="$RUNNER_TEMP/rsfl-flutter"
+          git clone --quiet --depth 1 --branch 3.50.0 https://github.com/flutter/flutter.git "$sdk"
+          test "$(git -C "$sdk" rev-parse HEAD)" = ab2912035e160d9cad6306df307576da6128ebdb
+          echo "FLUTTER_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+          "$sdk/bin/flutter" --version
+      - name: Format, lint, Rust, widgets and real host bridge
+        shell: pwsh
+        run: ./mobile/tool/check-host.ps1 -Scope Host
+      - name: Set up frozen legacy test dependencies
+        if: steps.changes.outputs.legacy == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.2'
+      - name: Prepare the legacy reader only on the disposable runner
+        if: steps.changes.outputs.legacy == 'true'
+        run: |
+          node scripts/prepare-animal-island-ui.js
+          bun install --frozen-lockfile --ignore-scripts
+      - name: Real legacy export, independent edits and merge
+        if: steps.changes.outputs.legacy == 'true'
+        shell: pwsh
+        run: ./mobile/tool/check-host.ps1 -Scope Legacy
+      - name: Check generated bindings in the disposable CI workspace
+        if: steps.changes.outputs.bridge == 'true'
+        shell: bash
+        run: |
+          cargo install --locked cargo-expand --version '=1.0.124'
+          cargo install --locked flutter_rust_bridge_codegen --version '=2.12.0'
+          pwsh -NoProfile -File mobile/tool/bridge_codegen.ps1
+          test -z "$(git status --porcelain --untracked-files=all -- mobile/lib/src/rust mobile/rust/crates/mobile-api/src/frb_generated.rs)"

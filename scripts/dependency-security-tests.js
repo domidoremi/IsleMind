@@ -334,6 +334,8 @@ async function verifyCurrentSecurityFixes() {
   `)
   await verifyCompressionAbortCleanup()
   await require('./dependency-backport-tests').verifyDependencyBackports()
+  await require('./html-parser-compatibility.cjs').verifyHtmlParserCompatibility()
+  await require('./svg-css-compatibility.cjs').verifySvgCssCompatibility()
   console.log('Dependency security regressions passed: compatible upgrades, bounded parser inputs, both brace branches, scoped deepmerge/Zod v3 backports, signature/PEM interop, and aborted gzip cleanup. Advisory exceptions remain separately reviewed.')
 }
 
