@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
 import { Platform, Pressable, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type PressableProps, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native'
 import { AppFontContext, Text, TextInput } from '@/components/ui/AppText'
 import { resolveAppInputThemeProps } from '@/components/ui/appInputTheme'
@@ -232,9 +232,9 @@ export function IsleButton({
   const customForeground = StyleSheet.flatten(textStyle)?.color
   const iconForeground = !disabled && typeof customForeground === 'string' ? customForeground : foreground
   const minimumButtonHeight = resolveMinimumTouchTargetHeight(height, flattenedStyle, ISLE_MIN_TOUCH_TARGET)
-  // The native button omits Web checkbox state; use the host that maps it to ARIA.
-  const webCheckbox = Platform.OS === 'web' && accessibilityRole === 'checkbox'
-  if (palette.themeId === 'animal-island-ui' && !webCheckbox) {
+  // The native button omits Web checkbox and disclosure states; use the host that maps them to ARIA.
+  const needsWebState = Platform.OS === 'web' && (accessibilityRole === 'checkbox' || accessibilityState?.expanded !== undefined)
+  if (palette.themeId === 'animal-island-ui' && !needsWebState) {
     const labelStyle = [labelTypography, { fontSize, lineHeight: Math.max(labelTypography?.lineHeight ?? 16, fontSize + 4), textAlign: 'center' as const }, textStyle, disabled && !loading ? { color: disabledStyle.foreground } : null]
     const metrics = resolveWebTextMetricsStyle(labelStyle)
     return <NativeButton type={type} size={size} danger={danger} ghost={ghost} block={block} loading={loading} disabled={disabled} multiline={multiline}
@@ -349,6 +349,7 @@ function measureWebInputContentHeight(input: unknown) {
 
 export function IsleInput({
   label,
+  inputRef: externalInputRef,
   prefix,
   suffix,
   allowClear = false,
@@ -372,6 +373,7 @@ export function IsleInput({
   ...props
 }: TextInputProps & {
   label?: string
+  inputRef?: Ref<TextInput | null>
   prefix?: ReactNode
   suffix?: ReactNode
   allowClear?: boolean
@@ -418,6 +420,7 @@ export function IsleInput({
   const fieldExpression = design ? resolveThemeComponentExpression(design.family, 'textField') : null
   const fieldTokens = design?.component.field
   const fieldFamily = design?.family ?? 'minimal'
+  useImperativeHandle<TextInput | null, TextInput | null>(externalInputRef, () => inputRef.current, [fieldFamily])
   const nativeMaterial = fieldFamily === 'animal-island-ui'
   const borderColor = status === 'error'
     ? palette.ui.tone.danger.border
@@ -617,7 +620,8 @@ export function IsleSwitch({
     setInternal(next)
     onChange?.(next)
   }
-  if (palette.themeId === 'animal-island-ui') {
+  // The native switch always renders a switch role on Web, even when disabled.
+  if (palette.themeId === 'animal-island-ui' && !(decorative && Platform.OS === 'web')) {
     return <View accessible={false} accessibilityElementsHidden={decorative || undefined}
       importantForAccessibility={decorative ? 'no-hide-descendants' : undefined}
       pointerEvents={decorative ? 'none' : undefined}

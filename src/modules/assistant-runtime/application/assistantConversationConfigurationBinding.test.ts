@@ -203,6 +203,35 @@ it('forwards full knowledge settings and explicit provider:null while keeping tr
   })
 })
 
+it('continues context acquisition after the knowledge runtime records a retrieval failure', async () => {
+  const f = acquisitionFixture()
+  const emptyContext = { sources: [], prompt: '' }
+  const recordTrace = jest.fn()
+  const knowledgeRuntime = createAssistantConversationKnowledgeContextRuntime({
+    async retrieve() { throw new Error('Knowledge index unavailable') },
+    createEmptyContext: () => emptyContext,
+    isCancellation: (_error: unknown, signal: AbortSignal) => signal.aborted,
+    now: () => 1, traceId: (prefix: string) => prefix,
+    buildTrace: (value: unknown) => value, completeTrace: (value: unknown) => value,
+    recordTrace, translate: (key: string) => key,
+  })
+  const runtime = createAssistantConversationContextAcquisitionRuntime({
+    listFallbackProviders: f.listFallbackProviders,
+    getKnowledgeSettings: f.getKnowledgeSettings,
+    resolveKnowledgeContext: knowledgeRuntime.resolveContext,
+    isReplyCancelled: () => false,
+    resolveSearchMode: f.resolveSearchMode,
+    createEmptyWebSources: () => [],
+    resolveMcpContext: f.resolveMcpContext,
+    recordTrace: jest.fn(), mcpFailureContent: () => 'failed', projectTerminalFailure: jest.fn(),
+  })
+  f.barrier.resolve([])
+
+  await expect(runtime.acquire(f.input)).resolves.toMatchObject({ kind: 'ready', context: emptyContext })
+  expect(recordTrace.mock.calls.map(([value]) => value.trace.status)).toEqual(['running', 'error'])
+  expect(f.resolveMcpContext).toHaveBeenCalledTimes(1)
+})
+
 it('suppresses later knowledge projections when the completed context observer cancels the original signal', async () => {
   const controller = new AbortController()
   const retrieve = jest.fn(async () => ({

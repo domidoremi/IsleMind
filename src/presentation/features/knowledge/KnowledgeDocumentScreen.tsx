@@ -179,11 +179,13 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
           contentContainerStyle={{ paddingBottom: 24, gap: 24 }}
           ListHeaderComponent={<View ref={Platform.OS === 'web' ? setHeaderRef : undefined}
             testID="knowledge-document-reader-header" style={{ gap: 16 }}>
+            {document ? <>
             <Text selectable accessibilityRole="header" numberOfLines={filtering ? 1 : undefined}
               style={[filtering ? typography.label : typography.headline, { color: colors.text }]}>
-              {document?.title ?? t('contextExperience.documentReader')}
+              {document.title}
             </Text>
             {!filtering ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('contextExperience.savedTextNotice')}</Text> : null}
+            </> : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
               <IsleButton compact label={t('source.refreshSavedSource')} disabled={status === 'loading'} busy={refresh === 'pending'} onPress={refreshSavedSource} />
               {filtering ? <Text testID="knowledge-section-count" accessibilityLiveRegion="polite" style={[typography.label, { color: colors.textSecondary }]}>

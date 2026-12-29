@@ -30,6 +30,22 @@ it('retains canonical snapshot types and object references through settings filt
   expect(selectedDocument).toBe(reviewedDocument)
 })
 
+it('matches knowledge by its displayed KB size without treating small files as empty', () => {
+  const documents = [0, 1, 87, 511, 512, 1023, 1024, 1535, 1536, 10240].map(size => ({
+    id: String(size), title: 'Notes', mimeType: 'text/plain', size, chunkCount: 7,
+    status: 'ready' as const, createdAt: 1, updatedAt: 1,
+  }))
+  const sizes = (filter: string, statusFocus: 'ready' | 'error' = 'ready') =>
+    filterAndSortKnowledgeDocuments(documents, { filter, statusFocus, sortMode: 'updated' }).map(doc => doc.size)
+
+  expect(sizes('0 KB')).toEqual([0])
+  expect(sizes('  <1 kb  ')).toEqual([1, 87, 511, 512, 1023])
+  expect(sizes('1 KB')).toEqual([1024, 1535])
+  expect(sizes('2 KB')).toEqual([1536])
+  expect(sizes('2')).toEqual([1536])
+  expect(sizes('<1 KB', 'error')).toEqual([])
+})
+
 it.each([0, 0.004])('matches memories whose displayed confidence rounds to zero (%s)', confidence => {
   const base = {
     schema: KNOWLEDGE_MEMORY_RECORD_SCHEMA, content: 'Reviewed fact', status: 'pending',

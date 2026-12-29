@@ -1367,6 +1367,91 @@ it.each(['', 'Partial reply'])('offers an explicit retry after cancellation with
   expect(onRetry).toHaveBeenCalledWith(cancelled)
 })
 
+it.each(['error', 'cancelled'] as const)('replaces %s retry actions with a file review while preserving copy and undo drafts', async status => {
+  const toolId = 'android:files.apply_operations'
+  const operation = { id: 'files', title: 'Files', type: 'tool' as const, status, metadata: {
+    source: 'android', toolId, replaySafe: false,
+    undoOperations: [{ id: 'undo-move', action: 'move', requiresUserConfirmation: true,
+      sourceUri: 'content://documents/tree/reports/document/file',
+      sourceParentUri: 'content://documents/tree/reports',
+      targetParentUri: 'content://documents/tree/reports/document/archive', targetName: 'file.txt' }],
+    androidOperationAudit: { source: 'android', toolId, operationKind: 'file-apply', status: 'skipped', ok: false, appliedCount: 1 },
+  } }
+  const envelope = { id: 'finish', title: 'Agent workflow', type: 'system' as const, status, metadata: {
+    failureCode: 'permission_required', androidUndoOperationCount: 1, androidUndoToolName: 'android.files.undo_operations',
+    androidUndoRequiresVisibleConfirmation: true,
+  } }
+  jest.mocked(collectVisibleProcessTraces).mockImplementation(item => item.toolCalls ?? [])
+  const handlers = { onCopyProcessTrace: jest.fn(), onPrepareAndroidUndo: jest.fn(), onRegenerate: jest.fn(), onRetry: jest.fn() }
+  const reply: Message = { ...message, status, toolCalls: [operation, envelope] }
+  const view = await render(<MessageBubble {...props} {...handlers} message={reply} isLastAssistant />)
+  expect(view.getByTestId('message-activity-row-trace:files')).toBeTruthy()
+  expect(view.queryByText('messageBubble.emptyResponse')).toBeNull()
+  expect(view.queryByText('messageBubble.agentPermissionRequired')).toBeNull()
+  expect(view.queryByRole('button', { name: 'messageBubble.retry' })).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.retry' })).toBeNull()
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.regenerate' })).toBeNull()
+  await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.moreActions' }))
+  expect(view.getByRole('menuitem', { name: 'messageBubble.copyProcessTrace' })).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'common.back' }))
+  await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.prepareAndroidUndo' }))
+  expect(handlers.onPrepareAndroidUndo).toHaveBeenCalledWith(reply)
+  expect(handlers.onRetry).not.toHaveBeenCalled()
+  expect(handlers.onRegenerate).not.toHaveBeenCalled()
+})
+
+it('does not resend an applied batch when the reply fails later, but keeps retry for an unchanged batch', async () => {
+  jest.mocked(collectVisibleProcessTraces).mockImplementation(item => item.toolCalls ?? [])
+  const toolId = 'android:files.apply_operations'
+  const reply = (applied: number): Message => ({ ...message, status: 'error', toolCalls: [{
+    id: 'files', title: 'Files', type: 'tool', status: 'done', metadata: {
+      source: 'android', toolId, replaySafe: applied === 0,
+      androidOperationAudit: { source: 'android', toolId, operationKind: 'file-apply', status: 'done', ok: true,
+        operationCount: 1, appliedCount: applied, skippedCount: 1 - applied },
+    },
+  }] })
+  const onRetry = jest.fn()
+  const view = await render(<MessageBubble {...props} message={reply(1)} onRetry={onRetry} />)
+  expect(view.getByTestId('message-activity-row-trace:files')).toBeTruthy()
+  expect(view.queryByText('messageBubble.emptyResponse')).toBeNull()
+  expect(view.queryByRole('button', { name: 'messageBubble.retry' })).toBeNull()
+  const unchanged = reply(0)
+  await view.rerender(<MessageBubble {...props} message={unchanged} onRetry={onRetry} />)
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.retry' }))
+  expect(onRetry).toHaveBeenCalledWith(unchanged)
+})
+
+it('shows a calendar handoff instead of an empty reply only when the editor opened', async () => {
+  jest.mocked(collectVisibleProcessTraces).mockImplementation(item => item.toolCalls ?? [])
+  const toolId = 'android:calendar.open_create_event'
+  const reply: Message = { ...message, status: 'done', toolCalls: [{
+    id: 'event', title: 'Calendar', type: 'tool', status: 'done', metadata: {
+      source: 'android', toolId, opened: true,
+      androidOperationAudit: { source: 'android', toolId, operationKind: 'calendar-event-intent', status: 'done', ok: true,
+        confirmationState: 'system-confirmation-opened', externalConfirmationRequired: true },
+    },
+  }] }
+  const view = await render(<MessageBubble {...props} message={reply} />)
+  expect(view.getByText('messageBubble.activity.androidHandoff.calendarEvent')).toBeTruthy()
+  expect(view.queryByText('messageBubble.emptyResponse')).toBeNull()
+  await view.rerender(<MessageBubble {...props} message={{ ...reply, toolCalls: [] }} />)
+  expect(view.getByText('messageBubble.emptyResponse')).toBeTruthy()
+})
+
+it('updates retry eligibility from receipt metadata alone and retains a warning without the tool trace', async () => {
+  jest.mocked(collectVisibleProcessTraces).mockImplementation(item => item.reasoning ?? [])
+  const receipt = { id: 'finish', title: 'Agent synthesis', type: 'reasoning' as const, status: 'done' as const }
+  const onRetry = jest.fn()
+  const view = await render(<MessageBubble {...props} message={{ ...message, reasoning: [receipt] }} onRetry={onRetry} />)
+  expect(view.getByRole('button', { name: 'messageBubble.retry' })).toBeTruthy()
+  await view.rerender(<MessageBubble {...props} onRetry={onRetry} message={{ ...message,
+    reasoning: [{ ...receipt, metadata: { androidFileReviewRequired: true } }],
+  }} />)
+  expect(view.queryByRole('button', { name: 'messageBubble.retry' })).toBeNull()
+  expect(view.getByText('messageBubble.activity.fileReview.uncertain')).toBeTruthy()
+})
+
 it.each(['sending', 'streaming', 'done'] as const)('does not offer failed/cancelled retry for a %s reply', async status => {
   const view = await render(<MessageBubble {...props} message={{ ...message, status }} onRetry={jest.fn()} />)
   expect(view.queryByRole('button', { name: 'messageBubble.retry' })).toBeNull()

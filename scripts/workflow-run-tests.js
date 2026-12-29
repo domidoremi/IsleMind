@@ -71,6 +71,7 @@ async function main() {
   testWorkflowPlanner(taskModule)
   await testWorkflowStepExecutor(taskModule)
   await testWorkflowToolCancellationOutcome(taskModule)
+  await testInterruptedAndroidFileStep({ core, taskModule })
   await testWorkflowCheckpointProjection({ core, taskModule })
   await testWorkflowCheckpointLongStepIdentities({ core, taskModule })
   await testWorkflowCheckpointPersistenceFailure({ core, taskModule })
@@ -1047,6 +1048,47 @@ async function testWorkflowToolCancellationOutcome(taskModule) {
     assert.equal(outcome.completion.progressMetadata.cancelledAtStepNumber, 2)
     assert.ok(outcome.completion.finalOutput.includes(observation.output))
   }
+}
+
+async function testInterruptedAndroidFileStep({ core, taskModule }) {
+  const toolId = 'android:files.undo_operations'
+  const metadata = {
+    source: 'android', toolId, replaySafe: false,
+    androidOperationAudit: { source: 'android', toolId, operationKind: 'file-undo', appliedCount: 1 },
+    fileOperationReceipts: [{ operationId: 'move-back', action: 'move', status: 'succeeded', effect: 'applied' }],
+  }
+  const clock = { now: () => 200 }
+  const controller = new AbortController()
+  const execute = taskModule.createWorkflowStepExecutor({
+    clock, redactText: redactFixtureText, projectTrace: core.projectProcessTrace,
+    async executeTool() {
+      controller.abort()
+      return { ok: true, status: 'done', output: 'Moved.', metadata,
+        diagnostic: { id: 'move-back', type: 'tool', title: 'Undo', status: 'done', startedAt: 200, completedAt: 200, metadata } }
+    },
+  })
+  const step = { id: 'undo', title: 'Undo file move', toolRequest: { source: 'android', toolId } }
+  const stopped = await execute({ ...step, signal: controller.signal })
+  assert.equal(stopped.status, 'cancelled')
+  assert.equal(stopped.observation.ok, false)
+  assert.equal(stopped.observation.errorCode, 'cancelled')
+  assert.equal(stopped.trace.at(-1).status, 'cancelled')
+  assert.deepEqual(stopped.observation.metadata.fileOperationReceipts, metadata.fileOperationReceipts)
+  assert.deepEqual(stopped.trace.at(-1).metadata.fileOperationReceipts, metadata.fileOperationReceipts)
+
+  const signal = new AbortController().signal
+  const { store } = createCheckpointStoreFixture({ core, taskModule })
+  const runId = core.asAssistantRunId('workflow-file-review')
+  const session = taskModule.createWorkflowCheckpointProjectionSession({
+    store, runId, goal: step.title, startedAt: 200, now: clock.now, redactText: redactFixtureText,
+  })
+  const failed = { ...step, status: 'error', observation: { errorCode: 'execution_failed', diagnostic: { metadata } } }
+  await session.initialize(signal)
+  await session.recordStarted(200, signal)
+  await session.recordStep(failed, signal)
+  await session.recordTerminal({ id: runId, status: 'error', failureCode: 'execution_failed', steps: [failed], startedAt: 200 }, signal)
+  const recovered = await store.recover(runId, signal)
+  assert.equal(recovered.value.checkpoint.failureEvidence.retryable, false, 'a recorded move cannot be retried as a fresh batch')
 }
 
 async function testWorkflowCheckpointLifecycle(input) {

@@ -1,7 +1,10 @@
+import { androidFileReviewForOutcome } from './workflowFailurePolicy'
 import type {
   WorkflowRuntimeFailureCode,
   WorkflowRuntimeTransitionReason,
 } from './workflowRuntimePolicy'
+
+const FILE_REVIEW_NEXT_STEP = 'Check the source and destination in Files. Request only the remaining changes; do not repeat the whole batch.'
 
 export interface WorkflowStepOutcomePlanStep {
   readonly id: string
@@ -118,12 +121,14 @@ export function createWorkflowStepOutcomePolicy<
 } {
   return {
     resolve(input) {
+      const observation = input.step.observation
+      const fileReview = androidFileReviewForOutcome(input.step.status, observation?.diagnostic.metadata)
       if (input.step.status === 'cancelled') {
         const cancellation = dependencies.cancel({
           goal: input.goal,
           planSteps: input.planSteps,
           observedSteps: input.observedSteps,
-          output: input.step.observation?.output,
+          output: fileReview ? `File operation cancelled. ${FILE_REVIEW_NEXT_STEP}` : observation?.output,
         })
         return {
           kind: 'terminal',
@@ -131,17 +136,20 @@ export function createWorkflowStepOutcomePolicy<
             status: cancellation.status,
             failureCode: cancellation.failureCode,
             finalOutput: cancellation.finalOutput,
-            progressMetadata: cancellation.progressMetadata,
+            progressMetadata: fileReview
+              ? { ...cancellation.progressMetadata, androidFileReviewRequired: true, cancelledContinuationPrompt: undefined }
+              : cancellation.progressMetadata,
             transitionReason: 'cancelled',
             transitionStep: input.step,
           },
         }
       }
 
-      const observation = input.step.observation
       const errorCode = observation?.errorCode
+      // A post-dispatch permission or evidence failure is not an initial approval request.
       if (
         observation
+        && !fileReview
         && (errorCode === 'permission_required' || errorCode === 'evidence_insufficient')
       ) {
         const pendingAction = dependencies.buildPendingAction(input.runId, input.goal, input.step)
@@ -178,8 +186,12 @@ export function createWorkflowStepOutcomePolicy<
           completion: {
             status: 'error',
             failureCode: errorCode,
-            finalOutput: dependencies.formatToolFailureDetails(input.step),
-            failureMetadata: dependencies.projectFailureMetadata(input.step),
+            finalOutput: fileReview
+              ? `File operation interrupted. Files may have changed.\nNext step: ${FILE_REVIEW_NEXT_STEP}`
+              : dependencies.formatToolFailureDetails(input.step),
+            failureMetadata: fileReview
+              ? { ...dependencies.projectFailureMetadata(input.step), androidFileReviewRequired: true }
+              : dependencies.projectFailureMetadata(input.step),
             transitionReason: 'tool-error',
             transitionStep: input.step,
           },

@@ -15,6 +15,7 @@ import {
 import { createExecutionResources } from '@/modules/tasks'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
+import { createAssistantConversationKnowledgeContextRuntime } from '@/modules/assistant-runtime'
 
 const mockColbertSearch = jest.fn<Promise<readonly KnowledgeColbertSearchHit[]>, [KnowledgeColbertSearchInput]>()
 const mockAgenticSearch = jest.fn<Promise<readonly KnowledgeAgenticSearchHit[]>, [SqliteKnowledgeAgenticSearchInput]>()
@@ -44,6 +45,9 @@ jest.mock('./knowledgeRepository', () => ({
 jest.mock('@/services/runtimeHealthLog', () => ({
   logContextOperation: (...args: unknown[]) => mockLog(...args),
 }))
+jest.mock('@/modules/assistant-runtime', () => (
+  jest.requireActual('@/modules/assistant-runtime/application/assistantConversationKnowledgeContextRuntime')
+))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -264,10 +268,48 @@ it('does not return unvalidated FTS sources when final validation fails on both 
   const failure = new Error('Canonical read failed')
   mockFtsSearch.mockResolvedValue([ftsHit])
   mockFilterCurrentFtsHits.mockRejectedValue(failure)
-  expect(await searchKnowledgeWithFallback(ftsInput)).toEqual([])
+  await expect(searchKnowledgeWithFallback(ftsInput)).rejects.toBe(failure)
   expect(mockFtsSearch).toHaveBeenCalledTimes(2)
   expect(mockLog).toHaveBeenCalledWith(expect.objectContaining({ detail: 'fts_search_failed', error: failure }))
   expect(mockLog).toHaveBeenCalledWith(expect.objectContaining({ detail: 'fts_fallback_failed', error: failure }))
+})
+
+it.each(['miss', 'failure'] as const)('distinguishes a retrieval %s in the ordinary conversation trace', async outcome => {
+  const failure = new Error('Canonical read failed')
+  if (outcome === 'failure') {
+    mockFtsSearch.mockResolvedValue([ftsHit])
+    mockFilterCurrentFtsHits.mockRejectedValue(failure)
+  }
+  const recordTrace = jest.fn()
+  const runtime = createAssistantConversationKnowledgeContextRuntime({
+    async retrieve() {
+      return { sources: await searchKnowledgeWithFallback(ftsInput), prompt: '' }
+    },
+    createEmptyContext: () => ({ sources: [], prompt: '' }),
+    isCancellation: (_error: unknown, signal: AbortSignal) => signal.aborted,
+    now: () => 1,
+    traceId: (prefix: string) => prefix,
+    buildTrace: (value: unknown) => value,
+    completeTrace: (value: unknown) => value,
+    recordTrace,
+    translate: (key: string) => key,
+  })
+
+  const result = await runtime.resolveContext({
+    conversationId: 'conversation', assistantMessageId: 'response',
+    conversation: {}, userMessage: { content: 'island notes' },
+    settings: { knowledgeEnabled: true }, signal: new AbortController().signal,
+  })
+
+  expect(recordTrace.mock.calls.map(([entry]) => entry.trace.status))
+    .toEqual(['running', outcome === 'failure' ? 'error' : 'done'])
+  if (outcome === 'failure') {
+    expect(result).toEqual({ kind: 'failed', reason: 'retrieval_failed', context: { sources: [], prompt: '' } })
+    expect(recordTrace.mock.calls.at(-1)?.[0].trace.content).toBe(failure.message)
+  } else {
+    expect(result).toMatchObject({ kind: 'ready', counts: { sourceCount: 0 } })
+    expect(recordTrace.mock.calls.at(-1)?.[0].trace.content).toBe('chatRunner.trace.contextNoHits')
+  }
 })
 
 it.each(['resolves', 'rejects'] as const)('releases a cancelled local retrieval while its diagnostic later %s', async completion => {

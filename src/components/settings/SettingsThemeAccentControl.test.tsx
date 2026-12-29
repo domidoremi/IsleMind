@@ -77,6 +77,36 @@ it('previews locally without committing or interrupting partial input, and assoc
   expect(onChange).not.toHaveBeenCalled()
 })
 
+it.each(['#abc', '#1'])('waits to validate new input after Enter on %s without a focus change', async submitted => {
+  const { tree, onChange } = setup()
+  const screen = await render(tree())
+  const field = () => screen.getByTestId('settings-theme-accent-input')
+  await fireEvent.changeText(field(), submitted)
+  await fireEvent(field(), 'submitEditing', {})
+  expect(onChange).toHaveBeenCalledTimes(submitted === '#abc' ? 1 : 0)
+
+  await fireEvent.changeText(field(), '#12')
+  expect(field().props['aria-invalid']).toBeFalsy()
+  expect(screen.getByTestId('settings-theme-accent-hint')).toHaveTextContent('settings.themeAccentCustomHint')
+  await fireEvent(field(), 'blur', {})
+  expect(field().props['aria-invalid']).toBe(true)
+})
+
+it.each([
+  { initial: '', text: '#1', invalid: true },
+  { initial: '#1', text: '', invalid: false },
+])('validates the latest text on blur in the same batch as a change to "$text"', async ({ initial, text, invalid }) => {
+  const { tree } = setup()
+  const screen = await render(tree())
+  const field = screen.getByTestId('settings-theme-accent-input')
+  await fireEvent.changeText(field, initial)
+  await act(() => {
+    field.props.onChangeText(text)
+    field.props.onBlur({})
+  })
+  expect(Boolean(field.props['aria-invalid'])).toBe(invalid)
+})
+
 it('normalizes Enter submission, waits for actual application and prevents redundant application', async () => {
   const { tree, onChange } = setup()
   const screen = await render(tree())

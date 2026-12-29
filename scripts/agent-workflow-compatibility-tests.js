@@ -1090,7 +1090,7 @@ function assertWorkflowStepOutcomePolicy() {
         status: 'cancelled',
         failureCode: 'cancelled',
         finalOutput: 'cancelled output',
-        progressMetadata: Object.freeze({ completedStepCount: 0 }),
+        progressMetadata: Object.freeze({ completedStepCount: 0, cancelledContinuationPrompt: 'Continue remaining steps.' }),
       }
     },
     buildPendingAction: (runId, goal, step) => {
@@ -1216,6 +1216,39 @@ function assertWorkflowStepOutcomePolicy() {
   assert.deepEqual(baseInput.runtimeState, { retained: true }, 'successful state carry-forward does not mutate the prior state')
   assert.equal(calls.filter(([kind]) => kind === 'extract-state').length, 1)
   assert.equal(calls.filter(([kind]) => kind === 'merge-state').length, 1)
+
+  for (const operation of ['apply', 'undo']) {
+    const toolId = `android:files.${operation}_operations`
+    const resolveFile = (errorCode, replaySafe = false) => {
+      const status = errorCode === 'cancelled' ? 'cancelled' : errorCode ? 'error' : 'done'
+      const metadata = {
+        source: 'android', toolId, replaySafe,
+        androidOperationAudit: { source: 'android', toolId, operationKind: `file-${operation}`, appliedCount: errorCode ? 0 : 1 },
+      }
+      const step = {
+        id: 'file-step', title: operation, status, toolRequest: { source: 'android', toolId },
+        observation: { ok: !errorCode, status: status === 'cancelled' ? 'skipped' : status, errorCode,
+          output: 'File operation result.', diagnostic: { metadata } },
+      }
+      return policy.resolve({ ...baseInput, step, observedSteps: [step] })
+    }
+    const firstCall = calls.length
+    for (const code of ['permission_required', 'evidence_insufficient', 'execution_failed']) {
+      const { completion } = resolveFile(code)
+      assert.equal(completion.status, 'error')
+      assert.equal(completion.failureCode, code)
+      assert.equal(completion.pendingAction, undefined)
+      assert.equal(completion.failureMetadata.androidFileReviewRequired, true)
+      assert.match(completion.finalOutput, /do not repeat the whole batch/i)
+    }
+    const stopped = resolveFile('cancelled').completion
+    assert.equal(stopped.status, 'cancelled')
+    assert.equal(stopped.progressMetadata.androidFileReviewRequired, true)
+    assert.equal(stopped.progressMetadata.cancelledContinuationPrompt, undefined)
+    assert.equal(calls.slice(firstCall).some(([kind]) => kind === 'pending'), false, 'a partial batch never requests fresh approval')
+    assert.equal(resolveFile('permission_required', true).completion.status, 'waiting')
+    assert.equal(resolveFile().kind, 'continue', 'a successful write may still be unsafe to repeat')
+  }
 }
 
 function assertWorkflowObservationPolicy() {

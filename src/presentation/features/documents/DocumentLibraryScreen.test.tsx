@@ -124,8 +124,9 @@ beforeEach(() => {
 })
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); AppState.currentState = mockInitialAppState })
 
-it('explicitly centers the empty-catalog action across theme button implementations', async () => {
+it('fills the empty catalog canvas and centers its primary action', async () => {
   const view = await render(<DocumentLibraryScreen repository={repository(jest.fn().mockResolvedValue([]))} />)
+  expect(view.getByTestId('document-library-empty')).toHaveStyle({ flex: 1 })
   expect(view.getByTestId('document-library-create')).toHaveStyle({ alignSelf: 'center' })
 })
 

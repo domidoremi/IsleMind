@@ -2,6 +2,7 @@ import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { flushPersistedSettings, resetPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { usePreferenceUndo } from './usePreferenceUndo'
+import { useWebDialogReturnFocus } from './useWebDialogReturnFocus'
 import { SettingsSection, useSettingsTarget, useSettingsUndoAction } from './SettingsSection'
 import { SETTINGS_DESTINATIONS } from '@/presentation/features/settings/settingsRegistry'
 import { SettingsPageShell } from './SettingsPageShell'
@@ -135,6 +136,7 @@ const BACKGROUND_INTENSITY_OPTIONS: readonly { id: ThemeBackgroundIntensity; lab
 ]
 
 const settingsChipPressableStyle = { minWidth: 44, minHeight: 44, justifyContent: 'center' as const }
+const updatePreferenceRowStyle: ViewStyle = { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }
 const themeModeCardHeight = 58
 const APK_UPDATE_BANNER_ID = 'apk-update-progress'
 const APK_UPDATE_FEEDBACK_CLEAR_DELAY_MS = 12_000
@@ -151,6 +153,9 @@ const RuntimeDiagnosticsDetails = createLazyComponent(
 )
 
 type AndroidStatusNotificationModule = typeof import('@/bootstrap/androidStatusNotification')
+const unavailableNotificationStatus: AndroidStatusNotificationPermissionStatus = {
+  available: false, granted: false, backgroundReliable: false, reason: 'unavailable',
+}
 let androidStatusNotificationModulePromise: Promise<AndroidStatusNotificationModule> | undefined
 
 function loadAndroidStatusNotification(): Promise<AndroidStatusNotificationModule> {
@@ -267,6 +272,7 @@ const describeSystemStatusNotification = (
 }
 
 type SettingsAdvancedGroup = SettingsControlPanel
+type DataAction = 'export' | 'import' | 'selected-export' | 'private-export'
 type SettingsGovernanceGroup = 'routing' | 'workflow' | 'observability' | 'runtimeLimits' | 'requestShaping' | 'accessRules'
 interface SettingsControlEntry extends SettingsControlSearchDocument {
   key: string
@@ -361,18 +367,24 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const maintenanceConfirmation = useRef<AbortController | undefined>(undefined)
   const privateExportConfirmation = useRef<AbortController | undefined>(undefined)
   const importReview = useRef<AbortController | undefined>(undefined)
-  const dataActionFocus = useRef<{ target: HTMLElement; lifetime: AbortSignal } | undefined>(undefined)
+  const memoryReviewFocus = useRef<AbortSignal | undefined>(undefined)
+  const [pendingMemoryReview, setPendingMemoryReview] = useState<number>()
   useFocusEffect(useCallback(() => {
+    const focus = new AbortController()
+    memoryReviewFocus.current = focus.signal
+    setPendingMemoryReview(undefined)
     const retire = () => {
-      dataActionFocus.current = undefined
       logClearConfirmation.current?.abort()
       maintenanceConfirmation.current?.abort()
       privateExportConfirmation.current?.abort()
       importReview.current?.abort()
     }
     retire()
-    return retire
-  }, []))
+    return () => {
+      focus.abort()
+      retire()
+    }
+  }, [panel]))
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const logCopyPending = Platform.OS === 'web' && clipboardWritePending
   const maintenanceOperation = useSettingsOperation(panel)
@@ -449,7 +461,9 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     () => describeSystemStatusNotification(systemStatusNotificationStatus, t),
     [systemStatusNotificationStatus, t]
   )
-  const showSystemStatusNotificationSettingsAction = systemStatusNotificationStatus?.available === true && systemStatusNotificationStatus.granted === false
+  const notificationEnabled = settings.systemStatusNotificationsEnabled === true
+  const showSystemStatusNotificationSettingsAction = systemStatusNotificationStatus?.available === true &&
+    systemStatusNotificationStatus.reason !== 'native_error' && systemStatusNotificationStatus.granted === false
   const showPromotedNotificationSettingsAction =
     systemStatusNotificationStatus?.available === true &&
     systemStatusNotificationStatus.granted === true &&
@@ -510,35 +524,13 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }, [expandedGovernanceGroups.observability, expandedGroups.governance, getObservabilitySinkApiKey, observabilityReadAttempt])
 
   const { busy: dataBusy, failed: dataFailed, run: runDataOperation } = useSettingsOperation(panel)
+  const [dataAction, setDataAction] = useState<DataAction>()
+  const rememberDataFocus = useWebDialogReturnFocus(dataBusy, dialog)
   const [importCancellation, setImportCancellation] = useState<{ lifetime: AbortSignal; phase: 'selecting' | 'waiting'; cancel: () => void }>()
   const cancelImport = dataBusy && importCancellation && !importCancellation.lifetime.aborted ? importCancellation : undefined
   const waitingToRestore = cancelImport?.phase === 'waiting'
   useLayoutEffect(() => { if (!dataBusy) setImportCancellation(undefined) }, [dataBusy])
   useSettingsDraft(false, dataBusy, () => undefined)
-  useEffect(() => {
-    const pending = dataActionFocus.current
-    if (dataBusy || !pending) return
-    let frame: number | undefined
-    const restoreAfterDialogs = () => {
-      if (dataActionFocus.current !== pending || dialog.hasPendingDialogs() || frame !== undefined) return
-      frame = requestAnimationFrame(() => {
-        frame = undefined
-        if (dataActionFocus.current !== pending || dialog.hasPendingDialogs()) return
-        dataActionFocus.current = undefined
-        const { target, lifetime } = pending
-        if (lifetime.aborted || !target.isConnected) return
-        const { activeElement, body } = target.ownerDocument
-        if (!activeElement || activeElement === body) target.focus()
-      })
-    }
-    // A dialog can open while its trigger is disabled and outlive the operation.
-    const unsubscribe = dialog.subscribeDialogs(restoreAfterDialogs)
-    restoreAfterDialogs()
-    return () => {
-      unsubscribe()
-      if (frame !== undefined) cancelAnimationFrame(frame)
-    }
-  }, [dataBusy, dialog])
 
   async function exportJson(signal: AbortSignal, options: PortableDataExportOptions = {}) {
     if (signal.aborted) return
@@ -627,15 +619,35 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     })
   }
 
-  function startDataAction(event: GestureResponderEvent, action: (signal: AbortSignal) => Promise<void>) {
-    const target = focusedWebPressTarget(event)
+  function startDataAction(event: GestureResponderEvent, source: DataAction) {
     void runDataOperation(lifetime => {
-      dataActionFocus.current = target ? { target, lifetime } : undefined
-      return action(lifetime)
+      setDataAction(source)
+      rememberDataFocus(event, lifetime)
+      const actions = { export: exportJson, import: importJson, 'selected-export': exportSelectedJson, 'private-export': exportPrivateTavernJson }
+      return actions[source](lifetime)
     })
   }
 
+  function dataStatus(source: DataAction) {
+    if (dataAction !== source || (!dataBusy && !dataFailed)) return null
+    return <Text testID="portable-import-status" accessibilityLiveRegion="polite" accessibilityRole={dataFailed ? 'alert' : undefined}
+      style={{ color: dataFailed ? colors.ui.tone.danger.foreground : colors.textSecondary }}>
+      {t(dataFailed ? 'settingsSubsystem.operationFailed' : waitingToRestore ? 'settings.waitingToRestore' : 'common.loading')}
+    </Text>
+  }
+
+  function retryMemoryReview() {
+    if (dataBusy || memoryReviewFocus.current?.aborted) return
+    try {
+      pushSettingsChildRoute('/settings/memory', { focus: 'review' })
+      setPendingMemoryReview(undefined)
+    } catch {
+      dialog.toast({ title: t('settings.reviewImportedMemories'), message: t('settingsSubsystem.operationFailed'), tone: 'danger' })
+    }
+  }
+
   async function importJson(lifetime: AbortSignal) {
+    setPendingMemoryReview(undefined)
     const controller = new AbortController()
     const signal = controller.signal
     const abort = () => controller.abort()
@@ -692,10 +704,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       })
       if (lifetime.aborted || (signal.aborted && !cancelledWait) || reviewExpired) return
       if (result.ok && result.kind === 'mem0') {
+        // Import is committed; a follow-up failure must not ask for another import.
         if (confirmation.signal.aborted) return
-        let reviewNow: boolean
         try {
-          reviewNow = await dialog.confirm({
+          const reviewNow = await dialog.confirm({
             title: t('settings.importDone'),
             message: importResultMessage(result, t),
             confirmLabel: t('settings.reviewImportedMemories'),
@@ -703,12 +715,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             tone: 'mint',
             signal: confirmation.signal,
           })
-        } catch (error) {
-          if (confirmation.signal.aborted) return
-          throw error
+          if (reviewNow && !signal.aborted && !confirmation.signal.aborted) pushSettingsChildRoute('/settings/memory', { focus: 'review' })
+        } catch {
+          if (!signal.aborted && !confirmation.signal.aborted) setPendingMemoryReview(result.memories)
         }
-        if (!reviewNow || confirmation.signal.aborted) return
-        pushSettingsChildRoute('/settings/memory', { focus: 'review' })
         return
       }
       const settingsRefreshPending = result.ok && result.kind === 'islemind' && result.settingsRefreshPending
@@ -994,9 +1004,9 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function toggleSystemStatusNotifications() {
+    if (!notificationEnabled && !systemStatusNotificationStatus?.available) return
     await runSystemStatusNotificationAction(async signal => {
-      const next = settings.systemStatusNotificationsEnabled !== true
-      if (!next) {
+      if (notificationEnabled) {
         updateSettings({ systemStatusNotificationsEnabled: false })
         void loadAndroidStatusNotification()
           .then(({ clearAndroidStatusNotification }) => clearAndroidStatusNotification())
@@ -1008,27 +1018,26 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
 
       const androidStatusNotification = await loadAndroidStatusNotification().catch(() => null)
       if (signal.aborted) return
-      if (!androidStatusNotification || !androidStatusNotification.androidStatusNotificationsAvailable()) {
-        updateSettings({ systemStatusNotificationsEnabled: false })
-        void refreshSystemStatusNotificationStatus(signal)
-        dialog.toast({
-          title: t('settings.systemStatusNotificationsUnavailable'),
-          message: t('settings.systemStatusNotificationsPermissionDeniedMessage'),
-          tone: 'danger',
+      const permission = androidStatusNotification?.androidStatusNotificationsAvailable()
+        ? await androidStatusNotification.requestAndroidStatusNotificationPermission({
+          title: t('settings.systemStatusNotificationsPermissionTitle'),
+          message: t('settings.systemStatusNotificationsPermissionMessage'),
+          buttonPositive: t('common.confirm'),
+          buttonNegative: t('common.cancel'),
         })
-        return
-      }
-
-      const permission = await androidStatusNotification.requestAndroidStatusNotificationPermission({
-        title: t('settings.systemStatusNotificationsPermissionTitle'),
-        message: t('settings.systemStatusNotificationsPermissionMessage'),
-        buttonPositive: t('common.confirm'),
-        buttonNegative: t('common.cancel'),
-      })
+        : unavailableNotificationStatus
       if (signal.aborted) return
       // A permission result supersedes older status reads in this visit.
       systemStatusNotificationStatusRequest.current = null
       setSystemStatusNotificationStatus(permission)
+      if (!permission.available || permission.reason === 'native_error') {
+        dialog.toast({
+          title: t(permission.available ? 'settings.systemStatusNotifications' : 'settings.systemStatusNotificationsUnavailable'),
+          message: describeSystemStatusNotification(permission, t),
+          tone: 'danger',
+        })
+        return
+      }
       if (!permission.granted) {
         updateSettings({ systemStatusNotificationsEnabled: false })
         dialog.toast({
@@ -1083,7 +1092,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     if (!isCurrent()) return
     const status = androidStatusNotification
       ? await androidStatusNotification.getAndroidStatusNotificationPermissionStatus()
-      : { available: false, granted: false, backgroundReliable: false, reason: 'unavailable' as const }
+      : unavailableNotificationStatus
     if (!isCurrent()) return
     setSystemStatusNotificationStatus(status)
     return status
@@ -1251,15 +1260,16 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         return
       }
       if (!logInfo.exists || logInfo.size <= 0) {
-        await copyRuntimeLogTail(signal)
+        dialog.toast({ title: t('settings.runtimeLogEmpty'), tone: 'amber' })
         return
       }
-      if (await Sharing.isAvailableAsync()) {
-        if (signal.aborted) return
-        await Sharing.shareAsync(logInfo.path, { mimeType: 'application/json', dialogTitle: t('settings.runtimeLogShare') })
+      const available = await Sharing.isAvailableAsync()
+      if (signal.aborted) return
+      if (!available) {
+        dialog.toast({ title: t('settings.runtimeLogShareFailed'), tone: 'danger' })
         return
       }
-      await copyRuntimeLogTail(signal)
+      await Sharing.shareAsync(logInfo.path, { mimeType: 'application/json', dialogTitle: t('settings.runtimeLogShare') })
     } catch (error) {
       if (!signal.aborted) dialog.toast({
         title: t('settings.runtimeLogShareFailed'),
@@ -1479,15 +1489,20 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           >
 <View testID="settings-data-actions" style={{ gap: 20, marginBottom: 20 }}>
   <SettingsCapabilityCard title={t('maintenanceExperience.backupTitle')} description={t('maintenanceExperience.backupHint')}>
-    <DataButton label={t('settings.exportJson')} icon={foreground => <AppIcon name="download" color={foreground} size={18} />} disabled={dataBusy} onPress={event => startDataAction(event, exportJson)} />
+    <DataButton label={t('settings.exportJson')} icon={foreground => <AppIcon name="download" color={foreground} size={18} />} disabled={dataBusy} onPress={event => startDataAction(event, 'export')} />
+    {dataStatus('export')}
   </SettingsCapabilityCard>
   <SettingsCapabilityCard title={t('maintenanceExperience.restoreTitle')} description={t('maintenanceExperience.restoreHint')}>
     <IsleButton testID="portable-import-action" block tone="soft" label={t(waitingToRestore ? 'settings.cancelRestoreWait' : cancelImport ? 'common.cancel' : 'settings.importJson')}
       icon={foreground => <AppIcon name={cancelImport ? 'close' : 'upload'} color={foreground} size={18} />}
-      disabled={dataBusy && !cancelImport} onPress={cancelImport?.cancel ?? (event => startDataAction(event, importJson))} />
+      disabled={dataBusy && !cancelImport} onPress={cancelImport?.cancel ?? (event => startDataAction(event, 'import'))} />
+    {dataStatus('import')}
+    {pendingMemoryReview !== undefined ? <>
+      <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{t('settings.importMem0DoneMessage', { count: pendingMemoryReview })}</Text>
+      <IsleButton block label={t('settings.reviewImportedMemories')} disabled={dataBusy} onPress={retryMemoryReview} />
+    </> : null}
   </SettingsCapabilityCard>
 </View>
-{dataBusy || dataFailed ? <Text testID="portable-import-status" accessibilityLiveRegion="polite" style={{ color: dataFailed ? colors.ui.tone.danger.foreground : colors.textSecondary }}>{t(dataFailed ? 'settingsSubsystem.operationFailed' : waitingToRestore ? 'settings.waitingToRestore' : 'common.loading')}</Text> : null}
 <SettingsTaskWorkspace inline tasks={[
  { id: 'selected-export', title: t('settings.exportSelectedJson'), description: t('settingsUx.selectedExportHint'), icon: 'list-check', content: <><SettingsInlineLabel
               title={t('settings.backupCategories')}
@@ -1519,18 +1534,22 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 )
               })}
             </View>
-            {dataFailed ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 22 }}>{t('settingsSubsystem.operationFailed')}</Text> : null}
             <DataButton
               label={t('settings.exportSelectedJson')}
               icon={foreground => <AppIcon name="download" color={foreground} size={18} />}
               disabled={dataBusy || !portableBackupCategories.length}
-              onPress={event => startDataAction(event, exportSelectedJson)}
+              onPress={event => startDataAction(event, 'selected-export')}
             />
+            {dataStatus('selected-export')}
             <Text style={{ color: colors.textTertiary, fontSize: 14, fontWeight: '700', lineHeight: 20 }}>
               {t('settings.importExportDescription')}
             </Text>
           </> },
- { id: 'private-export', title: t('settings.exportTavernPrivateJson'), description: t('settings.exportTavernPrivateMessage'), icon: 'shield', content: <IsleButton label={t('settings.exportTavernPrivateJson')} disabled={dataBusy} onPress={event => startDataAction(event, exportPrivateTavernJson)} /> },
+ { id: 'private-export', title: t('settings.exportTavernPrivateJson'), description: t('settings.exportTavernPrivateMessage'), icon: 'shield', content: <>
+    <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('settings.exportTavernPrivateMessage')}</Text>
+    <IsleButton label={t('settings.exportTavernPrivateJson')} disabled={dataBusy} onPress={event => startDataAction(event, 'private-export')} />
+    {dataStatus('private-export')}
+  </> },
 ]} />
 </MotiView>
         ) : null}
@@ -1549,11 +1568,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         {!expandedGroups.diagnostics && !expandedGroups.governance && !expandedGroups.updates && !expandedGroups.danger ? (
         <View style={foldoutBodyStyle}>
           <SettingsToggleRow
-            icon={<AppIcon name="activity" color={featureToggleIconColor(colors, settings.systemStatusNotificationsEnabled === true)} size={18} strokeWidth={appIconStroke.bold} />}
+            icon={<AppIcon name="activity" color={featureToggleIconColor(colors, notificationEnabled)} size={18} strokeWidth={appIconStroke.bold} />}
             title={t('settings.systemStatusNotifications')}
             description={systemStatusNotificationDescription}
-            active={settings.systemStatusNotificationsEnabled === true}
-            busy={systemStatusNotificationBusy}
+            active={notificationEnabled}
+            busy={systemStatusNotificationBusy || (!notificationEnabled && !systemStatusNotificationStatus)}
+            disabled={!notificationEnabled && systemStatusNotificationStatus?.available === false}
             onPress={() => void toggleSystemStatusNotifications()}
             first
           />
@@ -2031,24 +2051,26 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 />
             <SettingsSection id="apk-update-interval">
               <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{t('updates.checkInterval')}</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <View style={updatePreferenceRowStyle}>
                 {([30, 60, 360, 1440] as const).map((minutes) => (
-                  <IsleButton key={minutes} label={t(`updates.interval${minutes}`)}
-                    tone={(settings.apkUpdateCheckIntervalMinutes ?? 1440) === minutes ? 'primary' : 'soft'}
+                  <UpdatePreferenceOption key={minutes} label={t(`updates.interval${minutes}`)}
+                    selected={(settings.apkUpdateCheckIntervalMinutes ?? 1440) === minutes}
                     onPress={() => updateSettings({ apkUpdateCheckIntervalMinutes: minutes })} />
                 ))}
               </View>
             </SettingsSection>
             <SettingsSection id="apk-update-channel">
               <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{t('updates.channel')}</Text>
-              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>{t('updates.channelDescription')}</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <View style={[updatePreferenceRowStyle, { marginBottom: 6 }]}>
                 {(['stable', 'every-release'] as const).map((channel) => (
-                  <IsleButton key={channel} label={t(`updates.channel${channel === 'stable' ? 'Stable' : 'EveryRelease'}`)}
-                    tone={apkUpdateChannel === channel ? 'primary' : 'soft'}
+                  <UpdatePreferenceOption key={channel} label={t(channel === 'stable' ? 'updates.channelStable' : 'updates.channelEveryRelease')}
+                    selected={apkUpdateChannel === channel}
                     onPress={() => updateSettings({ apkUpdateChannel: channel })} />
                 ))}
               </View>
+              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>
+                <Text style={{ color: colors.text, fontWeight: '700' }}>{t('updates.channelEveryRelease')}</Text> · {t('updates.channelDescription')}
+              </Text>
             </SettingsSection>
             <IsleToggle
               icon={foreground => <AppIcon name="stop" color={foreground} size={18} />}
@@ -2102,6 +2124,17 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     </>
   )
 })
+
+function UpdatePreferenceOption({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+  return (
+    <IslePressable haptic accessibilityRole="button" accessibilityLabel={label}
+      aria-pressed={Platform.OS === 'web' ? selected : undefined}
+      accessibilityState={Platform.OS === 'web' ? undefined : { selected }}
+      onPress={onPress} style={[settingsChipPressableStyle, { maxWidth: '100%' }]}>
+      <IsleChip active={selected}>{label}{selected ? ' ✓' : ''}</IsleChip>
+    </IslePressable>
+  )
+}
 
 function SettingsInlineLabel({ title, detail }: { title: string; detail: string }) {
   const { colors } = useAppTheme()
@@ -2168,6 +2201,7 @@ function SettingsToggleRow({
   icon,
   onPress,
   busy,
+  disabled,
   first = false,
 }: {
   title: string
@@ -2175,14 +2209,18 @@ function SettingsToggleRow({
   active: boolean
   icon?: ReactNode
   onPress: () => void
-  busy?: boolean
+  busy: boolean
+  disabled: boolean
   first?: boolean
 }) {
   const { colors } = useAppTheme()
   const accentMotion = useThemeMotion('accent')
   const dividerColor = colors.ui.monet ? colors.material.stroke : colors.ui.semantic.chrome.border
+  const isDisabled = busy || disabled
   return (
-    <IslePressable haptic accessibilityRole="switch" accessibilityLabel={description ? `${title}. ${description}` : title} accessibilityState={{ checked: active, ...(busy === undefined ? {} : { busy, disabled: busy }) }} disabled={busy} onPress={onPress} style={{ borderRadius: Math.min(colors.ui.radius.controlMiddle, 8) }}>
+    <IslePressable haptic accessibilityRole="switch" accessibilityLabel={description ? `${title}. ${description}` : title}
+      accessibilityState={{ checked: active, busy, disabled: isDisabled }} disabled={isDisabled} disabledOpacity={1}
+      onPress={onPress} style={{ borderRadius: Math.min(colors.ui.radius.controlMiddle, 8) }}>
       <MotiView
         animate={{ backgroundColor: 'transparent' }}
         transition={accentMotion.transition}
@@ -2211,7 +2249,7 @@ function SettingsToggleRow({
             </Text>
           ) : null}
         </View>
-        <View accessible={false} pointerEvents="none" style={{ height: 34, justifyContent: 'center' }}>
+        <View accessible={false} pointerEvents="none" style={{ height: 34, justifyContent: 'center', opacity: isDisabled ? colors.ui.control.disabledOpacity : 1 }}>
           <SettingsMiniSwitch active={active} />
         </View>
       </MotiView>

@@ -103,6 +103,76 @@ it('shows a failed activity and its error without requiring expansion', async ()
   expect(view.queryByText('已使用 exec_command 运行命令')).toBeNull()
 })
 
+it.each(['en', 'ja', 'zh-CN'])('keeps localized handoffs visible and static outside collapsed history in %s', async locale => {
+  mockT = i18n.getFixedT(locale)
+  const receipts: MessageActivityRow[] = [
+    { id: 'event', kind: 'tool', state: 'done', androidHandoff: 'calendarEvent', details: [{ kind: 'output', text: 'Review at 10:00' }] },
+    { id: 'todo', kind: 'tool', state: 'done', androidHandoff: 'calendarTodo', details: [] },
+    { id: 'clock', kind: 'tool', state: 'done', androidHandoff: 'alarmOpened', details: [] },
+    { id: 'alarm', kind: 'tool', state: 'done', androidHandoff: 'alarmRequested', details: [] },
+  ]
+  const shimmer = jest.mocked(MotiView)
+  shimmer.mockClear()
+  const view = await render(<MessageActivityTimeline {...props} motion="full" rows={[rows[0], ...receipts]} />)
+  expect(view.getByTestId('message-activity-toggle').props.accessibilityState).toMatchObject({ expanded: false, busy: false })
+  expect(view.queryByTestId('message-activity-row-prepare')).toBeNull()
+  for (const row of receipts) {
+    const label = mockT(`messageBubble.activity.androidHandoff.${row.androidHandoff}`)
+    expect(label).not.toContain('messageBubble.')
+    expect(view.getByText(label)).toBeTruthy()
+  }
+  expect(shimmer).not.toHaveBeenCalled()
+  expect(view.queryByText('Review at 10:00')).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: mockT('messageBubble.activity.androidHandoff.calendarEvent') }))
+  expect(view.getByText('Review at 10:00')).toBeTruthy()
+  expect(view.getByTestId('message-activity-toggle').props.accessibilityState.expanded).toBe(false)
+  await view.rerender(<MessageActivityTimeline {...props} rows={[receipts[3]]} />)
+  expect(view.queryByTestId('message-activity-toggle')).toBeNull()
+  expect(view.getByText(mockT('messageBubble.activity.androidHandoff.alarmRequested'))).toBeTruthy()
+})
+
+it.each(['en', 'ja', 'zh-CN'])('keeps file counts readable without an empty disclosure in %s', async locale => {
+  mockT = i18n.getFixedT(locale)
+  const result: MessageActivityRow = { id: 'receipt', kind: 'edit', state: 'done', details: [],
+    fileResult: { operation: 'apply', applied: 2, skipped: 1 } }
+  const view = await render(<MessageActivityTimeline {...props} rows={[rows[0], result]} />)
+  const receipt = view.getByTestId('message-activity-row-receipt')
+  const label = within(receipt).getByText(/2/).props.children
+  expect(label).toContain(mockT('trace.meta.androidAuditAppliedCount', { count: 2 }))
+  expect(label).toContain(mockT('trace.meta.androidAuditSkippedCount', { count: 1 }))
+  expect(label).not.toMatch(/trace[.]meta|messageBubble|[{][{]/)
+  expect(view.queryByTestId('message-activity-row-prepare')).toBeNull()
+  expect(within(receipt).queryByRole('button')).toBeNull()
+  await view.rerender(<MessageActivityTimeline {...props} rows={[result]} />)
+  expect(view.getByTestId('message-activity-row-receipt')).toBeTruthy()
+  expect(view.queryByTestId('message-activity-toggle')).toBeNull()
+})
+
+it.each(['en', 'ja', 'zh-CN'])('keeps file warnings visible with individual next steps in %s', async locale => {
+  mockT = i18n.getFixedT(locale)
+  const receipts: MessageActivityRow[] = [
+    { id: 'apply', kind: 'edit', state: 'error', fileReview: { operation: 'apply', effect: 'uncertain', permissionRequired: true }, details: [] },
+    { id: 'undo', kind: 'edit', state: 'cancelled', fileReview: { operation: 'undo', effect: 'changed', permissionRequired: false }, details: [] },
+  ]
+  const view = await render(<MessageActivityTimeline {...props} rows={[rows[0], ...receipts]} />)
+  expect(view.queryByTestId('message-activity-row-prepare')).toBeNull()
+  for (const row of receipts) {
+    const control = within(view.getByTestId(`message-activity-row-${row.id}`)).getByRole('button')
+    expect(control.props.accessibilityState).toMatchObject({ busy: false, expanded: false })
+    expect(control.props.accessibilityLabel).toContain(mockT(`messageBubble.activity.fileReview.${row.fileReview!.effect}`))
+    expect(control.props.accessibilityLabel).not.toContain('messageBubble.')
+    const detail = mockT(row.fileReview!.permissionRequired ? 'messageBubble.activity.fileReview.permission' : 'messageBubble.activity.fileReview.nextStep')
+    expect(detail).not.toContain('messageBubble.')
+    expect(view.queryByText(detail)).toBeNull()
+    await fireEvent.press(control)
+    expect(view.getByText(detail)).toBeTruthy()
+    expect(view.getByTestId('message-activity-toggle').props.accessibilityState.expanded).toBe(false)
+  }
+  await view.rerender(<MessageActivityTimeline {...props} rows={[receipts[1]]} />)
+  expect(view.queryByTestId('message-activity-toggle')).toBeNull()
+  expect(view.getByTestId('message-activity-row-undo')).toBeTruthy()
+})
+
 it('keeps history unmounted by default and expands only each row’s own content on demand', async () => {
   const view = await render(<MessageActivityTimeline {...props} />)
   expect(view.queryByTestId('message-activity-row-prepare')).toBeNull()

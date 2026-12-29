@@ -1,5 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { Platform } from 'react-native'
+import { router } from 'expo-router'
 import { ScenePlansScreen } from './ScenePlansScreen'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -302,6 +303,64 @@ it('retires the failed draft feedback after the workspace Back discard guard app
   await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
   expect(view.queryByTestId('scene-feedback')).toBeNull()
   expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
+})
+
+it('returns to the scene list after approving a draft discard from another model tab', async () => {
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Unpublished scene')
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('model-environment-routing'))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished scene')
+  await fireEvent.press(view.getByTestId('model-environment-routing'))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(view.getByTestId('settings-task-edit')).toBeOnTheScreen()
+  expect(view.getByTestId('scene-edit-original-scene')).toBeOnTheScreen()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  expect(save).not.toHaveBeenCalled()
+})
+
+it.each(['providers', 'routing'])('guards the draft before leaving the empty picker for %s', async destination => {
+  jest.mocked(router.push).mockClear()
+  const view = await screen()
+  await openDraft(view)
+  if (destination === 'providers') {
+    await fireEvent.press(view.getByTestId('scene-choose-model'))
+    expect(view.getByText('chat.noProviderConnected')).toBeOnTheScreen()
+    expect(view.queryByText('chat.noProviderModelMatches')).toBeNull()
+    expect(view.queryByTestId('scene-model-search')).toBeNull()
+  } else {
+    await fireEvent.press(view.getByTestId('scene-model-mode-routing'))
+    expect(view.getByText('scenes.noRoutingPlans')).toBeOnTheScreen()
+    expect(view.queryByText('scenes.routingSnapshotHint')).toBeNull()
+    expect(view.queryByRole('button', { name: 'scenes.chooseRouting' })).toBeNull()
+  }
+  const action = view.getByRole('button', { name: destination === 'providers' ? 'settingsUx.addConnection' : 'routing.title' })
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(action)
+  expect(router.push).not.toHaveBeenCalled()
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished research')
+  await fireEvent.press(action)
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith(destination === 'providers'
+    ? { pathname: '/settings/providers', params: { returnTo: 'scenes', setup: 'add' } } : '/settings/routing'))
+  expect(view.getByTestId('settings-task-edit')).toBeOnTheScreen()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('lets a blank new scene close without a warning but protects a captured configuration before typing', async () => {
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('settings-task-edit'))
+  await fireEvent.press(view.getByTestId('workspace-back'))
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(view.getByTestId('settings-task-edit')).toBeOnTheScreen()
+
+  await view.rerender(workspace({ conversationId: conversation.id, captureOnOpen: true }))
+  await waitFor(() => expect(view.getByTestId('scene-editor')).toBeOnTheScreen())
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('workspace-back'))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(view.getByTestId('scene-editor')).toBeOnTheScreen()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
 })
 
 it('clears a failed unchanged editor when cancel closes it without a discard confirmation', async () => {

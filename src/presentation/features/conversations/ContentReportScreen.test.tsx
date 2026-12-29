@@ -11,7 +11,12 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   return { colors, design: colors.design, canonicalThemeId: 'minimal', isLiquidGlass: false }
 } }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
-jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: { children: React.ReactNode }) => children }))
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => {
+  const React = require('react')
+  const { View } = require('react-native')
+  return { ThemeDetailFrame: ({ children, contextLabel }: { children: React.ReactNode, contextLabel?: string }) =>
+    React.createElement(View, { accessibilityLabel: contextLabel }, children) }
+})
 jest.mock('@/modules/conversations', () => jest.requireActual('@/modules/conversations/application/contentReport'))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput } = require('react-native')
@@ -50,14 +55,37 @@ beforeEach(() => {
   jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
 })
 
+it('prioritizes missing configuration over a missing reply and closes without a draft', async () => {
+  const { reporting, close } = fixture()
+  const screen = await render(<ContentReportScreen source={null} reporting={{ ...reporting, configuration: null }} onClose={close} />)
+  expect(screen.getByText('contentReport.unavailable')).toBeTruthy()
+  expect(screen.queryByText('contentReport.sourceUnavailable')).toBeNull()
+  expect(screen.queryByLabelText('contentReport.stepEdit')).toBeNull()
+  expect(screen.queryByText('contentReport.leaveNotice')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'contentReport.review' })).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(reporting.submit).not.toHaveBeenCalled()
+})
+
 it('retries a source read failure without pretending that the reply is missing', async () => {
   const { reporting, close } = fixture()
   const retry = jest.fn()
   const screen = await render(<ContentReportScreen source={null} loadFailed reporting={reporting} onClose={close} onRetry={retry} />)
   expect(screen.getByText('contentReport.loadFailed')).toBeTruthy()
   expect(screen.queryByText('contentReport.sourceUnavailable')).toBeNull()
+  expect(screen.queryByLabelText('contentReport.stepEdit')).toBeNull()
+  expect(screen.queryByText('contentReport.leaveNotice')).toBeNull()
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   expect(retry).toHaveBeenCalledTimes(1)
+  await screen.rerender(<ContentReportScreen source={undefined} reporting={reporting} onClose={close} />)
+  expect(screen.getByText('common.loading')).toBeTruthy()
+  expect(screen.queryByLabelText('contentReport.stepEdit')).toBeNull()
+  expect(screen.queryByText('contentReport.leaveNotice')).toBeNull()
+  await screen.rerender(<ContentReportScreen source="Answer" reporting={reporting} onClose={close} />)
+  expect(screen.getByLabelText('contentReport.stepEdit')).toBeTruthy()
+  expect(screen.getByText('contentReport.leaveNotice')).toBeTruthy()
   expect(reporting.submit).not.toHaveBeenCalled()
 })
 
@@ -237,11 +265,14 @@ it('cannot send before explicit preview and confirmation, and sends only the edi
   await fireEvent.press(screen.getByRole('button', { name: 'contentReport.review' }))
   expect(reporting.submit).not.toHaveBeenCalled()
   expect(screen.getByText('Selected synthetic excerpt')).toBeTruthy()
+  expect(screen.getByLabelText('contentReport.stepReview')).toBeTruthy()
+  expect(screen.getByText('contentReport.leaveNotice')).toBeTruthy()
   expect(screen.queryByLabelText('contentReport.excerpt')).toBeNull()
   await fireEvent.press(screen.getByRole('button', { name: 'contentReport.send' }))
   expect(reporting.submit).toHaveBeenCalledWith({ schemaVersion: 1, reportId: '12345678-1234-4567-89ab-000000000001',
     appVersion: '1.1.2', excerpt: 'Selected synthetic excerpt', reason: 'privacy', note: 'Synthetic note' }, expect.any(AbortSignal))
   expect(screen.getByText('contentReport.received')).toBeTruthy()
+  expect(screen.queryByText('contentReport.leaveNotice')).toBeNull()
   expect(screen.queryByRole('button', { name: 'contentReport.send' })).toBeNull()
 })
 
@@ -294,6 +325,9 @@ it('does not expose sending when configuration/source is absent and does not ope
   expect(screen.getByText('contentReport.unavailable')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'contentReport.review' })).toBeNull()
   await screen.rerender(<ContentReportScreen source={null} reporting={reporting} onClose={close} />)
+  expect(screen.getByText('contentReport.sourceUnavailable')).toBeTruthy()
+  expect(screen.queryByLabelText('contentReport.stepEdit')).toBeNull()
+  expect(screen.queryByText('contentReport.leaveNotice')).toBeNull()
   expect(screen.queryByRole('button', { name: 'contentReport.review' })).toBeNull()
   expect(open).not.toHaveBeenCalled()
   await fireEvent.press(screen.getByRole('button', { name: 'contentReport.privacyPolicy' }))

@@ -4,6 +4,10 @@ export function capabilityLabel(capability: LocalRagModelCapability, t: TFunctio
   return t(`contextPanel.localModel.capabilities.${capability}`)
 }
 
+export function formatKnowledgeKilobytes(bytes: number): string {
+  return bytes > 0 && bytes < 1024 ? '<1' : String(Math.round(bytes / 1024))
+}
+
 export function formatKnowledgeMeta(document: KnowledgeDocument, t: TFunction, language?: string): string {
   const status = document.status === 'ready'
     ? document.chunkCount > 0

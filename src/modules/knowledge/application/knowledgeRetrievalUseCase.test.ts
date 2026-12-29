@@ -62,6 +62,54 @@ describe('knowledge retrieval diagnostics', () => {
     })).resolves.toEqual([{ id: 'fallback', documentId: 'doc-1', title: 'Fallback source' }])
   })
 
+  it.each(['fts', 'hybrid'] as const)('propagates exhausted %s retrieval failures even when diagnostics fail', async ragMode => {
+    const failure = new Error('FTS index unavailable')
+    const searchFts = jest.fn().mockRejectedValue(failure)
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title: string }>({
+      searchFts,
+      indexedSearch: {
+        async searchHybrid() { throw new Error('hybrid index unavailable') },
+        async searchAgentic() { return [] },
+      },
+      async report() { throw new Error('diagnostics unavailable') },
+    })
+
+    await expect(retrieval.searchWithFallback({
+      query: 'missing source', limit: 1, ragMode, embeddingMode: 'local',
+    })).rejects.toBe(failure)
+    expect(searchFts).toHaveBeenCalledTimes(ragMode === 'fts' ? 2 : 1)
+  })
+
+  it.each(['fts', 'hybrid'] as const)('retains genuine empty %s results without starting fallback', async ragMode => {
+    const searchFts = jest.fn().mockResolvedValue([])
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title: string }>({
+      searchFts,
+      indexedSearch: {
+        async searchHybrid() { return [] },
+        async searchAgentic() { return [] },
+      },
+    })
+
+    await expect(retrieval.searchWithFallback({
+      query: 'missing source', limit: 1, ragMode, embeddingMode: 'local',
+    })).resolves.toEqual([])
+    expect(searchFts).toHaveBeenCalledTimes(ragMode === 'fts' ? 1 : 0)
+  })
+
+  it('retains an empty successful FTS fallback after hybrid retrieval fails', async () => {
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title: string }>({
+      async searchFts() { return [] },
+      indexedSearch: {
+        async searchHybrid() { throw new Error('hybrid index unavailable') },
+        async searchAgentic() { return [] },
+      },
+    })
+
+    await expect(retrieval.searchWithFallback({
+      query: 'missing source', limit: 1, ragMode: 'hybrid', embeddingMode: 'local',
+    })).resolves.toEqual([])
+  })
+
   it('does not turn an agentic miss into a diagnostic failure', async () => {
     const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title?: string }>({
       async searchFts() { return [] },

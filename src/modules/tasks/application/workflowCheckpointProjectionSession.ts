@@ -1,4 +1,5 @@
 import { sha256Hex, type AssistantRunId, type Result } from '@/core'
+import { androidFileReviewForOutcome } from './workflowFailurePolicy'
 import {
   type WorkflowCheckpoint,
   type WorkflowCheckpointErrorCode,
@@ -46,6 +47,7 @@ export interface WorkflowCheckpointProjectionStep {
     output?: string
     errorCode?: string
     metadata?: Readonly<Record<string, unknown>>
+    diagnostic?: { metadata?: Readonly<Record<string, unknown>> }
   }
   startedAt?: number
   completedAt?: number
@@ -362,7 +364,8 @@ function failureRecord(
     code: boundedText(run.failureCode ?? 'execution_failed', 128, 'execution_failed', redactText),
     message: summary(run.finalOutput, 'Agent workflow failed.', 2_000, redactText),
     recordedAt,
-    retryable: run.failureCode === 'provider_unavailable' || run.failureCode === 'execution_failed',
+    retryable: (run.failureCode === 'provider_unavailable' || run.failureCode === 'execution_failed') &&
+      !androidFileReviewForOutcome('error', lastStep?.observation?.diagnostic?.metadata ?? lastStep?.observation?.metadata),
     ...(lastStep ? { stepId: checkpointStepId(lastStep.id, redactText) } : {}),
     ...(taskId ? { taskId } : {}),
     evidenceIds: (current.lastCompletedStep?.evidenceIds ?? []).slice(0, 32),

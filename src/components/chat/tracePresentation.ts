@@ -3,6 +3,7 @@ import type { ProcessTrace } from '@/core'
 import { st } from '@/i18n/service'
 import { clampTraceText, redactSensitiveText, stripPrivateProtocolText } from '@/core'
 import { WORK_ARTIFACT_TOOL_NAME, WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
+import { androidFileOperationForTool, androidFileReviewForOutcome, type AndroidFileReview } from '@/modules/tasks'
 
 const TRACE_COPY_CONTENT_LIMIT = 2400
 const TRACE_DISPLAY_TITLE_LIMIT = 160
@@ -37,7 +38,8 @@ export function collectVisibleProcessTraces(message: Message): ProcessTrace[] {
     (
       Boolean(trace.title || trace.content) ||
       trace.status === 'running' ||
-      trace.status === 'pending'
+      trace.status === 'pending' ||
+      Boolean(fileReceiptForTrace(trace) || androidHandoffForTrace(trace))
     )
   )
 }
@@ -998,6 +1000,76 @@ function finitePositiveNumber(value: unknown): number | undefined {
 
 function finiteNonNegativeNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+export interface AndroidFileResult {
+  operation: AndroidFileReview['operation']
+  applied: number
+  skipped: number
+}
+
+export function fileReceiptForTrace(trace: ProcessTrace): AndroidFileResult | AndroidFileReview | undefined {
+  if (trace.type !== 'tool') return
+  const meta = trace.metadata
+  if (trace.status !== 'done') return androidFileReviewForOutcome(trace.status, meta)
+  if (meta?.source !== 'android' || meta.decision === 'confirm' || meta.decision === 'ask' ||
+    meta.errorCode === 'permission_required' || meta.code === 'permission_required') return
+  const operation = androidFileOperationForTool(meta.toolId)
+  if (!operation) return
+  const audit = asTraceRecord(meta.androidOperationAudit)
+  // A finished tool invocation alone does not prove that any file changed.
+  const unknown: AndroidFileReview = { operation, effect: 'uncertain', permissionRequired: false }
+  if (!audit || audit.toolId !== meta.toolId || audit.source !== 'android' || audit.operationKind !== `file-${operation}` ||
+    audit.ok !== true || audit.status !== 'done' || audit.errorCode || meta.errorCode || meta.code === 'confirmation_declined' ||
+    audit.partialFailure || meta.partialFailure ||
+    (audit.failureCount ?? 0) !== 0 || (meta.failureCount ?? 0) !== 0) return unknown
+
+  // Count manifest items, not native calls: a copy can create its destination directory first.
+  const { operationCount: total, appliedCount: applied, skippedCount: skipped } = audit
+  if (!isBatchCount(total) || !isBatchCount(applied) || !isBatchCount(skipped) || applied + skipped !== total ||
+    meta.replaySafe !== (applied === 0) || (meta.operationCount ?? total) !== total ||
+    (meta.applied ?? applied) !== applied || (meta.skipped ?? skipped) !== skipped) return unknown
+  const receipts = meta.fileOperationReceipts
+  if (receipts !== undefined) {
+    if (!Array.isArray(receipts) || (total > 0 && !receipts.length) || receipts.length > 2 * total) return unknown
+    let effects = 0
+    for (const item of receipts) {
+      if (item?.status !== 'succeeded' || (item.effect !== 'none' && item.effect !== 'applied')) return unknown
+      if (item.effect === 'applied') effects++
+    }
+    if (effects < applied || effects > 2 * applied) return unknown
+  }
+  return { operation, applied, skipped }
+}
+
+function isBatchCount(value: unknown): value is number {
+  // Android's apply and undo manifests are both capped at 32 operations.
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 32
+}
+
+export function isFileReviewEnvelope(trace: ProcessTrace): boolean {
+  return trace.metadata?.androidFileReviewRequired === true && isAgentWorkflowEnvelopeTrace(trace)
+}
+
+export type AndroidHandoff = 'calendarEvent' | 'calendarTodo' | 'alarmOpened' | 'alarmRequested'
+
+/** A successful Intent records a handoff, not a verified change in the other app. */
+export function androidHandoffForTrace(trace: ProcessTrace): AndroidHandoff | undefined {
+  const meta = trace.metadata
+  if (trace.type !== 'tool' || trace.status !== 'done' || meta?.source !== 'android') return
+  const audit = asTraceRecord(meta.androidOperationAudit)
+  if (audit?.source !== 'android' || audit.ok !== true || audit.status !== 'done' ||
+    typeof meta.toolId !== 'string' || meta.toolId !== audit.toolId) return
+
+  if (audit.confirmationState === 'system-confirmation-opened' && audit.externalConfirmationRequired === true && meta.opened === true) {
+    if (audit.operationKind === 'calendar-event-intent' && meta.toolId === 'android:calendar.open_create_event') return 'calendarEvent'
+    if (audit.operationKind === 'calendar-todo-intent' && meta.toolId === 'android:reminder.open_create_todo') return 'calendarTodo'
+    if (audit.operationKind === 'alarm-intent' && meta.toolId === 'android:alarm.open_create_intent') return 'alarmOpened'
+  }
+  if (audit.operationKind === 'alarm-intent' && meta.toolId === 'android:alarm.open_create_intent' && audit.confirmationState === 'policy-mediated' &&
+    audit.externalConfirmationRequired === false && meta.requestSent === true && meta.directSystemIntentRequest === true) {
+    return 'alarmRequested'
+  }
 }
 
 function androidOperationAuditMetaSummary(metadata: Record<string, unknown>): string[] {
