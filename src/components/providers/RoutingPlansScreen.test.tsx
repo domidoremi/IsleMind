@@ -256,7 +256,7 @@ it('keeps updating the original available at the plan limit without creating ano
   expect(save).not.toHaveBeenCalled()
   await fireEvent.press(view.getByTestId('routing-save'))
   await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
-  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([{ ...reviewedRoute, name: 'Updated original' }, ...others])
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([...others, { ...reviewedRoute, name: 'Updated original' }])
   expect(save).toHaveBeenCalledTimes(1)
 })
 

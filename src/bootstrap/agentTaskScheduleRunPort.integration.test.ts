@@ -2510,7 +2510,7 @@ test.each([
   const f = await fixture(outcome, false, repeat)
   const timers = new Map<() => void, number>(), onError = jest.fn()
   const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
-    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    tasks: { ...agentTaskRuntime, start: f.start },
     clock: { now: f.now }, ids: { next: prefix => prefix + '-settlement-recovery' }, onError,
     setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
   const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
@@ -2523,17 +2523,23 @@ test.each([
     const terminal = await f.persistence().get(id), journal = await f.persistence().list(id)
     expect(terminal?.status).toBe(outcome)
     expect(journal.filter(entry => entry.type === 'run.created')).toHaveLength(1)
-    // Leave the observation lease intact. Only the terminal claim write fails;
-    // the temporary trigger disappears with the original SQLite connection.
-    await mockDatabase.exec(`CREATE TEMP TRIGGER reject_settlement AFTER UPDATE OF state ON agent_task_schedule_claims
-      WHEN NEW.state IN ('succeeded', 'failed') BEGIN SELECT RAISE(ABORT, 'Synthetic settlement rollback'); END`)
-    await expect(initial.scheduler.tick()).rejects.toThrow('Synthetic settlement rollback')
+    // Simulate a process losing both the settlement write and cleanup access.
+    // Both writes roll back, retaining the lease until the reopened connection
+    // can take it over; its temporary trigger disappears with the old process.
+    await mockDatabase.exec(`CREATE TEMP TRIGGER reject_settlement AFTER UPDATE ON agent_task_schedule_claims
+      WHEN NEW.state IN ('succeeded', 'failed') OR NEW.leaseOwner IS NULL
+      BEGIN SELECT RAISE(ABORT, 'Synthetic settlement rollback'); END`)
+    await expect(initial.scheduler.tick()).rejects.toThrow('Scheduled result write and lease release failed.')
     expect(await f.claims()).toEqual([claim])
+    expect(await mockDatabase.getFirst('SELECT leaseOwner, leaseExpiresAt FROM agent_task_schedule_claims WHERE id = ?', [claim.id]))
+      .toEqual({ leaseOwner: 'integration-owner', leaseExpiresAt: dueAt + 100 })
 
     await f.reopen()
     f.setNow(dueAt + 99)
     await application.start(true)
-    expect(await latest()).toMatchObject({ claim, observationPending: true })
+    expect(await latest()).toMatchObject({
+      claim: { id: claim.id, runId: claim.runId, state: claim.state }, reason: claim.reason, observationPending: true,
+    })
     expect([...timers.values()]).toEqual([1])
     f.setNow(dueAt + 100)
     const [wake] = timers.keys()
