@@ -2502,6 +2502,53 @@ test.each(['once', 'daily', 'weekly'] as const)(
       expect(f.stream).not.toHaveBeenCalled()
     } finally { application.stop(); await f.dispose() }
   }, 10_000)
+test.each([
+  { repeat: 'once', outcome: 'succeeded' },
+  { repeat: 'daily', outcome: 'failed' },
+  { repeat: 'weekly', outcome: 'succeeded' },
+] as const)('restart waits for the rolled-back $repeat settlement lease and recovers $outcome without replay', async ({ repeat, outcome }) => {
+  const f = await fixture(outcome, false, repeat)
+  const timers = new Map<() => void, number>(), onError = jest.fn()
+  const application = createAgentTaskScheduling({ provider: { get: async () => mockDatabase },
+    tasks: { start: f.start, get: agentTaskRuntime.get, subscribe: agentTaskRuntime.subscribe },
+    clock: { now: f.now }, ids: { next: prefix => prefix + '-settlement-recovery' }, onError,
+    setTimer(callback, delay) { timers.set(callback, delay); return { cancel() { timers.delete(callback) } } } })
+  const latest = async () => (await application.listLatestOccurrences({ planIds: [plan.id] }))[0]
+  try {
+    const initial = await f.coordinator()
+    expect(await initial.scheduler.tick()).toMatchObject({ accepted: 1 })
+    const [claim] = await f.claims(), id = asAssistantRunId(claim.runId)
+    f.release.resolve(undefined)
+    await f.waitForExecution(0)
+    const terminal = await f.persistence().get(id), journal = await f.persistence().list(id)
+    expect(terminal?.status).toBe(outcome)
+    expect(journal.filter(entry => entry.type === 'run.created')).toHaveLength(1)
+    // Leave the observation lease intact. Only the terminal claim write fails;
+    // the temporary trigger disappears with the original SQLite connection.
+    await mockDatabase.exec(`CREATE TEMP TRIGGER reject_settlement AFTER UPDATE OF state ON agent_task_schedule_claims
+      WHEN NEW.state IN ('succeeded', 'failed') BEGIN SELECT RAISE(ABORT, 'Synthetic settlement rollback'); END`)
+    await expect(initial.scheduler.tick()).rejects.toThrow('Synthetic settlement rollback')
+    expect(await f.claims()).toEqual([claim])
+
+    await f.reopen()
+    f.setNow(dueAt + 99)
+    await application.start(true)
+    expect(await latest()).toMatchObject({ claim, observationPending: true })
+    expect([...timers.values()]).toEqual([1])
+    f.setNow(dueAt + 100)
+    const [wake] = timers.keys()
+    wake()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(await f.claims()).toEqual([{ ...claim, state: outcome }])
+    expect((await latest()).observationPending).toBeUndefined()
+    expect(await f.persistence().get(id)).toEqual(terminal)
+    expect(await f.persistence().list(id)).toEqual(journal)
+    expect([...timers.values()]).toEqual(repeat === 'once' ? [] : [60_000])
+    expect(f.start).toHaveBeenCalledTimes(1)
+    expect(f.stream).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+  } finally { application.stop(); await f.dispose() }
+}, 10_000)
 
 test('a lost reply after real durable admission becomes needs-review, then observation reconciles without another start', async () => {
   const f = await fixture('succeeded', true)
